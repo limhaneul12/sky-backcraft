@@ -408,7 +408,66 @@ fn detail(
         orders: Vec::new(),
         fills: Vec::new(),
     };
-    Ok(DecisionAnalysisDecisionDetail { row, explanation })
+    let unified_rationale = Some(explanation.unified_rationale());
+    Ok(DecisionAnalysisDecisionDetail {
+        row,
+        explanation,
+        unified_rationale,
+    })
+}
+
+#[test]
+fn summary_detail_preserves_rationale_and_capture_status_without_raw_trace() -> Result<(), LabError>
+{
+    let policy_ref = policy_reference()?;
+    let missing = condition_trace(
+        "rule:entry:missing",
+        PolicyConditionOutcome::NotCaptured(
+            crate::contracts::PolicyConditionReason::TraceNotCaptured,
+        ),
+        None,
+    );
+    let full = detail(
+        2,
+        "summary-rationale",
+        Some(time("2026-10-14T01:00:00Z")?),
+        DecisionAnalysisPeriodPlacement::InPeriod,
+        policy_ref,
+        RecordedDecisionAction::Buy,
+        ConditionFixture {
+            capture: SavedFactCaptureStatus::PartialCapture,
+            traces: vec![missing],
+        },
+    )?;
+
+    let summary = full.summary_only();
+
+    assert_eq!(full.explanation.condition_trace.len(), 1);
+    assert!(summary.explanation.condition_trace.is_empty());
+    assert_eq!(
+        summary.explanation.condition_trace_capture,
+        SavedFactCaptureStatus::PartialCapture
+    );
+    assert_eq!(summary.unified_rationale, full.unified_rationale);
+    assert_eq!(
+        summary
+            .unified_rationale
+            .as_ref()
+            .ok_or_else(|| LabError::Internal("summary rationale missing".into()))?
+            .not_captured_conditions,
+        vec!["rule:entry:missing".to_owned()]
+    );
+
+    let mut legacy_wire = serde_json::to_value(&full)?;
+    let Some(fields) = legacy_wire.as_object_mut() else {
+        return Err(LabError::Internal(
+            "decision detail was not an object".into(),
+        ));
+    };
+    fields.remove("unified_rationale");
+    let legacy: DecisionAnalysisDecisionDetail = serde_json::from_value(legacy_wire)?;
+    assert_eq!(legacy.unified_rationale, None);
+    Ok(())
 }
 
 fn condition_trace(

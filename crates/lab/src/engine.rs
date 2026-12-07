@@ -68,9 +68,8 @@ pub fn run_model(
 /// # Errors
 /// Has the same failure contract as [`run_model`].
 #[allow(
-    clippy::too_many_lines,
     clippy::too_many_arguments,
-    reason = "the causal execution-grid loop is one ordered state-machine phase"
+    reason = "the cached model runner accepts frozen inputs and its optional prepared-bar cache"
 )]
 pub fn run_model_with_cache(
     plan: &ResolvedPlan,
@@ -81,6 +80,30 @@ pub fn run_model_with_cache(
     seq_start: u64,
     cancelled: &dyn Fn() -> bool,
     bar_cache: Option<&crate::policy_engine::PreparedBarCache>,
+) -> Result<ModelLedger, LabError> {
+    run_model_inner(
+        plan, datasets, evidence, run_id, admission, seq_start, cancelled, bar_cache, None,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the model runner shares frozen execution inputs"
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "prepared bar owners remain in scope across warmup and both execution intervals"
+)]
+fn run_model_inner(
+    plan: &ResolvedPlan,
+    datasets: &[DatasetSnapshot],
+    evidence: Option<&EvidenceSnapshot>,
+    run_id: &RunId,
+    admission: &ModelAdmission,
+    seq_start: u64,
+    cancelled: &dyn Fn() -> bool,
+    bar_cache: Option<&crate::policy_engine::PreparedBarCache>,
+    split: Option<&mut SplitCapture>,
 ) -> Result<ModelLedger, LabError> {
     plan.spec.validate()?;
     if plan.spec.capital_mode == Some(crate::contracts::CapitalMode::SharedPortfolio) {
@@ -219,98 +242,204 @@ pub fn run_model_with_cache(
         decision_index += 1;
     }
 
-    let mut pending: Option<PendingExecution> = None;
-    for execution_index in start_execution..execution_bars.len() {
-        check_cancelled(cancelled)?;
-        let execution_bar = execution_bars[execution_index];
+    let mut continuation = EngineContinuation {
+        state,
+        evaluator,
+        evidence_evaluator,
+        source_feed,
+        pending: None,
+        decision_index,
+        execution_index: start_execution,
+        cancellation_checked_at: None,
+    };
+    let context = EngineRunContext {
+        plan,
+        decision_bars,
+        execution_bars,
+        participation_cap,
+        cancelled,
+    };
+
+    if let Some(split) = split {
+        advance_execution_segment(&mut continuation, &context, Some(split.at))?;
+        let split_checkpoint = capture_split(split.at, plan, continuation)?;
+        split.checkpoint = Some(split_checkpoint.summary);
+        continuation = split_checkpoint.continuation;
+    }
+
+    advance_execution_segment(&mut continuation, &context, None)?;
+    finish_model(continuation, &context)
+}
+
+struct EngineRunContext<'a> {
+    plan: &'a ResolvedPlan,
+    decision_bars: Vec<&'a CandleObservation>,
+    execution_bars: Vec<&'a CandleObservation>,
+    participation_cap: Weight,
+    cancelled: &'a dyn Fn() -> bool,
+}
+
+/// Complete in-memory state for one point in the canonical execution grid.
+/// The source feed owns its bars and per-indicator next-bar cursors.
+struct EngineContinuation {
+    state: EngineState,
+    evaluator: PolicyEvaluator,
+    evidence_evaluator: Option<EvidenceEvaluator>,
+    source_feed: CrossIntervalFeed,
+    pending: Option<PendingExecution>,
+    decision_index: usize,
+    execution_index: usize,
+    cancellation_checked_at: Option<usize>,
+}
+
+/// Public checkpoint summary paired with the private, complete continuation.
+struct EngineSplitCheckpoint {
+    summary: EngineCheckpoint,
+    continuation: EngineContinuation,
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "one canonical execution-grid segment preserves ordered engine transitions"
+)]
+fn advance_execution_segment(
+    continuation: &mut EngineContinuation,
+    context: &EngineRunContext<'_>,
+    stop_at: Option<UtcTimestamp>,
+) -> Result<(), LabError> {
+    let plan = context.plan;
+    while let Some(execution_bar) = context
+        .execution_bars
+        .get(continuation.execution_index)
+        .copied()
+    {
+        let execution_index = continuation.execution_index;
+        if continuation.cancellation_checked_at != Some(execution_index) {
+            check_cancelled(context.cancelled)?;
+            continuation.cancellation_checked_at = Some(execution_index);
+        }
         let now = execution_bar.candle.open_time_utc;
         if now >= plan.spec.range.end() {
             break;
         }
-        let liquidity_source = execution_bars[execution_index - 1];
+        if stop_at == Some(now) {
+            return Ok(());
+        }
+        let liquidity_source = context.execution_bars[execution_index - 1];
         if liquidity_source.candle.close_time_utc != now {
             return Err(LabError::DataGap(
                 "execution bar is not aligned with its prior liquidity source".into(),
             ));
         }
-        if pending
+        if continuation
+            .pending
             .as_ref()
             .is_some_and(|order| order.order.expires_at < now)
         {
-            let expired = pending
+            let expired = continuation
+                .pending
                 .take()
                 .ok_or_else(|| LabError::Internal("pending order disappeared".into()))?;
-            state.expire_pending(&expired, now)?;
+            continuation.state.expire_pending(&expired, now)?;
         }
-        if pending
+        if continuation
+            .pending
             .as_ref()
             .is_some_and(|order| order.order.order_type == SimulatedOrderType::PassiveBuyLimit)
         {
             let passive_liquidity = execution_index
                 .checked_sub(2)
-                .and_then(|index| execution_bars.get(index))
+                .and_then(|index| context.execution_bars.get(index))
                 .copied()
                 .ok_or_else(|| {
                     LabError::InsufficientWarmup(
                         "passive execution needs a prior completed liquidity bar".into(),
                     )
                 })?;
-            state.process_passive_close(
-                &mut pending,
+            continuation.state.process_passive_close(
+                &mut continuation.pending,
                 liquidity_source,
                 passive_liquidity,
-                participation_cap,
+                context.participation_cap,
                 plan,
             )?;
         }
-        state.push_mark(
+        continuation.state.push_mark(
             MarkKind::ExecutionClose,
             liquidity_source.candle.close,
             liquidity_source.id.clone(),
-            state.last_target,
+            continuation.state.last_target,
             now,
         )?;
-        state.process_pending_at(
-            &mut pending,
+        continuation.state.process_pending_at(
+            &mut continuation.pending,
             execution_bar,
             liquidity_source,
-            participation_cap,
+            context.participation_cap,
             plan,
             false,
         )?;
 
-        if let Some(decision_bar) = decision_bars.get(decision_index).copied() {
+        if let Some(decision_bar) = context
+            .decision_bars
+            .get(continuation.decision_index)
+            .copied()
+        {
             if decision_bar.candle.close_time_utc == now {
-                source_feed.feed_until(&mut evaluator, decision_bar.candle.close_time_utc)?;
-                let marked = state.account.mark(decision_bar.candle.close)?;
-                let position =
-                    state.position_view(marked, decision_bar, pending.as_ref(), plan, now)?;
-                let evaluation = evaluator
-                    .observe(decision_bar, position, evidence_evaluator.as_ref())?
+                continuation.source_feed.feed_until(
+                    &mut continuation.evaluator,
+                    decision_bar.candle.close_time_utc,
+                )?;
+                let marked = continuation.state.account.mark(decision_bar.candle.close)?;
+                let position = continuation.state.position_view(
+                    marked,
+                    decision_bar,
+                    continuation.pending.as_ref(),
+                    plan,
+                    now,
+                )?;
+                let evaluation = continuation
+                    .evaluator
+                    .observe(
+                        decision_bar,
+                        position,
+                        continuation.evidence_evaluator.as_ref(),
+                    )?
                     .ok_or_else(|| {
                         LabError::InsufficientWarmup(
                             "strategy warmup did not complete by evaluation start".into(),
                         )
                     })?;
-                let expiry = evaluator.signal_expiry(
+                let expiry = continuation.evaluator.signal_expiry(
                     now,
                     plan.spec.decision_interval,
                     plan.spec.range.end(),
                 )?;
-                let signal_index =
-                    state.push_signal(decision_bar, &evaluation, position.actual_weight, expiry)?;
+                let signal_index = continuation.state.push_signal(
+                    decision_bar,
+                    &evaluation,
+                    position.actual_weight,
+                    expiry,
+                )?;
                 let target = evaluation.constrained_target_weight;
-                if pending.as_ref().is_some_and(|order| order.target != target) {
-                    let cancelled = pending
+                if continuation
+                    .pending
+                    .as_ref()
+                    .is_some_and(|order| order.target != target)
+                {
+                    let cancelled = continuation
+                        .pending
                         .take()
                         .ok_or_else(|| LabError::Internal("pending order disappeared".into()))?;
-                    state.cancel_pending(&cancelled, now, ReasonCode::Cancelled)?;
+                    continuation
+                        .state
+                        .cancel_pending(&cancelled, now, ReasonCode::Cancelled)?;
                 }
-                if pending.is_none() && target != position.actual_weight {
+                if continuation.pending.is_none() && target != position.actual_weight {
                     let decision_at = decision_bar.candle.close_time_utc;
                     let tradable = plan.spec.rules_at(decision_at)?.tradable_at(decision_at);
                     let effective_at = add_millis(now, plan.spec.latency_ms)?;
-                    let order_signal_expiry = evaluator.order_signal_expiry(
+                    let order_signal_expiry = continuation.evaluator.order_signal_expiry(
                         now,
                         effective_at,
                         plan.spec.decision_interval,
@@ -320,19 +449,19 @@ pub fn run_model_with_cache(
                     let order_expiry = passive_order_expiry(
                         &plan.spec.execution,
                         target > position.actual_weight,
-                        &execution_bars,
+                        &context.execution_bars,
                         execution_index,
                         effective_at,
                         order_signal_expiry,
                     );
                     if tradable {
                         let position_value = checked_mul(
-                            state.account.qty(),
+                            continuation.state.account.qty(),
                             decision_bar.candle.close.get(),
                             "reference position",
                         )?;
                         let reference_equity = checked_add(
-                            state.account.cash_free()?,
+                            continuation.state.account.cash_free()?,
                             position_value,
                             "reference equity",
                         )?;
@@ -340,7 +469,7 @@ pub fn run_model_with_cache(
                             checked_mul(reference_equity, target.get(), "target value")?;
                         let requested_notional =
                             checked_sub(target_value, position_value, "target gap")?.abs();
-                        pending = state.create_pending(
+                        continuation.pending = continuation.state.create_pending(
                             signal_index,
                             target,
                             decision_bar,
@@ -351,7 +480,7 @@ pub fn run_model_with_cache(
                             plan,
                         )?;
                     } else {
-                        state.push_rejected_order(
+                        continuation.state.push_rejected_order(
                             signal_index,
                             decision_at,
                             effective_at,
@@ -359,18 +488,19 @@ pub fn run_model_with_cache(
                             ReasonCode::RuleBlocked,
                             plan,
                         )?;
-                        state.signals[signal_index].outcome = SignalOutcome::RuleBlocked;
+                        continuation.state.signals[signal_index].outcome =
+                            SignalOutcome::RuleBlocked;
                     }
-                } else if pending.is_some() {
-                    state.signals[signal_index].outcome = SignalOutcome::OrderUnfilled;
+                } else if continuation.pending.is_some() {
+                    continuation.state.signals[signal_index].outcome = SignalOutcome::OrderUnfilled;
                 }
-                state.last_target = target;
-                decision_index += 1;
-                state.process_pending_at(
-                    &mut pending,
+                continuation.state.last_target = target;
+                continuation.decision_index += 1;
+                continuation.state.process_pending_at(
+                    &mut continuation.pending,
                     execution_bar,
                     liquidity_source,
-                    participation_cap,
+                    context.participation_cap,
                     plan,
                     true,
                 )?;
@@ -380,9 +510,25 @@ pub fn run_model_with_cache(
                 ));
             }
         }
+        continuation.execution_index += 1;
     }
+    if stop_at.is_some() {
+        return Err(LabError::DataGap(
+            "continuous split execution open is missing".into(),
+        ));
+    }
+    Ok(())
+}
 
-    let terminal_bar = execution_bars
+fn finish_model(
+    continuation: EngineContinuation,
+    context: &EngineRunContext<'_>,
+) -> Result<ModelLedger, LabError> {
+    let mut state = continuation.state;
+    let mut pending = continuation.pending;
+    let plan = context.plan;
+    let terminal_bar = context
+        .execution_bars
         .iter()
         .copied()
         .rev()
@@ -392,13 +538,14 @@ pub fn run_model_with_cache(
         .as_ref()
         .is_some_and(|order| order.order.order_type == SimulatedOrderType::PassiveBuyLimit)
     {
-        let terminal_index = execution_bars
+        let terminal_index = context
+            .execution_bars
             .iter()
             .position(|bar| bar.id == terminal_bar.id)
             .ok_or_else(|| LabError::Internal("terminal execution bar disappeared".into()))?;
         let passive_liquidity = terminal_index
             .checked_sub(1)
-            .and_then(|index| execution_bars.get(index))
+            .and_then(|index| context.execution_bars.get(index))
             .copied()
             .ok_or_else(|| {
                 LabError::InsufficientWarmup(
@@ -409,7 +556,7 @@ pub fn run_model_with_cache(
             &mut pending,
             terminal_bar,
             passive_liquidity,
-            participation_cap,
+            context.participation_cap,
             plan,
         )?;
     }
@@ -436,7 +583,7 @@ pub fn run_model_with_cache(
     if plan.spec.terminal_policy == TerminalPolicy::LiquidateScenario
         && state.account.qty() > Decimal::ZERO
     {
-        state.execute_terminal_liquidation(terminal_bar, participation_cap, plan)?;
+        state.execute_terminal_liquidation(terminal_bar, context.participation_cap, plan)?;
     }
     state.push_mark(
         MarkKind::Terminal,
@@ -468,6 +615,154 @@ pub fn run_model_with_cache(
         }
     }
     Ok(ledger)
+}
+
+/// Public summary captured before the second segment's first execution open.
+///
+/// The complete in-memory continuation remains private to the engine; this
+/// summary is not a durable restart checkpoint.
+#[derive(Debug, Clone, Serialize)]
+pub struct EngineCheckpoint {
+    pub at: UtcTimestamp,
+    pub plan_id: crate::contracts::PlanId,
+    pub model_id: crate::contracts::ModelId,
+    pub account: crate::contracts::AccountState,
+    pub pending_order: Option<OrderRecord>,
+    pub policy_state: serde_json::Value,
+    pub last_sequence: u64,
+}
+
+struct SplitCapture {
+    at: UtcTimestamp,
+    checkpoint: Option<EngineCheckpoint>,
+}
+
+/// Replay an eligible independent model across two execution-grid intervals.
+///
+/// The first interval stops before the split open. A private owned continuation
+/// then advances the second interval with the same evaluator, pending order,
+/// ledger prefix and source cursors. Terminal handling runs once after it ends.
+/// The returned [`EngineCheckpoint`] is a summary; it is not durable restart state.
+///
+/// # Errors
+/// Rejects blocked models, off-grid/out-of-range splits, and ordinary replay errors.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "same frozen inputs as run_model plus one execution boundary"
+)]
+pub fn run_model_split_continuous(
+    plan: &ResolvedPlan,
+    datasets: &[DatasetSnapshot],
+    evidence: Option<&EvidenceSnapshot>,
+    run_id: &RunId,
+    admission: &ModelAdmission,
+    seq_start: u64,
+    split_at: UtcTimestamp,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(EngineCheckpoint, ModelLedger), LabError> {
+    run_model_split_with_cache(
+        plan, datasets, evidence, run_id, admission, seq_start, split_at, cancelled, None,
+    )
+}
+
+pub(crate) fn validate_split(plan: &ResolvedPlan, split_at: UtcTimestamp) -> Result<(), LabError> {
+    if split_at >= plan.spec.range.end() {
+        return Err(LabError::InvalidConfig(
+            "continuous split must be inside the evaluation range".into(),
+        ));
+    }
+    if plan.spec.capital_mode == Some(crate::contracts::CapitalMode::SharedPortfolio) {
+        return Err(LabError::InvalidConfig(
+            "continuous model splits require independent capital".into(),
+        ));
+    }
+    UtcRange::new(plan.spec.range.start(), split_at)?.aligned(plan.spec.execution_resolution)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "same inputs as the cached model runner plus the split boundary"
+)]
+pub(crate) fn run_model_split_with_cache(
+    plan: &ResolvedPlan,
+    datasets: &[DatasetSnapshot],
+    evidence: Option<&EvidenceSnapshot>,
+    run_id: &RunId,
+    admission: &ModelAdmission,
+    seq_start: u64,
+    split_at: UtcTimestamp,
+    cancelled: &dyn Fn() -> bool,
+    bar_cache: Option<&crate::policy_engine::PreparedBarCache>,
+) -> Result<(EngineCheckpoint, ModelLedger), LabError> {
+    validate_split(plan, split_at)?;
+    if admission.status != AdmissionStatus::Eligible {
+        return Err(LabError::InvalidConfig(
+            "continuous split requires an eligible model".into(),
+        ));
+    }
+    let mut split = SplitCapture {
+        at: split_at,
+        checkpoint: None,
+    };
+    let ledger = run_model_inner(
+        plan,
+        datasets,
+        evidence,
+        run_id,
+        admission,
+        seq_start,
+        cancelled,
+        bar_cache,
+        Some(&mut split),
+    )?;
+    let checkpoint = split
+        .checkpoint
+        .ok_or_else(|| LabError::DataGap("continuous split execution open is missing".into()))?;
+    Ok((checkpoint, ledger))
+}
+
+fn capture_split(
+    now: UtcTimestamp,
+    plan: &ResolvedPlan,
+    mut continuation: EngineContinuation,
+) -> Result<EngineSplitCheckpoint, LabError> {
+    // Keep the emitted ledger prefix in place. Pending orders still refer to
+    // signals in that prefix by index and later facts keep its sequence.
+    let encoded = serde_json::to_vec(&(
+        &continuation.state.account,
+        &continuation.state.active_episode,
+        continuation.state.last_target,
+        continuation.state.seq,
+        continuation.state.record_count,
+        &continuation.pending,
+    ))?;
+    (
+        continuation.state.account,
+        continuation.state.active_episode,
+        continuation.state.last_target,
+        continuation.state.seq,
+        continuation.state.record_count,
+        continuation.pending,
+    ) = serde_json::from_slice(&encoded)?;
+    continuation.state.account.validate()?;
+    let policy_state = serde_json::to_value(&continuation.evaluator)?;
+    continuation.evaluator = PolicyEvaluator::deserialize(&policy_state)?;
+    let summary = EngineCheckpoint {
+        at: now,
+        plan_id: plan.id.clone(),
+        model_id: continuation.state.model_id.clone(),
+        account: continuation.state.account.state()?,
+        pending_order: continuation
+            .pending
+            .as_ref()
+            .map(|pending| pending.order.clone()),
+        policy_state,
+        last_sequence: continuation.state.seq,
+    };
+    Ok(EngineSplitCheckpoint {
+        summary,
+        continuation,
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

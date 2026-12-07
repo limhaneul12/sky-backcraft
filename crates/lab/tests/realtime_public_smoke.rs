@@ -31,22 +31,19 @@ fn production_public_feed_receives_bootstraps_and_joins() -> Result<(), Box<dyn 
     let result = async {
         let market = MarketId::parse_upbit("KRW-BTC")?;
         feed.replace_subscriptions([PublicMarketSubscription::new(market.clone(), CandleInterval::M1)])?;
-        let (_, observations) = feed.read_or_bootstrap_observations(&market, CandleInterval::M1,
-            ProbeCount::try_from(2_u32)?).await?;
-        if observations.is_empty() {
-            return Err(LabError::DataGap("provider bootstrap returned no completed candles".into()));
-        }
+        let completed_count = ProbeCount::try_from(2_u32)?;
         tokio::time::timeout(Duration::from_secs(40), async {
             loop {
-                // Exercise the same bootstrap/parity consumer as JobRuntime; the
-                // socket owner intentionally does not own REST publication.
-                match feed.read_or_bootstrap_observations(&market, CandleInterval::M1,
-                    ProbeCount::try_from(2_u32)?).await {
-                    Ok(_) | Err(LabError::DataGap(_) | LabError::BlockedEvidence(_)) => {},
+                // The first REST snapshot may need an independent confirmation
+                // before the production bootstrap consumer returns usable bars.
+                let bootstrapped = match feed.read_or_bootstrap_observations(&market, CandleInterval::M1,
+                    completed_count).await {
+                    Ok((_, observations)) => !observations.is_empty(),
+                    Err(LabError::DataGap(_) | LabError::BlockedEvidence(_)) => false,
                     Err(error) => return Err(error),
-                }
+                };
                 let health = feed.health();
-                if health.status.connection_count == 1 && health.status.last_received_at_utc.is_some()
+                if bootstrapped && health.status.connection_count == 1 && health.status.last_received_at_utc.is_some()
                     && health.last_pong_at_utc.is_some() && feed.is_ready(&market, CandleInterval::M1) {
                     return Ok::<(), LabError>(());
                 }

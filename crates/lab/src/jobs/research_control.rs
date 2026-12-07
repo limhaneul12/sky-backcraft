@@ -537,6 +537,17 @@ impl JobService {
                     })
                     .await
             }
+            StorageMaintenanceAction::Growth { earlier } => self.read_storage_growth(earlier).await,
+            StorageMaintenanceAction::HealthDiagnostics => {
+                self.inner
+                    .database
+                    .call("database_health_diagnostics", |store| {
+                        Ok(StorageMaintenanceResult::HealthDiagnostics {
+                            diagnostics: store.database_health_diagnostics()?,
+                        })
+                    })
+                    .await
+            }
             StorageMaintenanceAction::Checkpoint { mode } => {
                 self.refuse_under_active_jobs().await?;
                 let outcome = self
@@ -614,6 +625,22 @@ impl JobService {
         }
     }
 
+    async fn read_storage_growth(
+        &self,
+        earlier: Option<Box<crate::contracts::StorageGrowthSample>>,
+    ) -> Result<StorageMaintenanceResult, LabError> {
+        self.inner
+            .database
+            .call("storage_growth", move |store| {
+                Ok(StorageMaintenanceResult::Growth {
+                    observation: Box::new(
+                        store.storage_growth(earlier.as_deref(), UtcTimestamp::now())?,
+                    ),
+                })
+            })
+            .await
+    }
+
     /// Checkpoint and compaction rewrite or fold the database file, so they
     /// refuse while a compute job or collection task may hold write transactions.
     async fn refuse_under_active_jobs(&self) -> Result<(), LabError> {
@@ -688,6 +715,22 @@ impl JobService {
     /// # Errors
     /// Propagates unknown session IDs, invalid pagination limits, or SQLite errors.
     pub async fn paper_session_query(&self, query: PaperSessionQuery) -> Result<Value, LabError> {
+        match &query {
+            PaperSessionQuery::List { limit, .. } if !(1..=50).contains(limit) => {
+                return Err(LabError::InvalidConfig(
+                    "paper session list limit must be 1..=50".into(),
+                ));
+            }
+            PaperSessionQuery::Events { limit, .. }
+            | PaperSessionQuery::ReviewEvents { limit, .. }
+                if !(1..=100).contains(limit) =>
+            {
+                return Err(LabError::InvalidConfig(
+                    "paper event list limit must be 1..=100".into(),
+                ));
+            }
+            _ => {}
+        }
         let now = UtcTimestamp::now();
         let needs_poll = matches!(
             query,
@@ -761,6 +804,13 @@ impl JobService {
         query: AutomationSessionQuery,
     ) -> Result<Value, LabError> {
         match query {
+            AutomationSessionQuery::Dashboard {
+                session_id,
+                kst_date,
+            } => {
+                self.automation_operational_dashboard(session_id, kst_date)
+                    .await
+            }
             AutomationSessionQuery::Performance { session_id } => {
                 let report = self
                     .bounded_automation_review(
@@ -858,7 +908,11 @@ impl JobService {
             .database
             .call("due_paper_network_polls", move |store| {
                 let _ = store.reconcile_running_paper_sessions(&[], now)?;
-                store.due_paper_network_polls(now)
+                let due = store.due_paper_network_polls(now)?;
+                if !due.is_empty() {
+                    store.enforce_storage_pressure()?;
+                }
+                Ok(due)
             })
             .await
         {

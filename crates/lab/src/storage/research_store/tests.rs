@@ -501,6 +501,7 @@ fn backtest_submission(seed: &str, plan_id: &PlanId, digest: &ContentHash) -> Jo
                 request_id: RequestId::new(format!("run-{seed}")).expect("run request"),
                 plan_id: plan_id.clone(),
                 input_digest: digest.clone(),
+                split_at_utc: None,
             },
         },
     }

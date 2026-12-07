@@ -35,6 +35,7 @@ mod review;
 mod review_audit;
 mod review_counterfactual;
 mod review_decision;
+pub(crate) mod shadow;
 
 /// Market/interval polling requirement for an active `RUNNING` paper session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,6 +181,7 @@ impl Store {
             .map_err(|_| LabError::ResourceLimit("returned_count overflow".into()))?;
         Ok(PaperSessionPage {
             items,
+            capital_mode: Some(crate::contracts::CapitalMode::IndependentModels),
             returned_count,
             total_count,
             next_cursor,
@@ -200,7 +202,10 @@ impl Store {
         })?;
         refresh_view_freshness(&mut session, now);
         self.project_paper_verification(&mut session)?;
-        Ok(PaperSessionGetResponse { session })
+        Ok(PaperSessionGetResponse {
+            session,
+            capital_mode: Some(crate::contracts::CapitalMode::IndependentModels),
+        })
     }
 
     /// Derive bounded, read-only accounting/event verification for the public session projection.
@@ -1722,6 +1727,12 @@ impl Store {
         for event in &materialized_events {
             insert_event_row(&transaction, session_id, event, now)?;
         }
+        compact_aged_session_idle_traces(
+            &transaction,
+            session_id,
+            expected_sequence,
+            next_sequence,
+        )?;
         transaction.commit().map_err(sql_error)?;
         self.project_paper_verification(&mut session_view)?;
         Ok(session_view)
@@ -1997,6 +2008,12 @@ impl Store {
         for event in &materialized_events {
             insert_event_row(&transaction, session_id, event, now)?;
         }
+        compact_aged_session_idle_traces(
+            &transaction,
+            session_id,
+            expected_sequence,
+            next_sequence,
+        )?;
         transaction.commit().map_err(sql_error)?;
         Ok(true)
     }
@@ -2281,7 +2298,7 @@ fn load_session_event_rows(
     let mut statement = connection
         .prepare(
             "SELECT sequence, market, kind, \
-                    CASE WHEN json_valid(event_json) \
+                    CASE WHEN kind = 'CANDLE_PROCESSED' AND json_valid(event_json) \
                          THEN json_remove(event_json, '$.signals[0].policy_trace', '$.signals[0].decision_trace') \
                          ELSE event_json \
                     END \
@@ -2645,6 +2662,59 @@ fn insert_event_row(
     execute_paper_session_event_row(session_id, event, default_now, |parameters| {
         transaction.execute(PAPER_SESSION_EVENT_INSERT_SQL, parameters)
     })
+}
+
+const IDLE_PAPER_EVENT_TRACE_RETENTION_SEQUENCES: u64 = 256;
+
+fn compact_aged_session_idle_traces(
+    transaction: &Transaction<'_>,
+    session_id: &PaperSessionId,
+    previous_sequence: u64,
+    next_sequence: u64,
+) -> Result<(), LabError> {
+    if next_sequence <= IDLE_PAPER_EVENT_TRACE_RETENTION_SEQUENCES
+        || next_sequence <= previous_sequence
+    {
+        return Ok(());
+    }
+    let from_exclusive =
+        u64_to_i64(previous_sequence.saturating_sub(IDLE_PAPER_EVENT_TRACE_RETENTION_SEQUENCES))?;
+    let to_inclusive =
+        u64_to_i64(next_sequence.saturating_sub(IDLE_PAPER_EVENT_TRACE_RETENTION_SEQUENCES))?;
+    transaction
+        .execute(
+            "UPDATE paper_session_events \
+             SET event_json = json_remove(event_json, '$.signals[0].policy_trace', '$.signals[0].decision_trace') \
+             WHERE session_id = ?1 \
+               AND sequence > ?2 \
+               AND sequence <= ?3 \
+               AND kind = 'CANDLE_PROCESSED' \
+               AND json_array_length(event_json, '$.signals') = 1 \
+               AND json_extract(event_json, '$.signals[0].outcome') = 'NO_ACTION' \
+               AND ( \
+                   json_extract(event_json, '$.signals[0].policy_trace') IS NOT NULL \
+                   OR json_extract(event_json, '$.signals[0].decision_trace') IS NOT NULL \
+               ) \
+               AND json_array_length(event_json, '$.orders') = 0 \
+               AND json_array_length(event_json, '$.order_events') = 0 \
+               AND json_array_length(event_json, '$.fills') = 0 \
+               AND json_array_length(event_json, '$.episodes') = 0 \
+               AND NOT EXISTS ( \
+                   SELECT 1 FROM paper_session_events a \
+                   WHERE a.session_id = paper_session_events.session_id \
+                     AND a.sequence > paper_session_events.sequence \
+                     AND a.sequence <= paper_session_events.sequence + 64 \
+                     AND a.kind = 'CANDLE_PROCESSED' \
+                     AND ( \
+                         json_extract(a.event_json, '$.signals[0].outcome') != 'NO_ACTION' \
+                         OR json_array_length(a.event_json, '$.orders') > 0 \
+                         OR json_array_length(a.event_json, '$.fills') > 0 \
+                     ) \
+               )",
+            params![session_id.as_str(), from_exclusive, to_inclusive],
+        )
+        .map_err(sql_error)?;
+    Ok(())
 }
 
 fn insert_receipt_row(

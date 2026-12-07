@@ -36,6 +36,8 @@ use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 pub const MAX_OPEN_CONNECTIONS: usize = 16;
 pub const MAX_INFLIGHT_REQUESTS: usize = 8;
 pub const MAX_REQUESTS_PER_SECOND: u64 = 20;
+pub const MAX_DESKTOP_INFLIGHT_REQUESTS: usize = 32;
+pub const MAX_DESKTOP_REQUESTS_PER_SECOND: u64 = 200;
 pub const MAX_REQUEST_BODY_BYTES: usize = 262_144;
 pub const MAX_RESPONSE_BYTES: usize = 524_288;
 pub const CONNECTION_IDLE: Duration = Duration::from_secs(30);
@@ -58,6 +60,24 @@ pub struct TransportLimits {
     pub absolute_connection_lifetime: Duration,
     pub request_deadline: Duration,
     pub shutdown_deadline: Duration,
+}
+
+impl TransportLimits {
+    /// Dedicated loopback desktop workstation limits.
+    #[must_use]
+    pub fn desktop_loopback() -> Self {
+        Self {
+            max_open_connections: 64,
+            max_inflight_requests: MAX_DESKTOP_INFLIGHT_REQUESTS,
+            max_requests_per_second: MAX_DESKTOP_REQUESTS_PER_SECOND,
+            max_request_body_bytes: 4 * 1024 * 1024,
+            max_response_bytes: 16 * 1024 * 1024,
+            connection_idle: Duration::from_secs(300),
+            absolute_connection_lifetime: Duration::from_hours(24),
+            request_deadline: Duration::from_secs(120),
+            shutdown_deadline: SHUTDOWN_DEADLINE,
+        }
+    }
 }
 
 impl Default for TransportLimits {
@@ -124,6 +144,22 @@ impl WindowCounter {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RequestLane {
+    Public,
+    Desktop,
+}
+
+impl RequestLane {
+    fn from_path(path: &str) -> Self {
+        if path.starts_with("/desktop/") {
+            Self::Desktop
+        } else {
+            Self::Public
+        }
+    }
+}
+
 /// Shared process-wide transport admission state.
 pub struct TransportState {
     limits: TransportLimits,
@@ -131,6 +167,9 @@ pub struct TransportState {
     request_slots: Arc<Semaphore>,
     status_stream_slots: Arc<Semaphore>,
     request_rate: Mutex<WindowCounter>,
+    desktop_request_slots: Arc<Semaphore>,
+    desktop_status_stream_slots: Arc<Semaphore>,
+    desktop_request_rate: Mutex<WindowCounter>,
     log_budget: Mutex<WindowCounter>,
     connection_shutdown: CancellationToken,
     admission_stopped: AtomicBool,
@@ -158,6 +197,11 @@ impl TransportState {
                 limits.max_inflight_requests.saturating_sub(1),
             )),
             request_rate: Mutex::new(WindowCounter::new()),
+            desktop_request_slots: Arc::new(Semaphore::new(MAX_DESKTOP_INFLIGHT_REQUESTS)),
+            desktop_status_stream_slots: Arc::new(Semaphore::new(
+                MAX_DESKTOP_INFLIGHT_REQUESTS.saturating_sub(1),
+            )),
+            desktop_request_rate: Mutex::new(WindowCounter::new()),
             log_budget: Mutex::new(WindowCounter::new()),
             connection_shutdown: CancellationToken::new(),
             admission_stopped: AtomicBool::new(false),
@@ -235,29 +279,44 @@ impl TransportState {
         RequestCorrelationId(Arc::from(format!("req-{sequence:016x}")))
     }
 
+    #[cfg(test)]
     fn try_admit_request(self: &Arc<Self>) -> Result<RequestPermit, AdmissionRejection> {
+        self.try_admit_lane(RequestLane::Public)
+    }
+
+    fn try_admit_lane(
+        self: &Arc<Self>,
+        lane: RequestLane,
+    ) -> Result<RequestPermit, AdmissionRejection> {
         if self.admission_stopped() {
             self.reject_request("admission_stopped");
             return Err(AdmissionRejection::Stopped);
         }
-        if !lock_unpoisoned(&self.request_rate)
-            .try_take(Instant::now(), self.limits.max_requests_per_second)
-        {
+        let (rate_window, rate_limit, slot_pool) = match lane {
+            RequestLane::Public => (
+                &self.request_rate,
+                self.limits.max_requests_per_second,
+                &self.request_slots,
+            ),
+            RequestLane::Desktop => (
+                &self.desktop_request_rate,
+                MAX_DESKTOP_REQUESTS_PER_SECOND,
+                &self.desktop_request_slots,
+            ),
+        };
+        if !lock_unpoisoned(rate_window).try_take(Instant::now(), rate_limit) {
             self.reject_request("rate_limit");
             return Err(AdmissionRejection::Rate);
         }
-        let permit = self
-            .request_slots
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| {
-                self.reject_request("inflight_limit");
-                AdmissionRejection::Inflight
-            })?;
+        let permit = slot_pool.clone().try_acquire_owned().map_err(|_| {
+            self.reject_request("inflight_limit");
+            AdmissionRejection::Inflight
+        })?;
         self.active_requests.fetch_add(1, Ordering::Relaxed);
         self.accepted_requests.fetch_add(1, Ordering::Relaxed);
         Ok(RequestPermit {
             state: Arc::clone(self),
+            lane,
             _permit: permit,
         })
     }
@@ -327,6 +386,7 @@ fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 struct RequestPermit {
     state: Arc<TransportState>,
+    lane: RequestLane,
     _permit: OwnedSemaphorePermit,
 }
 
@@ -405,11 +465,13 @@ async fn request_limits(
 ) -> Response {
     let correlation_id = state.next_correlation_id();
     request.extensions_mut().insert(correlation_id.clone());
-    let route_category = route_category(request.uri().path());
+    let path = request.uri().path();
+    let lane = RequestLane::from_path(path);
+    let route_category = route_category(path);
     let method = method_category(request.method());
     let started_at = Instant::now();
 
-    let permit = match state.try_admit_request() {
+    let permit = match state.try_admit_lane(lane) {
         Ok(permit) => permit,
         Err(rejection) => {
             let mut response = sanitized_response(
@@ -508,7 +570,11 @@ fn attach_status_stream_permits(
         drop(permit);
         return response;
     }
-    let Ok(stream_permit) = state.status_stream_slots.clone().try_acquire_owned() else {
+    let stream_slots = match permit.lane {
+        RequestLane::Public => &state.status_stream_slots,
+        RequestLane::Desktop => &state.desktop_status_stream_slots,
+    };
+    let Ok(stream_permit) = stream_slots.clone().try_acquire_owned() else {
         state.rejected_requests.fetch_add(1, Ordering::Relaxed);
         return sanitized_response(
             StatusCode::TOO_MANY_REQUESTS,
@@ -610,6 +676,21 @@ fn status_class(status: StatusCode) -> &'static str {
 fn route_category(path: &str) -> &'static str {
     match path {
         "/mcp" | "/public/mcp" => "mcp",
+        "/desktop/mcp" => "desktop_mcp",
+        "/desktop/realtime/events" => "desktop_realtime_events",
+        "/desktop/ui/oauth-grants"
+        | "/desktop/ui/oauth-revoke"
+        | "/desktop/ui/run-chart-bundle"
+        | "/desktop/ui/run-ledger-csv"
+        | "/desktop/ui/policy-detail"
+        | "/desktop/ui/paper-overview"
+        | "/desktop/ui/paper-stop-all"
+        | "/desktop/ui/live-ops-bundle"
+        | "/desktop/ui/datasets-catalog"
+        | "/desktop/ui/storage-prune"
+        | "/desktop/ui/resource-delete"
+        | "/desktop/ui/policies-overview" => "desktop_ui",
+        "/realtime/events" | "/public/realtime/events" => "realtime_events",
         "/token" => "oauth_token",
         "/register" => "oauth_register",
         "/authorize" | "/authorize/approve" => "oauth_authorize",
@@ -857,3 +938,197 @@ fn termination_error(category: &'static str) -> io::Error {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod desktop_lane_tests {
+    use super::*;
+    use axum::{routing::post, serve::Listener as _};
+
+    #[tokio::test]
+    async fn public_rate_burst_does_not_starve_desktop_and_wait_for_drain_tracks_all_lanes()
+    -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let tcp = TcpListener::bind("127.0.0.1:0").await?;
+        let listener = BoundedListener::new(tcp, TransportLimits::default());
+        let state = listener.state();
+        let endpoint = format!("http://{}", listener.local_addr()?);
+
+        let hold_desktop = Arc::new(AtomicBool::new(false));
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let handler_hold = Arc::clone(&hold_desktop);
+        let handler_entered = Arc::clone(&entered);
+        let handler_release = Arc::clone(&release);
+
+        let app = Router::new()
+            .route("/public/mcp", post(|| async { "public-ok" }))
+            .route(
+                "/desktop/mcp",
+                post(move || {
+                    let hold = Arc::clone(&handler_hold);
+                    let entered = Arc::clone(&handler_entered);
+                    let release = Arc::clone(&handler_release);
+                    async move {
+                        if hold.swap(false, Ordering::AcqRel) {
+                            entered.notify_one();
+                            release.notified().await;
+                        }
+                        "desktop-ok"
+                    }
+                }),
+            );
+        let app = apply_limits(app, Arc::clone(&state));
+        let stop = CancellationToken::new();
+        let server_stop = stop.clone();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(server_stop.cancelled_owned())
+                .await
+        });
+
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()?;
+
+        for _ in 0..MAX_REQUESTS_PER_SECOND {
+            let response = client.post(format!("{endpoint}/public/mcp")).send().await?;
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+        let throttled = client.post(format!("{endpoint}/public/mcp")).send().await?;
+        assert_eq!(throttled.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        let desktop_ok = client
+            .post(format!("{endpoint}/desktop/mcp"))
+            .send()
+            .await?;
+        assert_eq!(desktop_ok.status(), StatusCode::OK);
+
+        hold_desktop.store(true, Ordering::Release);
+        let inflight_client = client.clone();
+        let inflight_endpoint = endpoint.clone();
+        let inflight = tokio::spawn(async move {
+            inflight_client
+                .post(format!("{inflight_endpoint}/desktop/mcp"))
+                .send()
+                .await
+        });
+        entered.notified().await;
+        assert_eq!(state.snapshot().active_requests, 1);
+        assert!(matches!(
+            state.wait_for_drain(Duration::from_millis(20)).await,
+            DrainOutcome::TimedOut(snapshot) if snapshot.active_requests == 1
+        ));
+
+        release.notify_one();
+        let held_response = inflight.await??;
+        assert_eq!(held_response.status(), StatusCode::OK);
+        drop(held_response);
+        drop(client);
+
+        state.stop_admission();
+        stop.cancel();
+        server.await??;
+
+        assert_eq!(
+            state.wait_for_drain(Duration::from_secs(1)).await,
+            DrainOutcome::Drained
+        );
+        assert!(matches!(
+            state.try_admit_lane(RequestLane::Desktop),
+            Err(AdmissionRejection::Stopped)
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dedicated_desktop_listener_is_unblocked_when_public_connections_are_saturated()
+    -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        use tokio::io::AsyncWriteExt as _;
+
+        let public_tcp = TcpListener::bind("127.0.0.1:0").await?;
+        let public_listener = BoundedListener::new(public_tcp, TransportLimits::default());
+        let public_state = public_listener.state();
+        let public_addr = public_listener.local_addr()?;
+
+        let desktop_tcp = TcpListener::bind("127.0.0.1:0").await?;
+        let desktop_listener = BoundedListener::new(desktop_tcp, TransportLimits::default());
+        let desktop_state = desktop_listener.state();
+        let desktop_addr = desktop_listener.local_addr()?;
+
+        let public_app = apply_limits(
+            Router::new().route("/mcp", post(|| async { "public-ok" })),
+            Arc::clone(&public_state),
+        );
+        let desktop_app = apply_limits(
+            Router::new().route("/desktop/mcp", post(|| async { "desktop-isolated-ok" })),
+            Arc::clone(&desktop_state),
+        );
+
+        let stop = CancellationToken::new();
+        let public_stop = stop.clone();
+        let desktop_stop = stop.clone();
+        let public_server = tokio::spawn(async move {
+            axum::serve(public_listener, public_app)
+                .with_graceful_shutdown(public_stop.cancelled_owned())
+                .await
+        });
+        let desktop_server = tokio::spawn(async move {
+            axum::serve(desktop_listener, desktop_app)
+                .with_graceful_shutdown(desktop_stop.cancelled_owned())
+                .await
+        });
+
+        // Hold all MAX_OPEN_CONNECTIONS (16) sockets open on the public listener.
+        let mut saturated = Vec::with_capacity(MAX_OPEN_CONNECTIONS);
+        for _ in 0..MAX_OPEN_CONNECTIONS {
+            let mut stream = TcpStream::connect(public_addr).await?;
+            // Send partial HTTP request line so hyper holds the connection open.
+            stream.write_all(b"POST /mcp HTTP/1.1\r\n").await?;
+            saturated.push(stream);
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while public_state.snapshot().active_connections < MAX_OPEN_CONNECTIONS as u64 {
+            assert!(Instant::now() < deadline, "public slots did not saturate");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        // Dedicated desktop listener must still respond immediately with zero contention.
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(2))
+            .build()?;
+        let response = client
+            .post(format!("http://{desktop_addr}/desktop/mcp"))
+            .send()
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.text().await?, "desktop-isolated-ok");
+        assert_eq!(route_category("/desktop/ui/oauth-grants"), "desktop_ui");
+        assert_eq!(route_category("/desktop/ui/run-chart-bundle"), "desktop_ui");
+        assert_eq!(route_category("/desktop/ui/run-ledger-csv"), "desktop_ui");
+        assert_eq!(route_category("/desktop/ui/policy-detail"), "desktop_ui");
+        assert_eq!(route_category("/desktop/ui/paper-overview"), "desktop_ui");
+        assert_eq!(route_category("/desktop/ui/paper-stop-all"), "desktop_ui");
+        assert_eq!(route_category("/desktop/ui/live-ops-bundle"), "desktop_ui");
+        assert_eq!(route_category("/desktop/ui/resource-delete"), "desktop_ui");
+        assert_eq!(
+            route_category("/desktop/ui/policies-overview"),
+            "desktop_ui"
+        );
+
+        drop(saturated);
+        drop(client);
+        public_state.stop_admission();
+        desktop_state.stop_admission();
+        stop.cancel();
+        public_server.await??;
+        desktop_server.await??;
+        assert_eq!(
+            public_state.wait_for_drain(Duration::from_secs(1)).await,
+            DrainOutcome::Drained
+        );
+        assert_eq!(
+            desktop_state.wait_for_drain(Duration::from_secs(1)).await,
+            DrainOutcome::Drained
+        );
+        Ok(())
+    }
+}

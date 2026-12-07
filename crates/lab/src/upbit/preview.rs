@@ -629,10 +629,19 @@ mod tests {
 
     #[test]
     fn test_daytrader_rules_example_validates_against_policy_contract() {
-        let example_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        const FIXTURE_RAW: &str =
+            include_str!("../../tests/fixtures/policy-create-daytrader-rules.json");
+        let docs_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../docs/examples/policy-create-daytrader-rules.json");
-        let raw = std::fs::read_to_string(&example_path).unwrap();
-        let write: crate::contracts::PolicyWrite = serde_json::from_str(&raw).unwrap();
+        if docs_path.exists() {
+            let docs_raw = std::fs::read_to_string(&docs_path).unwrap();
+            assert_eq!(
+                docs_raw.trim(),
+                FIXTURE_RAW.trim(),
+                "docs/examples/policy-create-daytrader-rules.json drifted from committed CI fixture"
+            );
+        }
+        let write: crate::contracts::PolicyWrite = serde_json::from_str(FIXTURE_RAW).unwrap();
         match write {
             crate::contracts::PolicyWrite::Create { definition, .. } => {
                 definition.validate().unwrap();

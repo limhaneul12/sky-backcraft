@@ -33,16 +33,19 @@ pub use crate::contracts::{
 };
 pub use artifact_read::ArtifactChunkRead;
 pub(crate) use decision_analysis::{DecisionAnalysisReadSnapshot, DecisionAnalysisSourceData};
+pub use delete_store::DirectResourceDeleteOutcome;
 pub(crate) use delete_store::PolicyDeleteAdmission;
 pub use equity_chart::EquityChartProjection;
 pub use job_store::AttemptPublication;
 pub use ledger_seal::RunLedgerSealStats;
+pub use maintenance_store::{DatasetCatalogEntry, DatasetCatalogPage, StoragePruneOutcome};
 pub(crate) use oauth_client_store::{
     NewOAuthClientRecord, NewOAuthRefreshGrantRecord, StoredOAuthClientRecord,
     StoredOAuthRefreshGrantRecord,
 };
 pub use paper_store::PaperPollRequirement;
 pub use plan_store::StoredPlan;
+pub use policy_store::{PolicyOverviewEntry, PolicyOverviewPage};
 pub(crate) use public_feed_recovery::{
     MAX_PROVIDER_RECOVERY_ROWS, PersistedProviderRecoveryPage, ProviderFeedRecoveryCursor,
 };
@@ -75,9 +78,9 @@ const META_FILE: &str = "metadata.json";
 const OWNER_LOCK_FILE: &str = ".lab-owner.lock";
 pub const MAX_RAW_OBJECT_BYTES: usize = 1024 * 1024;
 pub const MAX_COLLECTION_BYTES: u64 = 64 * 1024 * 1024;
-pub const MAX_DATA_ROOT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+pub const MAX_DATA_ROOT_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 pub const MAX_EXPORT_RESERVATION_BYTES: u64 = 193 * 1024 * 1024;
-const MAX_DATABASE_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_DATABASE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const DATABASE_WAL_HEADROOM_BYTES: u64 = 260 * 1024 * 1024;
 const DATABASE_PAGE_BYTES: i64 = 4_096;
 const WAL_AUTOCHECKPOINT_PAGES: i64 = 1_000;
@@ -119,6 +122,7 @@ pub struct RawObjectStore {
 #[derive(Debug, Default)]
 struct ReservationState {
     reserved_bytes: u64,
+    cached_raw_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -153,7 +157,8 @@ impl RootCapacity {
             .reservations
             .lock()
             .map_err(|_| LabError::Internal("root reservation state is poisoned".into()))?;
-        self.ensure_capacity(state.reserved_bytes, bytes)?;
+        let reserved = state.reserved_bytes;
+        self.ensure_capacity(&mut state, reserved, bytes)?;
         state.reserved_bytes = state
             .reserved_bytes
             .checked_add(bytes)
@@ -165,15 +170,90 @@ impl RootCapacity {
     }
 
     fn admit(&self, bytes: u64) -> Result<(), LabError> {
-        let state = self
+        let mut state = self
             .reservations
             .lock()
             .map_err(|_| LabError::Internal("root reservation state is poisoned".into()))?;
-        self.ensure_capacity(state.reserved_bytes, bytes)
+        let reserved = state.reserved_bytes;
+        self.ensure_capacity(&mut state, reserved, bytes)
     }
 
-    fn ensure_capacity(&self, reserved: u64, requested: u64) -> Result<(), LabError> {
-        let actual = directory_size(&self.root)?;
+    fn record_raw_publication(&self, additional: u64) {
+        if let Ok(mut state) = self.reservations.lock()
+            && let Some(cached) = &mut state.cached_raw_bytes
+        {
+            *cached = cached.saturating_add(additional);
+        }
+    }
+
+    pub(super) fn invalidate_raw_cache(&self) {
+        if let Ok(mut state) = self.reservations.lock() {
+            state.cached_raw_bytes = None;
+        }
+    }
+
+    pub(super) fn raw_directory_size(&self) -> Result<u64, LabError> {
+        let mut state = self
+            .reservations
+            .lock()
+            .map_err(|_| LabError::Internal("root reservation state is poisoned".into()))?;
+        self.raw_directory_size_locked(&mut state)
+    }
+
+    fn raw_directory_size_locked(&self, state: &mut ReservationState) -> Result<u64, LabError> {
+        let raw_path = self.root.join(RAW_DIR);
+        if !raw_path
+            .try_exists()
+            .map_err(io_error("inspect raw storage directory"))?
+        {
+            state.cached_raw_bytes = Some(0);
+            return Ok(0);
+        }
+        reject_symlink(&raw_path)?;
+        if let Some(bytes) = state.cached_raw_bytes {
+            return Ok(bytes);
+        }
+        let bytes = directory_size(&raw_path)?;
+        state.cached_raw_bytes = Some(bytes);
+        Ok(bytes)
+    }
+
+    fn root_directory_size_locked(&self, state: &mut ReservationState) -> Result<u64, LabError> {
+        let mut total = 0_u64;
+        for entry in fs::read_dir(&self.root).map_err(io_error("scan data root"))? {
+            let entry = entry.map_err(io_error("scan data root entry"))?;
+            let file_type = entry
+                .file_type()
+                .map_err(io_error("inspect data root type"))?;
+            if file_type.is_symlink() {
+                return Err(LabError::InvalidConfig(
+                    "symlink inside data root is not allowed".into(),
+                ));
+            }
+            if file_type.is_dir() {
+                let bytes = if entry.file_name() == std::ffi::OsStr::new(RAW_DIR) {
+                    self.raw_directory_size_locked(state)?
+                } else {
+                    directory_size(&entry.path())?
+                };
+                total = total.saturating_add(bytes);
+            } else {
+                let metadata = entry
+                    .metadata()
+                    .map_err(io_error("inspect data root entry"))?;
+                total = total.saturating_add(metadata.len());
+            }
+        }
+        Ok(total)
+    }
+
+    fn ensure_capacity(
+        &self,
+        state: &mut ReservationState,
+        reserved: u64,
+        requested: u64,
+    ) -> Result<(), LabError> {
+        let actual = self.root_directory_size_locked(state)?;
         let database_bytes = file_size(&self.root.join(DATABASE_FILE))?;
         let wal_bytes = file_size(&self.root.join(format!("{DATABASE_FILE}-wal")))?;
         let database_headroom = MAX_DATABASE_BYTES.saturating_sub(database_bytes);
@@ -294,7 +374,7 @@ struct BackupArtifact {
 }
 
 pub struct Store {
-    connection: Connection,
+    pub(crate) connection: Connection,
     raw: RawObjectStore,
     active_job_input_holds:
         std::collections::HashMap<crate::contracts::AttemptId, job_inputs::ActiveJobInputHold>,
@@ -423,6 +503,7 @@ impl RawObjectStore {
             let _ignored = fs::remove_dir_all(&temporary);
         }
         publication?;
+        self.capacity.record_raw_publication(additional);
         Ok(PublishedRaw {
             object,
             body: input.body,
@@ -528,7 +609,7 @@ impl Store {
         }
         let mut connection = Connection::open(database_path).map_err(sql_error)?;
         connection
-            .busy_timeout(Duration::from_secs(1))
+            .busy_timeout(Duration::from_secs(5))
             .map_err(sql_error)?;
         configure_database_capacity(&connection)?;
         migrations::apply(&mut connection)?;
@@ -1325,7 +1406,7 @@ impl Store {
             }
         };
         let to_i64 = |bytes: u64| i64::try_from(bytes).unwrap_or(i64::MAX);
-        let raw_bytes = to_i64(directory("raw")?);
+        let raw_bytes = to_i64(self.raw.capacity.raw_directory_size()?);
         let sealed_bytes = to_i64(directory("ledgers")?);
         let exports_bytes = to_i64(directory("exports")?);
         Ok(serde_json::json!({
@@ -1711,6 +1792,561 @@ impl Store {
             .close()
             .map_err(|(_connection, error)| sql_error(error))
     }
+
+    fn ensure_oauth_refresh_grants_table_ready(&self) -> Result<(), LabError> {
+        self.connection
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS oauth_refresh_grants (
+                    issuer TEXT NOT NULL,
+                    token_sha256 TEXT NOT NULL,
+                    client_id TEXT NOT NULL,
+                    resource TEXT NOT NULL,
+                    scope TEXT NOT NULL,
+                    expires_at_epoch_secs INTEGER NOT NULL,
+                    PRIMARY KEY (issuer, token_sha256)
+                ) STRICT;",
+            )
+            .map_err(sql_error)
+    }
+
+    /// Downgrade persisted `trading:control` refresh grants to `"mcp trading:read"`
+    /// on process startup so trading control always requires fresh owner PKCE consent.
+    ///
+    /// # Errors
+    /// Reports SQLite errors.
+    pub(crate) fn downgrade_oauth_control_grants_on_startup(
+        &mut self,
+        issuer: &str,
+        now_epoch_secs: i64,
+    ) -> Result<usize, LabError> {
+        self.ensure_oauth_refresh_grants_table_ready()?;
+        let transaction = self.connection.transaction().map_err(sql_error)?;
+        transaction
+            .execute(
+                "DELETE FROM oauth_refresh_grants WHERE issuer=?1 AND expires_at_epoch_secs <= ?2",
+                params![issuer, now_epoch_secs],
+            )
+            .map_err(sql_error)?;
+        let downgraded = transaction
+            .execute(
+                "UPDATE oauth_refresh_grants \
+                 SET scope = 'mcp trading:read' \
+                 WHERE issuer=?1 AND (' ' || scope || ' ') LIKE '% trading:control %'",
+                params![issuer],
+            )
+            .map_err(sql_error)?;
+        transaction.commit().map_err(sql_error)?;
+        Ok(downgraded)
+    }
+
+    /// Summarize unexpired persisted OAuth refresh grants grouped by `client_id`.
+    ///
+    /// # Errors
+    /// Reports SQLite errors.
+    pub(crate) fn list_oauth_refresh_grant_summaries(
+        &mut self,
+        issuer: &str,
+        now_epoch_secs: i64,
+    ) -> Result<Vec<StoredOAuthRefreshGrantSummary>, LabError> {
+        self.ensure_oauth_refresh_grants_table_ready()?;
+        self.connection
+            .execute(
+                "DELETE FROM oauth_refresh_grants WHERE issuer=?1 AND expires_at_epoch_secs <= ?2",
+                params![issuer, now_epoch_secs],
+            )
+            .map_err(sql_error)?;
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT client_id, scope, expires_at_epoch_secs \
+                 FROM oauth_refresh_grants \
+                 WHERE issuer=?1 AND expires_at_epoch_secs > ?2 \
+                 ORDER BY client_id ASC, expires_at_epoch_secs DESC",
+            )
+            .map_err(sql_error)?;
+        let rows = statement
+            .query_map(params![issuer, now_epoch_secs], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(sql_error)?;
+        let mut grouped: BTreeMap<String, (usize, BTreeSet<String>, i64)> = BTreeMap::new();
+        for row in rows {
+            let (client_id, scope, expires_at_epoch_secs) = row.map_err(sql_error)?;
+            let entry = grouped
+                .entry(client_id)
+                .or_insert_with(|| (0, BTreeSet::new(), expires_at_epoch_secs));
+            entry.0 = entry.0.saturating_add(1);
+            entry.1.insert(scope);
+            entry.2 = entry.2.max(expires_at_epoch_secs);
+        }
+        Ok(grouped
+            .into_iter()
+            .map(
+                |(client_id, (grant_count, scopes, latest_expires_at_epoch_secs))| {
+                    StoredOAuthRefreshGrantSummary {
+                        client_id,
+                        grant_count,
+                        scopes: scopes.into_iter().collect(),
+                        latest_expires_at_epoch_secs,
+                    }
+                },
+            )
+            .collect())
+    }
+
+    /// Immediately delete persisted refresh grants for one client or for the entire issuer.
+    ///
+    /// # Errors
+    /// Reports SQLite errors.
+    pub(crate) fn revoke_oauth_refresh_grants(
+        &mut self,
+        issuer: &str,
+        client_id: Option<&str>,
+    ) -> Result<usize, LabError> {
+        self.ensure_oauth_refresh_grants_table_ready()?;
+        let removed = match client_id {
+            Some(client_id) => self
+                .connection
+                .execute(
+                    "DELETE FROM oauth_refresh_grants WHERE issuer=?1 AND client_id=?2",
+                    params![issuer, client_id],
+                )
+                .map_err(sql_error)?,
+            None => self
+                .connection
+                .execute(
+                    "DELETE FROM oauth_refresh_grants WHERE issuer=?1",
+                    params![issuer],
+                )
+                .map_err(sql_error)?,
+        };
+        Ok(removed)
+    }
+
+    /// Delete explicit unpinned DCR public client registrations and their refresh grants.
+    ///
+    /// # Errors
+    /// Reports SQLite failures.
+    pub(crate) fn delete_oauth_public_clients(
+        &mut self,
+        issuer: &str,
+        client_ids: &[String],
+    ) -> Result<usize, LabError> {
+        if client_ids.is_empty() {
+            return Ok(0);
+        }
+        self.ensure_oauth_refresh_grants_table_ready()?;
+        let transaction = self.connection.transaction().map_err(sql_error)?;
+        let mut removed = 0_usize;
+        for client_id in client_ids {
+            removed = removed.saturating_add(
+                transaction
+                    .execute(
+                        "DELETE FROM oauth_public_clients WHERE issuer=?1 AND client_id=?2",
+                        params![issuer, client_id],
+                    )
+                    .map_err(sql_error)?,
+            );
+            transaction
+                .execute(
+                    "DELETE FROM oauth_refresh_grants WHERE issuer=?1 AND client_id=?2",
+                    params![issuer, client_id],
+                )
+                .map_err(sql_error)?;
+        }
+        transaction.commit().map_err(sql_error)?;
+        Ok(removed)
+    }
+
+    /// Load the head immutable policy revision for one policy ID in a single Store call.
+    ///
+    /// # Errors
+    /// Reports digest/validation corruption or SQLite failure.
+    pub(crate) fn load_head_policy_revision(
+        &self,
+        policy_id: &crate::contracts::PolicyId,
+    ) -> Result<Option<crate::contracts::PolicyRevision>, LabError> {
+        let head_id: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT head_revision_id FROM policies WHERE policy_id=?1",
+                [policy_id.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql_error)?;
+        let Some(head_id) = head_id else {
+            return Ok(None);
+        };
+        let revision_id = crate::contracts::PolicyRevisionId::new(head_id)?;
+        let reference = self.reference_for(policy_id, &revision_id)?;
+        self.load_policy_revision(&reference)
+    }
+
+    /// Look up the human display name of one policy by ID.
+    ///
+    /// # Errors
+    /// Reports SQLite failure.
+    pub(crate) fn load_policy_name(
+        &self,
+        policy_id: &crate::contracts::PolicyId,
+    ) -> Result<Option<String>, LabError> {
+        self.connection
+            .query_row(
+                "SELECT name FROM policies WHERE policy_id=?1",
+                [policy_id.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql_error)
+    }
+
+    /// Load ordered close prices and full-resolution marks/fills/signals for chart overlays
+    /// and markers, seamlessly supporting both SQLite detail and sealed/compacted ledgers.
+    ///
+    /// # Errors
+    /// Reports corrupt stored JSON/decimal data or SQLite/chunk-read failure.
+    pub(crate) fn load_model_chart_ledger_inputs(
+        &self,
+        run_id: &crate::contracts::RunId,
+        plan_id: &crate::contracts::PlanId,
+        model_id: &crate::contracts::ModelId,
+        market: &MarketId,
+    ) -> Result<ModelChartLedgerInputs, LabError> {
+        let dataset_closes = self.load_plan_market_closes(plan_id, market)?;
+        let mut marks_seq: Vec<(u64, crate::contracts::AccountMark)> = Vec::new();
+        let mut fills_seq: Vec<(u64, crate::contracts::FillRecord)> = Vec::new();
+        let mut signals_seq: Vec<(u64, crate::contracts::SignalRecord)> = Vec::new();
+        let mut parse_error: Option<LabError> = None;
+
+        let sealed = ledger_seal::visit_run_ledger_source(self, run_id, |line| {
+            if line.model_id != *model_id || parse_error.is_some() {
+                return;
+            }
+            match line.section {
+                crate::contracts::LedgerSection::Equity => {
+                    match serde_json::from_value(line.record).map_err(json_error) {
+                        Ok(mark) => marks_seq.push((line.event_seq, mark)),
+                        Err(error) => parse_error = Some(error),
+                    }
+                }
+                crate::contracts::LedgerSection::Fills => {
+                    match serde_json::from_value(line.record).map_err(json_error) {
+                        Ok(fill) => fills_seq.push((line.event_seq, fill)),
+                        Err(error) => parse_error = Some(error),
+                    }
+                }
+                crate::contracts::LedgerSection::Signals => {
+                    match serde_json::from_value(line.record).map_err(json_error) {
+                        Ok(signal) => signals_seq.push((line.event_seq, signal)),
+                        Err(error) => parse_error = Some(error),
+                    }
+                }
+                _ => {}
+            }
+        })?;
+        if let Some(error) = parse_error {
+            return Err(error);
+        }
+
+        let (marks, fills, signals) = if sealed {
+            marks_seq.sort_by_key(|(seq, _)| *seq);
+            fills_seq.sort_by_key(|(seq, _)| *seq);
+            signals_seq.sort_by_key(|(seq, _)| *seq);
+            (
+                marks_seq.into_iter().map(|(_, item)| item).collect(),
+                fills_seq.into_iter().map(|(_, item)| item).collect(),
+                signals_seq.into_iter().map(|(_, item)| item).collect(),
+            )
+        } else {
+            (
+                self.load_model_json_rows(
+                    "SELECT record_json FROM account_marks WHERE run_id=?1 AND model_id=?2 ORDER BY event_seq",
+                    run_id,
+                    model_id,
+                )?,
+                self.load_model_json_rows(
+                    "SELECT record_json FROM fills WHERE run_id=?1 AND model_id=?2 ORDER BY event_seq",
+                    run_id,
+                    model_id,
+                )?,
+                self.load_model_json_rows(
+                    "SELECT record_json FROM signals WHERE run_id=?1 AND model_id=?2 ORDER BY event_seq",
+                    run_id,
+                    model_id,
+                )?,
+            )
+        };
+
+        Ok(ModelChartLedgerInputs {
+            marks,
+            fills,
+            signals,
+            dataset_closes,
+        })
+    }
+
+    /// Load all ordered records for one ledger CSV section (`fills`, `orders`, `episodes`, `signals`).
+    ///
+    /// # Errors
+    /// Rejects unsupported sections or corrupt stored ledger rows/chunks.
+    pub(crate) fn load_model_section_records(
+        &self,
+        run_id: &crate::contracts::RunId,
+        model_id: &crate::contracts::ModelId,
+        section: crate::contracts::LedgerSection,
+    ) -> Result<ModelSectionRecords, LabError> {
+        use crate::contracts::LedgerSection;
+
+        if section == LedgerSection::Episodes {
+            let records = self.load_model_json_rows(
+                "SELECT record_json FROM episodes WHERE run_id=?1 AND model_id=?2 ORDER BY opened_at_ms, episode_id",
+                run_id,
+                model_id,
+            )?;
+            return Ok(ModelSectionRecords::Episodes(records));
+        }
+
+        if !matches!(
+            section,
+            LedgerSection::Fills | LedgerSection::Orders | LedgerSection::Signals
+        ) {
+            return Err(LabError::InvalidConfig(
+                "CSV export section must be fills, orders, episodes, or signals".into(),
+            ));
+        }
+
+        let mut raw_records: Vec<(u64, serde_json::Value)> = Vec::new();
+        let sealed = ledger_seal::visit_run_ledger_source(self, run_id, |line| {
+            if line.section == section && line.model_id == *model_id {
+                raw_records.push((line.event_seq, line.record));
+            }
+        })?;
+        if sealed {
+            raw_records.sort_by_key(|(seq, _)| *seq);
+            return match section {
+                LedgerSection::Fills => {
+                    let mut out = Vec::with_capacity(raw_records.len());
+                    for (_, value) in raw_records {
+                        out.push(serde_json::from_value(value).map_err(json_error)?);
+                    }
+                    Ok(ModelSectionRecords::Fills(out))
+                }
+                LedgerSection::Orders => {
+                    let mut out = Vec::with_capacity(raw_records.len());
+                    for (_, value) in raw_records {
+                        out.push(serde_json::from_value(value).map_err(json_error)?);
+                    }
+                    Ok(ModelSectionRecords::Orders(out))
+                }
+                LedgerSection::Signals => {
+                    let mut out = Vec::with_capacity(raw_records.len());
+                    for (_, value) in raw_records {
+                        out.push(serde_json::from_value(value).map_err(json_error)?);
+                    }
+                    Ok(ModelSectionRecords::Signals(out))
+                }
+                _ => unreachable!("validated section above"),
+            };
+        }
+
+        match section {
+            LedgerSection::Fills => Ok(ModelSectionRecords::Fills(self.load_model_json_rows(
+                "SELECT record_json FROM fills WHERE run_id=?1 AND model_id=?2 ORDER BY event_seq",
+                run_id,
+                model_id,
+            )?)),
+            LedgerSection::Orders => Ok(ModelSectionRecords::Orders(self.load_model_json_rows(
+                "SELECT record_json FROM orders WHERE run_id=?1 AND model_id=?2 ORDER BY event_seq",
+                run_id,
+                model_id,
+            )?)),
+            LedgerSection::Signals => Ok(ModelSectionRecords::Signals(self.load_model_json_rows(
+                "SELECT record_json FROM signals WHERE run_id=?1 AND model_id=?2 ORDER BY event_seq",
+                run_id,
+                model_id,
+            )?)),
+            _ => unreachable!("validated section above"),
+        }
+    }
+
+    /// Stop every non-`STOPPED` paper session in a single Store owner turn.
+    ///
+    /// # Errors
+    /// Reports invalid persisted IDs/sequences or SQLite errors.
+    pub(crate) fn stop_all_active_paper_sessions(
+        &mut self,
+        now: UtcTimestamp,
+    ) -> Result<usize, LabError> {
+        let active: Vec<(String, i64)> = {
+            let mut stmt = self
+                .connection
+                .prepare(
+                    "SELECT session_id, sequence FROM paper_sessions \
+                     WHERE state != 'STOPPED' ORDER BY created_at_utc DESC, session_id ASC",
+                )
+                .map_err(sql_error)?;
+            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(sql_error)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(sql_error)?
+        };
+
+        let mut stopped_count = 0_usize;
+        let nanos = now
+            .0
+            .timestamp_nanos_opt()
+            .unwrap_or_else(|| timestamp_ms(now));
+        for (raw_session_id, raw_sequence) in active {
+            let session_id = crate::contracts::PaperSessionId::new(raw_session_id)?;
+            let expected_sequence = u64::try_from(raw_sequence)
+                .map_err(|_| LabError::DataCorrupt("negative paper session sequence".into()))?;
+            let seq = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let request_id = RequestId::new(format!("desktop-paper-stop-all-{nanos}-{seq}"))?;
+            let _ = self.paper_write(
+                &crate::contracts::PaperSessionWrite::Stop {
+                    request_id,
+                    session_id,
+                    expected_sequence,
+                },
+                now,
+            )?;
+            stopped_count = stopped_count.saturating_add(1);
+        }
+        Ok(stopped_count)
+    }
+
+    fn load_plan_market_closes(
+        &self,
+        plan_id: &crate::contracts::PlanId,
+        market: &MarketId,
+    ) -> Result<Vec<(UtcTimestamp, rust_decimal::Decimal)>, LabError> {
+        let Some(plan) = self.load_plan(plan_id)? else {
+            return Ok(Vec::new());
+        };
+        let decision_interval = enum_text(&plan.resolved.spec.decision_interval)?;
+        let market_code = market.code();
+        for (dataset_id, _) in &plan.resolved.dataset_digests {
+            let rows = self.query_dataset_market_closes(
+                dataset_id,
+                &market_code,
+                Some(&decision_interval),
+            )?;
+            if !rows.is_empty() {
+                return Ok(rows);
+            }
+        }
+        for (dataset_id, _) in &plan.resolved.dataset_digests {
+            let rows = self.query_dataset_market_closes(dataset_id, &market_code, None)?;
+            if !rows.is_empty() {
+                return Ok(rows);
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    fn query_dataset_market_closes(
+        &self,
+        dataset_id: &DatasetId,
+        market_code: &str,
+        interval: Option<&str>,
+    ) -> Result<Vec<(UtcTimestamp, rust_decimal::Decimal)>, LabError> {
+        let raw_rows: Vec<(i64, String)> = if let Some(interval_text) = interval {
+            let mut stmt = self
+                .connection
+                .prepare(
+                    "SELECT o.close_time_ms, o.close_decimal \
+                     FROM dataset_members m \
+                     JOIN candle_observations o ON o.id = m.observation_id \
+                     WHERE m.dataset_id = ?1 AND o.market = ?2 AND o.interval = ?3 \
+                     ORDER BY o.close_time_ms ASC",
+                )
+                .map_err(sql_error)?;
+            stmt.query_map(
+                params![dataset_id.as_str(), market_code, interval_text],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(sql_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(sql_error)?
+        } else {
+            let mut stmt = self
+                .connection
+                .prepare(
+                    "SELECT o.close_time_ms, o.close_decimal \
+                     FROM dataset_members m \
+                     JOIN candle_observations o ON o.id = m.observation_id \
+                     WHERE m.dataset_id = ?1 AND o.market = ?2 \
+                     ORDER BY o.close_time_ms ASC",
+                )
+                .map_err(sql_error)?;
+            stmt.query_map(params![dataset_id.as_str(), market_code], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .map_err(sql_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(sql_error)?
+        };
+        let mut out = Vec::with_capacity(raw_rows.len());
+        for (close_ms, close_str) in raw_rows {
+            let close_time = timestamp_from_ms(close_ms)?;
+            let close_decimal = rust_decimal::Decimal::from_str_exact(&close_str)
+                .or_else(|_| close_str.parse::<rust_decimal::Decimal>())
+                .map_err(|error| {
+                    LabError::DataCorrupt(format!("invalid candle close decimal: {error}"))
+                })?;
+            out.push((close_time, close_decimal));
+        }
+        Ok(out)
+    }
+
+    fn load_model_json_rows<T: serde::de::DeserializeOwned>(
+        &self,
+        sql: &str,
+        run_id: &crate::contracts::RunId,
+        model_id: &crate::contracts::ModelId,
+    ) -> Result<Vec<T>, LabError> {
+        let mut stmt = self.connection.prepare(sql).map_err(sql_error)?;
+        let rows = stmt
+            .query_map(params![run_id.as_str(), model_id.as_str()], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(sql_error)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let json = row.map_err(sql_error)?;
+            out.push(serde_json::from_str(&json).map_err(json_error)?);
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ModelChartLedgerInputs {
+    pub marks: Vec<crate::contracts::AccountMark>,
+    pub fills: Vec<crate::contracts::FillRecord>,
+    pub signals: Vec<crate::contracts::SignalRecord>,
+    pub dataset_closes: Vec<(UtcTimestamp, rust_decimal::Decimal)>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum ModelSectionRecords {
+    Fills(Vec<crate::contracts::FillRecord>),
+    Orders(Vec<crate::contracts::OrderRecord>),
+    Episodes(Vec<crate::contracts::EpisodeRecord>),
+    Signals(Vec<crate::contracts::SignalRecord>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StoredOAuthRefreshGrantSummary {
+    pub client_id: String,
+    pub grant_count: usize,
+    pub scopes: Vec<String>,
+    pub latest_expires_at_epoch_secs: i64,
 }
 
 fn validate_observation_identity(observation: &CandleObservation) -> Result<(), LabError> {
@@ -2607,21 +3243,20 @@ fn directory_size(root: &Path) -> Result<u64, LabError> {
     while let Some(path) = pending.pop() {
         for entry in fs::read_dir(path).map_err(io_error("scan data root"))? {
             let entry = entry.map_err(io_error("scan data root entry"))?;
-            let metadata = entry
-                .metadata()
-                .map_err(io_error("inspect data root entry"))?;
-            if entry
+            let file_type = entry
                 .file_type()
-                .map_err(io_error("inspect data root type"))?
-                .is_symlink()
-            {
+                .map_err(io_error("inspect data root type"))?;
+            if file_type.is_symlink() {
                 return Err(LabError::InvalidConfig(
                     "symlink inside data root is not allowed".into(),
                 ));
             }
-            if metadata.is_dir() {
+            if file_type.is_dir() {
                 pending.push(entry.path());
             } else {
+                let metadata = entry
+                    .metadata()
+                    .map_err(io_error("inspect data root entry"))?;
                 total = total.saturating_add(metadata.len());
             }
         }
@@ -2737,6 +3372,9 @@ fn configure_database_capacity(connection: &Connection) -> Result<(), LabError> 
             "sqlite refused WAL mode: {journal_mode}"
         )));
     }
+    connection
+        .pragma_update(None, "synchronous", "FULL")
+        .map_err(sql_error)?;
     connection
         .pragma_update(None, "foreign_keys", true)
         .map_err(sql_error)?;
@@ -2970,3 +3608,137 @@ fn io_error(context: &'static str) -> impl FnOnce(std::io::Error) -> LabError {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+
+    struct HardeningTempRoot(PathBuf);
+
+    impl HardeningTempRoot {
+        fn new(label: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "sky-backcraft-storage-hardening-{label}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .expect("system clock")
+                    .as_nanos()
+            ));
+            fs::create_dir_all(&path).expect("create storage hardening root");
+            Self(path)
+        }
+    }
+
+    impl Drop for HardeningTempRoot {
+        fn drop(&mut self) {
+            let _ignored = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn sqlite_enforces_full_synchronous_and_5s_busy_timeout() {
+        let root = HardeningTempRoot::new("pragmas");
+        let store = Store::open(&root.0).expect("open store");
+        let synchronous: i64 = store
+            .connection
+            .pragma_query_value(None, "synchronous", |row| row.get(0))
+            .expect("query synchronous pragma");
+        let busy_timeout: i64 = store
+            .connection
+            .pragma_query_value(None, "busy_timeout", |row| row.get(0))
+            .expect("query busy_timeout pragma");
+        assert_eq!(synchronous, 2, "PRAGMA synchronous must be FULL (2)");
+        assert_eq!(busy_timeout, 5_000, "busy_timeout must be 5000 ms");
+        store.close().expect("close store");
+    }
+
+    #[test]
+    fn oauth_startup_downgrade_list_and_revoke_operate_atomically() {
+        let root = HardeningTempRoot::new("oauth-grants");
+        let mut store = Store::open(&root.0).expect("open store");
+        let issuer = "https://skybackcraft.store";
+        let now = 1_000_i64;
+        let future = 10_000_i64;
+        for (sha, client_id, scope, exp) in [
+            (
+                "sha-control",
+                "client-a",
+                "mcp trading:read trading:control",
+                future,
+            ),
+            ("sha-read", "client-b", "mcp trading:read", future),
+            ("sha-research", "client-c", "mcp", future),
+            (
+                "sha-expired",
+                "client-d",
+                "mcp trading:read trading:control",
+                now - 1,
+            ),
+        ] {
+            store
+                .store_oauth_refresh_grant(
+                    &NewOAuthRefreshGrantRecord {
+                        issuer: issuer.into(),
+                        token_sha256: sha.into(),
+                        client_id: client_id.into(),
+                        resource: "https://skybackcraft.store/mcp".into(),
+                        scope: scope.into(),
+                        expires_at_epoch_secs: exp,
+                    },
+                    now,
+                    64,
+                )
+                .expect("seed refresh grant");
+        }
+        // Re-insert an expired row directly to verify startup downgrade prunes expired rows too.
+        store
+            .connection
+            .execute(
+                "INSERT INTO oauth_refresh_grants(issuer, token_sha256, client_id, resource, scope, expires_at_epoch_secs) \
+                 VALUES (?1, 'sha-expired-2', 'client-d', 'https://skybackcraft.store/mcp', 'mcp trading:read trading:control', ?2)",
+                params![issuer, now - 5],
+            )
+            .expect("insert expired row");
+
+        let downgraded = store
+            .downgrade_oauth_control_grants_on_startup(issuer, now)
+            .expect("downgrade control grants");
+        assert_eq!(downgraded, 1);
+
+        let summaries = store
+            .list_oauth_refresh_grant_summaries(issuer, now)
+            .expect("list summaries");
+        assert_eq!(summaries.len(), 3);
+        assert_eq!(summaries[0].client_id, "client-a");
+        assert_eq!(summaries[0].scopes, vec!["mcp trading:read".to_owned()]);
+        assert_eq!(summaries[1].client_id, "client-b");
+        assert_eq!(summaries[1].scopes, vec!["mcp trading:read".to_owned()]);
+        assert_eq!(summaries[2].client_id, "client-c");
+        assert_eq!(summaries[2].scopes, vec!["mcp".to_owned()]);
+
+        let revoked_one = store
+            .revoke_oauth_refresh_grants(issuer, Some("client-a"))
+            .expect("revoke one client");
+        assert_eq!(revoked_one, 1);
+        assert_eq!(
+            store
+                .list_oauth_refresh_grant_summaries(issuer, now)
+                .expect("list after single revoke")
+                .len(),
+            2
+        );
+
+        let revoked_all = store
+            .revoke_oauth_refresh_grants(issuer, None)
+            .expect("revoke all clients");
+        assert_eq!(revoked_all, 2);
+        assert!(
+            store
+                .list_oauth_refresh_grant_summaries(issuer, now)
+                .expect("list after full revoke")
+                .is_empty()
+        );
+        store.close().expect("close store");
+    }
+}

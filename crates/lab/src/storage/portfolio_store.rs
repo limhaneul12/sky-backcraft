@@ -23,6 +23,8 @@ pub struct PortfolioRunSummary {
     pub status: String,
     pub created_at: UtcTimestamp,
     pub completed_at: Option<UtcTimestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub split_at_utc: Option<UtcTimestamp>,
     pub totals: serde_json::Value,
     pub benchmarks: serde_json::Value,
     pub error: Option<String>,
@@ -119,6 +121,9 @@ impl Store {
             return Err(LabError::InputHashMismatch(
                 "portfolio request input digest differs from frozen plan".into(),
             ));
+        }
+        if let Some(split_at) = request.split_at_utc {
+            crate::portfolio::validate_split(&stored_plan.resolved, split_at)?;
         }
         let projections =
             crate::reporting::portfolio_projection::build(ledger, &stored_plan.resolved)?;
@@ -394,7 +399,7 @@ impl Store {
             .connection
             .query_row(
                 "SELECT request_id,plan_id,input_digest,status,created_at_ms,completed_at_ms,\
-                 totals_json,benchmarks_json,error_json \
+                 totals_json,benchmarks_json,error_json,json_extract(spec_json,'$.split_at_utc') \
                  FROM portfolio_runs WHERE id=?1",
                 [run_id.as_str()],
                 |row| {
@@ -408,6 +413,7 @@ impl Store {
                         row.get::<_, Option<String>>(6)?,
                         row.get::<_, Option<String>>(7)?,
                         row.get::<_, Option<String>>(8)?,
+                        row.get::<_, Option<String>>(9)?,
                     ))
                 },
             )
@@ -423,6 +429,7 @@ impl Store {
             totals,
             benchmarks,
             error,
+            split_at,
         )) = row
         else {
             return Ok(None);
@@ -443,6 +450,10 @@ impl Store {
             status,
             created_at: timestamp_from_ms(created)?,
             completed_at: completed.map(timestamp_from_ms).transpose()?,
+            split_at_utc: split_at
+                .as_deref()
+                .map(UtcTimestamp::parse_rfc3339)
+                .transpose()?,
             totals: totals
                 .map(|text| serde_json::from_str(&text).map_err(json_error))
                 .transpose()?

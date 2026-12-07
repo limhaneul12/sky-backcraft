@@ -311,6 +311,7 @@ fn submit_backtest_at(
                         request_id,
                         plan_id: input.plan_id.clone(),
                         input_digest: input.input_digest.clone(),
+                        split_at_utc: None,
                     },
                 },
             },
@@ -336,6 +337,7 @@ fn submit_portfolio_backtest(
                         request_id,
                         plan_id: input.plan_id.clone(),
                         input_digest: input.input_digest.clone(),
+                        split_at_utc: None,
                         portfolio: PortfolioSpec {
                             initial_cash: QuoteAmount::new(Decimal::from(1_000))
                                 .expect("initial cash"),
@@ -888,6 +890,7 @@ fn submit_rejects_missing_plan_without_queue_mutation() {
                 request_id,
                 plan_id: PlanId::new("missing-plan").expect("plan ID"),
                 input_digest: crate::contracts::ContentHash::of_bytes(b"missing plan"),
+                split_at_utc: None,
             },
         },
     };

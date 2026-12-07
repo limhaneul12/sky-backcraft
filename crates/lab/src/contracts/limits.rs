@@ -131,6 +131,17 @@ fn usize_limit(value: usize) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
 }
 
+/// Geometry-only upper bound, assuming every candidate model is eligible.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BacktestPreflightResponse {
+    pub request_size: RequestSize,
+    pub active_limits: ActiveLimits,
+    pub within_limits: bool,
+    pub exceeded_limits: Vec<ExceededLimit>,
+    pub segment_mode_guidance: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,10 +150,14 @@ mod tests {
     fn limit_report_preserves_size_threshold_excess_and_reduction_conditions() {
         assert_eq!(evaluation_days_ceil(366 * SECONDS_PER_DAY), 366);
         assert_eq!(evaluation_days_ceil(366 * SECONDS_PER_DAY + 60), 367);
+        let limits = active_limits();
+        assert_eq!(limits.collection_rows, 200_000);
+        assert_eq!(limits.model_events, 100_000);
+        assert_eq!(limits.run_events, 400_000);
         let size = RequestSize {
             evaluation_days: Some(367),
             evaluation_seconds: Some(MAX_COLLECTION_EVALUATION_SECONDS + 60),
-            collection_rows: Some(30_001),
+            collection_rows: Some(200_001),
             ..RequestSize::default()
         };
         let report = LimitReport::exceeded(

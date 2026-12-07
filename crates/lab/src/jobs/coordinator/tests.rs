@@ -142,6 +142,14 @@ async fn synthetic_job_runtime_does_not_open_the_production_public_feed() -> Res
         service.realtime_status().market.state,
         RealtimeConnectionState::Unavailable
     );
+    assert!(matches!(
+        service.restart_private_realtime().await,
+        Err(LabError::BlockedEvidence(_))
+    ));
+    assert_eq!(
+        service.realtime_status().private.state,
+        RealtimeConnectionState::Unavailable
+    );
     runtime.shutdown().await?;
     owner.shutdown()?;
     Ok(())
@@ -1673,6 +1681,7 @@ async fn real_runtime_runs_shared_capital_portfolio_and_publishes_ledger()
                 request_id: RequestIdType::new("portfolio-runtime-run")?,
                 plan_id: plan.id.clone(),
                 input_digest: plan.input_digest.clone(),
+                split_at_utc: None,
                 portfolio,
                 regime: None,
             }),

@@ -17,8 +17,8 @@ pub const ROUNDING_VERSION: &str = "decimal-checked-tick-qty-floor-reconciliatio
 /// Maximum aggregate equity reconciliation residual; ledger amounts are never adjusted.
 pub const NUMERIC_TOLERANCE: Decimal = Decimal::from_parts(1, 0, 0, false, 8);
 pub const MAX_MODELS: usize = 21;
-pub const MAX_MODEL_EVENTS: usize = 20_000;
-pub const MAX_RUN_EVENTS: usize = 100_000;
+pub const MAX_MODEL_EVENTS: usize = 100_000;
+pub const MAX_RUN_EVENTS: usize = 400_000;
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -1062,6 +1062,9 @@ pub struct RunRequest {
     pub request_id: RequestId,
     pub plan_id: PlanId,
     pub input_digest: ContentHash,
+    /// Optional checkpoint boundary for a single state-preserving run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_at_utc: Option<UtcTimestamp>,
 }
 
 // Internally tagged Serde variants buffer arbitrary-precision JSON numbers.

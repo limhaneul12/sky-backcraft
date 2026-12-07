@@ -37,6 +37,7 @@ fn portfolio_submission(seed: &str, plan: &ResolvedPlan) -> Result<JobSubmission
                 request_id,
                 plan_id: plan.id.clone(),
                 input_digest: plan.input_digest.clone(),
+                split_at_utc: None,
                 portfolio: PortfolioSpec {
                     initial_cash: plan.spec.initial_cash,
                     assets: vec![PortfolioAssetSpec {

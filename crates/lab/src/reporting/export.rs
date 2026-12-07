@@ -12,6 +12,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
+pub mod reproduction;
+
 const REVIEW_FILE: &str = "review.json";
 const LEDGER_FILE: &str = "ledger.json.gz";
 const MANIFEST_FILE: &str = "manifest.json";

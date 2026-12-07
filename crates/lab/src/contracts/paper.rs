@@ -335,6 +335,9 @@ pub struct PaperSessionView {
 #[serde(deny_unknown_fields)]
 pub struct PaperSessionGetResponse {
     pub session: PaperSessionView,
+    /// Each market has its own capital and fees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capital_mode: Option<super::CapitalMode>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -347,6 +350,8 @@ pub struct PaperSessionCursor {
 #[serde(deny_unknown_fields)]
 pub struct PaperSessionPage {
     pub items: Vec<PaperSessionView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capital_mode: Option<super::CapitalMode>,
     pub returned_count: u64,
     pub total_count: u64,
     pub next_cursor: Option<PaperSessionCursor>,

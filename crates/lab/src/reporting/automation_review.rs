@@ -1,8 +1,45 @@
 //! Pure private strategy review over saved facts, never current account guesses.
 
 mod accounting;
+#[cfg(test)]
+mod debrief_tests;
 mod export;
 pub use export::{export_manifest, export_read};
+
+/// Cumulative session accounting at the two sides of an economic interval.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DailyAccountingProjection {
+    pub(crate) realized_before_start: Option<Decimal>,
+    pub(crate) realized_at_end: Option<Decimal>,
+    pub(crate) net_before_start: Option<Decimal>,
+    pub(crate) net_at_end: Option<Decimal>,
+    pub(crate) fees_before_start: Option<Decimal>,
+    pub(crate) fees_at_end: Option<Decimal>,
+    pub(crate) end_mark_at_utc: Option<UtcTimestamp>,
+    pub(crate) unavailable_reason: Option<&'static str>,
+    pub(crate) fill_at_start_boundary: bool,
+}
+
+/// Reuse automation-review fill and fee attribution for one economic time window.
+pub(crate) fn daily_accounting_projection(
+    snapshot: &AutomationReviewSnapshot,
+    start_utc: UtcTimestamp,
+    end_utc: UtcTimestamp,
+    receipt_cutoff_utc: UtcTimestamp,
+    include_end: bool,
+    start_mark: Option<&crate::contracts::CandleObservation>,
+    end_mark: Option<&crate::contracts::CandleObservation>,
+) -> Result<DailyAccountingProjection, LabError> {
+    accounting::daily_projection(
+        snapshot,
+        start_utc,
+        end_utc,
+        receipt_cutoff_utc,
+        include_end,
+        start_mark,
+        end_mark,
+    )
+}
 
 use crate::contracts::{
     AutomationDecisionRecord, AutomationPerformanceReport, AutomationReviewAction,

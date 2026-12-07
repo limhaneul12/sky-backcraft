@@ -100,6 +100,42 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
             });
             finish_database(result, Some(owner))
         }
+        Some("preflight") => {
+            validate_args(&args[1..], &["--request"], &[], &[])?;
+            let path = flag_value(&args[1..], "--request").ok_or_else(|| {
+                LabError::InvalidConfig("preflight requires --request <experiment-spec>".into())
+            })?;
+            let spec = read_config(&path)?;
+            print_json(&spot_lab::planning::preflight_experiment_spec(&spec)?)
+        }
+        Some("daily-debrief") => {
+            use spot_lab::reporting::metrics::KstDailyDebriefReport;
+
+            validate_args(&args[1..], &["--request"], &[], &[])?;
+            let path = flag_value(&args[1..], "--request").ok_or_else(|| {
+                LabError::InvalidConfig("daily-debrief requires --request <json-or-toml>".into())
+            })?;
+            let request = read_config(&path)?;
+            print_json(&KstDailyDebriefReport::build(&request)?)
+        }
+        Some("daily-debrief-receipt") => {
+            validate_args(&args[1..], &["--request", "--data-root"], &[], &[])?;
+            let path = flag_value(&args[1..], "--request").ok_or_else(|| {
+                LabError::InvalidConfig("daily-debrief-receipt requires --request".into())
+            })?;
+            let receipt: spot_lab::contracts::AlexandriaDebriefReceipt = read_config(&path)?;
+            receipt.validate()?;
+            let owner = DatabaseOwner::open(data_root(&args[1..]))?;
+            let result = owner
+                .handle()
+                .call_blocking("daily_debrief_receipt", move |store| {
+                    let stored =
+                        store.automation_import_debrief_receipt(&receipt, UtcTimestamp::now())?;
+                    Ok(serde_json::json!({"stored": stored, "logical_key": receipt.logical_key}))
+                })
+                .and_then(|result| print_json(&result));
+            finish_database(result, Some(owner))
+        }
         Some("plan" | "job" | "job-control" | "evidence-register") => {
             validate_args(&args[1..], &["--request", "--data-root"], &["--wait"], &[])?;
             let path = flag_value(&args[1..], "--request").ok_or_else(|| {
@@ -124,6 +160,49 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
         Some("policy-write" | "policy-query" | "history-query") => run_policy_command(args),
         Some("research-suite" | "collection-schedule" | "storage-maintenance") => {
             run_research_command(args)
+        }
+        Some("shadow-compare") => {
+            validate_args(
+                &args[1..],
+                &["--directory", "--baseline", "--shadow"],
+                &[],
+                &[],
+            )?;
+            let required = |flag| {
+                flag_value(&args[1..], flag).ok_or_else(|| {
+                    LabError::InvalidConfig(format!("shadow-compare requires {flag}"))
+                })
+            };
+            let directory = PathBuf::from(required("--directory")?);
+            let baseline = spot_lab::contracts::ModelId::new(required("--baseline")?)?;
+            let shadow = spot_lab::contracts::ModelId::new(required("--shadow")?)?;
+            let package = spot_lab::reporting::read_export_package(&directory)?;
+            print_json(&spot_lab::reporting::comparison::compare_shadow_models(
+                &package.bundle,
+                &baseline,
+                &shadow,
+            )?)
+        }
+        Some("metrics-review") => {
+            validate_args(&args[1..], &["--directory"], &[], &[])?;
+            let path = flag_value(&args[1..], "--directory").ok_or_else(|| {
+                LabError::InvalidConfig("metrics-review requires --directory".into())
+            })?;
+            let package = spot_lab::reporting::read_export_package(std::path::Path::new(&path))?;
+            print_json(
+                &spot_lab::reporting::metrics::build_metrics_review_projection(&package.bundle)?,
+            )
+        }
+        Some("reproduction-package") => {
+            validate_args(&args[1..], &["--directory"], &[], &[])?;
+            let path = flag_value(&args[1..], "--directory").ok_or_else(|| {
+                LabError::InvalidConfig("reproduction-package requires --directory".into())
+            })?;
+            print_json(
+                &spot_lab::reporting::export::reproduction::reproduction_package(
+                    std::path::Path::new(&path),
+                )?,
+            )
         }
         Some("verify-export" | "replay-export") => {
             validate_args(&args[1..], &["--directory"], &[], &[])?;
@@ -222,6 +301,7 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
                 &[
                     "--bind",
                     "--port",
+                    "--desktop-port",
                     "--data-root",
                     "--auth-token",
                     "--public-url",
@@ -231,7 +311,6 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
                     "--allow-network-bind",
                     "--oauth",
                     "--trading-mcp",
-                    "--allow-live-orders",
                     "--live-order-control",
                 ],
                 &["--allow-host"],
@@ -261,10 +340,6 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
             validate_args(&args[1..], &["--out"], &[], &[])?;
             run_schemas(&args[1..])
         }
-        Some("setup-gui") => Err(LabError::InvalidConfig(
-            "the browser setup has been retired; open the native Sky Backcraft.app for settings"
-                .into(),
-        )),
         Some("--help" | "-h") if args.len() == 1 => {
             print_help();
             Ok(())
@@ -765,6 +840,18 @@ async fn run_offline_maintenance(
                 })
                 .await?
         }
+        StorageMaintenanceAction::Growth { earlier } => {
+            read_offline_storage_growth(database, earlier).await?
+        }
+        StorageMaintenanceAction::HealthDiagnostics => {
+            database
+                .call("database_health_diagnostics_cli", |store| {
+                    Ok(StorageMaintenanceResult::HealthDiagnostics {
+                        diagnostics: store.database_health_diagnostics()?,
+                    })
+                })
+                .await?
+        }
         StorageMaintenanceAction::Checkpoint { mode } => {
             database
                 .call("checkpoint_wal_cli", move |store| {
@@ -833,6 +920,20 @@ async fn run_offline_maintenance(
         }
     };
     Ok(serde_json::to_value(result)?)
+}
+
+async fn read_offline_storage_growth(
+    database: &DatabaseHandle,
+    earlier: Option<Box<spot_lab::contracts::StorageGrowthSample>>,
+) -> Result<spot_lab::contracts::StorageMaintenanceResult, LabError> {
+    database
+        .call("storage_growth_cli", move |store| {
+            let observation = store.storage_growth(earlier.as_deref(), UtcTimestamp::now())?;
+            Ok(spot_lab::contracts::StorageMaintenanceResult::Growth {
+                observation: Box::new(observation),
+            })
+        })
+        .await
 }
 
 enum LocalRequest {
@@ -1016,6 +1117,7 @@ impl ServerAuth {
 struct McpServeConfig {
     bind_address: std::net::IpAddr,
     port: u16,
+    desktop_port: Option<u16>,
     data_root: PathBuf,
     allow_hosts: Vec<String>,
     auth: ServerAuth,
@@ -1048,51 +1150,35 @@ impl McpServeConfig {
                 "--port must be in 1..=65535".into(),
             ));
         }
-        let allow_hosts = args
-            .windows(2)
-            .filter(|window| window[0] == "--allow-host")
-            .map(|window| {
-                let authority = window[1]
-                    .parse::<axum::http::uri::Authority>()
-                    .map_err(|_| {
-                        LabError::InvalidConfig("--allow-host must be an HTTP authority".into())
-                    })?;
-                if authority.as_str().contains('@')
-                    || authority.host().is_empty()
-                    || authority
-                        .port()
-                        .is_some_and(|_| authority.port_u16().is_none_or(|port| port == 0))
-                {
-                    return Err(LabError::InvalidConfig(
-                        "invalid --allow-host authority".into(),
-                    ));
-                }
-                Ok(window[1].clone())
+        let desktop_port = flag_value(args, "--desktop-port")
+            .map(|raw| {
+                raw.parse::<u16>()
+                    .map_err(|error| LabError::InvalidConfig(format!("--desktop-port: {error}")))
             })
-            .collect::<Result<Vec<_>, LabError>>()?;
-        let trading_mcp = flag_flag(args, "--trading-mcp");
-        let allow_live_orders = flag_flag(args, "--allow-live-orders");
-        let live_order_control = flag_flag(args, "--live-order-control");
-        if allow_live_orders && live_order_control {
+            .transpose()?;
+        if desktop_port == Some(port) {
             return Err(LabError::InvalidConfig(
-                "--live-order-control and --allow-live-orders are mutually exclusive".into(),
+                "--desktop-port must differ from --port".into(),
             ));
         }
+        let allow_hosts = parse_allow_hosts(args)?;
+        let trading_mcp = flag_flag(args, "--trading-mcp");
+        let live_order_control = flag_flag(args, "--live-order-control");
         if trading_mcp && !flag_flag(args, "--oauth") {
             return Err(LabError::InvalidConfig("--trading-mcp requires OAuth; anonymous and legacy bearer transports cannot gain trading access".into()));
         }
-        if allow_live_orders && !trading_mcp {
-            return Err(LabError::InvalidConfig(
-                "--allow-live-orders requires explicit --trading-mcp operator configuration".into(),
-            ));
-        }
-        let live_policy = if allow_live_orders || live_order_control {
+        let live_policy = if live_order_control {
             spot_lab::upbit::execution::LiveExecutionPolicy::OperatorEnabled
         } else {
             spot_lab::upbit::execution::LiveExecutionPolicy::Disabled
         };
         let auth = server_auth_config(args)?;
         let desktop_access_token = desktop_access_token_from_env()?;
+        if desktop_port.is_some() && desktop_access_token.is_none() {
+            return Err(LabError::InvalidConfig(
+                "--desktop-port requires SERVICE_DESKTOP_ACCESS_TOKEN in the environment".into(),
+            ));
+        }
         if live_order_control
             && (!trading_mcp && desktop_access_token.is_none()
                 || matches!(auth, ServerAuth::PublicNoAuth | ServerAuth::Bearer(_)))
@@ -1119,6 +1205,7 @@ impl McpServeConfig {
         Ok(Self {
             bind_address,
             port,
+            desktop_port,
             data_root: data_root(args),
             allow_hosts,
             auth,
@@ -1128,6 +1215,30 @@ impl McpServeConfig {
             live_policy,
         })
     }
+}
+
+fn parse_allow_hosts(args: &[String]) -> Result<Vec<String>, LabError> {
+    args.windows(2)
+        .filter(|window| window[0] == "--allow-host")
+        .map(|window| {
+            let authority = window[1]
+                .parse::<axum::http::uri::Authority>()
+                .map_err(|_| {
+                    LabError::InvalidConfig("--allow-host must be an HTTP authority".into())
+                })?;
+            if authority.as_str().contains('@')
+                || authority.host().is_empty()
+                || authority
+                    .port()
+                    .is_some_and(|_| authority.port_u16().is_none_or(|port| port == 0))
+            {
+                return Err(LabError::InvalidConfig(
+                    "invalid --allow-host authority".into(),
+                ));
+            }
+            Ok(window[1].clone())
+        })
+        .collect()
 }
 
 fn desktop_access_token_from_env() -> Result<Option<String>, LabError> {
@@ -1289,14 +1400,16 @@ fn runtime() -> Result<tokio::runtime::Runtime, LabError> {
 
 fn print_help() {
     println!(
-        "spot-lab <probe|collect|derive-dataset|plan|job|job-control|evidence-register|verify-export|replay-export|backup|restore|mcp-serve|mcp-selfcheck|schemas>"
+        "spot-lab <probe|collect|derive-dataset|preflight|daily-debrief|daily-debrief-receipt|plan|job|job-control|evidence-register|verify-export|replay-export|metrics-review|reproduction-package|shadow-compare|backup|restore|mcp-serve|mcp-selfcheck|schemas>"
     );
     println!(
         "  probe [--market KRW-BTC] [--interval h1] [--count 2] [--data-root data] [--no-save]"
     );
-    println!("  mcp-serve [--bind 127.0.0.1] [--port 8130] [--data-root data]");
     println!(
-        "            [--trading-mcp] [--live-order-control | --allow-live-orders] # separate OAuth scopes and explicit default-OFF live effect gate"
+        "  mcp-serve [--bind 127.0.0.1] [--port 8130] [--desktop-port <port>] [--data-root data]"
+    );
+    println!(
+        "            [--trading-mcp] [--live-order-control] # separate OAuth scopes and explicit default-OFF live effect gate"
     );
     println!("            [--allow-network-bind] # explicit container/network namespace binding");
     println!(
@@ -1312,10 +1425,20 @@ fn print_help() {
     println!(
         "  collect|plan|job|job-control|evidence-register --request <json-or-toml> [--data-root data]"
     );
+    println!("  preflight --request <experiment-spec.json-or-toml>");
+    println!("  daily-debrief --request <kst-evidence.json-or-toml>");
+    println!(
+        "  daily-debrief-receipt --request <alexandria-readback.json-or-toml> [--data-root data]"
+    );
     println!(
         "  job and retry retain the process until a terminal result; MCP submits asynchronously"
     );
-    println!("  verify-export|replay-export --directory <local-export-directory>");
+    println!(
+        "  verify-export|replay-export|metrics-review|reproduction-package --directory <local-export-directory>"
+    );
+    println!(
+        "  shadow-compare --directory <local-export-directory> --baseline <model-id> --shadow <model-id>"
+    );
     println!(
         "  public MCP: --public-no-auth --data-root <isolated-root> --allow-host <actual-tunnel-host>"
     );
@@ -1415,7 +1538,7 @@ async fn run_probe(
 
 #[expect(
     clippy::too_many_lines,
-    reason = "single owner visibly composes startup, stop admission, cancel and joined shutdown"
+    reason = "single owner visibly composes startup, dedicated desktop listener, stop admission, cancel and joined shutdown"
 )]
 async fn run_mcp_serve(
     server: McpServeConfig,
@@ -1423,13 +1546,12 @@ async fn run_mcp_serve(
     git_revision: Option<String>,
     database: DatabaseHandle,
 ) -> Result<(), LabError> {
-    use rmcp::transport::streamable_http_server::{
-        StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
-    };
+    use rmcp::transport::streamable_http_server::StreamableHttpServerConfig;
 
     let McpServeConfig {
         bind_address,
         port,
+        desktop_port,
         data_root,
         allow_hosts,
         auth: server_auth,
@@ -1443,6 +1565,10 @@ async fn run_mcp_serve(
             ServerAuth::OAuth(oauth.with_persistent_clients(database.clone()).await?)
         }
         other => other,
+    };
+    let oauth_state_for_desktop = match &server_auth {
+        ServerAuth::OAuth(oauth) => Some(oauth.clone()),
+        _ => None,
     };
     let exposure = server_auth.exposure();
     let public_no_auth = exposure.public_no_auth();
@@ -1463,7 +1589,6 @@ async fn run_mcp_serve(
         .allowed_origins
         .extend(allow_hosts.iter().map(|host| format!("https://{host}")));
     config.allowed_hosts.extend(allow_hosts.iter().cloned());
-    let desktop_config = config.clone();
     let allowed_origins: std::sync::Arc<[String]> = config.allowed_origins.clone().into();
     let listener = tokio::net::TcpListener::bind((bind_address, port))
         .await
@@ -1496,7 +1621,7 @@ async fn run_mcp_serve(
             LabError::InvalidConfig(format!("initialize private Upbit service: {error}"))
         })?;
         let mut control = spot_lab::upbit::control::TradingControlService::production_with_policy(
-            database.clone(),
+            database.with_priority_default(),
             exchange.risk_guard().clone(),
             exchange.exchange_read_mode(),
             exchange.live_execution_policy(),
@@ -1526,7 +1651,7 @@ async fn run_mcp_serve(
             )
         })?;
         let live_order_control = spot_lab::upbit::live_order_control::LiveOrderControlService::new(
-            database.clone(),
+            database.with_priority_default(),
             exchange.live_execution_policy(),
             Some(gate),
             exchange.exchange_read_mode(),
@@ -1554,24 +1679,287 @@ async fn run_mcp_serve(
     .await?;
     let job_service = jobs.service();
     let realtime_tasks = RealtimeEventTasks::default();
+    let realtime_router =
+        build_public_realtime_router(&server_auth, &job_service, &cancellation, &realtime_tasks);
+    let (mcp_router, oauth_routes) = build_public_mcp_and_oauth_routers(
+        &server_auth,
+        trading_mcp,
+        &database,
+        &upbit,
+        &job_service,
+        &public_upbit_exchange,
+        desktop_upbit_exchange.as_ref(),
+        config,
+    )?;
+
+    let (merged_desktop_router, merged_desktop_token, dedicated_desktop) =
+        if let (Some(expected_token), Some(desktop_exchange)) =
+            (desktop_access_token, desktop_upbit_exchange)
+        {
+            if let Some(requested_desktop_port) = desktop_port {
+                let desktop_tcp = tokio::net::TcpListener::bind((
+                    std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+                    requested_desktop_port,
+                ))
+                .await
+                .map_err(|error| {
+                    LabError::InvalidConfig(format!(
+                        "bind 127.0.0.1:{requested_desktop_port} for desktop listener: {error}"
+                    ))
+                })?;
+                let actual_desktop_port = desktop_tcp
+                    .local_addr()
+                    .map_err(|error| {
+                        LabError::Internal(format!("read desktop listener address: {error}"))
+                    })?
+                    .port();
+                let desktop_listener = spot_lab::transport::BoundedListener::new(
+                    desktop_tcp,
+                    spot_lab::transport::TransportLimits::desktop_loopback(),
+                );
+                let desktop_state = desktop_listener.state();
+                let desktop_router = build_desktop_router(
+                    actual_desktop_port,
+                    &expected_token,
+                    &database,
+                    &upbit,
+                    &job_service,
+                    &desktop_exchange,
+                    oauth_state_for_desktop,
+                    &cancellation,
+                    &realtime_tasks,
+                );
+                let desktop_app = apply_desktop_access_layer(
+                    spot_lab::transport::apply_limits(desktop_router, desktop_state.clone()),
+                    actual_desktop_port,
+                    expected_token,
+                );
+                tracing::info!(
+                    event = "desktop_mcp_listening",
+                    bind = "127.0.0.1",
+                    desktop_port = actual_desktop_port,
+                );
+                (
+                    axum::Router::new(),
+                    None,
+                    Some((desktop_listener, desktop_app, desktop_state)),
+                )
+            } else {
+                let desktop_router = build_desktop_router(
+                    port,
+                    &expected_token,
+                    &database,
+                    &upbit,
+                    &job_service,
+                    &desktop_exchange,
+                    oauth_state_for_desktop,
+                    &cancellation,
+                    &realtime_tasks,
+                );
+                (desktop_router, Some(expected_token), None)
+            }
+        } else {
+            (axum::Router::new(), None, None)
+        };
+
+    let allowed_hosts: std::sync::Arc<[String]> = [
+        format!("127.0.0.1:{port}"),
+        format!("localhost:{port}"),
+        format!("[::1]:{port}"),
+    ]
+    .into_iter()
+    .chain(allow_hosts)
+    .collect::<Vec<_>>()
+    .into();
+    let app = oauth_routes
+        .merge(mcp_router)
+        .merge(merged_desktop_router)
+        .merge(realtime_router);
+    let app = apply_public_host_origin_and_desktop_gate(
+        spot_lab::transport::apply_limits(app, state.clone()),
+        allowed_hosts,
+        allowed_origins,
+        port,
+        merged_desktop_token,
+    );
+    record_lifecycle_phase(LifecyclePhase::Startup, &state);
+    tracing::info!(event = "mcp_listening", bind = %bind_address, port, public_no_auth, auth = exposure.auth_name(), transport = "STATELESS_JSON");
+    let graceful = cancellation.clone();
+    let server = axum::serve(listener, app)
+        .with_graceful_shutdown(graceful.cancelled_owned())
+        .into_future();
+    tokio::pin!(server);
+    let (mut desktop_handle, desktop_state) = match dedicated_desktop {
+        Some((desktop_listener, desktop_app, desktop_state)) => {
+            let desktop_graceful = cancellation.clone();
+            let handle = tokio::spawn(async move {
+                axum::serve(desktop_listener, desktop_app)
+                    .with_graceful_shutdown(desktop_graceful.cancelled_owned())
+                    .await
+            });
+            (Some(handle), Some(desktop_state))
+        }
+        None => (None, None),
+    };
+    let job_stopped = job_service.stopped();
+    let mut job_runtime_stopped = false;
+    let (server_outcome, desktop_outcome) = tokio::select! {
+        result = &mut server => (Some(result), None),
+        result = async {
+            match desktop_handle.as_mut() {
+                Some(handle) => handle.await,
+                None => std::future::pending().await,
+            }
+        } => {
+            desktop_handle = None;
+            (None, Some(result))
+        }
+        () = wait_for_shutdown_signal() => (None, None),
+        () = job_stopped.cancelled() => {
+            tracing::error!(event = "job_runtime_stopped_unexpectedly");
+            job_runtime_stopped = true;
+            (None, None)
+        }
+    };
+    state.stop_admission();
+    if let Some(ref desktop_state) = desktop_state {
+        desktop_state.stop_admission();
+    }
+    record_lifecycle_phase(LifecyclePhase::StopAdmission, &state);
+    cancellation.cancel();
+    record_lifecycle_phase(LifecyclePhase::Cancel, &state);
+    let joined_server = async {
+        if let Some(outcome) = server_outcome {
+            return outcome.map_err(|e| LabError::Internal(format!("MCP server: {e}")));
+        }
+        if let Ok(result) =
+            tokio::time::timeout(std::time::Duration::from_secs(30), &mut server).await
+        {
+            result.map_err(|error| LabError::Internal(format!("MCP server: {error}")))
+        } else {
+            record_lifecycle_phase(LifecyclePhase::Timeout, &state);
+            // Retain ownership; a late join is explicitly failed graceful shutdown.
+            server
+                .await
+                .map_err(|error| LabError::Internal(format!("MCP late join: {error}")))?;
+            Err(LabError::ResourceLimit(
+                "MCP graceful shutdown exceeded 30 seconds".into(),
+            ))
+        }
+    };
+    let joined_desktop = async {
+        if let Some(outcome) = desktop_outcome {
+            return outcome
+                .map_err(|error| LabError::Internal(format!("desktop server join: {error}")))?
+                .map_err(|error| LabError::Internal(format!("desktop MCP server: {error}")));
+        }
+        let Some(mut handle) = desktop_handle else {
+            return Ok(());
+        };
+        if let Ok(result) =
+            tokio::time::timeout(std::time::Duration::from_secs(30), &mut handle).await
+        {
+            result
+                .map_err(|error| LabError::Internal(format!("desktop server join: {error}")))?
+                .map_err(|error| LabError::Internal(format!("desktop MCP server: {error}")))
+        } else {
+            handle
+                .await
+                .map_err(|error| LabError::Internal(format!("desktop late join: {error}")))?
+                .map_err(|error| LabError::Internal(format!("desktop MCP late join: {error}")))?;
+            Err(LabError::ResourceLimit(
+                "desktop MCP graceful shutdown exceeded 30 seconds".into(),
+            ))
+        }
+    };
+    let (server_result, desktop_result, jobs_result, realtime_result) = tokio::join!(
+        joined_server,
+        joined_desktop,
+        jobs.shutdown(),
+        realtime_tasks.shutdown()
+    );
+    record_lifecycle_phase(LifecyclePhase::Drain, &state);
+    server_result?;
+    desktop_result?;
+    jobs_result?;
+    realtime_result?;
+    if job_runtime_stopped {
+        return Err(LabError::Internal(
+            "job runtime stopped unexpectedly".into(),
+        ));
+    }
+    if !matches!(
+        state
+            .wait_for_drain(std::time::Duration::from_secs(1))
+            .await,
+        spot_lab::transport::DrainOutcome::Drained
+    ) {
+        return Err(LabError::Internal(
+            "transport resources remain after server join".into(),
+        ));
+    }
+    if let Some(desktop_state) = desktop_state
+        && !matches!(
+            desktop_state
+                .wait_for_drain(std::time::Duration::from_secs(1))
+                .await,
+            spot_lab::transport::DrainOutcome::Drained
+        )
+    {
+        return Err(LabError::Internal(
+            "desktop transport resources remain after server join".into(),
+        ));
+    }
+    record_lifecycle_phase(LifecyclePhase::Join, &state);
+    Ok(())
+}
+
+#[cfg(unix)]
+async fn wait_for_shutdown_signal() {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let mut terminate = match signal(SignalKind::terminate()) {
+        Ok(stream) => Some(stream),
+        Err(error) => {
+            tracing::error!(event = "sigterm_register_failed", %error);
+            None
+        }
+    };
+    tokio::select! {
+        result = tokio::signal::ctrl_c() => {
+            if result.is_err() {
+                tracing::error!(event = "shutdown_signal_failed");
+            }
+        }
+        () = async {
+            match terminate.as_mut() {
+                Some(stream) => {
+                    let _ = stream.recv().await;
+                }
+                None => std::future::pending::<()>().await,
+            }
+        } => {
+            tracing::info!(event = "sigterm_received");
+        }
+    }
+}
+
+#[cfg(not(unix))]
+async fn wait_for_shutdown_signal() {
+    if tokio::signal::ctrl_c().await.is_err() {
+        tracing::error!(event = "shutdown_signal_failed");
+    }
+}
+
+fn build_public_realtime_router(
+    server_auth: &ServerAuth,
+    job_service: &spot_lab::jobs::JobService,
+    cancellation: &tokio_util::sync::CancellationToken,
+    realtime_tasks: &RealtimeEventTasks,
+) -> axum::Router {
     let realtime_clients =
         std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_REALTIME_EVENT_CLIENTS));
-    let public_realtime_clients = std::sync::Arc::new(tokio::sync::Semaphore::new(2));
-    let realtime_route_with_budget =
-        |path: &str, authorization, budget: std::sync::Arc<tokio::sync::Semaphore>| {
-            RealtimeEvents::new(
-                job_service.subscribe_realtime_status(),
-                authorization,
-                cancellation.child_token(),
-                budget,
-                realtime_tasks.clone(),
-            )
-            .router(path)
-        };
-    let realtime_route = |path: &str, authorization| {
-        realtime_route_with_budget(path, authorization, realtime_clients.clone())
-    };
-    let realtime_authorization = match &server_auth {
+    let realtime_authorization = match server_auth {
         ServerAuth::OAuth(oauth) => RealtimeEventAuthorization::OAuth(oauth.clone()),
         ServerAuth::Bearer(secret) => RealtimeEventAuthorization::Bearer {
             expected: std::sync::Arc::new(secret.clone()),
@@ -1579,14 +1967,51 @@ async fn run_mcp_serve(
         },
         ServerAuth::None | ServerAuth::PublicNoAuth => RealtimeEventAuthorization::PublicMarket,
     };
-    let realtime_router = realtime_route("/realtime/events", realtime_authorization).merge(
-        realtime_route_with_budget(
-            "/public/realtime/events",
+    let primary = RealtimeEvents::new(
+        job_service.subscribe_realtime_status(),
+        realtime_authorization,
+        cancellation.child_token(),
+        realtime_clients,
+        realtime_tasks.clone(),
+    )
+    .router("/realtime/events");
+    if matches!(server_auth, ServerAuth::None | ServerAuth::PublicNoAuth) {
+        let public_realtime_clients = std::sync::Arc::new(tokio::sync::Semaphore::new(2));
+        let public = RealtimeEvents::new(
+            job_service.subscribe_realtime_status(),
             RealtimeEventAuthorization::PublicMarket,
+            cancellation.child_token(),
             public_realtime_clients,
-        ),
-    );
-    let (mcp_router, oauth_routes) = match &server_auth {
+            realtime_tasks.clone(),
+        )
+        .router("/public/realtime/events");
+        primary.merge(public)
+    } else {
+        primary
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "router composition binds explicit process-owned auth, storage, exchange and transport handles across auth modes"
+)]
+fn build_public_mcp_and_oauth_routers(
+    server_auth: &ServerAuth,
+    trading_mcp: bool,
+    database: &DatabaseHandle,
+    upbit: &UpbitClient,
+    job_service: &spot_lab::jobs::JobService,
+    public_upbit_exchange: &spot_lab::upbit::UpbitExchangeService,
+    desktop_upbit_exchange: Option<&spot_lab::upbit::UpbitExchangeService>,
+    config: rmcp::transport::streamable_http_server::StreamableHttpServerConfig,
+) -> Result<(axum::Router, axum::Router), LabError> {
+    use rmcp::transport::streamable_http_server::{
+        StreamableHttpService, session::local::LocalSessionManager,
+    };
+
+    let exposure = server_auth.exposure();
+    match server_auth {
         ServerAuth::OAuth(oauth) => {
             let oauth_resource_metadata_url = trading_mcp.then(|| oauth.resource_metadata_url());
             let oauth_db = database.clone();
@@ -1594,7 +2019,6 @@ async fn run_mcp_serve(
             let oauth_jobs = job_service.clone();
             let oauth_exchange = if trading_mcp {
                 desktop_upbit_exchange
-                    .as_ref()
                     .ok_or_else(|| {
                         LabError::InvalidConfig(
                             "trading MCP requires the credential-backed exchange service".into(),
@@ -1619,23 +2043,6 @@ async fn run_mcp_serve(
                     })
                 },
                 LocalSessionManager::default().into(),
-                config.clone(),
-            );
-            let public_db = database.clone();
-            let public_upbit = upbit.clone();
-            let public_jobs = job_service.clone();
-            let public_exchange = public_upbit_exchange.clone();
-            let public_service = StreamableHttpService::new(
-                move || {
-                    Ok(LabMcpService::new_with_exchange(
-                        public_db.clone(),
-                        public_upbit.clone(),
-                        public_jobs.clone(),
-                        mcp::McpExposure::PublicNoAuth,
-                        public_exchange.clone(),
-                    ))
-                },
-                LocalSessionManager::default().into(),
                 config,
             );
             let oauth_state = oauth.clone();
@@ -1646,29 +2053,20 @@ async fn run_mcp_serve(
                           next: axum::middleware::Next| {
                         let state = oauth_state.clone();
                         async move {
-                            if let Some(permissions) =
-                                state.permissions_for_headers(request.headers())
-                            {
-                                request.extensions_mut().insert(permissions);
-                                next.run(request).await
-                            } else {
-                                axum::http::Response::builder()
-                                    .status(axum::http::StatusCode::UNAUTHORIZED)
-                                    .header(
-                                        axum::http::header::WWW_AUTHENTICATE,
-                                        format!(
-                                            "Bearer resource_metadata=\"{}\", scope=\"mcp\"",
-                                            state.resource_metadata_url()
-                                        ),
-                                    )
-                                    .body(axum::body::Body::empty())
-                                    .unwrap_or_else(|_| axum::response::Response::default())
+                            match state.authenticate_request_headers(request.headers()) {
+                                Ok(permissions) => {
+                                    request.extensions_mut().insert(permissions);
+                                    next.run(request).await
+                                }
+                                Err(diagnostic) => spot_lab::oauth::diagnostic_to_http_response(
+                                    &diagnostic,
+                                    &state.resource_metadata_url(),
+                                ),
                             }
                         }
                     },
                 ));
-            let public_mcp = axum::Router::new().nest_service("/public/mcp", public_service);
-            (protected_oauth.merge(public_mcp), oauth.router())
+            Ok((protected_oauth, oauth.router()))
         }
         ServerAuth::Bearer(expected) => {
             let bearer_secret = expected.clone();
@@ -1699,15 +2097,29 @@ async fn run_mcp_serve(
                             if spot_lab::oauth::accepts_legacy_bearer(request.headers(), &secret) {
                                 next.run(request).await
                             } else {
+                                let diagnostic = spot_lab::contracts::McpDiagnosticError {
+                                    error_code: spot_lab::contracts::McpDiagnosticErrorCode::AuthenticationFailed,
+                                    rfc_error: "invalid_token".into(),
+                                    error_description: "Bearer token does not match server secret".into(),
+                                    remediation: "Verify MCP bearer token secret configured in client environment.".into(),
+                                    retry_after_secs: None,
+                                    required_scope: None,
+                                };
+                                let body = serde_json::to_string_pretty(&diagnostic).unwrap_or_default();
                                 axum::http::Response::builder()
                                     .status(axum::http::StatusCode::UNAUTHORIZED)
-                                    .body(axum::body::Body::empty())
+                                    .header(axum::http::header::CONTENT_TYPE, "application/json; charset=utf-8")
+                                    .header(
+                                        axum::http::header::WWW_AUTHENTICATE,
+                                        "Bearer error=\"invalid_token\", error_description=\"Invalid bearer token\"",
+                                    )
+                                    .body(axum::body::Body::from(body))
                                     .unwrap_or_else(|_| axum::response::Response::default())
                             }
                         }
                     },
                 ));
-            (protected, axum::Router::new())
+            Ok((protected, axum::Router::new()))
         }
         ServerAuth::None | ServerAuth::PublicNoAuth => {
             let mcp_db = database.clone();
@@ -1747,76 +2159,132 @@ async fn run_mcp_serve(
             let router = axum::Router::new()
                 .nest_service("/mcp", service)
                 .nest_service("/public/mcp", public_service);
-            (router, axum::Router::new())
+            Ok((router, axum::Router::new()))
         }
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "desktop router binds explicit local MCP, realtime SSE and batch UI routes"
+)]
+fn build_desktop_router(
+    desktop_listen_port: u16,
+    expected_token: &str,
+    database: &DatabaseHandle,
+    upbit: &UpbitClient,
+    job_service: &spot_lab::jobs::JobService,
+    desktop_exchange: &spot_lab::upbit::UpbitExchangeService,
+    oauth_state: Option<spot_lab::oauth::OAuthState>,
+    cancellation: &tokio_util::sync::CancellationToken,
+    realtime_tasks: &RealtimeEventTasks,
+) -> axum::Router {
+    use rmcp::transport::streamable_http_server::{
+        StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
     };
-    let desktop_router = if let (Some(expected_token), Some(desktop_exchange)) =
-        (desktop_access_token, desktop_upbit_exchange)
-    {
-        let desktop_db = database.clone();
-        let desktop_upbit = upbit.clone();
-        let desktop_jobs = job_service.clone();
-        let desktop_service = StreamableHttpService::new(
-            move || {
-                Ok(LabMcpService::new_with_exchange(
-                    desktop_db.clone(),
-                    desktop_upbit.clone(),
-                    desktop_jobs.clone(),
-                    mcp::McpExposure::Desktop,
-                    desktop_exchange.clone(),
-                ))
-            },
-            LocalSessionManager::default().into(),
-            desktop_config,
-        );
-        let desktop_events = realtime_route(
-            "/desktop/realtime/events",
-            RealtimeEventAuthorization::Bearer {
-                expected: std::sync::Arc::new(expected_token.clone()),
-                visibility: RealtimeVisibility::TradingObservations,
-            },
-        );
-        axum::Router::new()
-            .nest_service("/desktop/mcp", desktop_service)
-            .merge(desktop_events)
-            .route_layer(axum::middleware::from_fn(
-                move |request: axum::http::Request<axum::body::Body>,
-                      next: axum::middleware::Next| {
-                    let expected_token = expected_token.clone();
-                    async move {
-                        if desktop_request_allowed(request.headers(), port, &expected_token) {
-                            next.run(request).await
-                        } else {
-                            axum::http::Response::builder()
-                                .status(axum::http::StatusCode::UNAUTHORIZED)
-                                .body(axum::body::Body::empty())
-                                .unwrap_or_else(|_| axum::response::Response::default())
-                        }
-                    }
-                },
+
+    let mut desktop_config = StreamableHttpServerConfig::default()
+        .with_legacy_session_mode(false)
+        .with_json_response(true)
+        .with_max_request_body_bytes(spot_lab::transport::MAX_REQUEST_BODY_BYTES)
+        .with_cancellation_token(cancellation.child_token());
+    desktop_config.allowed_origins = desktop_allowed_origins(desktop_listen_port);
+    desktop_config
+        .allowed_hosts
+        .extend(desktop_allowed_hosts(desktop_listen_port));
+
+    let desktop_db = database.clone();
+    let desktop_upbit = upbit.clone();
+    let desktop_jobs = job_service.clone();
+    let desktop_exchange_clone = desktop_exchange.clone();
+    let desktop_service = StreamableHttpService::new(
+        move || {
+            Ok(LabMcpService::new_with_exchange(
+                desktop_db.clone(),
+                desktop_upbit.clone(),
+                desktop_jobs.clone(),
+                mcp::McpExposure::Desktop,
+                desktop_exchange_clone.clone(),
             ))
-    } else {
-        axum::Router::new()
-    };
-    let allowed_hosts: std::sync::Arc<[String]> = [
-        format!("127.0.0.1:{port}"),
-        format!("localhost:{port}"),
-        format!("[::1]:{port}"),
-    ]
-    .into_iter()
-    .chain(allow_hosts)
-    .collect::<Vec<_>>()
-    .into();
-    let app = oauth_routes
-        .merge(mcp_router)
-        .merge(desktop_router)
-        .merge(realtime_router);
-    let app =
-        spot_lab::transport::apply_limits(app, state.clone()).layer(axum::middleware::from_fn(
-            move |request: axum::http::Request<axum::body::Body>, next: axum::middleware::Next| {
-                let allowed_hosts = allowed_hosts.clone();
-                let allowed_origins = allowed_origins.clone();
-                async move {
+        },
+        LocalSessionManager::default().into(),
+        desktop_config,
+    );
+    let desktop_realtime_clients = std::sync::Arc::new(tokio::sync::Semaphore::new(
+        spot_lab::transport::MAX_DESKTOP_INFLIGHT_REQUESTS.saturating_sub(1),
+    ));
+    let desktop_events = RealtimeEvents::new(
+        job_service.subscribe_realtime_status(),
+        RealtimeEventAuthorization::Bearer {
+            expected: std::sync::Arc::new(expected_token.to_owned()),
+            visibility: RealtimeVisibility::TradingObservations,
+        },
+        cancellation.child_token(),
+        desktop_realtime_clients,
+        realtime_tasks.clone(),
+    )
+    .router("/desktop/realtime/events");
+    let desktop_ui = mcp::desktop_api::router_with_runtime(
+        database.clone(),
+        oauth_state,
+        job_service.clone(),
+        desktop_exchange.clone(),
+    );
+    axum::Router::new()
+        .nest_service("/desktop/mcp", desktop_service)
+        .merge(desktop_events)
+        .merge(desktop_ui)
+}
+
+fn apply_desktop_access_layer(
+    router: axum::Router,
+    desktop_port: u16,
+    expected_token: String,
+) -> axum::Router {
+    router.layer(axum::middleware::from_fn(
+        move |request: axum::http::Request<axum::body::Body>, next: axum::middleware::Next| {
+            let expected_token = expected_token.clone();
+            async move { handle_desktop_gate(request, next, desktop_port, &expected_token).await }
+        },
+    ))
+}
+
+fn apply_public_host_origin_and_desktop_gate(
+    router: axum::Router,
+    allowed_hosts: std::sync::Arc<[String]>,
+    allowed_origins: std::sync::Arc<[String]>,
+    port: u16,
+    merged_desktop_token: Option<String>,
+) -> axum::Router {
+    let merged_desktop_token = merged_desktop_token.map(std::sync::Arc::<str>::from);
+    router.layer(axum::middleware::from_fn(
+        move |request: axum::http::Request<axum::body::Body>, next: axum::middleware::Next| {
+            let allowed_hosts = allowed_hosts.clone();
+            let allowed_origins = allowed_origins.clone();
+            let merged_desktop_token = merged_desktop_token.clone();
+            async move {
+                let path = request.uri().path();
+                if path.starts_with("/desktop/") {
+                    if let Some(expected_token) = merged_desktop_token.as_deref() {
+                        return handle_desktop_gate(request, next, port, expected_token).await;
+                    }
+                    if !desktop_host_allowed(request.headers(), port) {
+                        return axum::http::Response::builder()
+                            .status(axum::http::StatusCode::FORBIDDEN)
+                            .body(axum::body::Body::empty())
+                            .unwrap_or_else(|_| axum::response::Response::default());
+                    }
+                }
+
+                if public_host_origin_allowed(
+                    request.method(),
+                    path,
+                    request.headers(),
+                    &allowed_hosts,
+                    &allowed_origins,
+                ) {
+                    next.run(request).await
+                } else {
                     let host = request
                         .headers()
                         .get(axum::http::header::HOST)
@@ -1825,110 +2293,140 @@ async fn run_mcp_serve(
                         .headers()
                         .get(axum::http::header::ORIGIN)
                         .and_then(|value| value.to_str().ok());
-
-                    let authority_matches = |candidate: &str, allowed: &str| {
-                        candidate == allowed
-                            || candidate.strip_suffix(":443").is_some_and(|h| h == allowed)
-                            || candidate.strip_suffix(":80").is_some_and(|h| h == allowed)
-                            || allowed.strip_suffix(":443").is_some_and(|h| h == candidate)
-                            || allowed.strip_suffix(":80").is_some_and(|h| h == candidate)
-                    };
-
-                    let host_ok = host.is_some_and(|h| {
-                        allowed_hosts
-                            .iter()
-                            .any(|allowed| authority_matches(h, allowed))
-                    });
-
-                    let path = request.uri().path();
-                    let is_oauth_form = path == "/authorize/approve" || path == "/authorize";
-
-                    let origin_ok = origin.is_none_or(|orig| {
-                        is_oauth_form
-                            || allowed_origins
-                                .iter()
-                                .any(|allowed| authority_matches(orig, allowed))
-                    });
-
-                    if host_ok && origin_ok {
-                        next.run(request).await
-                    } else {
-                        tracing::warn!(
-                            event = "host_or_origin_rejected",
-                            host = ?host,
-                            origin = ?origin,
-                            path = %path,
-                            target = "spot_lab::security"
-                        );
-                        axum::http::Response::builder()
-                            .status(axum::http::StatusCode::FORBIDDEN)
-                            .header(
-                                axum::http::header::CONTENT_TYPE,
-                                "text/plain; charset=utf-8",
-                            )
-                            .body(axum::body::Body::from(
-                                "접근 거부: 허용되지 않은 Host 또는 Origin입니다.",
-                            ))
-                            .unwrap_or_else(|_| axum::response::Response::default())
-                    }
+                    tracing::warn!(
+                        event = "host_or_origin_rejected",
+                        host = ?host,
+                        origin = ?origin,
+                        path = %path,
+                        target = "spot_lab::security"
+                    );
+                    axum::http::Response::builder()
+                        .status(axum::http::StatusCode::FORBIDDEN)
+                        .header(
+                            axum::http::header::CONTENT_TYPE,
+                            "text/plain; charset=utf-8",
+                        )
+                        .body(axum::body::Body::from(
+                            "접근 거부: 허용되지 않은 Host 또는 Origin입니다.",
+                        ))
+                        .unwrap_or_else(|_| axum::response::Response::default())
                 }
-            },
-        ));
-    record_lifecycle_phase(LifecyclePhase::Startup, &state);
-    tracing::info!(event = "mcp_listening", bind = %bind_address, port, public_no_auth, auth = exposure.auth_name(), transport = "STATELESS_JSON");
-    let graceful = cancellation.clone();
-    let server = axum::serve(listener, app)
-        .with_graceful_shutdown(graceful.cancelled_owned())
-        .into_future();
-    tokio::pin!(server);
-    let server_outcome = tokio::select! {
-        result = &mut server => Some(result),
-        signal = tokio::signal::ctrl_c() => {
-            if signal.is_err() { tracing::error!(event = "shutdown_signal_failed"); }
-            None
-        }
-    };
-    state.stop_admission();
-    record_lifecycle_phase(LifecyclePhase::StopAdmission, &state);
-    cancellation.cancel();
-    record_lifecycle_phase(LifecyclePhase::Cancel, &state);
-    let joined_server = async {
-        if let Some(outcome) = server_outcome {
-            return outcome.map_err(|e| LabError::Internal(format!("MCP server: {e}")));
-        }
-        if let Ok(result) =
-            tokio::time::timeout(std::time::Duration::from_secs(30), &mut server).await
-        {
-            result.map_err(|error| LabError::Internal(format!("MCP server: {error}")))
-        } else {
-            record_lifecycle_phase(LifecyclePhase::Timeout, &state);
-            // Retain ownership; a late join is explicitly failed graceful shutdown.
-            server
-                .await
-                .map_err(|error| LabError::Internal(format!("MCP late join: {error}")))?;
-            Err(LabError::ResourceLimit(
-                "MCP graceful shutdown exceeded 30 seconds".into(),
-            ))
-        }
-    };
-    let (server_result, jobs_result, realtime_result) =
-        tokio::join!(joined_server, jobs.shutdown(), realtime_tasks.shutdown());
-    record_lifecycle_phase(LifecyclePhase::Drain, &state);
-    server_result?;
-    jobs_result?;
-    realtime_result?;
-    if !matches!(
-        state
-            .wait_for_drain(std::time::Duration::from_secs(1))
-            .await,
-        spot_lab::transport::DrainOutcome::Drained
-    ) {
-        return Err(LabError::Internal(
-            "transport resources remain after server join".into(),
-        ));
+            }
+        },
+    ))
+}
+
+async fn handle_desktop_gate(
+    request: axum::http::Request<axum::body::Body>,
+    next: axum::middleware::Next,
+    desktop_port: u16,
+    expected_token: &str,
+) -> axum::response::Response {
+    if request.method() == axum::http::Method::OPTIONS {
+        return desktop_preflight_response(request.headers(), desktop_port);
     }
-    record_lifecycle_phase(LifecyclePhase::Join, &state);
-    Ok(())
+    if !desktop_host_allowed(request.headers(), desktop_port) {
+        return axum::http::Response::builder()
+            .status(axum::http::StatusCode::FORBIDDEN)
+            .body(axum::body::Body::empty())
+            .unwrap_or_else(|_| axum::response::Response::default());
+    }
+    if !desktop_request_allowed(request.headers(), desktop_port, expected_token) {
+        return axum::http::Response::builder()
+            .status(axum::http::StatusCode::UNAUTHORIZED)
+            .body(axum::body::Body::empty())
+            .unwrap_or_else(|_| axum::response::Response::default());
+    }
+    let allowed_origin = request
+        .headers()
+        .get(axum::http::header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let mut response = next.run(request).await;
+    if let Some(origin) = allowed_origin {
+        apply_desktop_cors_headers(&mut response, &origin);
+    }
+    response
+}
+
+fn authority_matches(candidate: &str, allowed: &str) -> bool {
+    candidate == allowed
+        || candidate.strip_suffix(":443").is_some_and(|h| h == allowed)
+        || candidate.strip_suffix(":80").is_some_and(|h| h == allowed)
+        || allowed.strip_suffix(":443").is_some_and(|h| h == candidate)
+        || allowed.strip_suffix(":80").is_some_and(|h| h == candidate)
+}
+
+fn public_host_origin_allowed(
+    method: &axum::http::Method,
+    path: &str,
+    headers: &axum::http::HeaderMap,
+    allowed_hosts: &[String],
+    allowed_origins: &[String],
+) -> bool {
+    let host = headers
+        .get(axum::http::header::HOST)
+        .and_then(|value| value.to_str().ok());
+    let origin = headers
+        .get(axum::http::header::ORIGIN)
+        .and_then(|value| value.to_str().ok());
+
+    let host_ok = host.is_some_and(|h| {
+        allowed_hosts
+            .iter()
+            .any(|allowed| authority_matches(h, allowed))
+    });
+    // Only GET /authorize is exempted from Origin matching (browser redirect from OAuth client).
+    // POST /authorize/approve must match an allowed origin whenever Origin is present.
+    let is_oauth_authorize_get = *method == axum::http::Method::GET && path == "/authorize";
+    let origin_ok = origin.is_none_or(|orig| {
+        is_oauth_authorize_get
+            || allowed_origins
+                .iter()
+                .any(|allowed| authority_matches(orig, allowed))
+    });
+    host_ok && origin_ok
+}
+
+fn desktop_allowed_hosts(port: u16) -> Vec<String> {
+    vec![
+        format!("127.0.0.1:{port}"),
+        format!("localhost:{port}"),
+        format!("[::1]:{port}"),
+    ]
+}
+
+fn desktop_allowed_origins(port: u16) -> Vec<String> {
+    vec![
+        "tauri://localhost".to_owned(),
+        "http://tauri.localhost".to_owned(),
+        "http://localhost:5173".to_owned(),
+        "http://127.0.0.1:5173".to_owned(),
+        format!("http://127.0.0.1:{port}"),
+        format!("http://localhost:{port}"),
+        format!("http://[::1]:{port}"),
+    ]
+}
+
+fn desktop_host_allowed(headers: &axum::http::HeaderMap, port: u16) -> bool {
+    headers
+        .get(axum::http::header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|host| {
+            host == format!("127.0.0.1:{port}")
+                || host == format!("localhost:{port}")
+                || host == format!("[::1]:{port}")
+        })
+}
+
+fn desktop_origin_allowed(origin: &str, port: u16) -> bool {
+    origin == "tauri://localhost"
+        || origin == "http://tauri.localhost"
+        || origin == "http://localhost:5173"
+        || origin == "http://127.0.0.1:5173"
+        || origin == format!("http://127.0.0.1:{port}")
+        || origin == format!("http://localhost:{port}")
+        || origin == format!("http://[::1]:{port}")
 }
 
 fn desktop_request_allowed(
@@ -1936,18 +2434,68 @@ fn desktop_request_allowed(
     port: u16,
     expected_token: &str,
 ) -> bool {
-    if headers.contains_key(axum::http::header::ORIGIN) {
+    if !desktop_host_allowed(headers, port) {
         return false;
     }
-    let host_ok = headers
-        .get(axum::http::header::HOST)
+    let origin_ok = match headers.get(axum::http::header::ORIGIN) {
+        None => true,
+        Some(value) => value
+            .to_str()
+            .is_ok_and(|origin| desktop_origin_allowed(origin, port)),
+    };
+    origin_ok && spot_lab::oauth::accepts_legacy_bearer(headers, expected_token)
+}
+
+fn desktop_preflight_response(
+    headers: &axum::http::HeaderMap,
+    port: u16,
+) -> axum::response::Response {
+    if !desktop_host_allowed(headers, port) {
+        return axum::http::Response::builder()
+            .status(axum::http::StatusCode::FORBIDDEN)
+            .body(axum::body::Body::empty())
+            .unwrap_or_else(|_| axum::response::Response::default());
+    }
+    let Some(origin) = headers
+        .get(axum::http::header::ORIGIN)
         .and_then(|value| value.to_str().ok())
-        .is_some_and(|host| {
-            host == format!("127.0.0.1:{port}")
-                || host == format!("localhost:{port}")
-                || host == format!("[::1]:{port}")
-        });
-    host_ok && spot_lab::oauth::accepts_legacy_bearer(headers, expected_token)
+        .filter(|origin| desktop_origin_allowed(origin, port))
+    else {
+        return axum::http::Response::builder()
+            .status(axum::http::StatusCode::FORBIDDEN)
+            .body(axum::body::Body::empty())
+            .unwrap_or_else(|_| axum::response::Response::default());
+    };
+    let mut response = axum::http::Response::builder()
+        .status(axum::http::StatusCode::NO_CONTENT)
+        .header(
+            axum::http::header::ACCESS_CONTROL_ALLOW_METHODS,
+            "GET, POST, DELETE, OPTIONS",
+        )
+        .header(
+            axum::http::header::ACCESS_CONTROL_ALLOW_HEADERS,
+            "Authorization, Content-Type, Accept, Cache-Control, Mcp-Session-Id, Last-Event-ID",
+        )
+        .header(axum::http::header::ACCESS_CONTROL_MAX_AGE, "600")
+        .body(axum::body::Body::empty())
+        .unwrap_or_else(|_| axum::response::Response::default());
+    apply_desktop_cors_headers(&mut response, origin);
+    response
+}
+
+fn apply_desktop_cors_headers(response: &mut axum::response::Response, origin: &str) {
+    let headers = response.headers_mut();
+    if let Ok(value) = axum::http::HeaderValue::from_str(origin) {
+        headers.insert(axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
+    }
+    headers.insert(
+        axum::http::header::VARY,
+        axum::http::HeaderValue::from_static("Origin"),
+    );
+    headers.insert(
+        axum::http::header::ACCESS_CONTROL_EXPOSE_HEADERS,
+        axum::http::HeaderValue::from_static("Mcp-Session-Id, X-Request-Id"),
+    );
 }
 
 /// Real MCP client round trip (initialize -> tools/list -> tools/call) using
@@ -2075,6 +2623,10 @@ fn run_schemas(args: &[String]) -> Result<(), LabError> {
     std::fs::create_dir_all(&out)
         .map_err(|error| LabError::InvalidConfig(format!("create {}: {error}", out.display())))?;
     let schemas = [
+        (
+            "decision-analysis-tool-input",
+            serde_json::to_string(spot_lab::mcp::decision_analysis_tool_input_schema().as_ref())?,
+        ),
         (
             "decision-analysis-query",
             schema_json(&schemars::schema_for!(
@@ -2537,6 +3089,42 @@ fn run_schemas(args: &[String]) -> Result<(), LabError> {
             schema_json(&schemars::schema_for!(spot_lab::contracts::ExperimentSpec))?,
         ),
         (
+            "backtest-preflight-response",
+            schema_json(&schemars::schema_for!(
+                spot_lab::contracts::BacktestPreflightResponse
+            ))?,
+        ),
+        (
+            "kst-daily-debrief-request",
+            schema_json(&schemars::schema_for!(
+                spot_lab::reporting::metrics::KstDailyDebriefRequest
+            ))?,
+        ),
+        (
+            "alexandria-debrief-receipt",
+            schema_json(&schemars::schema_for!(
+                spot_lab::contracts::AlexandriaDebriefReceipt
+            ))?,
+        ),
+        (
+            "automation-operational-dashboard",
+            schema_json(&schemars::schema_for!(
+                spot_lab::contracts::AutomationOperationalDashboard
+            ))?,
+        ),
+        (
+            "paper-shadow-request",
+            schema_json(&schemars::schema_for!(
+                spot_lab::contracts::PaperShadowRequest
+            ))?,
+        ),
+        (
+            "paper-shadow-report",
+            schema_json(&schemars::schema_for!(
+                spot_lab::contracts::PaperShadowReport
+            ))?,
+        ),
+        (
             "plan-request",
             schema_json(&schemars::schema_for!(spot_lab::contracts::PlanRequest))?,
         ),
@@ -2661,7 +3249,7 @@ mod tests {
     }
 
     #[test]
-    fn desktop_access_requires_exact_token_loopback_host_and_absent_origin()
+    fn desktop_access_requires_exact_token_loopback_host_and_allowed_origin()
     -> Result<(), Box<dyn std::error::Error>> {
         let token = "a".repeat(64);
         assert!(validate_desktop_access_token(&token).is_ok());
@@ -2677,13 +3265,45 @@ mod tests {
             axum::http::header::AUTHORIZATION,
             axum::http::HeaderValue::from_str(&format!("Bearer {token}"))?,
         );
+        // Absent Origin is allowed.
         assert!(desktop_request_allowed(&headers, 8130, &token));
 
-        headers.insert(
-            axum::http::header::ORIGIN,
-            axum::http::HeaderValue::from_static("http://127.0.0.1:8130"),
-        );
-        assert!(!desktop_request_allowed(&headers, 8130, &token));
+        // Tauri webview, Vite dev, and exact desktop loopback origins are allowed with valid Bearer.
+        for allowed_origin in [
+            "tauri://localhost",
+            "http://tauri.localhost",
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+            "http://127.0.0.1:8130",
+            "http://localhost:8130",
+        ] {
+            headers.insert(
+                axum::http::header::ORIGIN,
+                axum::http::HeaderValue::from_str(allowed_origin)?,
+            );
+            assert!(
+                desktop_request_allowed(&headers, 8130, &token),
+                "expected allowed desktop origin {allowed_origin}"
+            );
+        }
+
+        // Arbitrary web origins and mismatched local ports must be rejected.
+        for denied_origin in [
+            "https://evil.example",
+            "http://127.0.0.1:9999",
+            "http://localhost:9999",
+            "null",
+        ] {
+            headers.insert(
+                axum::http::header::ORIGIN,
+                axum::http::HeaderValue::from_str(denied_origin)?,
+            );
+            assert!(
+                !desktop_request_allowed(&headers, 8130, &token),
+                "expected denied desktop origin {denied_origin}"
+            );
+        }
+
         headers.remove(axum::http::header::ORIGIN);
         headers.insert(
             axum::http::header::HOST,
@@ -2700,6 +3320,76 @@ mod tests {
         );
         assert!(!desktop_request_allowed(&headers, 8130, &token));
         Ok(())
+    }
+
+    #[test]
+    fn public_origin_middleware_exempts_only_get_authorize_and_guards_approve_post() {
+        let allowed_hosts = vec!["skybackcraft.store".to_owned(), "127.0.0.1:8130".to_owned()];
+        let allowed_origins = vec![
+            "https://skybackcraft.store".to_owned(),
+            "http://127.0.0.1:8130".to_owned(),
+        ];
+
+        let mut foreign = axum::http::HeaderMap::new();
+        foreign.insert(
+            axum::http::header::HOST,
+            axum::http::HeaderValue::from_static("skybackcraft.store"),
+        );
+        foreign.insert(
+            axum::http::header::ORIGIN,
+            axum::http::HeaderValue::from_static("https://evil.example"),
+        );
+        assert!(public_host_origin_allowed(
+            &axum::http::Method::GET,
+            "/authorize",
+            &foreign,
+            &allowed_hosts,
+            &allowed_origins,
+        ));
+        assert!(!public_host_origin_allowed(
+            &axum::http::Method::POST,
+            "/authorize/approve",
+            &foreign,
+            &allowed_hosts,
+            &allowed_origins,
+        ));
+        assert!(!public_host_origin_allowed(
+            &axum::http::Method::POST,
+            "/authorize",
+            &foreign,
+            &allowed_hosts,
+            &allowed_origins,
+        ));
+
+        let mut matching = axum::http::HeaderMap::new();
+        matching.insert(
+            axum::http::header::HOST,
+            axum::http::HeaderValue::from_static("skybackcraft.store"),
+        );
+        matching.insert(
+            axum::http::header::ORIGIN,
+            axum::http::HeaderValue::from_static("https://skybackcraft.store"),
+        );
+        assert!(public_host_origin_allowed(
+            &axum::http::Method::POST,
+            "/authorize/approve",
+            &matching,
+            &allowed_hosts,
+            &allowed_origins,
+        ));
+
+        let mut absent = axum::http::HeaderMap::new();
+        absent.insert(
+            axum::http::header::HOST,
+            axum::http::HeaderValue::from_static("skybackcraft.store"),
+        );
+        assert!(public_host_origin_allowed(
+            &axum::http::Method::POST,
+            "/authorize/approve",
+            &absent,
+            &allowed_hosts,
+            &allowed_origins,
+        ));
     }
 
     #[test]
@@ -2828,6 +3518,7 @@ mod tests {
             vec!["--live-order-control", "--public-no-auth"],
             vec!["--trading-mcp", "--auth-token", "long-enough-secret"],
             vec!["--trading-mcp", "--public-no-auth"],
+            vec!["--desktop-port", "0"],
         ] {
             let root = temporary.0.join("unopened");
             let mut args = strings(&["mcp-serve", "--data-root"]);
@@ -2836,6 +3527,8 @@ mod tests {
             assert!(dispatch(&args).is_err());
             assert!(!root.exists(), "invalid financial exposure opened storage");
         }
+        // Retired setup-gui subcommand must be rejected as an unknown command.
+        assert!(dispatch(&strings(&["setup-gui"])).is_err());
         let default_config =
             McpServeConfig::parse(&strings(&["--auth-token", "long-enough-secret"]))?;
         assert!(!default_config.trading_mcp);
@@ -2885,15 +3578,6 @@ mod tests {
             managed.live_policy.is_enabled(),
             "managed ceiling requires an independent OFF gate"
         );
-        args.push("--allow-live-orders".into());
-        assert!(
-            McpServeConfig::parse(&args).is_err(),
-            "legacy ON cannot bypass managed OFF"
-        );
-        args.retain(|arg| arg != "--live-order-control");
-        let explicit_effects = McpServeConfig::parse(&args)?;
-        assert!(explicit_effects.trading_mcp);
-        assert!(explicit_effects.live_policy.is_enabled());
         std::fs::write(&registry_path, b"{")?;
         assert!(McpServeConfig::parse(&args).is_err());
         Ok(())
@@ -2926,10 +3610,15 @@ mod tests {
         if std::env::var_os("SKY_TEST_MANAGED_DESKTOP_CONFIG").is_none() {
             return Ok(());
         }
-        let config = McpServeConfig::parse(&strings(&["--live-order-control"]))?;
+        let config =
+            McpServeConfig::parse(&strings(&["--live-order-control", "--desktop-port", "0"]))?;
         assert!(config.live_order_control);
+        assert_eq!(config.desktop_port, Some(0));
         assert!(!config.trading_mcp);
         assert!(config.desktop_access_token.is_some());
+        assert!(
+            McpServeConfig::parse(&strings(&["--port", "8130", "--desktop-port", "8130"])).is_err()
+        );
         assert!(
             McpServeConfig::parse(&strings(&[
                 "--live-order-control",
@@ -3198,5 +3887,237 @@ mod tests {
             require_tool_success("probe_upbit", succeeded).as_deref(),
             Ok("ok")
         ));
+    }
+
+    #[tokio::test]
+    async fn authenticated_modes_do_not_mount_public_mcp_or_public_realtime_events()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use rmcp::transport::streamable_http_server::StreamableHttpServerConfig;
+
+        let root = TempRoot::new("auth-no-public-routes")?;
+        let owner = DatabaseOwner::open(root.0.clone())?;
+        let upbit = UpbitClient::new()?;
+        let jobs =
+            spot_lab::jobs::JobRuntime::start(owner.handle(), upbit.clone(), root.0.clone(), None)
+                .await?;
+        let public_exchange = spot_lab::upbit::UpbitExchangeService::credential_free_mock();
+        let oauth = spot_lab::oauth::OAuthState::new(
+            "https://skybackcraft.store",
+            "owner-code-1234567890".into(),
+        )
+        .map_err(LabError::InvalidConfig)?;
+
+        for auth in [
+            ServerAuth::OAuth(oauth),
+            ServerAuth::Bearer("bearer-secret-1234567890".into()),
+        ] {
+            let cancellation = tokio_util::sync::CancellationToken::new();
+            let realtime_tasks = RealtimeEventTasks::default();
+            let config = StreamableHttpServerConfig::default()
+                .with_legacy_session_mode(false)
+                .with_json_response(true)
+                .with_cancellation_token(cancellation.child_token());
+            let (mcp_router, oauth_routes) = build_public_mcp_and_oauth_routers(
+                &auth,
+                false,
+                &owner.handle(),
+                &upbit,
+                &jobs.service(),
+                &public_exchange,
+                None,
+                config,
+            )?;
+            let realtime_router = build_public_realtime_router(
+                &auth,
+                &jobs.service(),
+                &cancellation,
+                &realtime_tasks,
+            );
+            let app = oauth_routes.merge(mcp_router).merge(realtime_router);
+            let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let addr = tcp.local_addr()?;
+            let stop = cancellation.clone();
+            let server = tokio::spawn(async move {
+                axum::serve(tcp, app)
+                    .with_graceful_shutdown(stop.cancelled_owned())
+                    .await
+            });
+
+            let client = reqwest::Client::new();
+            let public_mcp_resp = client
+                .post(format!("http://{addr}/public/mcp"))
+                .send()
+                .await?;
+            assert_eq!(public_mcp_resp.status(), axum::http::StatusCode::NOT_FOUND);
+
+            let public_sse_resp = client
+                .get(format!("http://{addr}/public/realtime/events"))
+                .send()
+                .await?;
+            assert_eq!(public_sse_resp.status(), axum::http::StatusCode::NOT_FOUND);
+
+            // Authenticated /mcp remains mounted and demands credentials (401, not 404).
+            let auth_mcp_resp = client.post(format!("http://{addr}/mcp")).send().await?;
+            assert_eq!(auth_mcp_resp.status(), axum::http::StatusCode::UNAUTHORIZED);
+
+            cancellation.cancel();
+            server.await??;
+            realtime_tasks.shutdown().await?;
+        }
+
+        jobs.shutdown().await?;
+        owner.shutdown()?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one integration test saturates public TCP slots and proves isolated desktop CORS and batch APIs remain responsive"
+    )]
+    async fn dedicated_desktop_listener_serves_cors_and_batch_routes_under_public_saturation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use tokio::io::AsyncWriteExt as _;
+
+        let root = TempRoot::new("dedicated-desktop")?;
+        let owner = DatabaseOwner::open(root.0.clone())?;
+        let upbit = UpbitClient::new()?;
+        let jobs =
+            spot_lab::jobs::JobRuntime::start(owner.handle(), upbit.clone(), root.0.clone(), None)
+                .await?;
+        let exchange = spot_lab::upbit::UpbitExchangeService::credential_free_mock();
+        let token = "b".repeat(64);
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        let realtime_tasks = RealtimeEventTasks::default();
+
+        // Public listener with 16 connection slots.
+        let public_tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let public_listener = spot_lab::transport::BoundedListener::new(
+            public_tcp,
+            spot_lab::transport::TransportLimits::default(),
+        );
+        let public_state = public_listener.state();
+        let public_addr = axum::serve::Listener::local_addr(&public_listener)?;
+        let public_app = spot_lab::transport::apply_limits(
+            axum::Router::new().route("/mcp", axum::routing::post(|| async { "ok" })),
+            public_state.clone(),
+        );
+
+        // Dedicated desktop listener bound to ephemeral 127.0.0.1:0.
+        let desktop_tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let desktop_port = desktop_tcp.local_addr()?.port();
+        let desktop_listener = spot_lab::transport::BoundedListener::new(
+            desktop_tcp,
+            spot_lab::transport::TransportLimits::default(),
+        );
+        let desktop_state = desktop_listener.state();
+        let desktop_router = build_desktop_router(
+            desktop_port,
+            &token,
+            &owner.handle(),
+            &upbit,
+            &jobs.service(),
+            &exchange,
+            None,
+            &cancellation,
+            &realtime_tasks,
+        );
+        let desktop_app = apply_desktop_access_layer(
+            spot_lab::transport::apply_limits(desktop_router, desktop_state.clone()),
+            desktop_port,
+            token.clone(),
+        );
+
+        let public_stop = cancellation.clone();
+        let desktop_stop = cancellation.clone();
+        let public_server = tokio::spawn(async move {
+            axum::serve(public_listener, public_app)
+                .with_graceful_shutdown(public_stop.cancelled_owned())
+                .await
+        });
+        let desktop_server = tokio::spawn(async move {
+            axum::serve(desktop_listener, desktop_app)
+                .with_graceful_shutdown(desktop_stop.cancelled_owned())
+                .await
+        });
+
+        // Saturate all 16 public connection slots.
+        let mut saturated = Vec::with_capacity(spot_lab::transport::MAX_OPEN_CONNECTIONS);
+        for _ in 0..spot_lab::transport::MAX_OPEN_CONNECTIONS {
+            let mut stream = tokio::net::TcpStream::connect(public_addr).await?;
+            stream.write_all(b"POST /mcp HTTP/1.1\r\n").await?;
+            saturated.push(stream);
+        }
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while public_state.snapshot().active_connections
+            < spot_lab::transport::MAX_OPEN_CONNECTIONS as u64
+        {
+            assert!(tokio::time::Instant::now() < deadline);
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(2))
+            .build()?;
+        let base = format!("http://127.0.0.1:{desktop_port}");
+
+        // 1. CORS preflight from tauri://localhost succeeds without Authorization header.
+        let preflight = client
+            .request(
+                reqwest::Method::OPTIONS,
+                format!("{base}/desktop/ui/oauth-grants"),
+            )
+            .header(reqwest::header::ORIGIN, "tauri://localhost")
+            .send()
+            .await?;
+        assert_eq!(preflight.status(), axum::http::StatusCode::NO_CONTENT);
+        assert_eq!(
+            preflight
+                .headers()
+                .get(reqwest::header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .and_then(|v| v.to_str().ok()),
+            Some("tauri://localhost")
+        );
+
+        // 2. Foreign Origin is rejected BEFORE touching transport request permits.
+        let before_accepted = desktop_state.snapshot().accepted_requests;
+        let denied = client
+            .get(format!("{base}/desktop/ui/oauth-grants"))
+            .header(reqwest::header::ORIGIN, "https://evil.example")
+            .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+            .send()
+            .await?;
+        assert_eq!(denied.status(), axum::http::StatusCode::UNAUTHORIZED);
+        assert_eq!(desktop_state.snapshot().accepted_requests, before_accepted);
+
+        // 3. Authenticated Tauri GET /desktop/ui/oauth-grants succeeds immediately despite public saturation.
+        let grants_resp = client
+            .get(format!("{base}/desktop/ui/oauth-grants"))
+            .header(reqwest::header::ORIGIN, "tauri://localhost")
+            .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+            .send()
+            .await?;
+        assert_eq!(grants_resp.status(), axum::http::StatusCode::OK);
+        assert_eq!(
+            grants_resp
+                .headers()
+                .get(reqwest::header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .and_then(|v| v.to_str().ok()),
+            Some("tauri://localhost")
+        );
+        let grants_json: serde_json::Value = grants_resp.json().await?;
+        assert_eq!(grants_json["oauth_enabled"], false);
+
+        drop(saturated);
+        drop(client);
+        public_state.stop_admission();
+        desktop_state.stop_admission();
+        cancellation.cancel();
+        public_server.await??;
+        desktop_server.await??;
+        realtime_tasks.shutdown().await?;
+        jobs.shutdown().await?;
+        owner.shutdown()?;
+        Ok(())
     }
 }

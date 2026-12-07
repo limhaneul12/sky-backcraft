@@ -7,10 +7,10 @@ use crate::contracts::{
     AutomationIntentId, AutomationOrderIdentifier, AutomationOrderView, AutomationReviewAction,
     AutomationReviewFee, AutomationReviewFill, AutomationReviewOpeningInventory,
     AutomationReviewOrder, AutomationReviewSession, AutomationReviewSnapshot, AutomationRiskPolicy,
-    AutomationSessionId, AutomationSessionMode, AutomationSessionState, CandleInterval,
-    CandleObservation, ContentHash, FrozenPolicyRevision, LabError, MarketId, ObservationId,
-    PolicyRevisionRef, PriceKrw, QuoteAmount, UtcTimestamp, observation_digest,
-    validate_frozen_policy,
+    AutomationSessionId, AutomationSessionMode, AutomationSessionState, AutomationSessionView,
+    CandleInterval, CandleObservation, ContentHash, FrozenPolicyRevision, LabError, MarketId,
+    ObservationId, PolicyRevisionRef, PriceKrw, ProbeCount, QuoteAmount, UtcTimestamp,
+    observation_digest, validate_frozen_policy,
 };
 use rusqlite::{
     Connection, OptionalExtension, TransactionBehavior, params, params_from_iter,
@@ -20,6 +20,60 @@ use rust_decimal::Decimal;
 use std::collections::{BTreeMap, BTreeSet};
 
 impl Store {
+    pub(crate) fn automation_review_candle_tail(
+        &self,
+        session: &AutomationSessionView,
+        cutoff: UtcTimestamp,
+        count: ProbeCount,
+    ) -> Result<Vec<CandleObservation>, LabError> {
+        let limit = count.get();
+        let row_count = usize::try_from(limit).map_err(|_| {
+            LabError::ResourceLimit("automation window count exceeds capacity".into())
+        })?;
+        let max_row_bytes =
+            i64::try_from(crate::contracts::MAX_AUTOMATION_REVIEW_BYTES / row_count)
+                .map_err(|_| LabError::ResourceLimit("automation window budget overflow".into()))?;
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT observation_id,close_time_utc,content_digest,
+                    CASE WHEN length(CAST(candle_json AS BLOB))<=?4 THEN candle_json END
+             FROM automation_candles WHERE session_id=?1 AND close_time_utc<=?2
+             ORDER BY close_time_utc DESC LIMIT ?3",
+            )
+            .map_err(super::sql_error)?;
+        let mut rows = statement
+            .query(params![
+                session.session_id.as_str(),
+                cutoff.to_rfc3339(),
+                limit,
+                max_row_bytes,
+            ])
+            .map_err(super::sql_error)?;
+        let mut candles = Vec::new();
+        while let Some(row) = rows.next().map_err(super::sql_error)? {
+            let json: Option<String> = row.get(3).map_err(super::sql_error)?;
+            let json = json.ok_or_else(|| {
+                LabError::ResourceLimit(
+                    "automation candle exceeds the bounded window budget".into(),
+                )
+            })?;
+            let (id, close, digest) = (
+                row.get(0).map_err(super::sql_error)?,
+                row.get(1).map_err(super::sql_error)?,
+                row.get(2).map_err(super::sql_error)?,
+            );
+            candles.push(decode_review_candle(
+                (id, close, digest, json),
+                &session.market,
+                session.decision_interval,
+                session.updated_at_utc,
+            )?);
+        }
+        candles.reverse();
+        Ok(candles)
+    }
+
     pub(crate) fn automation_review_decisions(
         &mut self,
         session_id: &AutomationSessionId,
@@ -414,28 +468,42 @@ fn load_review_candles(
         .collect::<Result<Vec<_>, _>>()
         .map_err(super::sql_error)?;
     rows.into_iter()
-        .map(|(raw_id, raw_close, raw_digest, raw_candle)| {
-            let observation_id = ObservationId::new(raw_id)?;
-            let close_time = UtcTimestamp::parse_rfc3339(&raw_close)?;
-            let content_digest = ContentHash::try_from(raw_digest)?;
-            let observation: CandleObservation =
-                serde_json::from_str(&raw_candle).map_err(super::json_error)?;
-            validate_candle_link(
-                &observation,
-                &observation_id,
-                &content_digest,
-                close_time,
+        .map(|row| {
+            decode_review_candle(
+                row,
                 &session.market,
                 session.decision_interval,
-            )?;
-            if close_time > session.updated_at_utc {
-                return Err(LabError::DataCorrupt(
-                    "persisted automation candle is later than its session record".into(),
-                ));
-            }
-            Ok(observation)
+                session.updated_at_utc,
+            )
         })
         .collect()
+}
+
+fn decode_review_candle(
+    (raw_id, raw_close, raw_digest, raw_candle): (String, String, String, String),
+    market: &MarketId,
+    interval: CandleInterval,
+    session_updated_at: UtcTimestamp,
+) -> Result<CandleObservation, LabError> {
+    let observation_id = ObservationId::new(raw_id)?;
+    let close_time = UtcTimestamp::parse_rfc3339(&raw_close)?;
+    let content_digest = ContentHash::try_from(raw_digest)?;
+    let observation: CandleObservation =
+        serde_json::from_str(&raw_candle).map_err(super::json_error)?;
+    validate_candle_link(
+        &observation,
+        &observation_id,
+        &content_digest,
+        close_time,
+        market,
+        interval,
+    )?;
+    if close_time > session_updated_at {
+        return Err(LabError::DataCorrupt(
+            "persisted automation candle is later than its session record".into(),
+        ));
+    }
+    Ok(observation)
 }
 
 fn load_review_snapshot(

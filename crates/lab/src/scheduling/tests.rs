@@ -105,9 +105,11 @@ fn schedule_request_enforces_joint_collection_and_control_bounds() {
         MarketId::parse_upbit("KRW-XRP").expect("market"),
     ];
     value.interval = CandleInterval::M1;
-    value.lookback_bars = 10_000;
-    value.validate().expect("30k rows accepted");
-    value.lookback_bars = 10_001;
+    let max_per_market =
+        u32::try_from(crate::contracts::MAX_DATASET_ROWS / 3).expect("row bound fits u32");
+    value.lookback_bars = max_per_market;
+    value.validate().expect("200k-capped rows accepted");
+    value.lookback_bars = max_per_market + 1;
     assert!(matches!(value.validate(), Err(LabError::ResourceLimit(_))));
     value.lookback_bars = 1;
     value.cadence_seconds = 59;

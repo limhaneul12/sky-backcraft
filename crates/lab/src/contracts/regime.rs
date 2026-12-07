@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 pub const CLASSIFIER_REVISION: &str = "rule-v1-ohlcv-sma-slope-vol";
 pub const MAX_CLASSIFIER_LOOKBACK: usize = 5_000;
+pub const MAX_REGIME_HYSTERESIS_BARS: u32 = 5_000;
 
 /// Deterministic, frozen rule classifier parameters.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -143,14 +144,76 @@ pub struct RegimeObservation {
 pub enum RegimeGateAction {
     Enabled,
     Disabled,
-    ReducedExposure { max_weight: Weight },
+    ReducedExposure {
+        max_weight: Weight,
+    },
+    /// Opt-in v1 policy that separates entry permission, position management,
+    /// and the account-wide gross-exposure budget.
+    AdaptiveV1 {
+        entry: RegimeEntryAction,
+        position: RegimePositionAction,
+        risk_budget: RegimeRiskBudgetAction,
+        /// Consecutive candidate labels required before changing the applied
+        /// regime. `1` disables temporal hysteresis.
+        hysteresis_bars: u32,
+        /// Completed bars the applied regime must remain active before the
+        /// next non-UNKNOWN transition can take effect.
+        min_dwell_bars: u32,
+    },
+}
+
+/// Whether an adaptive regime permits increasing a position from cash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RegimeEntryAction {
+    Allow,
+    Block,
+}
+
+/// Independent policy for managing an existing position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+pub enum RegimePositionAction {
+    /// Apply the strategy's target as evaluated, including strategy exits.
+    FollowStrategy,
+    /// Keep or reduce exposure; a larger strategy target cannot add exposure.
+    HoldExisting,
+    /// Reduce an existing position to this ceiling, never increase it.
+    ReduceTo { max_weight: Weight },
+    /// Explicitly close the existing position on this applied regime.
+    Liquidate,
+}
+
+/// Independent account-level gross exposure policy for one applied regime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+pub enum RegimeRiskBudgetAction {
+    /// Use only the portfolio's frozen gross exposure limit.
+    PortfolioDefault,
+    /// Further cap gross account exposure; sells remain available above it.
+    MaxGrossExposure { max_weight: Weight },
+}
+
+impl RegimeRiskBudgetAction {
+    /// Additional account-wide gross exposure ceiling, if configured.
+    #[must_use]
+    pub const fn max_gross_exposure(self) -> Option<Weight> {
+        match self {
+            Self::PortfolioDefault => None,
+            Self::MaxGrossExposure { max_weight } => Some(max_weight),
+        }
+    }
 }
 
 impl RegimeGateAction {
     /// Whether strategy entries are permitted under this action.
     #[must_use]
     pub fn allows_entries(&self) -> bool {
-        !matches!(self, Self::Disabled)
+        match self {
+            Self::Disabled => false,
+            Self::AdaptiveV1 { entry, .. } => *entry == RegimeEntryAction::Allow,
+            Self::Enabled | Self::ReducedExposure { .. } => true,
+        }
     }
 
     /// Exposure ceiling implied by this action; `None` means uncapped.
@@ -160,6 +223,13 @@ impl RegimeGateAction {
             Self::Enabled => None,
             Self::Disabled => Some(Weight::new(rust_decimal::Decimal::ZERO).ok()?),
             Self::ReducedExposure { max_weight } => Some(*max_weight),
+            Self::AdaptiveV1 { position, .. } => match position {
+                RegimePositionAction::FollowStrategy | RegimePositionAction::HoldExisting => None,
+                RegimePositionAction::ReduceTo { max_weight } => Some(*max_weight),
+                RegimePositionAction::Liquidate => {
+                    Some(Weight::new(rust_decimal::Decimal::ZERO).ok()?)
+                }
+            },
         }
     }
 }
@@ -176,14 +246,25 @@ pub struct RegimeGateRule {
 
 impl RegimeGateRule {
     /// # Errors
-    /// Rejects negative or oversized exposure caps.
+    /// Rejects invalid exposure caps and mixed or inconsistent adaptive rules.
     pub fn validate(&self) -> Result<(), LabError> {
+        let mut adaptive_mode = None;
+        let mut transition_controls = None;
         for (name, action) in [
             ("trend_up", &self.trend_up),
             ("trend_down", &self.trend_down),
             ("chop", &self.chop),
             ("unknown", &self.unknown),
         ] {
+            let is_adaptive = matches!(action, RegimeGateAction::AdaptiveV1 { .. });
+            if adaptive_mode.is_some_and(|adaptive| adaptive != is_adaptive) {
+                return Err(LabError::InvalidConfig(
+                    "regime gate must use either legacy actions or ADAPTIVE_V1 for all labels"
+                        .into(),
+                ));
+            }
+            adaptive_mode = Some(is_adaptive);
+
             if let RegimeGateAction::ReducedExposure { max_weight } = action
                 && (max_weight.get() <= rust_decimal::Decimal::ZERO
                     || max_weight.get() > rust_decimal::Decimal::ONE)
@@ -192,8 +273,63 @@ impl RegimeGateRule {
                     "{name} reduced exposure must be in (0,1]"
                 )));
             }
+
+            if let RegimeGateAction::AdaptiveV1 {
+                position,
+                risk_budget,
+                hysteresis_bars,
+                min_dwell_bars,
+                ..
+            } = action
+            {
+                if !(1..=MAX_REGIME_HYSTERESIS_BARS).contains(hysteresis_bars)
+                    || *min_dwell_bars > MAX_REGIME_HYSTERESIS_BARS
+                {
+                    return Err(LabError::InvalidConfig(format!(
+                        "{name} adaptive hysteresis and dwell must be in bounded bar ranges"
+                    )));
+                }
+                if let RegimePositionAction::ReduceTo { max_weight } = position
+                    && (max_weight.get() <= rust_decimal::Decimal::ZERO
+                        || max_weight.get() > rust_decimal::Decimal::ONE)
+                {
+                    return Err(LabError::InvalidConfig(format!(
+                        "{name} position reduction must be in (0,1]"
+                    )));
+                }
+                if let RegimeRiskBudgetAction::MaxGrossExposure { max_weight } = risk_budget
+                    && (max_weight.get() < rust_decimal::Decimal::ZERO
+                        || max_weight.get() > rust_decimal::Decimal::ONE)
+                {
+                    return Err(LabError::InvalidConfig(format!(
+                        "{name} account risk budget must be in [0,1]"
+                    )));
+                }
+                let controls = (*hysteresis_bars, *min_dwell_bars);
+                if transition_controls.is_some_and(|current| current != controls) {
+                    return Err(LabError::InvalidConfig(
+                        "ADAPTIVE_V1 hysteresis and dwell must match across all labels".into(),
+                    ));
+                }
+                transition_controls = Some(controls);
+            }
         }
         Ok(())
+    }
+
+    /// Shared timing controls for a validated adaptive rule, if enabled.
+    #[must_use]
+    pub(crate) fn adaptive_controls(&self) -> Option<(u32, u32)> {
+        match self.action(RegimeLabel::TrendUp) {
+            RegimeGateAction::AdaptiveV1 {
+                hysteresis_bars,
+                min_dwell_bars,
+                ..
+            } => Some((*hysteresis_bars, *min_dwell_bars)),
+            RegimeGateAction::Enabled
+            | RegimeGateAction::Disabled
+            | RegimeGateAction::ReducedExposure { .. } => None,
+        }
     }
 
     /// The action for one label.

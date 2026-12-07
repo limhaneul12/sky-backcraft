@@ -132,6 +132,11 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0026_decision_deferred_automation_events",
         include_str!("migrations/0026_decision_deferred_automation_events.sql"),
     ),
+    (
+        27,
+        "0027_automation_debrief_receipts",
+        include_str!("migrations/0027_automation_debrief_receipts.sql"),
+    ),
 ];
 
 pub(super) fn apply(connection: &mut Connection) -> Result<(), LabError> {

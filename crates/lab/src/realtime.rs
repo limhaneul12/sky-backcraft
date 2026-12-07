@@ -4,6 +4,7 @@ mod parser;
 mod runtime;
 mod state;
 mod subscription;
+mod telemetry;
 
 #[cfg(test)]
 mod tests;
@@ -32,6 +33,7 @@ use subscription::{canonical_subscriptions, websocket_type_for_interval};
 
 pub use state::LatestMarketPrice;
 pub use subscription::PublicMarketSubscription;
+pub(crate) use telemetry::FeedTelemetry;
 
 struct ProviderRecoveryPage<'a> {
     subscription: &'a PublicMarketSubscription,
@@ -303,6 +305,7 @@ struct FeedShared {
     subscriptions: watch::Sender<Vec<PublicMarketSubscription>>,
     health: watch::Sender<PublicMarketFeedHealth>,
     cache: std::sync::Mutex<FeedCache>,
+    telemetry: std::sync::Mutex<FeedTelemetry>,
     notify: Arc<Notify>,
     config: PublicMarketFeedConfig,
 }
@@ -342,6 +345,14 @@ impl PublicMarketFeed {
                 reconnect_count: 0,
                 dropped_messages: 0,
                 ready_for_decisions: false,
+                received_event_count: 0,
+                events_last_60s: 0,
+                disconnect_count: 0,
+                last_disconnected_at_utc: None,
+                last_reconnect_duration_ms: None,
+                total_downtime_ms: 0,
+                recent_reconnects: Vec::new(),
+                throughput_history: Vec::new(),
                 readiness_blockers: Vec::new(),
                 subscription_readiness: Vec::new(),
             },
@@ -358,6 +369,7 @@ impl PublicMarketFeed {
             subscriptions: subscription_tx,
             health: health_tx,
             cache: std::sync::Mutex::new(FeedCache::new(cached_bars_per_subscription)),
+            telemetry: std::sync::Mutex::new(FeedTelemetry::new()),
             notify: Arc::new(Notify::new()),
             config,
         });
@@ -1417,6 +1429,9 @@ impl PublicMarketFeed {
         }
         health.status.readiness_blockers = blockers;
         health.status.subscription_readiness = readiness;
+        if let Ok(telemetry) = self.shared.telemetry.lock() {
+            telemetry.apply_to_status(&mut health.status, now);
+        }
         health
     }
 

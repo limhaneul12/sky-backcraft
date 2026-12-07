@@ -90,6 +90,17 @@ fn legacy_missing_position_weight_does_not_turn_saved_buy_intent_into_strategy_a
         explanation.condition_trace_capture,
         SavedFactCaptureStatus::NotCaptured
     );
+    let rationale = explanation.unified_rationale();
+    assert_eq!(
+        rationale.condition_trace_capture,
+        SavedFactCaptureStatus::NotCaptured
+    );
+    assert!(rationale.failed_conditions.is_empty());
+    assert!(rationale.not_captured_conditions.is_empty());
+    assert!(rationale.unknown_conditions.is_empty());
+    assert!(rationale.risk_limit_reasons.iter().any(|reason| {
+        reason.stage == RecordedDecisionStage::Admission && reason.code == "RULE_BLOCKED"
+    }));
     assert_eq!(explanation.reasons[0].code, "RULE_BLOCKED");
     assert_eq!(
         explanation.reasons[0].label_ko,
@@ -265,6 +276,168 @@ fn assert_admission_reason(
     assert!(explanation.reasons.iter().any(|reason| {
         reason.stage == stage && reason.code == code && reason.label_ko == label
     }));
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one saved-decision fixture exercises each reason and capture state"
+)]
+fn decision_explanation_keeps_not_captured_conditions_and_real_entry_reasons_distinct()
+-> Result<(), LabError> {
+    use crate::contracts::{
+        PolicyConditionOutcome, PolicyConditionReason, PolicyConditionRole, PolicyConditionScope,
+        PolicyConditionTrace,
+    };
+
+    let trace =
+        |ast_path: &str, outcome: PolicyConditionOutcome, engine_result| PolicyConditionTrace {
+            scope: PolicyConditionScope::RuleCondition {
+                rule_id: "entry-rule".into(),
+            },
+            ast_path: ast_path.into(),
+            role: PolicyConditionRole::Entry,
+            outcome,
+            engine_result,
+            evidence: None,
+        };
+    let mut signal = signal(
+        SignalOutcome::RuleBlocked,
+        vec![ReasonCode::CapitalBlocked],
+        Some(Weight::new(Decimal::new(8, 1))?),
+        Some(Side::Buy),
+    );
+    signal.policy_trace = Some(PolicyTrace {
+        matched_rule_id: None,
+        state_before: Vec::new(),
+        state_after: Vec::new(),
+        evidence: None,
+        condition_trace: Some(vec![
+            trace("rule:entry:true", PolicyConditionOutcome::True, Some(true)),
+            trace(
+                "rule:entry:false",
+                PolicyConditionOutcome::False,
+                Some(false),
+            ),
+            trace(
+                "rule:entry:unknown",
+                PolicyConditionOutcome::Unknown(PolicyConditionReason::CrossHistoryUnavailable),
+                Some(false),
+            ),
+            trace(
+                "rule:entry:skipped",
+                PolicyConditionOutcome::NotEvaluated(PolicyConditionReason::PriorRuleMatched),
+                None,
+            ),
+            trace(
+                "rule:entry:missing",
+                PolicyConditionOutcome::NotCaptured(PolicyConditionReason::TraceNotCaptured),
+                None,
+            ),
+        ]),
+        source_provenance: None,
+    });
+
+    let explanation = paper_recorded_decision(Some(&signal), None, &[], &[])?;
+    assert_eq!(
+        explanation.condition_trace_capture,
+        crate::contracts::SavedFactCaptureStatus::PartialCapture
+    );
+    let rationale = explanation.unified_rationale();
+    assert_eq!(
+        rationale.satisfied_conditions,
+        vec!["rule:entry:true".to_owned()]
+    );
+    assert_eq!(
+        rationale.failed_conditions,
+        vec!["rule:entry:false".to_owned()]
+    );
+    assert_eq!(
+        rationale.unknown_conditions,
+        vec!["rule:entry:unknown".to_owned()]
+    );
+    assert_eq!(
+        rationale.short_circuited_conditions,
+        vec!["rule:entry:skipped".to_owned()]
+    );
+    assert_eq!(
+        rationale.not_captured_conditions,
+        vec!["rule:entry:missing".to_owned()]
+    );
+    assert_eq!(rationale.risk_limit_reasons.len(), 1);
+    assert_eq!(
+        rationale.risk_limit_reasons[0].stage,
+        RecordedDecisionStage::Admission
+    );
+    assert_eq!(rationale.risk_limit_reasons[0].code, "CAPITAL_BLOCKED");
+    assert!(rationale.all_reasons.iter().any(|reason| {
+        reason.stage == RecordedDecisionStage::Admission && reason.code == "CAPITAL_BLOCKED"
+    }));
+    let missing_condition_wire = serde_json::to_value(&explanation.condition_trace[4])?;
+    assert_eq!(missing_condition_wire["outcome"]["status"], "NOT_CAPTURED");
+    assert_eq!(
+        missing_condition_wire["outcome"]["reason"],
+        "TRACE_NOT_CAPTURED"
+    );
+    assert!(missing_condition_wire.get("engine_result").is_none());
+    assert!(missing_condition_wire.get("evidence").is_none());
+
+    let mut malformed = signal.clone();
+    let trace = malformed
+        .policy_trace
+        .as_mut()
+        .and_then(|trace| trace.condition_trace.as_mut())
+        .and_then(|traces| traces.last_mut())
+        .ok_or_else(|| LabError::Internal("missing test condition trace".into()))?;
+    trace.engine_result = Some(false);
+    assert!(matches!(
+        paper_recorded_decision(Some(&malformed), None, &[], &[]),
+        Err(LabError::DataCorrupt(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn saved_entry_quota_is_reported_as_a_limit_reason() -> Result<(), LabError> {
+    use crate::contracts::{
+        CompareOp, FinitePolicyNumber, PolicyConditionEvidence, PolicyConditionOutcome,
+        PolicyConditionRole, PolicyConditionScope, PolicyConditionTrace,
+    };
+    let mut saved = signal(
+        SignalOutcome::NoAction,
+        Vec::new(),
+        Some(Weight::new(Decimal::new(8, 1))?),
+        None,
+    );
+    saved.decision_trace = Some(vec![PolicyConditionTrace {
+        scope: PolicyConditionScope::RuleCondition {
+            rule_id: "entry".into(),
+        },
+        ast_path: "rule:entry:when".into(),
+        role: PolicyConditionRole::EntryQuota,
+        outcome: PolicyConditionOutcome::False,
+        engine_result: Some(false),
+        evidence: Some(PolicyConditionEvidence::Comparison {
+            left: FinitePolicyNumber::new(12.0)?,
+            comparison: CompareOp::Lt,
+            right: FinitePolicyNumber::new(12.0)?,
+        }),
+    }]);
+    let explanation = paper_recorded_decision(Some(&saved), None, &[], &[])?;
+    assert_eq!(
+        explanation.unified_rationale().risk_limit_reasons[0].code,
+        "POLICY_ENTRY_LIMIT_EXHAUSTED"
+    );
+
+    saved.actual_weight_at_decision = Some(Weight::new(Decimal::new(7, 1))?);
+    let alternate_buy = paper_recorded_decision(Some(&saved), None, &[], &[])?;
+    assert!(
+        alternate_buy
+            .unified_rationale()
+            .risk_limit_reasons
+            .is_empty()
+    );
+    Ok(())
 }
 
 #[test]

@@ -47,25 +47,18 @@ pub(crate) fn paper_recorded_decision(
     let policy_trace = (!artificial_terminal)
         .then_some(signal.policy_trace.as_ref())
         .flatten();
-    let condition_trace = if artificial_terminal {
-        Vec::new()
+    let saved_condition_trace = if artificial_terminal {
+        None
     } else {
         policy_trace
-            .and_then(|trace| trace.condition_trace.as_ref())
-            .or(signal.decision_trace.as_ref())
-            .cloned()
-            .unwrap_or_default()
+            .and_then(|trace| trace.condition_trace.as_deref())
+            .or(signal.decision_trace.as_deref())
     };
+    let condition_trace = saved_condition_trace.unwrap_or_default().to_vec();
     let condition_trace_capture = if artificial_terminal {
         SavedFactCaptureStatus::NotCaptured
-    } else if policy_trace
-        .and_then(|trace| trace.condition_trace.as_ref())
-        .is_some()
-        || signal.decision_trace.is_some()
-    {
-        SavedFactCaptureStatus::Captured
     } else {
-        SavedFactCaptureStatus::NotCaptured
+        crate::contracts::policy::condition_trace_capture_status(saved_condition_trace)?
     };
 
     let mut reasons = signal
@@ -156,9 +149,15 @@ pub(crate) fn automation_recorded_decision(
         .as_ref()
         .and_then(|trace| trace.condition_trace.as_ref())
     {
-        (SavedFactCaptureStatus::Captured, trace.clone())
+        (
+            crate::contracts::policy::condition_trace_capture_status(Some(trace))?,
+            trace.clone(),
+        )
     } else if let Some(trace) = decision_trace {
-        (SavedFactCaptureStatus::Captured, trace)
+        (
+            crate::contracts::policy::condition_trace_capture_status(Some(&trace))?,
+            trace,
+        )
     } else {
         (SavedFactCaptureStatus::NotCaptured, Vec::new())
     };
@@ -610,6 +609,21 @@ fn saved_decision_trace(
     evaluation: &Value,
 ) -> Result<Option<Vec<crate::contracts::PolicyConditionTrace>>, LabError> {
     optional_saved(evaluation, "decision_trace")
+}
+
+pub(crate) fn automation_entry_condition_trace(
+    decision: &AutomationDecisionRecord,
+) -> Result<Vec<crate::contracts::PolicyConditionTrace>, LabError> {
+    if is_policy_warmup(&decision.evaluation) {
+        return Ok(Vec::new());
+    }
+    let saved = saved_evaluation(&decision.evaluation);
+    let trace = match saved_policy_trace(saved)?.and_then(|trace| trace.condition_trace) {
+        Some(trace) => trace,
+        None => saved_decision_trace(saved)?.unwrap_or_default(),
+    };
+    crate::contracts::policy::condition_trace_capture_status(Some(&trace))?;
+    Ok(trace)
 }
 
 fn saved_reasons(evaluation: &Value) -> Result<Vec<RecordedDecisionReason>, LabError> {

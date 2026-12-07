@@ -1,4 +1,4 @@
-//! Order State Reconciliation and Cancel Engine.
+//! Order State Reconciliation Engine.
 //!
 //! Enforces:
 //! - Separation of order submission from fill verification.
@@ -6,7 +6,6 @@
 //! - Partial fill accounting, remaining volume tracking, and fee residual verification.
 //! - Idempotent event processing to prevent duplicate fills.
 //! - Timeout / unknown execution defense: never re-submits a new order on uncertain network responses.
-//! - Mock cancellation with zero real exchange DELETE calls.
 
 use crate::upbit::client::UpbitOrderDetail;
 use rust_decimal::Decimal;
@@ -37,17 +36,6 @@ pub struct ReconciliationReport {
     pub paid_fee: Decimal,
     pub trades_count: u64,
     pub discrepancy_detected: bool,
-    pub message: String,
-}
-
-/// Receipt from order cancellation.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OrderCancelReceipt {
-    pub order_id: String,
-    pub status: String,
-    pub real_exchange_delete_called: bool,
-    pub cancelled_at_utc: chrono::DateTime<chrono::Utc>,
-    pub remaining_volume_unfilled: Decimal,
     pub message: String,
 }
 
@@ -113,19 +101,6 @@ pub fn reconcile_order_detail(
     }
 }
 
-/// Simulate mock cancellation of an order.
-#[must_use]
-pub fn mock_cancel_order(order_id: &str, unfilled_volume: Decimal) -> OrderCancelReceipt {
-    OrderCancelReceipt {
-        order_id: order_id.to_string(),
-        status: "MOCK_CANCELLED".to_string(),
-        real_exchange_delete_called: false,
-        cancelled_at_utc: chrono::Utc::now(),
-        remaining_volume_unfilled: unfilled_volume,
-        message: "Order successfully marked cancelled in mock ledger with 0 real exchange requests emitted.".to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,12 +141,5 @@ mod tests {
         assert_eq!(report2.normalized_state, NormalizedOrderState::Filled);
         assert_eq!(report2.remaining_volume, Decimal::ZERO);
         assert!(!report2.discrepancy_detected);
-    }
-
-    #[test]
-    fn test_mock_cancel() {
-        let receipt = mock_cancel_order("test-order-999", Decimal::new(5, 2));
-        assert_eq!(receipt.status, "MOCK_CANCELLED");
-        assert!(!receipt.real_exchange_delete_called);
     }
 }

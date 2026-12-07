@@ -4,7 +4,8 @@
 //! observations only trigger Rust-side reconciliation and update private
 //! projections; the stream never applies fills or balances to financial state.
 
-use crate::contracts::{MarketId, UtcTimestamp};
+use crate::contracts::{MarketId, RealtimeReconnectSample, RealtimeThroughputSample, UtcTimestamp};
+use crate::realtime::FeedTelemetry;
 use crate::upbit::auth::{
     UPBIT_PRIVATE_WEBSOCKET_ENDPOINT, generate_nonce, verify_private_websocket_endpoint,
 };
@@ -41,6 +42,7 @@ const MAX_RECENT_ORDER_IDENTITIES: usize = 1_024;
 const PRIVATE_BASELINE_TIMEOUT: Duration = Duration::from_secs(120);
 const PRIVATE_BOOTSTRAP_DELIVERY_TIMEOUT: Duration = Duration::from_secs(5);
 const PRIVATE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const PRIVATE_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 const PRIVATE_MIN_CONNECTION_SPACING: Duration = Duration::from_millis(500);
 const PRIVATE_PING_INTERVAL: Duration = Duration::from_secs(30);
 const PRIVATE_PONG_TIMEOUT: Duration = Duration::from_secs(15);
@@ -86,6 +88,26 @@ pub(crate) enum PrivateRealtimeFailure {
     InternalState,
 }
 
+impl PrivateRealtimeFailure {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Connect => "CONNECT",
+            Self::Authentication => "AUTHENTICATION",
+            Self::Subscription => "SUBSCRIPTION",
+            Self::Protocol => "PROTOCOL",
+            Self::Baseline => "BASELINE",
+            Self::BaselineByteLimit => "BASELINE_BYTE_LIMIT",
+            Self::BaselineRecordLimit => "BASELINE_RECORD_LIMIT",
+            Self::BootstrapByteLimit => "BOOTSTRAP_BYTE_LIMIT",
+            Self::Reconciliation => "RECONCILIATION",
+            Self::OutputBackpressure => "OUTPUT_BACKPRESSURE",
+            Self::PongTimeout => "PONG_TIMEOUT",
+            Self::ConsumerClosed => "CONSUMER_CLOSED",
+            Self::InternalState => "INTERNAL_STATE",
+        }
+    }
+}
+
 /// Immutable transport health view. Event receive clocks are local; provider
 /// event clocks live on each typed observation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,6 +119,14 @@ pub(crate) struct PrivateRealtimeHealth {
     pub(crate) reconnect_count: u64,
     pub(crate) dropped_messages: u64,
     pub(crate) ready_for_decisions: bool,
+    pub(crate) received_event_count: u64,
+    pub(crate) events_last_60s: u64,
+    pub(crate) disconnect_count: u64,
+    pub(crate) last_disconnected_at_utc: Option<UtcTimestamp>,
+    pub(crate) last_reconnect_duration_ms: Option<u64>,
+    pub(crate) total_downtime_ms: u64,
+    pub(crate) recent_reconnects: Vec<RealtimeReconnectSample>,
+    pub(crate) throughput_history: Vec<RealtimeThroughputSample>,
     pub(crate) last_received_at_utc: Option<UtcTimestamp>,
     pub(crate) last_order_received_at_utc: Option<UtcTimestamp>,
     pub(crate) last_asset_received_at_utc: Option<UtcTimestamp>,
@@ -117,6 +147,14 @@ impl Default for PrivateRealtimeHealth {
             reconnect_count: 0,
             dropped_messages: 0,
             ready_for_decisions: false,
+            received_event_count: 0,
+            events_last_60s: 0,
+            disconnect_count: 0,
+            last_disconnected_at_utc: None,
+            last_reconnect_duration_ms: None,
+            total_downtime_ms: 0,
+            recent_reconnects: Vec::new(),
+            throughput_history: Vec::new(),
             last_received_at_utc: None,
             last_order_received_at_utc: None,
             last_asset_received_at_utc: None,
@@ -129,11 +167,31 @@ impl Default for PrivateRealtimeHealth {
     }
 }
 
+struct PrivateReadinessState {
+    health: PrivateRealtimeHealth,
+    telemetry: FeedTelemetry,
+}
+
+impl PrivateReadinessState {
+    fn sync_telemetry(&mut self, now: UtcTimestamp) {
+        let snapshot = self.telemetry.snapshot(now);
+        self.health.received_event_count = snapshot.received_event_count;
+        self.health.events_last_60s = snapshot.events_last_60s;
+        self.health.disconnect_count = snapshot.disconnect_count;
+        self.health.last_disconnected_at_utc = snapshot.last_disconnected_at_utc;
+        self.health.last_reconnect_duration_ms = snapshot.last_reconnect_duration_ms;
+        self.health.total_downtime_ms = snapshot.total_downtime_ms;
+        self.health.recent_reconnects = snapshot.recent_reconnects;
+        self.health.throughput_history = snapshot.throughput_history;
+    }
+}
+
 struct PrivateReadinessShared {
     gate: AtomicU64,
     stream_owner: AtomicBool,
+    manual_restart_generation: AtomicU64,
     generation_sender: watch::Sender<u64>,
-    health: Mutex<PrivateRealtimeHealth>,
+    health: Mutex<PrivateReadinessState>,
     health_sender: watch::Sender<PrivateRealtimeHealth>,
 }
 
@@ -154,8 +212,12 @@ impl PrivateReadinessFence {
             shared: Arc::new(PrivateReadinessShared {
                 gate: AtomicU64::new(GATE_IDLE),
                 stream_owner: AtomicBool::new(false),
+                manual_restart_generation: AtomicU64::new(0),
                 generation_sender,
-                health: Mutex::new(initial),
+                health: Mutex::new(PrivateReadinessState {
+                    health: initial,
+                    telemetry: FeedTelemetry::new(),
+                }),
                 health_sender,
             }),
         }
@@ -194,7 +256,10 @@ impl PrivateReadinessFence {
     #[must_use]
     pub(crate) fn snapshot(&self) -> PrivateRealtimeHealth {
         match self.shared.health.lock() {
-            Ok(health) => health.clone(),
+            Ok(mut state) => {
+                state.sync_telemetry(UtcTimestamp::now());
+                state.health.clone()
+            }
             Err(_) => PrivateRealtimeHealth {
                 state: PrivateRealtimeState::Error,
                 last_error: Some(PrivateRealtimeFailure::InternalState),
@@ -211,6 +276,25 @@ impl PrivateReadinessFence {
     #[must_use]
     pub(crate) fn subscribe_generation(&self) -> watch::Receiver<u64> {
         self.shared.generation_sender.subscribe()
+    }
+
+    /// Fence all observations in flight before the owner replaces the stream task.
+    pub(crate) fn prepare_manual_restart(&self) -> Result<u64, PrivateRealtimeError> {
+        self.advance_generation_with_origin(
+            Some(self.generation()),
+            PrivateRealtimeState::Connecting,
+            None,
+            false,
+            false,
+            true,
+        )
+    }
+
+    fn is_manual_restart_generation(&self, generation: u64) -> bool {
+        self.shared
+            .manual_restart_generation
+            .load(Ordering::Acquire)
+            == generation
     }
 
     fn begin_initial(&self) -> Result<u64, PrivateRealtimeError> {
@@ -234,23 +318,21 @@ impl PrivateReadinessFence {
     }
 
     fn mark_connected(&self, generation: u64) -> Result<(), PrivateRealtimeError> {
-        self.update_health(|health| {
-            if health.generation == generation {
-                health.connection_count = 1;
-                health.subscription_count = 0;
-            }
-        })
+        let mut state = self.lock_stream_generation(generation)?;
+        state.health.connection_count = 1;
+        state.health.subscription_count = 0;
+        self.shared.health_sender.send_replace(state.health.clone());
+        Ok(())
     }
 
     fn mark_subscribed(&self, generation: u64) -> Result<(), PrivateRealtimeError> {
-        self.update_health(|health| {
-            if health.generation == generation {
-                health.connection_count = 1;
-                health.subscription_count = 2;
-                health.state = PrivateRealtimeState::Recovering;
-                health.ready_for_decisions = false;
-            }
-        })
+        let mut state = self.lock_stream_generation(generation)?;
+        state.health.connection_count = 1;
+        state.health.subscription_count = 2;
+        state.health.state = PrivateRealtimeState::Recovering;
+        state.health.ready_for_decisions = false;
+        self.shared.health_sender.send_replace(state.health.clone());
+        Ok(())
     }
 
     /// Keep effects closed while Main handles this generation's bootstrap.
@@ -292,19 +374,20 @@ impl PrivateReadinessFence {
         if self.shared.health.is_poisoned() {
             return false;
         }
-        let Ok(mut health) = self.shared.health.lock() else {
+        let Ok(mut state) = self.shared.health.lock() else {
             return false;
         };
         let expected = encode_gate(generation, GATE_RECOVERING);
-        if health.generation != generation {
+        if state.health.generation != generation {
             return false;
         }
-        health.state = PrivateRealtimeState::Ready;
-        health.ready_for_decisions = true;
-        health.last_reconciled_at_utc = Some(UtcTimestamp::now());
-        health.last_error = None;
-        health.connection_count = 1;
-        health.subscription_count = 2;
+        let now = UtcTimestamp::now();
+        state.health.state = PrivateRealtimeState::Ready;
+        state.health.ready_for_decisions = true;
+        state.health.last_reconciled_at_utc = Some(now);
+        state.health.last_error = None;
+        state.health.connection_count = 1;
+        state.health.subscription_count = 2;
         if self
             .shared
             .gate
@@ -316,21 +399,23 @@ impl PrivateReadinessFence {
             )
             .is_err()
         {
-            health.ready_for_decisions = false;
+            state.health.ready_for_decisions = false;
             let gate = self.shared.gate.load(Ordering::Acquire);
-            health.generation = gate >> GATE_GENERATION_SHIFT;
-            health.state = if gate & GATE_PHASE_MASK == GATE_CONNECTING {
+            state.health.generation = gate >> GATE_GENERATION_SHIFT;
+            state.health.state = if gate & GATE_PHASE_MASK == GATE_CONNECTING {
                 PrivateRealtimeState::Connecting
             } else {
                 PrivateRealtimeState::Recovering
             };
-            let snapshot = health.clone();
-            drop(health);
+            let snapshot = state.health.clone();
+            drop(state);
             self.shared.health_sender.send_replace(snapshot);
             return false;
         }
-        let snapshot = health.clone();
-        drop(health);
+        state.telemetry.record_reconnected(now);
+        state.sync_telemetry(now);
+        let snapshot = state.health.clone();
+        drop(state);
         self.shared.health_sender.send_replace(snapshot);
         true
     }
@@ -343,27 +428,29 @@ impl PrivateReadinessFence {
         if self.shared.health.is_poisoned() {
             return false;
         }
-        let Ok(mut health) = self.shared.health.lock() else {
+        let Ok(mut state) = self.shared.health.lock() else {
             return false;
         };
         let expected = encode_gate(generation, GATE_READY);
-        if health.generation != generation || self.shared.gate.load(Ordering::Acquire) != expected {
+        if state.health.generation != generation
+            || self.shared.gate.load(Ordering::Acquire) != expected
+        {
             return false;
         }
 
-        let previous = health.last_reconciled_at_utc;
-        health.last_reconciled_at_utc = Some(UtcTimestamp::now());
+        let previous = state.health.last_reconciled_at_utc;
+        state.health.last_reconciled_at_utc = Some(UtcTimestamp::now());
         if self.shared.gate.load(Ordering::Acquire) != expected {
-            health.last_reconciled_at_utc = previous;
+            state.health.last_reconciled_at_utc = previous;
             return false;
         }
-        let snapshot = health.clone();
-        drop(health);
+        let snapshot = state.health.clone();
+        drop(state);
         self.shared.health_sender.send_replace(snapshot);
         true
     }
 
-    fn mark_stopped(&self, generation: u64) {
+    pub(crate) fn mark_stopped(&self, generation: u64) {
         let _ = self.set_phase(generation, GATE_IDLE, PrivateRealtimeState::Stopped, None);
     }
 
@@ -393,37 +480,52 @@ impl PrivateReadinessFence {
             PrivateAccountEvent::AssetObserved(value) => (value.generation, value.received_at_utc),
             _ => return Ok(()),
         };
-        if self.generation() != generation {
-            return Err(PrivateRealtimeError::StaleGeneration);
-        }
-        let mut health = self
-            .shared
-            .health
-            .lock()
-            .map_err(|_| PrivateRealtimeError::InternalState)?;
-        if health.generation != generation || self.generation() != generation {
-            return Err(PrivateRealtimeError::StaleGeneration);
-        }
-        health.last_received_at_utc = Some(received_at);
+        let mut state = self.lock_stream_generation(generation)?;
+        state.health.last_received_at_utc = Some(received_at);
         match event {
             PrivateAccountEvent::OrderObserved(value) => {
-                health.order_stream_seen = true;
-                health.last_order_received_at_utc = Some(value.received_at_utc);
+                state.health.order_stream_seen = true;
+                state.health.last_order_received_at_utc = Some(value.received_at_utc);
             }
             PrivateAccountEvent::AssetObserved(value) => {
-                health.asset_stream_seen = true;
-                health.last_asset_received_at_utc = Some(value.received_at_utc);
+                state.health.asset_stream_seen = true;
+                state.health.last_asset_received_at_utc = Some(value.received_at_utc);
             }
             _ => {}
         }
-        let snapshot = health.clone();
-        drop(health);
+        state.telemetry.record_event(received_at);
+        state.sync_telemetry(received_at);
+        let snapshot = state.health.clone();
+        drop(state);
         self.shared.health_sender.send_replace(snapshot);
         Ok(())
     }
 
-    fn record_pong(&self) -> Result<(), PrivateRealtimeError> {
-        self.update_health(|health| health.last_pong_at_utc = Some(UtcTimestamp::now()))
+    fn record_pong(&self, generation: u64) -> Result<(), PrivateRealtimeError> {
+        let mut state = self.lock_stream_generation(generation)?;
+        state.health.last_pong_at_utc = Some(UtcTimestamp::now());
+        let snapshot = state.health.clone();
+        drop(state);
+        self.shared.health_sender.send_replace(snapshot);
+        Ok(())
+    }
+
+    fn lock_stream_generation(
+        &self,
+        generation: u64,
+    ) -> Result<std::sync::MutexGuard<'_, PrivateReadinessState>, PrivateRealtimeError> {
+        let state = self
+            .shared
+            .health
+            .lock()
+            .map_err(|_| PrivateRealtimeError::InternalState)?;
+        if state.health.generation != generation || self.generation() != generation {
+            return Err(PrivateRealtimeError::StaleGeneration);
+        }
+        if state.health.state == PrivateRealtimeState::Error {
+            return Err(PrivateRealtimeError::OwnerDisabled);
+        }
+        Ok(state)
     }
 
     #[cfg(test)]
@@ -442,13 +544,26 @@ impl PrivateReadinessFence {
         state: PrivateRealtimeState,
         error: Option<PrivateRealtimeFailure>,
     ) -> Result<(), PrivateRealtimeError> {
-        if self.shared.health.is_poisoned() {
-            return Err(PrivateRealtimeError::InternalState);
-        }
+        let mut inner = self
+            .shared
+            .health
+            .lock()
+            .map_err(|_| PrivateRealtimeError::InternalState)?;
         loop {
             let current = self.shared.gate.load(Ordering::Acquire);
             if current >> GATE_GENERATION_SHIFT != generation {
                 return Err(PrivateRealtimeError::StaleGeneration);
+            }
+            if inner.health.generation != generation {
+                return Err(PrivateRealtimeError::StaleGeneration);
+            }
+            if inner.health.state == PrivateRealtimeState::Error
+                && !matches!(
+                    state,
+                    PrivateRealtimeState::Error | PrivateRealtimeState::Stopped
+                )
+            {
+                return Err(PrivateRealtimeError::OwnerDisabled);
             }
             if self
                 .shared
@@ -464,24 +579,27 @@ impl PrivateReadinessFence {
                 break;
             }
         }
-        self.update_health(|health| {
-            if health.generation == generation {
-                health.state = state;
-                health.ready_for_decisions = phase == GATE_READY;
-                if matches!(
-                    state,
-                    PrivateRealtimeState::Connecting
-                        | PrivateRealtimeState::Stopped
-                        | PrivateRealtimeState::Error
-                ) {
-                    health.connection_count = 0;
-                    health.subscription_count = 0;
-                }
-                if let Some(error) = error {
-                    health.last_error = Some(error);
-                }
+        inner.health.state = state;
+        inner.health.ready_for_decisions = phase == GATE_READY;
+        if matches!(
+            state,
+            PrivateRealtimeState::Connecting
+                | PrivateRealtimeState::Stopped
+                | PrivateRealtimeState::Error
+        ) {
+            inner.health.connection_count = 0;
+            inner.health.subscription_count = 0;
+        }
+        if let Some(error) = error {
+            inner.health.last_error = Some(error);
+            if state == PrivateRealtimeState::Error {
+                let now = UtcTimestamp::now();
+                inner.telemetry.record_disconnect(now, error.as_str());
+                inner.sync_telemetry(now);
             }
-        })
+        }
+        self.shared.health_sender.send_replace(inner.health.clone());
+        Ok(())
     }
 
     fn advance_generation(
@@ -492,8 +610,35 @@ impl PrivateReadinessFence {
         reconnect: bool,
         dropped_message: bool,
     ) -> Result<u64, PrivateRealtimeError> {
+        self.advance_generation_with_origin(
+            expected_generation,
+            state,
+            error,
+            reconnect,
+            dropped_message,
+            false,
+        )
+    }
+
+    fn advance_generation_with_origin(
+        &self,
+        expected_generation: Option<u64>,
+        state: PrivateRealtimeState,
+        error: Option<PrivateRealtimeFailure>,
+        reconnect: bool,
+        dropped_message: bool,
+        manual_restart: bool,
+    ) -> Result<u64, PrivateRealtimeError> {
         if self.shared.health.is_poisoned() {
             return Err(PrivateRealtimeError::InternalState);
+        }
+        let mut inner = self
+            .shared
+            .health
+            .lock()
+            .map_err(|_| PrivateRealtimeError::InternalState)?;
+        if inner.health.state == PrivateRealtimeState::Error && !manual_restart {
+            return Err(PrivateRealtimeError::OwnerDisabled);
         }
         let next_generation = loop {
             let current = self.shared.gate.load(Ordering::Acquire);
@@ -528,45 +673,38 @@ impl PrivateReadinessFence {
                 break next;
             }
         };
-        self.update_health(|health| {
-            health.generation = next_generation;
-            health.state = state;
-            health.connection_count = 0;
-            health.subscription_count = 0;
-            health.ready_for_decisions = false;
-            health.last_received_at_utc = None;
-            health.last_order_received_at_utc = None;
-            health.last_asset_received_at_utc = None;
-            health.last_reconciled_at_utc = None;
-            health.last_pong_at_utc = None;
-            health.order_stream_seen = false;
-            health.asset_stream_seen = false;
-            health.last_error = error;
-            if reconnect {
-                health.reconnect_count = health.reconnect_count.saturating_add(1);
-            }
-            if dropped_message {
-                health.dropped_messages = health.dropped_messages.saturating_add(1);
-            }
-        })?;
+        if manual_restart {
+            self.shared
+                .manual_restart_generation
+                .store(next_generation, Ordering::Release);
+        }
+        inner.health.generation = next_generation;
+        inner.health.state = state;
+        inner.health.connection_count = 0;
+        inner.health.subscription_count = 0;
+        inner.health.ready_for_decisions = false;
+        inner.health.last_received_at_utc = None;
+        inner.health.last_order_received_at_utc = None;
+        inner.health.last_asset_received_at_utc = None;
+        inner.health.last_reconciled_at_utc = None;
+        inner.health.last_pong_at_utc = None;
+        inner.health.order_stream_seen = false;
+        inner.health.asset_stream_seen = false;
+        inner.health.last_error = error;
+        if reconnect {
+            inner.health.reconnect_count = inner.health.reconnect_count.saturating_add(1);
+            let now = UtcTimestamp::now();
+            let reason = error.map_or("RECONNECT", PrivateRealtimeFailure::as_str);
+            inner.telemetry.record_disconnect(now, reason);
+            inner.sync_telemetry(now);
+        }
+        if dropped_message {
+            inner.health.dropped_messages = inner.health.dropped_messages.saturating_add(1);
+        }
+        self.shared.health_sender.send_replace(inner.health.clone());
         self.shared.generation_sender.send_replace(next_generation);
+        drop(inner);
         Ok(next_generation)
-    }
-
-    fn update_health(
-        &self,
-        update: impl FnOnce(&mut PrivateRealtimeHealth),
-    ) -> Result<(), PrivateRealtimeError> {
-        let mut health = self
-            .shared
-            .health
-            .lock()
-            .map_err(|_| PrivateRealtimeError::InternalState)?;
-        update(&mut health);
-        let snapshot = health.clone();
-        drop(health);
-        self.shared.health_sender.send_replace(snapshot);
-        Ok(())
     }
 }
 
@@ -708,6 +846,7 @@ pub(crate) enum PrivateAccountEvent {
 
 /// Caller-owned producer half. Main retains the async task and joins it through
 /// `JobRuntime`; this type owns only bounded channels and the shared fence.
+#[derive(Clone)]
 pub(crate) struct PrivateRealtimeProducer {
     events: mpsc::Sender<PrivateAccountEvent>,
     readiness: PrivateReadinessFence,
@@ -752,6 +891,10 @@ pub(crate) enum PrivateRealtimeError {
     Authentication,
     #[error("private stream consumer has closed")]
     ConsumerClosed,
+    #[error("private stream was disabled by its account-state owner")]
+    OwnerDisabled,
+    #[error("private stream generation was replaced by a manual restart")]
+    SupersededByManualRestart,
     #[error("a private stream already owns this account client")]
     AlreadyRunning,
     #[error("private readiness generation is stale")]
@@ -764,13 +907,21 @@ pub(crate) enum PrivateRealtimeError {
 
 struct PrivateStreamLease {
     readiness: PrivateReadinessFence,
+    generation: AtomicU64,
+}
+
+impl PrivateStreamLease {
+    fn set_generation(&self, generation: u64) {
+        self.generation.store(generation, Ordering::Release);
+    }
 }
 
 impl Drop for PrivateStreamLease {
     fn drop(&mut self) {
         let health = self.readiness.snapshot();
-        if health.state != PrivateRealtimeState::Error {
-            self.readiness.mark_stopped(health.generation);
+        let generation = self.generation.load(Ordering::Acquire);
+        if health.state != PrivateRealtimeState::Error && health.generation == generation {
+            self.readiness.mark_stopped(generation);
         }
         self.readiness
             .shared
@@ -800,6 +951,23 @@ pub(crate) async fn run_private_account_stream(
     .await
 }
 
+pub(crate) async fn run_private_account_stream_for_generation(
+    client: UpbitPrivateClient,
+    cancellation: CancellationToken,
+    producer: PrivateRealtimeProducer,
+    generation: u64,
+) -> Result<(), PrivateRealtimeError> {
+    run_private_account_stream_at_with_generation(
+        client,
+        cancellation,
+        producer,
+        UPBIT_PRIVATE_WEBSOCKET_ENDPOINT,
+        SessionTiming::production(),
+        Some(generation),
+    )
+    .await
+}
+
 #[cfg(test)]
 pub(crate) async fn run_private_account_stream_for_test(
     client: UpbitPrivateClient,
@@ -811,10 +979,6 @@ pub(crate) async fn run_private_account_stream_for_test(
     run_private_account_stream_at(client, cancellation, producer, &endpoint, timing).await
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one reconnect loop owns the private generation fence, handshake, bootstrap, and task cancellation"
-)]
 async fn run_private_account_stream_at(
     client: UpbitPrivateClient,
     cancellation: CancellationToken,
@@ -822,16 +986,66 @@ async fn run_private_account_stream_at(
     endpoint: &str,
     timing: SessionTiming,
 ) -> Result<(), PrivateRealtimeError> {
+    run_private_account_stream_at_with_generation(
+        client,
+        cancellation,
+        producer,
+        endpoint,
+        timing,
+        None,
+    )
+    .await
+}
+
+#[cfg(test)]
+pub(crate) async fn run_private_account_stream_for_generation_test(
+    client: UpbitPrivateClient,
+    cancellation: CancellationToken,
+    producer: PrivateRealtimeProducer,
+    endpoint: String,
+    timing: SessionTiming,
+    generation: u64,
+) -> Result<(), PrivateRealtimeError> {
+    run_private_account_stream_at_with_generation(
+        client,
+        cancellation,
+        producer,
+        &endpoint,
+        timing,
+        Some(generation),
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one reconnect loop owns the private generation fence, handshake, bootstrap, and task cancellation"
+)]
+async fn run_private_account_stream_at_with_generation(
+    client: UpbitPrivateClient,
+    cancellation: CancellationToken,
+    producer: PrivateRealtimeProducer,
+    endpoint: &str,
+    timing: SessionTiming,
+    initial_generation: Option<u64>,
+) -> Result<(), PrivateRealtimeError> {
     let readiness = producer.readiness.clone();
     if !client.is_live() {
         readiness.mark_error(0, PrivateRealtimeFailure::Authentication);
         return Err(PrivateRealtimeError::RequiresLiveAccount);
     }
+    if let Some(generation) = initial_generation {
+        let health = readiness.snapshot();
+        if health.generation != generation || health.state != PrivateRealtimeState::Connecting {
+            return Err(PrivateRealtimeError::StaleGeneration);
+        }
+    }
     if !readiness.try_claim_stream() {
         return Err(PrivateRealtimeError::AlreadyRunning);
     }
-    let _stream_lease = PrivateStreamLease {
+    let stream_lease = PrivateStreamLease {
         readiness: readiness.clone(),
+        generation: AtomicU64::new(readiness.generation()),
     };
     if let Err(error) = validate_endpoint(endpoint) {
         readiness.mark_error(
@@ -840,7 +1054,11 @@ async fn run_private_account_stream_at(
         );
         return Err(error);
     }
-    let mut generation = readiness.begin_initial()?;
+    let mut generation = match initial_generation {
+        Some(generation) => generation,
+        None => readiness.begin_initial()?,
+    };
+    stream_lease.set_generation(generation);
     let mut backoff_attempt = 0u32;
     let mut next_connection_attempt_at = Instant::now();
 
@@ -848,6 +1066,9 @@ async fn run_private_account_stream_at(
         if cancellation.is_cancelled() {
             readiness.mark_stopped(generation);
             return Ok(());
+        }
+        if readiness.snapshot().state == PrivateRealtimeState::Error {
+            return Err(PrivateRealtimeError::OwnerDisabled);
         }
         readiness.mark_connecting(generation)?;
         let request = match private_request(&client, endpoint) {
@@ -885,6 +1106,7 @@ async fn run_private_account_stream_at(
             Ok(Err(_)) | Err(_) => {
                 generation =
                     readiness.begin_recovery(generation, PrivateRealtimeFailure::Connect, false)?;
+                stream_lease.set_generation(generation);
                 backoff_attempt = backoff_attempt.saturating_add(1);
                 if wait_backoff(&cancellation, backoff_attempt).await {
                     readiness.mark_stopped(generation);
@@ -925,6 +1147,7 @@ async fn run_private_account_stream_at(
                 &cancellation,
             )
             .await?;
+            stream_lease.set_generation(generation);
             continue;
         }
         readiness.mark_subscribed(generation)?;
@@ -951,6 +1174,9 @@ async fn run_private_account_stream_at(
                 readiness.mark_error(generation, PrivateRealtimeFailure::Authentication);
                 return Err(PrivateRealtimeError::Authentication);
             }
+            Err(SessionFailure::OwnerDisabled) => {
+                return Err(PrivateRealtimeError::OwnerDisabled);
+            }
             Err(SessionFailure::ConsumerClosed) => {
                 readiness.mark_error(generation, PrivateRealtimeFailure::ConsumerClosed);
                 return Err(PrivateRealtimeError::ConsumerClosed);
@@ -961,7 +1187,11 @@ async fn run_private_account_stream_at(
                     readiness.mark_error(generation, PrivateRealtimeFailure::InternalState);
                     return Err(PrivateRealtimeError::StaleGeneration);
                 }
+                if readiness.is_manual_restart_generation(next_generation) {
+                    return Err(PrivateRealtimeError::SupersededByManualRestart);
+                }
                 generation = next_generation;
+                stream_lease.set_generation(generation);
                 close_socket(&mut socket).await;
                 backoff_attempt = backoff_attempt.saturating_add(1);
                 if wait_backoff(&cancellation, backoff_attempt).await {
@@ -979,6 +1209,7 @@ async fn run_private_account_stream_at(
                     &cancellation,
                 )
                 .await?;
+                stream_lease.set_generation(generation);
                 continue;
             }
         };
@@ -1007,6 +1238,9 @@ async fn run_private_account_stream_at(
                 readiness.mark_error(generation, PrivateRealtimeFailure::Authentication);
                 return Err(PrivateRealtimeError::Authentication);
             }
+            Err(SessionFailure::OwnerDisabled) => {
+                return Err(PrivateRealtimeError::OwnerDisabled);
+            }
             Err(SessionFailure::ConsumerClosed) => {
                 readiness.mark_error(generation, PrivateRealtimeFailure::ConsumerClosed);
                 return Err(PrivateRealtimeError::ConsumerClosed);
@@ -1017,7 +1251,11 @@ async fn run_private_account_stream_at(
                     readiness.mark_error(generation, PrivateRealtimeFailure::InternalState);
                     return Err(PrivateRealtimeError::StaleGeneration);
                 }
+                if readiness.is_manual_restart_generation(next_generation) {
+                    return Err(PrivateRealtimeError::SupersededByManualRestart);
+                }
                 generation = next_generation;
+                stream_lease.set_generation(generation);
                 close_socket(&mut socket).await;
                 backoff_attempt = backoff_attempt.saturating_add(1);
                 if wait_backoff(&cancellation, backoff_attempt).await {
@@ -1037,6 +1275,7 @@ async fn run_private_account_stream_at(
                     &cancellation,
                 )
                 .await?;
+                stream_lease.set_generation(generation);
             }
         }
     }
@@ -1087,6 +1326,7 @@ enum SessionFailure {
     PongTimeout,
     Authentication,
     ConsumerClosed,
+    OwnerDisabled,
     ExternallyInvalidated,
     Cancelled,
 }
@@ -1114,7 +1354,7 @@ impl SessionFailure {
             Self::Authentication => PrivateRealtimeFailure::Authentication,
             Self::ConsumerClosed => PrivateRealtimeFailure::ConsumerClosed,
             Self::ExternallyInvalidated => PrivateRealtimeFailure::Reconciliation,
-            Self::Cancelled => PrivateRealtimeFailure::InternalState,
+            Self::OwnerDisabled | Self::Cancelled => PrivateRealtimeFailure::InternalState,
         }
     }
 }
@@ -1302,7 +1542,10 @@ async fn bootstrap(
                     }
                     Incoming::Control(ControlMessage::Pong) => {
                         heartbeat.pending_pong = None;
-                        producer.readiness.record_pong().map_err(|_| SessionFailure::Protocol)?;
+                        producer
+                            .readiness
+                            .record_pong(generation)
+                            .map_err(map_readiness_failure)?;
                     }
                     Incoming::Data(bytes) => {
                         byte_budget
@@ -1421,7 +1664,10 @@ async fn stream_live(
                     }
                     Incoming::Control(ControlMessage::Pong) => {
                         heartbeat.pending_pong = None;
-                        producer.readiness.record_pong().map_err(|_| SessionFailure::Protocol)?;
+                        producer
+                            .readiness
+                            .record_pong(generation)
+                            .map_err(map_readiness_failure)?;
                     }
                     Incoming::Data(bytes) => {
                         *stream_sequence = stream_sequence
@@ -1464,6 +1710,7 @@ fn emit_event(
 fn map_readiness_failure(error: PrivateRealtimeError) -> SessionFailure {
     match error {
         PrivateRealtimeError::StaleGeneration => SessionFailure::ExternallyInvalidated,
+        PrivateRealtimeError::OwnerDisabled => SessionFailure::OwnerDisabled,
         _ => SessionFailure::Protocol,
     }
 }
@@ -1537,7 +1784,10 @@ async fn send_or_cancel(
 ) -> Result<(), SessionFailure> {
     tokio::select! {
         () = cancellation.cancelled() => Err(SessionFailure::Cancelled),
-        result = socket.send(message) => result.map_err(|_| SessionFailure::Disconnected),
+        result = timeout(PRIVATE_SEND_TIMEOUT, socket.send(message)) => match result {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(_)) | Err(_) => Err(SessionFailure::Disconnected),
+        },
     }
 }
 

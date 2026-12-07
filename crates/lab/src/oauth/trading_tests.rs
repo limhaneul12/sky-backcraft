@@ -1588,7 +1588,7 @@ fn bearer_permission_lookup_requires_resource_match_and_unexpired_token() -> Tes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         grants.tokens.insert(
-            "valid-read".into(),
+            token_sha256_hex("valid-read"),
             AccessToken {
                 permissions: OAuthPermissions::TradingRead,
                 client_id: "client".into(),
@@ -1597,7 +1597,7 @@ fn bearer_permission_lookup_requires_resource_match_and_unexpired_token() -> Tes
             },
         );
         grants.tokens.insert(
-            "wrong-resource".into(),
+            token_sha256_hex("wrong-resource"),
             AccessToken {
                 permissions: OAuthPermissions::TradingControl,
                 client_id: "client".into(),
@@ -1606,7 +1606,7 @@ fn bearer_permission_lookup_requires_resource_match_and_unexpired_token() -> Tes
             },
         );
         grants.tokens.insert(
-            "expired".into(),
+            token_sha256_hex("expired"),
             AccessToken {
                 permissions: OAuthPermissions::Research,
                 client_id: "client".into(),
@@ -1635,6 +1635,7 @@ async fn realtime_sse_oauth_expiry_releases_admission_without_body_reads() -> Te
     let owner = random_token(32).map_err(|()| test_error("isolated owner entropy"))?;
     let token = random_token(32).map_err(|()| test_error("isolated access entropy"))?;
     let state = OAuthState::new_with_trading_scopes(PUBLIC_URL, owner).map_err(test_error)?;
+    let token_key = token_sha256_hex(&token);
     state
         .inner
         .grants
@@ -1642,7 +1643,7 @@ async fn realtime_sse_oauth_expiry_releases_admission_without_body_reads() -> Te
         .map_err(|_| test_error("grant lock"))?
         .tokens
         .insert(
-            token.clone(),
+            token_key.clone(),
             AccessToken {
                 permissions: OAuthPermissions::TradingRead,
                 client_id: "isolated-sse-client".into(),
@@ -1685,7 +1686,7 @@ async fn realtime_sse_oauth_expiry_releases_admission_without_body_reads() -> Te
         .lock()
         .map_err(|_| test_error("grant lock"))?
         .tokens
-        .get_mut(&token)
+        .get_mut(&token_key)
         .ok_or_else(|| test_error("admitted grant"))?
         .expires_at = Instant::now();
     // The client deliberately does not pull any body frame after revocation.
@@ -1769,6 +1770,23 @@ async fn persistent_refresh_grant_survives_database_owner_restart_without_reopen
         .bind_managed_live_order_control(live_order_control)
         .map_err(test_error)?;
 
+    // Requesting trading:control after restart must fail because startup downgraded it to trading:read.
+    let denied_control = token(
+        axum::extract::State(restarted.clone()),
+        RawForm(axum::body::Bytes::from(refresh_form(
+            &refresh_token,
+            CHATGPT_CLIENT_ID,
+            Some(encoded_scope(OAuthPermissions::TradingControl)),
+        ))),
+    )
+    .await;
+    assert_eq!(denied_control.status(), axum::http::StatusCode::BAD_REQUEST);
+    let denied_control_json = response_json(denied_control).await?;
+    assert_eq!(
+        response_string(&denied_control_json, "error")?,
+        "invalid_scope"
+    );
+
     let refreshed_resp = token(
         axum::extract::State(restarted.clone()),
         RawForm(axum::body::Bytes::from(refresh_form(
@@ -1780,11 +1798,12 @@ async fn persistent_refresh_grant_survives_database_owner_restart_without_reopen
     .await;
     assert_eq!(refreshed_resp.status(), axum::http::StatusCode::OK);
     let refreshed = response_json(refreshed_resp).await?;
+    assert_eq!(response_string(&refreshed, "scope")?, "mcp trading:read");
     let new_access = response_string(&refreshed, "access_token")?;
     let headers = bearer_headers(new_access)?;
     assert_eq!(
         restarted.permissions_for_headers(&headers),
-        Some(OAuthPermissions::TradingControl)
+        Some(OAuthPermissions::TradingRead)
     );
     assert!(
         !gate.is_enabled(),
@@ -1820,6 +1839,10 @@ async fn persisted_refresh_grant_protects_dcr_client_from_eviction_after_restart
 
     let mut dcr_clients = Vec::with_capacity(MAX_CLIENTS);
     for index in 0..MAX_CLIENTS {
+        // Reset the 5/min DCR rate window while seeding the 64-client eviction fixture.
+        if let Ok(mut grants) = first_state.inner.grants.lock() {
+            grants.dcr_requests.clear();
+        }
         let reg = register(
             axum::extract::State(first_state.clone()),
             serde_json::json!({
@@ -1941,5 +1964,133 @@ async fn pending_approval_flood_is_isolated_per_client() -> TestResult {
         .filter(|p| p.client_id == "noisy-client")
         .count();
     assert!(noisy_count <= MAX_PENDING_APPROVALS_PER_CLIENT);
+    Ok(())
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end test verifies hashed storage, grant listing, single-client revoke and full revoke"
+)]
+async fn oauth_list_and_immediate_revoke_purges_memory_and_sqlite_grants() -> TestResult {
+    use crate::database::DatabaseOwner;
+
+    let root = OAuthTempRoot::new()?;
+    let owner = DatabaseOwner::open(root.0.clone())?;
+    let state = enabled_state()?
+        .with_persistent_clients(owner.handle())
+        .await?;
+
+    let mut client_ids = Vec::new();
+    for name in ["Client Alpha", "Client Beta"] {
+        let reg = register(
+            axum::extract::State(state.clone()),
+            serde_json::json!({
+                "redirect_uris": [REDIRECT_URI],
+                "client_name": name
+            })
+            .to_string(),
+        )
+        .await;
+        assert_eq!(reg.status(), axum::http::StatusCode::CREATED);
+        let body = response_json(reg).await?;
+        client_ids.push(response_string(&body, "client_id")?.to_owned());
+    }
+    let client_a = &client_ids[0];
+    let client_b = &client_ids[1];
+
+    let mut tokens = Vec::new();
+    for (idx, client_id) in [client_a, client_b].iter().enumerate() {
+        let code = approve_authorization(
+            &state,
+            client_id,
+            &format!("revoke-state-{idx}"),
+            OAuthPermissions::TradingRead,
+        )
+        .await?;
+        let resp = token(
+            axum::extract::State(state.clone()),
+            RawForm(axum::body::Bytes::from(authorization_code_form(
+                &code, client_id,
+            ))),
+        )
+        .await;
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        let body = response_json(resp).await?;
+        tokens.push((
+            response_string(&body, "access_token")?.to_owned(),
+            response_string(&body, "refresh_token")?.to_owned(),
+        ));
+    }
+
+    // Verify in-memory maps store SHA-256 hashes, never plaintext tokens.
+    {
+        let grants = state
+            .inner
+            .grants
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (access, refresh) in &tokens {
+            assert!(!grants.tokens.contains_key(access));
+            assert!(grants.tokens.contains_key(&token_sha256_hex(access)));
+            assert!(!grants.refresh_tokens.contains_key(refresh));
+            assert!(
+                grants
+                    .refresh_tokens
+                    .contains_key(&token_sha256_hex(refresh))
+            );
+        }
+    }
+
+    let snapshot = state.list_oauth_client_grants().await?;
+    assert!(snapshot.oauth_enabled);
+    assert_eq!(snapshot.clients.len(), 2);
+    assert_eq!(snapshot.total_active_access_tokens, 2);
+    assert_eq!(snapshot.total_active_refresh_tokens, 2);
+    assert_eq!(snapshot.total_persisted_refresh_grants, 2);
+
+    // Revoke client_a only: immediate invalidation in memory and SQLite, while client_b remains valid.
+    let outcome_a = state.revoke_oauth_grants(Some(client_a)).await?;
+    assert_eq!(outcome_a.revoked_access_tokens, 1);
+    assert_eq!(outcome_a.revoked_refresh_tokens, 1);
+    assert_eq!(outcome_a.revoked_persisted_refresh_grants, 1);
+    assert!(
+        state
+            .permissions_for_headers(&bearer_headers(&tokens[0].0)?)
+            .is_none()
+    );
+    let refresh_a = token(
+        axum::extract::State(state.clone()),
+        RawForm(axum::body::Bytes::from(refresh_form(
+            &tokens[0].1,
+            client_a,
+            None,
+        ))),
+    )
+    .await;
+    assert_eq!(refresh_a.status(), axum::http::StatusCode::BAD_REQUEST);
+
+    assert_eq!(
+        state.permissions_for_headers(&bearer_headers(&tokens[1].0)?),
+        Some(OAuthPermissions::TradingRead)
+    );
+
+    // Revoke all remaining grants.
+    let outcome_all = state.revoke_oauth_grants(None).await?;
+    assert_eq!(outcome_all.revoked_access_tokens, 1);
+    assert_eq!(outcome_all.revoked_refresh_tokens, 1);
+    assert_eq!(outcome_all.revoked_persisted_refresh_grants, 1);
+    assert!(
+        state
+            .permissions_for_headers(&bearer_headers(&tokens[1].0)?)
+            .is_none()
+    );
+    let snapshot_after = state.list_oauth_client_grants().await?;
+    assert_eq!(snapshot_after.total_active_access_tokens, 0);
+    assert_eq!(snapshot_after.total_active_refresh_tokens, 0);
+    assert_eq!(snapshot_after.total_persisted_refresh_grants, 0);
+
+    drop(state);
+    owner.shutdown()?;
     Ok(())
 }

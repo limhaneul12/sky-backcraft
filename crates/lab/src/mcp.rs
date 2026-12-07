@@ -5,14 +5,17 @@
 
 #![allow(clippy::unused_async_trait_impl)]
 
+pub mod desktop_api;
+
 use crate::contracts::{
-    ArtifactId, AttemptState, AutomationSessionQuery, AutomationSessionWrite, CandleInterval,
-    CandleObservation, CollectRequest, ContentHash, DatasetId, DatasetManifest, DatasetStatus,
-    DecisionAnalysisQuery, DeleteResource, EvidenceImport, EvidenceSnapshotId, HardDeleteRequest,
-    HistoryQuery, JobAttempt, JobControl, JobId, JobPayload, JobRecord, JobSubmission, LabError,
-    MarketDataOrigin, MarketId, PaperReviewQuery, PaperSessionQuery, PaperSessionWrite,
-    PlanRequest, PolicyDeleteQueryRequest, PolicyDeleteWriteRequest, PolicyQuery, PolicyWrite,
-    ProbeCount, RequestId, ResultQuery, RunId, RunRequest, UtcRange,
+    ArtifactId, AttemptState, AutomationSessionMode, AutomationSessionQuery,
+    AutomationSessionWrite, CandleInterval, CandleObservation, CollectRequest, ContentHash,
+    DatasetId, DatasetManifest, DatasetStatus, DecisionAnalysisQuery, DeleteResource,
+    HardDeleteRequest, HistoryQuery, JobAttempt, JobControl, JobId, JobPayload, JobRecord,
+    JobSubmission, LabError, MarketDataOrigin, MarketId, McpDiagnosticError,
+    McpDiagnosticErrorCode, PaperReviewQuery, PaperSessionQuery, PaperSessionWrite, PlanRequest,
+    PolicyDeleteQueryRequest, PolicyDeleteWriteRequest, PolicyQuery, PolicyWrite, ProbeCount,
+    RequestId, ResultQuery, RunId, RunRequest, UtcRange,
 };
 use crate::database::DatabaseHandle;
 use crate::jobs::JobService;
@@ -22,10 +25,9 @@ use crate::storage::{PolicyDeleteAdmission, ResultPage};
 use crate::upbit::UpbitExchangeService;
 use crate::upbit::client::{UpbitOrderDetail, UpbitTestOrderRequest};
 use crate::upbit::control::{TradingControlRequest, TradingControlService};
-use crate::upbit::execution::OrderExecuteRequest;
 use crate::upbit::live_order_control::{LiveOrderControlRequest, LiveOrderControlService};
 use crate::upbit::preview::{OrderPreview, OrderPreviewRequest};
-use crate::upbit::reconciliation::{mock_cancel_order, reconcile_order_detail};
+use crate::upbit::reconciliation::reconcile_order_detail;
 use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler,
     handler::server::router::tool::ToolRouter,
@@ -40,6 +42,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 const MAX_DATASET_PAGE_RECORDS: u32 = 100;
+const MAX_CLOSED_ORDER_SNAPSHOT_RECORDS: u32 = 1_000;
 const MAX_PUBLIC_JOB_ATTEMPTS: usize = 32;
 // Reserve framing space after measuring the real JSON-RPC id and encoded result.
 const MAX_DECISION_ANALYSIS_ENCODED_BYTES: usize = crate::transport::MAX_RESPONSE_BYTES - 1_024;
@@ -58,25 +61,46 @@ const TRADING_CONTROL_TOOL_NAMES: &[&str] = &[
 ];
 const TRADING_ACCESS_DENIED_MESSAGE: &str = "private Upbit account, order and control tools require the native desktop capability or an explicitly scoped OAuth trading grant";
 const DESKTOP_TOOL_NAMES: &[&str] = &[
-    "lab_status",
-    "realtime_status",
+    "artifact_query",
     "automation_session_query",
     "automation_session_write",
-    "result_query",
-    "history_query",
-    "policy_query",
-    "paper_review_query",
+    "collect_data",
+    "collection_schedule",
+    "dataset_query",
     "decision_analysis_query",
+    "export_report",
+    "history_query",
+    "job_control",
+    "lab_status",
+    "live_order_control",
+    "paper_review_query",
     "paper_session_query",
     "paper_session_write",
-    "resource_delete_preview",
-    "policy_delete_write",
+    "plan_backtest",
     "policy_delete_query",
-    "upbit_account_balances",
-    "upbit_orders_open",
-    "upbit_orders_closed",
+    "policy_delete_write",
+    "policy_query",
+    "policy_write",
+    "portfolio_backtest",
+    "preflight_backtest",
+    "probe_upbit",
+    "realtime_private_restart",
+    "realtime_status",
+    "research_suite",
+    "resource_delete_preview",
+    "resource_hard_delete",
+    "result_query",
+    "run_backtests",
+    "storage_maintenance",
     "trading_control",
-    "live_order_control",
+    "upbit_account_balances",
+    "upbit_order_chance",
+    "upbit_order_get",
+    "upbit_order_preview",
+    "upbit_order_reconcile",
+    "upbit_orders_closed",
+    "upbit_orders_open",
+    "verify_run",
 ];
 
 fn default_market() -> String {
@@ -246,13 +270,6 @@ pub struct VerifyRunParams {
 }
 
 #[derive(Debug, Serialize)]
-struct EvidenceRegistered {
-    snapshot_id: EvidenceSnapshotId,
-    digest: ContentHash,
-    version_count: u64,
-}
-
-#[derive(Debug, Serialize)]
 struct PublicJobRecord {
     job: JobRecord,
     total_attempts: u64,
@@ -302,6 +319,17 @@ pub struct UpbitClosedOrdersParams {
     pub end_time: Option<String>,
     #[serde(default)]
     pub limit: Option<u32>,
+    #[serde(default)]
+    pub page: Option<u32>,
+    /// Fixed creation-time upper bound to reuse while reading later pages.
+    #[serde(default)]
+    pub snapshot_end_time_utc: Option<String>,
+    /// Digest returned by the previous page; required when `page` is greater than one.
+    #[serde(default)]
+    pub expected_snapshot_digest: Option<crate::contracts::ContentHash>,
+    /// Legacy alias for the provider end-time bound. Prefer `snapshot_end_time_utc`.
+    #[serde(default)]
+    pub cursor: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -315,9 +343,17 @@ struct UpbitOrdersPage {
     returned_count: u64,
     records: Vec<UpbitOrderDetail>,
     next_page: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_cursor: Option<String>,
     truncated_reason: Option<&'static str>,
     start_time: Option<String>,
     end_time: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    snapshot_end_time_utc: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    snapshot_fence: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    snapshot_digest: Option<String>,
 }
 
 /// Tool input for `upbit_order_preview`.
@@ -356,19 +392,6 @@ pub struct UpbitOrderTestParams {
     pub identifier: Option<String>,
 }
 
-/// Tool input for `upbit_order_execute`.
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct UpbitOrderExecuteParams {
-    pub preview: serde_json::Value,
-    #[serde(default)]
-    pub human_approval_token: Option<String>,
-    #[serde(default)]
-    pub client_identifier: Option<String>,
-    #[serde(default)]
-    pub allow_mock_execution: bool,
-}
-
 /// Tool input for `upbit_order_reconcile`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -378,17 +401,6 @@ pub struct UpbitOrderReconcileParams {
     #[serde(default)]
     pub identifier: Option<String>,
     pub expected_volume: String,
-}
-
-/// Tool input for `upbit_order_cancel`.
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct UpbitOrderCancelParams {
-    pub order_id: String,
-    #[serde(default)]
-    pub unfilled_volume: Option<String>,
-    #[serde(default)]
-    pub human_approval_token: Option<String>,
 }
 
 fn parse_arguments<T: DeserializeOwned>(arguments: JsonObject) -> Result<T, McpError> {
@@ -426,6 +438,11 @@ fn tool_error(error: &LabError) -> Result<CallToolResult, McpError> {
         return Ok(CallToolResult::error(vec![ContentBlock::text(text)]));
     }
     if matches!(error, LabError::Internal(_)) {
+        tracing::warn!(
+            target: "spot_lab::mcp",
+            internal_error = %error,
+            "redacting internal error at MCP boundary"
+        );
         Err(McpError::internal_error(public_error_text(error), None))
     } else {
         Ok(CallToolResult::error(vec![ContentBlock::text(
@@ -477,20 +494,31 @@ fn insufficient_scope_tool_error(
     resource_metadata_url: &str,
     scope: TradingScope,
 ) -> CallToolResult {
+    let diagnostic = McpDiagnosticError {
+        error_code: McpDiagnosticErrorCode::InsufficientPermissions,
+        rfc_error: "insufficient_scope".into(),
+        error_description: format!("INSUFFICIENT_SCOPE: {}", scope.description()),
+        remediation: format!("Re-authorize with scope '{}' via OAuth.", scope.required()),
+        retry_after_secs: None,
+        required_scope: Some(scope.required().into()),
+    };
     let challenge = format!(
         "Bearer resource_metadata=\"{resource_metadata_url}\", error=\"insufficient_scope\", error_description=\"{}\", scope=\"{}\"",
         scope.description(),
         scope.required(),
     );
+    let json_text = serde_json::to_string_pretty(&diagnostic)
+        .unwrap_or_else(|_| format!("INSUFFICIENT_SCOPE: {TRADING_ACCESS_DENIED_MESSAGE}"));
     let mut meta = MetaObject::new();
     meta.0.insert(
         "mcp/www_authenticate".to_owned(),
         serde_json::json!([challenge]),
     );
-    CallToolResult::error(vec![ContentBlock::text(format!(
-        "INSUFFICIENT_SCOPE: {TRADING_ACCESS_DENIED_MESSAGE}"
-    ))])
-    .with_meta(Some(meta))
+    meta.0.insert(
+        "diagnostic".to_owned(),
+        serde_json::to_value(&diagnostic).unwrap_or_default(),
+    );
+    CallToolResult::error(vec![ContentBlock::text(json_text)]).with_meta(Some(meta))
 }
 
 fn typed_tool_error(value: &impl Serialize) -> Result<CallToolResult, McpError> {
@@ -499,9 +527,173 @@ fn typed_tool_error(value: &impl Serialize) -> Result<CallToolResult, McpError> 
     Ok(CallToolResult::error(vec![ContentBlock::text(text)]))
 }
 
-fn upbit_tool_error(err: &impl std::fmt::Display) -> CallToolResult {
-    let text: String = err.to_string().chars().take(1_024).collect();
-    CallToolResult::error(vec![ContentBlock::text(text)])
+/// Map Upbit exchange `ClientError` to a structured `McpDiagnosticError`.
+#[allow(clippy::too_many_lines)]
+fn client_error_to_diagnostic(err: &crate::upbit::client::ClientError) -> McpDiagnosticError {
+    match err {
+        crate::upbit::client::ClientError::RateLimited { retry_after_seconds } => {
+            McpDiagnosticError {
+                error_code: McpDiagnosticErrorCode::RateLimitExceeded {
+                    retry_after_secs: *retry_after_seconds,
+                },
+                rfc_error: "slow_down".into(),
+                error_description: format!(
+                    "Upbit request quota exhausted: next request allowed after {retry_after_seconds}s"
+                ),
+                remediation: format!(
+                    "Suspend Upbit requests for {retry_after_seconds} seconds before retrying."
+                ),
+                retry_after_secs: Some(*retry_after_seconds),
+                required_scope: None,
+            }
+        }
+        crate::upbit::client::ClientError::ProviderBlocked => McpDiagnosticError {
+            error_code: McpDiagnosticErrorCode::RateLimitExceeded { retry_after_secs: 60 },
+            rfc_error: "slow_down".into(),
+            error_description: "Upbit provider blocked requests without a retry header".into(),
+            remediation: "Automatic requests suspended for 60 seconds; check Upbit API status.".into(),
+            retry_after_secs: Some(60),
+            required_scope: None,
+        },
+        crate::upbit::client::ClientError::Auth(auth_err) => McpDiagnosticError {
+            error_code: McpDiagnosticErrorCode::AuthenticationFailed,
+            rfc_error: "invalid_token".into(),
+            error_description: format!("Upbit authentication error: {auth_err}"),
+            remediation: "Verify Upbit API access key, secret key, and IP whitelist in your environment.".into(),
+            retry_after_secs: None,
+            required_scope: None,
+        },
+        crate::upbit::client::ClientError::Api { status, body } => match *status {
+            401 => McpDiagnosticError {
+                error_code: McpDiagnosticErrorCode::AuthenticationFailed,
+                rfc_error: "invalid_token".into(),
+                error_description: format!("Upbit API 401 Unauthorized: {body}"),
+                remediation: "Upbit rejected credentials; check API keys, token generation, or nonce.".into(),
+                retry_after_secs: None,
+                required_scope: None,
+            },
+            403 => McpDiagnosticError {
+                error_code: McpDiagnosticErrorCode::InsufficientPermissions,
+                rfc_error: "insufficient_scope".into(),
+                error_description: format!("Upbit API 403 Forbidden: {body}"),
+                remediation: "Upbit API key lacks required permissions (e.g. order permission or withdrawal permission).".into(),
+                retry_after_secs: None,
+                required_scope: Some("trading:control".into()),
+            },
+            429 => McpDiagnosticError {
+                error_code: McpDiagnosticErrorCode::RateLimitExceeded { retry_after_secs: 1 },
+                rfc_error: "slow_down".into(),
+                error_description: format!("Upbit API 429 Too Many Requests: {body}"),
+                remediation: "Upbit rate limit exceeded; wait before re-querying.".into(),
+                retry_after_secs: Some(1),
+                required_scope: None,
+            },
+            500..=599 => McpDiagnosticError {
+                error_code: McpDiagnosticErrorCode::ServerOutage,
+                rfc_error: "temporarily_unavailable".into(),
+                error_description: format!("Upbit API {status} Server Outage: {body}"),
+                remediation: "Upbit exchange server error or maintenance. Retry with exponential backoff.".into(),
+                retry_after_secs: Some(15),
+                required_scope: None,
+            },
+            _ => McpDiagnosticError {
+                error_code: McpDiagnosticErrorCode::ServerOutage,
+                rfc_error: "exchange_api_error".into(),
+                error_description: format!("Upbit API HTTP {status}: {body}"),
+                remediation: "Verify request payload and parameters against Upbit API specification.".into(),
+                retry_after_secs: None,
+                required_scope: None,
+            },
+        },
+        crate::upbit::client::ClientError::Network(msg) => McpDiagnosticError {
+            error_code: McpDiagnosticErrorCode::ServerOutage,
+            rfc_error: "network_unavailable".into(),
+            error_description: format!("Upbit network failure: {msg}"),
+            remediation: "Upbit API endpoint unreachable. Check DNS, internet connectivity, and network firewall.".into(),
+            retry_after_secs: Some(10),
+            required_scope: None,
+        },
+        crate::upbit::client::ClientError::PrivateAccountNotReady => McpDiagnosticError {
+            error_code: McpDiagnosticErrorCode::ReconnectNeeded,
+            rfc_error: "session_sync_incomplete".into(),
+            error_description: "Upbit private account baseline is incomplete or synchronization in progress".into(),
+            remediation: "Wait for initial account baseline sync to complete or reconnect to the private exchange session.".into(),
+            retry_after_secs: Some(2),
+            required_scope: None,
+        },
+        crate::upbit::client::ClientError::LiveTradingDisabled => McpDiagnosticError {
+            error_code: McpDiagnosticErrorCode::InsufficientPermissions,
+            rfc_error: "access_denied".into(),
+            error_description: "Production exchange trading effects are not authorized on this instance".into(),
+            remediation: "Live trading is disabled. Use paper trading or mock execution mode.".into(),
+            retry_after_secs: None,
+            required_scope: Some("trading:control".into()),
+        },
+        crate::upbit::client::ClientError::LiveOrderControlDenied => McpDiagnosticError {
+            error_code: McpDiagnosticErrorCode::InsufficientPermissions,
+            rfc_error: "access_denied".into(),
+            error_description: "Runtime order sending gate denied order before provider POST".into(),
+            remediation: "Check live order send gate authorization or session state.".into(),
+            retry_after_secs: None,
+            required_scope: Some("trading:control".into()),
+        },
+        crate::upbit::client::ClientError::InvalidParams(msg) => McpDiagnosticError {
+            error_code: McpDiagnosticErrorCode::ToolMismatch,
+            rfc_error: "invalid_params".into(),
+            error_description: format!("Invalid tool parameters: {msg}"),
+            remediation: "Check market symbol format, price decimal precision, and order volume constraints.".into(),
+            retry_after_secs: None,
+            required_scope: None,
+        },
+        crate::upbit::client::ClientError::ResponseTooLarge { observed, limit } => {
+            McpDiagnosticError {
+                error_code: McpDiagnosticErrorCode::ToolMismatch,
+                rfc_error: "response_too_large".into(),
+                error_description: format!("Upbit response size {observed} exceeded limit {limit}"),
+                remediation: "Use pagination or narrower query date/market ranges.".into(),
+                retry_after_secs: None,
+                required_scope: None,
+            }
+        }
+        _ => McpDiagnosticError {
+            error_code: McpDiagnosticErrorCode::ServerOutage,
+            rfc_error: "internal_error".into(),
+            error_description: err.to_string(),
+            remediation: "Internal Upbit client error occurred. Check server logs.".into(),
+            retry_after_secs: None,
+            required_scope: None,
+        },
+    }
+}
+
+fn upbit_tool_error(err: &crate::upbit::client::ClientError) -> CallToolResult {
+    let diagnostic = client_error_to_diagnostic(err);
+    let json_text = serde_json::to_string_pretty(&diagnostic).unwrap_or_else(|_| err.to_string());
+    let mut meta = MetaObject::new();
+    meta.0.insert(
+        "diagnostic".to_owned(),
+        serde_json::to_value(&diagnostic).unwrap_or_default(),
+    );
+    CallToolResult::error(vec![ContentBlock::text(json_text)]).with_meta(Some(meta))
+}
+
+fn preview_tool_error(err: &crate::upbit::preview::PreviewError) -> CallToolResult {
+    let diagnostic = McpDiagnosticError {
+        error_code: McpDiagnosticErrorCode::ToolMismatch,
+        rfc_error: "invalid_preview".into(),
+        error_description: format!("Preview validation failed: {err}"),
+        remediation:
+            "Verify order parameters against Upbit market rules and minimum order amounts.".into(),
+        retry_after_secs: None,
+        required_scope: None,
+    };
+    let json_text = serde_json::to_string_pretty(&diagnostic).unwrap_or_else(|_| err.to_string());
+    let mut meta = MetaObject::new();
+    meta.0.insert(
+        "diagnostic".to_owned(),
+        serde_json::to_value(&diagnostic).unwrap_or_default(),
+    );
+    CallToolResult::error(vec![ContentBlock::text(json_text)]).with_meta(Some(meta))
 }
 
 fn upbit_invalid_params(msg: impl std::fmt::Display) -> McpError {
@@ -539,6 +731,58 @@ fn decision_analysis_result(
         ));
     }
     Ok(result)
+}
+
+fn decision_analysis_summary_result(
+    result: Result<serde_json::Value, LabError>,
+    request_id: &rmcp::model::RequestId,
+) -> Result<CallToolResult, McpError> {
+    let result = result.and_then(|mut value| {
+        let detail_value = value.get_mut("decision").ok_or_else(|| {
+            LabError::Internal("decision summary response omitted the decision detail".into())
+        })?;
+        let detail: crate::contracts::DecisionAnalysisDecisionDetail =
+            serde_json::from_value(detail_value.clone()).map_err(|_| {
+                LabError::Internal("decision summary response detail had an invalid shape".into())
+            })?;
+        *detail_value = serde_json::to_value(detail.summary_only())?;
+        update_decision_analysis_response_bytes(&mut value)?;
+        Ok(value)
+    });
+    decision_analysis_result(result, request_id)
+}
+
+fn update_decision_analysis_response_bytes(value: &mut serde_json::Value) -> Result<(), LabError> {
+    for _ in 0..6 {
+        let size = u64::try_from(serde_json::to_vec(value)?.len())
+            .map_err(|_| LabError::ResourceLimit("decision response byte count overflow".into()))?;
+        let measurement = value
+            .pointer_mut("/measurement")
+            .and_then(serde_json::Value::as_object_mut)
+            .ok_or_else(|| {
+                LabError::Internal("decision response measurement was missing".into())
+            })?;
+        if measurement
+            .get("response_bytes")
+            .and_then(serde_json::Value::as_u64)
+            == Some(size)
+        {
+            return Ok(());
+        }
+        measurement.insert("response_bytes".into(), serde_json::json!(size));
+    }
+    let size = u64::try_from(serde_json::to_vec(value)?.len())
+        .map_err(|_| LabError::ResourceLimit("decision response byte count overflow".into()))?;
+    let response_bytes = value
+        .pointer("/measurement/response_bytes")
+        .and_then(serde_json::Value::as_u64);
+    if response_bytes == Some(size) {
+        Ok(())
+    } else {
+        Err(LabError::Internal(
+            "decision response byte measurement did not converge".into(),
+        ))
+    }
 }
 
 fn sanitize_attempt(attempt: &mut JobAttempt) {
@@ -918,6 +1162,9 @@ enum PaperReviewToolInput {
     Counterfactual {
         request: PaperReviewCounterfactualInput,
     },
+    Shadow {
+        request: crate::contracts::PaperShadowRequest,
+    },
 }
 
 #[expect(
@@ -948,7 +1195,86 @@ pub fn paper_review_tool_input_schema() -> std::sync::Arc<JsonObject> {
 /// Host-extensible schema over the same typed contract used by saved-fact analysis.
 #[must_use]
 pub fn decision_analysis_tool_input_schema() -> std::sync::Arc<JsonObject> {
-    tagged_schema::<DecisionAnalysisQuery>()
+    tagged_schema::<DecisionAnalysisToolInput>()
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum DecisionAnalysisToolInput {
+    Overview {
+        population: crate::contracts::DecisionAnalysisPopulation,
+    },
+    Decisions {
+        selection: crate::contracts::DecisionAnalysisSelection,
+        page: crate::contracts::DecisionAnalysisPageRequest,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<crate::contracts::DecisionAnalysisDecisionFilter>,
+    },
+    Decision {
+        selection: crate::contracts::DecisionAnalysisSelection,
+        decision_id: crate::contracts::DecisionAnalysisDecisionId,
+        #[serde(default)]
+        detail: DecisionAnalysisDetailFormat,
+    },
+    Compare {
+        selection: crate::contracts::DecisionAnalysisSelection,
+        decision_id: crate::contracts::DecisionAnalysisDecisionId,
+        against: crate::contracts::DecisionAnalysisComparisonTarget,
+    },
+}
+
+#[derive(Debug, Default, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum DecisionAnalysisDetailFormat {
+    Summary,
+    #[default]
+    Trace,
+}
+
+impl DecisionAnalysisToolInput {
+    fn into_query(self) -> (DecisionAnalysisQuery, DecisionAnalysisDetailFormat) {
+        match self {
+            Self::Overview { population } => (
+                DecisionAnalysisQuery::Overview { population },
+                DecisionAnalysisDetailFormat::Trace,
+            ),
+            Self::Decisions {
+                selection,
+                page,
+                filter,
+            } => (
+                DecisionAnalysisQuery::Decisions {
+                    selection,
+                    page,
+                    filter,
+                },
+                DecisionAnalysisDetailFormat::Trace,
+            ),
+            Self::Decision {
+                selection,
+                decision_id,
+                detail,
+            } => (
+                DecisionAnalysisQuery::Decision {
+                    selection,
+                    decision_id,
+                },
+                detail,
+            ),
+            Self::Compare {
+                selection,
+                decision_id,
+                against,
+            } => (
+                DecisionAnalysisQuery::Compare {
+                    selection,
+                    decision_id,
+                    against,
+                },
+                DecisionAnalysisDetailFormat::Trace,
+            ),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -979,6 +1305,7 @@ enum PaperQueryDiagnosticAction {
     AuditIndicators,
     CompareContract,
     Counterfactual,
+    Shadow,
     Other,
     Missing,
 }
@@ -1003,6 +1330,7 @@ impl PaperQueryDiagnosticAction {
             (PaperQueryDiagnosticTool::Review, "audit_indicators") => Self::AuditIndicators,
             (PaperQueryDiagnosticTool::Review, "compare_contract") => Self::CompareContract,
             (PaperQueryDiagnosticTool::Review, "counterfactual") => Self::Counterfactual,
+            (PaperQueryDiagnosticTool::Review, "shadow") => Self::Shadow,
             _ => Self::Other,
         }
     }
@@ -1020,6 +1348,7 @@ impl PaperQueryDiagnosticAction {
             Self::AuditIndicators => "audit_indicators",
             Self::CompareContract => "compare_contract",
             Self::Counterfactual => "counterfactual",
+            Self::Shadow => "shadow",
             Self::Other => "other",
             Self::Missing => "missing",
         }
@@ -1252,6 +1581,21 @@ pub struct LabMcpService {
     oauth_resource_metadata_url: Option<String>,
 }
 
+fn apply_tool_exposure_policy(exposure: McpExposure, tool_router: &mut ToolRouter<LabMcpService>) {
+    if matches!(exposure, McpExposure::Desktop) {
+        tool_router
+            .map
+            .retain(|name, _route| DESKTOP_TOOL_NAMES.contains(&name.as_ref()));
+    } else {
+        tool_router.map.remove("realtime_private_restart");
+    }
+    if matches!(exposure, McpExposure::OAuth) {
+        for route in tool_router.map.values_mut() {
+            declare_oauth_tool_scopes(route, &["mcp"]);
+        }
+    }
+}
+
 #[tool_router]
 impl LabMcpService {
     /// Build the stateless adapter from process-wide storage, HTTP and job owners.
@@ -1278,18 +1622,16 @@ impl LabMcpService {
     ) -> Self {
         let managed_send_gate_bound = upbit_exchange.live_order_send_gate().is_some();
         let mut tool_router = Self::tool_router();
-        if matches!(exposure, McpExposure::Desktop) {
-            tool_router
-                .map
-                .retain(|name, _route| DESKTOP_TOOL_NAMES.contains(&name.as_ref()));
-        }
-        if matches!(exposure, McpExposure::OAuth) {
-            for route in tool_router.map.values_mut() {
-                declare_oauth_tool_scopes(route, &["mcp"]);
+        for (name, route) in &mut tool_router.map {
+            if let Some(example) = tool_minimal_invocation_example(name.as_ref()) {
+                let schema = std::sync::Arc::make_mut(&mut route.attr.input_schema);
+                schema.insert("examples".to_owned(), serde_json::json!([example]));
             }
         }
+        apply_tool_exposure_policy(exposure, &mut tool_router);
+        let priority_database = database.with_priority_default();
         let mut trading_control = TradingControlService::production_with_policy(
-            database.clone(),
+            priority_database.clone(),
             upbit_exchange.risk_guard().clone(),
             upbit_exchange.exchange_read_mode(),
             upbit_exchange.live_execution_policy(),
@@ -1298,7 +1640,7 @@ impl LabMcpService {
             trading_control = trading_control.with_live_order_send_gate(gate);
         }
         let live_order_control = LiveOrderControlService::new(
-            database.clone(),
+            priority_database,
             upbit_exchange.live_execution_policy(),
             upbit_exchange.live_order_send_gate(),
             upbit_exchange.exchange_read_mode(),
@@ -1322,8 +1664,9 @@ impl LabMcpService {
     #[must_use]
     pub fn with_exchange(mut self, exchange: UpbitExchangeService) -> Self {
         self.managed_send_gate_bound = exchange.live_order_send_gate().is_some();
+        let priority_database = self.database.with_priority_default();
         self.trading_control = TradingControlService::production_with_policy(
-            self.database.clone(),
+            priority_database.clone(),
             exchange.risk_guard().clone(),
             exchange.exchange_read_mode(),
             exchange.live_execution_policy(),
@@ -1332,7 +1675,7 @@ impl LabMcpService {
             self.trading_control = self.trading_control.with_live_order_send_gate(gate);
         }
         self.live_order_control = LiveOrderControlService::new(
-            self.database.clone(),
+            priority_database,
             exchange.live_execution_policy(),
             exchange.live_order_send_gate(),
             exchange.exchange_read_mode(),
@@ -1445,6 +1788,27 @@ impl LabMcpService {
         }
         text_result(&status)
     }
+    #[tool(
+        description = "Restart the native private account WebSocket and its order and asset subscriptions",
+        annotations(
+            title = "Restart Private Account WebSocket",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn realtime_private_restart(&self) -> Result<CallToolResult, McpError> {
+        if let Err(error) = self.require_private_exchange_access() {
+            return tool_error(&error);
+        }
+        result_or_error(
+            self.jobs
+                .restart_private_realtime()
+                .await
+                .map(|()| serde_json::json!({ "accepted": true })),
+        )
+    }
 
     #[tool(
         description = "Lab version, implemented capabilities, exposure mode and fixed resource limits",
@@ -1506,11 +1870,10 @@ impl LabMcpService {
                 "execution_history": true,
                 "typed_mcp": true,
                 "upbit_private_read_mcp": true,
+                "private_realtime_restart": true,
                 "upbit_order_preview": true,
                 "upbit_order_test": true,
                 "upbit_risk_guard": true,
-                "upbit_human_approval_issuance": false,
-                "upbit_human_approval_verification": true,
                 "upbit_order_reconcile": true,
             },
             "scope": {
@@ -1544,9 +1907,7 @@ impl LabMcpService {
                 "contract": "two_step_resource_delete_preview_then_resource_hard_delete",
                 "preview_ttl_seconds": crate::contracts::DELETE_PREVIEW_TTL_SECONDS,
                 "shared_by_all_callers": false,
-                "mode": if matches!(self.exposure, McpExposure::Desktop) {
-                    "PREVIEW_ONLY"
-                } else if self.exposure.public_no_auth() {
+                "mode": if self.exposure.public_no_auth() {
                     "DISABLED_IN_PUBLIC_NO_AUTH"
                 } else {
                     "HARD_DELETE_ROWS_AND_EXCLUSIVE_FILES"
@@ -1572,6 +1933,7 @@ impl LabMcpService {
             "storage": storage,
             "limits": {
                 "database_command_capacity": 32,
+                "database_priority_capacity": crate::database::PRIORITY_CAPACITY,
                 "dataset_page_records": MAX_DATASET_PAGE_RECORDS,
                 "result_page_records": 100,
                 "history_page_records": 100,
@@ -1705,46 +2067,7 @@ impl LabMcpService {
     }
 
     #[tool(
-        description = "Validate and register a public non-sensitive immutable Evidence snapshot",
-        input_schema = rmcp::handler::server::common::schema_for_type::<EvidenceImport>(),
-        annotations(
-            title = "Register Evidence",
-            read_only_hint = false,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = false
-        )
-    )]
-    async fn evidence_register(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        let import: EvidenceImport = parse_arguments(arguments)?;
-        if self.exposure.public_no_auth() {
-            return result_or_error::<()>(Err(LabError::Conflict(
-                "evidence registration is disabled when public_no_auth is enabled; authenticated local or bearer access required".into(),
-            )));
-        }
-        let snapshot =
-            crate::evidence::build_snapshot(import).map_err(|error| invalid_params(&error))?;
-        let response = EvidenceRegistered {
-            snapshot_id: snapshot.id.clone(),
-            digest: snapshot.digest.clone(),
-            version_count: u64::try_from(snapshot.versions.len())
-                .map_err(|_| McpError::internal_error("Evidence version count overflow", None))?,
-        };
-        let saved = snapshot.clone();
-        match self
-            .database
-            .call("mcp_register_evidence", move |store| {
-                store.register_evidence_snapshot(&saved)
-            })
-            .await
-        {
-            Ok(_) => text_result(&response),
-            Err(error) => tool_error(&error),
-        }
-    }
-
-    #[tool(
-        description = "Run and query shared-capital portfolio backtests over frozen plans",
+        description = "Run and query shared-capital portfolio backtests over frozen plans. Optional request.split_at_utc is an interior shared decision-grid close. Cash, pending intents, policy and regime state continue into the second segment of the same run.",
         input_schema = tagged_schema::<crate::contracts::PortfolioAction>(),
         annotations(
             title = "Portfolio Backtest",
@@ -2082,6 +2405,22 @@ impl LabMcpService {
                 Ok(value)
             });
         result_or_error(result)
+    }
+
+    #[tool(
+        description = "Estimate bounded backtest event counts and active limits from a top-level ExperimentSpec. Pure computation only; does not read or write datasets, policies, plans, or jobs. Use the returned segment guidance before planning a run.",
+        input_schema = rmcp::handler::server::common::schema_for_type::<crate::contracts::ExperimentSpec>(),
+        annotations(
+            title = "Backtest Preflight",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn preflight_backtest(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
+        let spec: crate::contracts::ExperimentSpec = parse_arguments(arguments)?;
+        result_or_error(crate::planning::preflight_experiment_spec(&spec))
     }
 
     #[tool(
@@ -2469,9 +2808,9 @@ impl LabMcpService {
     }
 
     #[tool(
-        description = "Inspect DB/raw/export/backup capacity, create a verified bounded backup, list backup receipts or propose retention candidates with the existing delete previews. This tool never deletes resources or accepts filesystem paths.",
+        description = "Inspect storage capacity, health and growth, list backup receipts, or preview retention candidates. For growth, supply a previous sample from the same storage root to compare observations. Create backup, checkpoint, compact and hard_delete_batch change local storage. Hard deletion requires exact prior previews. Filesystem paths are not accepted.",
         input_schema = tagged_schema::<crate::contracts::StorageMaintenanceAction>(),
-        annotations(title = "Storage Maintenance", read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = false)
+        annotations(title = "Storage Maintenance", read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false)
     )]
     async fn storage_maintenance(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
         let action: crate::contracts::StorageMaintenanceAction = parse_arguments(arguments)?;
@@ -2479,6 +2818,8 @@ impl LabMcpService {
             && !matches!(
                 &action,
                 crate::contracts::StorageMaintenanceAction::Usage
+                    | crate::contracts::StorageMaintenanceAction::HealthDiagnostics
+                    | crate::contracts::StorageMaintenanceAction::Growth { .. }
                     | crate::contracts::StorageMaintenanceAction::ListBackups
                     | crate::contracts::StorageMaintenanceAction::RetentionCandidates { .. }
             )
@@ -2635,9 +2976,13 @@ impl LabMcpService {
                     returned_count,
                     records,
                     next_page: (full && page < 10_000).then_some(page + 1),
+                    next_cursor: None,
                     truncated_reason: full.then_some("PAGE_LIMIT_REACHED"),
                     start_time: None,
                     end_time: None,
+                    snapshot_end_time_utc: None,
+                    snapshot_fence: None,
+                    snapshot_digest: None,
                 })
             }
             Err(error) => Ok(upbit_tool_error(&error)),
@@ -2645,7 +2990,7 @@ impl LabMcpService {
     }
 
     #[tool(
-        description = "Query closed/completed orders on Upbit",
+        description = "Query closed/completed Upbit orders in bounded pages. Upbit supports a maximum 7-day time window and 1,000 records per request, but no provider page parameter. Legacy calls without page/snapshot fields preserve provider order; explicit snapshot paging uses deterministic created_at/UUID order. Reuse snapshot_end_time_utc, next_page, and snapshot_digest as expected_snapshot_digest for continuation; page > 1 without the digest is rejected and membership drift fails closed. The creation-time fence alone cannot freeze an earlier order's state. Narrow the time range when truncated_reason reports the provider cap.",
         input_schema = rmcp::handler::server::common::schema_for_type::<UpbitClosedOrdersParams>(),
         annotations(
             title = "Upbit Orders Closed",
@@ -2664,25 +3009,86 @@ impl LabMcpService {
             return self.trading_permission_error(error);
         }
         let params: UpbitClosedOrdersParams = parse_arguments(arguments)?;
+        let page = params.page.unwrap_or(1);
+        let explicit_snapshot_paging = params.page.is_some()
+            || params.snapshot_end_time_utc.is_some()
+            || params.expected_snapshot_digest.is_some();
         let limit = params.limit.unwrap_or(100);
+        if !(1..=10_000).contains(&page)
+            || !(1..=MAX_CLOSED_ORDER_SNAPSHOT_RECORDS).contains(&limit)
+        {
+            return Err(McpError::invalid_params(
+                format!(
+                    "closed order page must be in 1..=10000 and limit in 1..={MAX_CLOSED_ORDER_SNAPSHOT_RECORDS}"
+                ),
+                None,
+            ));
+        }
+        if page > 1 && params.expected_snapshot_digest.is_none() {
+            return Err(McpError::invalid_params(
+                String::from("page > 1 requires expected_snapshot_digest from the prior page"),
+                None,
+            ));
+        }
         let start_time = params.start_time.clone();
-        let end_time = params.end_time.clone();
+        let legacy_end_time = params.end_time.clone().or_else(|| params.cursor.clone());
+        if let (Some(snapshot_end_time), Some(end_time)) =
+            (&params.snapshot_end_time_utc, &legacy_end_time)
+            && snapshot_end_time != end_time
+        {
+            return Err(McpError::invalid_params(
+                String::from(
+                    "snapshot_end_time_utc must match end_time/cursor when both are supplied",
+                ),
+                None,
+            ));
+        }
+        let observed_at_utc = chrono::Utc::now().to_rfc3339();
+        let snapshot_end_time_utc = params
+            .snapshot_end_time_utc
+            .clone()
+            .or(legacy_end_time)
+            .unwrap_or_else(|| observed_at_utc.clone());
         match self
             .upbit_exchange
             .client()
             .get_closed_orders(
                 params.market.as_deref(),
                 params.start_time.as_deref(),
-                params.end_time.as_deref(),
-                params.limit,
+                Some(&snapshot_end_time_utc),
+                Some(MAX_CLOSED_ORDER_SNAPSHOT_RECORDS),
             )
             .await
         {
             Ok(records) => {
-                let returned_count = u64::try_from(records.len()).map_err(|_| {
+                let provider_limit_reached = u64::try_from(records.len()).ok()
+                    == Some(u64::from(MAX_CLOSED_ORDER_SNAPSHOT_RECORDS));
+                let page_result = closed_orders_page(
+                    records,
+                    page,
+                    limit,
+                    provider_limit_reached,
+                    explicit_snapshot_paging,
+                )
+                .map_err(|error| invalid_params(&error))?;
+                if params
+                    .expected_snapshot_digest
+                    .as_ref()
+                    .is_some_and(|expected| expected != &page_result.snapshot_digest)
+                {
+                    return tool_error(&LabError::Conflict(
+                        "closed-order snapshot changed between pages; restart from page 1".into(),
+                    ));
+                }
+                let returned_count = u64::try_from(page_result.records.len()).map_err(|_| {
                     McpError::internal_error("closed order count exceeds u64", None)
                 })?;
-                let full = returned_count == u64::from(limit);
+                let snapshot_digest = page_result.snapshot_digest.as_str().to_owned();
+                let next_cursor = if returned_count == u64::from(limit) {
+                    page_result.records.last().map(|r| r.created_at.clone())
+                } else {
+                    None
+                };
                 text_result(&UpbitOrdersPage {
                     venue: "upbit",
                     exchange_read_mode: if self.upbit_exchange.client().is_live() {
@@ -2691,15 +3097,19 @@ impl LabMcpService {
                         "MOCK"
                     },
                     order_scope: "CLOSED",
-                    observed_at_utc: chrono::Utc::now().to_rfc3339(),
-                    page: None,
+                    observed_at_utc,
+                    page: explicit_snapshot_paging.then_some(page),
                     limit,
                     returned_count,
-                    records,
-                    next_page: None,
-                    truncated_reason: full.then_some("TIME_RANGE_OR_LIMIT_REACHED"),
+                    records: page_result.records,
+                    next_page: page_result.next_page,
+                    next_cursor,
+                    truncated_reason: page_result.truncated_reason,
                     start_time,
-                    end_time,
+                    end_time: params.end_time.or(params.cursor),
+                    snapshot_end_time_utc: Some(snapshot_end_time_utc),
+                    snapshot_fence: Some("CREATED_AT_UPPER_BOUND_ONLY"),
+                    snapshot_digest: Some(snapshot_digest),
                 })
             }
             Err(error) => Ok(upbit_tool_error(&error)),
@@ -2770,7 +3180,7 @@ impl LabMcpService {
 
         match OrderPreview::build(req, chrono::Utc::now()) {
             Ok(preview) => text_result(&preview),
-            Err(error) => Ok(upbit_tool_error(&error)),
+            Err(error) => Ok(preview_tool_error(&error)),
         }
     }
 
@@ -2800,41 +3210,6 @@ impl LabMcpService {
         };
         match self.upbit_exchange.client().post_order_test(&req).await {
             Ok(response) => text_result(&response),
-            Err(error) => Ok(upbit_tool_error(&error)),
-        }
-    }
-
-    #[tool(
-        description = "Execute a Desktop simulated order intent behind risk and human approval checks; legacy raw LIVE execution remains disabled, and strategy execution uses separately gated automation",
-        input_schema = rmcp::handler::server::common::schema_for_type::<UpbitOrderExecuteParams>(),
-        annotations(
-            title = "Upbit Order Execute",
-            read_only_hint = false,
-            destructive_hint = false,
-            idempotent_hint = false,
-            open_world_hint = false
-        )
-    )]
-    async fn upbit_order_execute(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        if let Err(error) = self.require_private_exchange_access() {
-            return tool_error(&error);
-        }
-        let params: UpbitOrderExecuteParams = parse_arguments(arguments)?;
-        let preview: OrderPreview = serde_json::from_value(params.preview)
-            .map_err(|e| upbit_invalid_params(format!("invalid preview payload: {e}")))?;
-        let req = OrderExecuteRequest {
-            preview,
-            human_approval_token: params.human_approval_token,
-            client_identifier: params.client_identifier,
-            allow_mock_execution: params.allow_mock_execution,
-        };
-        match self
-            .upbit_exchange
-            .execution_service()
-            .execute(req, chrono::Utc::now())
-            .await
-        {
-            Ok(receipt) => text_result(&receipt),
             Err(error) => Ok(upbit_tool_error(&error)),
         }
     }
@@ -2877,35 +3252,6 @@ impl LabMcpService {
     }
 
     #[tool(
-        description = "Cancel order in mock execution ledger (real exchange DELETE is disabled)",
-        input_schema = rmcp::handler::server::common::schema_for_type::<UpbitOrderCancelParams>(),
-        annotations(
-            title = "Upbit Order Cancel",
-            read_only_hint = false,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = false
-        )
-    )]
-    async fn upbit_order_cancel(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        if let Err(error) = self.require_private_exchange_access() {
-            return tool_error(&error);
-        }
-        let params: UpbitOrderCancelParams = parse_arguments(arguments)?;
-        let unfilled = params
-            .unfilled_volume
-            .as_deref()
-            .map(std::str::FromStr::from_str)
-            .transpose()
-            .map_err(|e| upbit_invalid_params(format!("invalid unfilled_volume: {e}")))?;
-        let receipt = mock_cancel_order(
-            &params.order_id,
-            unfilled.unwrap_or(rust_decimal::Decimal::ZERO),
-        );
-        text_result(&receipt)
-    }
-
-    #[tool(
         description = "Read paper start options, sessions, receipts or events. For query-only saved facts use review_events: pins as_of_sequence, returns original configuration and bounded events without polling/reconciliation. Echo as_of_sequence with after_sequence on continuation. Legacy list/get/events may advance paper processing. Policy AST is resolved by exact configuration.policy_ref; condition evaluation and independent strategy/indicator audits are not provided by review_events.",
         input_schema = tagged_schema::<PaperSessionQuery>(),
         annotations(
@@ -2933,7 +3279,7 @@ impl LabMcpService {
     }
 
     #[tool(
-        description = "Read-only saved paper decision evidence, independent snapshot-rule/source-indicator audits, explicit machine-contract comparison, or virtual counterfactual scenarios. Pin event_sequence/as_of_sequence; missing historical trace/seed remains unknown. compare_contract requires CallerDeclared expectations and an empty observed array, resolved from the saved session. Counterfactual supplied source events/configuration/bars must exactly match stored facts. No polling, reconciliation, session/policy writes or order admission.",
+        description = "Read-only saved paper decisions, audits, virtual counterfactuals and policy shadow comparison. Shadow pins a paper session sequence, baseline revision and latest finalized market cutoff, then replays a candidate in a separate virtual account. Decision review pins event_sequence/as_of_sequence; missing trace remains unknown. compare_contract takes caller expectations and resolves observed facts from storage. No polling, reconciliation, policy writes or order admission.",
         input_schema = paper_review_tool_input_schema(),
         annotations(
             title = "Paper Saved Evidence Review",
@@ -2960,7 +3306,7 @@ impl LabMcpService {
     }
 
     #[tool(
-        description = "Read complete bounded period decision counts, exact matching saved decisions, original explanation, or previous/selected recorded-decision comparisons. Uses one explicit PAPER or AUTOMATION session and immutable policy identity. Follow-ups require the overview selection fence: paper event prefix or unchanged saved automation snapshot digest. Changed automation evidence requires explicit refresh. Distinguishes strategy/constrained actions, execution, nonexclusive reasons, condition occurrences and missing capture; no AI, replay, polling, reconciliation or order effects. AUTOMATION requires the existing private trading-read permission.",
+        description = "Read complete bounded period decision counts, exact matching saved decisions, original explanation, or previous/selected recorded-decision comparisons. Uses one explicit PAPER or AUTOMATION session and immutable policy identity. Follow-ups require the overview selection fence: paper event prefix or unchanged saved automation snapshot digest. Changed automation evidence requires explicit refresh. On the decision action, detail=trace (default) returns full condition rows; detail=summary keeps the unified rationale and capture status while omitting raw condition rows. No AI, replay, polling, reconciliation or order effects. AUTOMATION requires the existing private trading-read permission.",
         input_schema = decision_analysis_tool_input_schema(),
         annotations(
             title = "Saved Decision Analysis",
@@ -2975,14 +3321,21 @@ impl LabMcpService {
         arguments: JsonObject,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
-        let query: DecisionAnalysisQuery = parse_arguments(arguments)?;
+        let input: DecisionAnalysisToolInput = parse_arguments(arguments)?;
+        let (query, detail) = input.into_query();
         query.validate().map_err(|error| invalid_params(&error))?;
         if query.requires_trading_read()
             && let Err(error) = self.require_trading_read(&context)
         {
             return self.trading_permission_error(error);
         }
-        decision_analysis_result(self.jobs.decision_analysis_query(query).await, &context.id)
+        let result = self.jobs.decision_analysis_query(query).await;
+        match detail {
+            DecisionAnalysisDetailFormat::Summary => {
+                decision_analysis_summary_result(result, &context.id)
+            }
+            DecisionAnalysisDetailFormat::Trace => decision_analysis_result(result, &context.id),
+        }
     }
 
     #[tool(
@@ -3007,7 +3360,7 @@ impl LabMcpService {
     }
 
     #[tool(
-        description = "Read private strategy automation sessions, daily starting baseline, exact decision candles and saved evaluations, linked order/fill events, deterministic performance reports, and hash-pinned CSV/JSON export chunks",
+        description = "Read private strategy automation sessions, the bounded dashboard summary, daily starting baseline, exact decision candles and saved evaluations, linked order/fill events, deterministic performance reports, and hash-pinned CSV/JSON export chunks",
         input_schema = tagged_schema::<AutomationSessionQuery>(),
         annotations(
             title = "Strategy Automation Query",
@@ -3031,7 +3384,7 @@ impl LabMcpService {
     }
 
     #[tool(
-        description = "Start a frozen-policy explicitly selected MOCK or LIVE strategy automation session, record/verify an account daily starting baseline, or pause, resume, stop, or explicitly cancel one owned mock order",
+        description = "Start a frozen-policy LIVE strategy automation session (MOCK mode is retired; use paper_session_write for real-time paper trading), record/verify an account daily starting baseline, or pause, resume, stop, or cancel an owned automation order",
         input_schema = tagged_schema::<AutomationSessionWrite>(),
         annotations(
             title = "Strategy Automation Write",
@@ -3061,13 +3414,42 @@ impl LabMcpService {
         {
             return tool_error(&LabError::Conflict("OAuth trading control permits only start, pause, resume and stop; order cancellation and baseline changes require Desktop authority".into()));
         }
+        if matches!(
+            &write,
+            AutomationSessionWrite::Start {
+                mode: AutomationSessionMode::Mock,
+                ..
+            }
+        ) {
+            return tool_error(&LabError::InvalidConfig(
+                "MOCK automation mode is retired; use paper_session_write for real-time WebSocket + REST-backfill paper trading, and automation_session_write(mode=LIVE) for live Upbit execution".into(),
+            ));
+        }
+        if let AutomationSessionWrite::Resume { session_id, .. } = &write {
+            let session_id = session_id.clone();
+            match self
+                .database
+                .call("automation_session_mode", move |store| {
+                    store.automation_session_mode(&session_id)
+                })
+                .await
+            {
+                Ok(Some(AutomationSessionMode::Mock)) => {
+                    return tool_error(&LabError::InvalidConfig(
+                        "MOCK automation mode is retired; historical MOCK sessions may only be inspected, stopped, or deleted".into(),
+                    ));
+                }
+                Ok(Some(AutomationSessionMode::Live) | None) => {}
+                Err(error) => return tool_error(&error),
+            }
+        }
         result_or_error(self.jobs.automation_session_write(write).await)
     }
 
     #[tool(
         description = "Read or explicitly enable/disable the shared live order-sending gate. Starts and restarts OFF in managed mode. Enable requires confirmation ENABLE_LIVE_ORDER_SENDING, request_id, expected_sequence and expected_epoch; disable blocks new sends and never cancels exchange orders. This does not start/resume strategies or clear emergency admission. Read a request receipt after uncertain replies.",
         input_schema = rmcp::handler::server::common::schema_for_type::<LiveOrderControlRequest>(),
-        annotations(title = "Live Order Sending", read_only_hint = false, destructive_hint = false,
+        annotations(title = "Live Order Sending", read_only_hint = false, destructive_hint = true,
             idempotent_hint = true, open_world_hint = false)
     )]
     async fn live_order_control(
@@ -3093,7 +3475,7 @@ impl LabMcpService {
         annotations(
             title = "Trading Control",
             read_only_hint = false,
-            destructive_hint = false,
+            destructive_hint = true,
             idempotent_hint = true,
             open_world_hint = false
         )
@@ -3141,6 +3523,73 @@ fn validate_page_limit(limit: u32) -> Result<(), LabError> {
     } else {
         Ok(())
     }
+}
+
+struct ClosedOrdersPageSlice {
+    records: Vec<UpbitOrderDetail>,
+    next_page: Option<u32>,
+    truncated_reason: Option<&'static str>,
+    snapshot_digest: crate::contracts::ContentHash,
+}
+
+fn closed_orders_page(
+    mut records: Vec<UpbitOrderDetail>,
+    page: u32,
+    limit: u32,
+    provider_limit_reached: bool,
+    canonical_paging: bool,
+) -> Result<ClosedOrdersPageSlice, LabError> {
+    if !(1..=10_000).contains(&page) || !(1..=MAX_CLOSED_ORDER_SNAPSHOT_RECORDS).contains(&limit) {
+        return Err(LabError::InvalidConfig(
+            "closed order page must be in 1..=10000 and limit must be in 1..=1000".into(),
+        ));
+    }
+
+    // Continuation digests stay canonical even when a legacy page keeps provider order.
+    let mut canonical_records = records.clone();
+    canonical_records.sort_by(|left, right| {
+        right
+            .created_at
+            .cmp(&left.created_at)
+            .then_with(|| left.uuid.cmp(&right.uuid))
+    });
+    let snapshot_digest = crate::contracts::ContentHash::of_value(&canonical_records)?;
+    if canonical_paging {
+        records = canonical_records;
+    }
+    let offset = u64::from(page - 1)
+        .checked_mul(u64::from(limit))
+        .ok_or_else(|| LabError::ResourceLimit("closed order page offset overflow".into()))?;
+    let start = usize::try_from(offset)
+        .map_err(|_| LabError::ResourceLimit("closed order page offset exceeds capacity".into()))?;
+    let page_limit = usize::try_from(limit)
+        .map_err(|_| LabError::ResourceLimit("closed order page limit exceeds capacity".into()))?;
+    let end = start.saturating_add(page_limit).min(records.len());
+    let page_records = if start < records.len() {
+        records[start..end].to_vec()
+    } else {
+        Vec::new()
+    };
+    let next_page = if canonical_paging && end < records.len() {
+        page.checked_add(1)
+    } else {
+        None
+    };
+    let truncated_reason = if canonical_paging && provider_limit_reached {
+        Some("POSSIBLY_TRUNCATED_AT_UPBIT_LIMIT_NARROW_TIME_RANGE")
+    } else if canonical_paging && next_page.is_some() {
+        Some("PAGE_LIMIT_REACHED")
+    } else if !canonical_paging && page_records.len() == page_limit {
+        Some("TIME_RANGE_OR_LIMIT_REACHED")
+    } else {
+        None
+    };
+    Ok(ClosedOrdersPageSlice {
+        records: page_records,
+        next_page,
+        truncated_reason,
+        snapshot_digest,
+    })
 }
 
 fn validate_history_limit(limit: u32) -> Result<(), LabError> {
@@ -3233,6 +3682,10 @@ fn complete_paper_query_dispatch(
 
 fn validate_automation_query(query: &AutomationSessionQuery) -> Result<(), LabError> {
     match query {
+        AutomationSessionQuery::Dashboard {
+            kst_date: Some(date),
+            ..
+        } => crate::reporting::metrics::kst_day_utc_bounds(date).map(|_| ()),
         AutomationSessionQuery::List { limit, .. }
         | AutomationSessionQuery::Events { limit, .. }
         | AutomationSessionQuery::Ledger { limit, .. } => validate_history_limit(*limit),
@@ -3250,6 +3703,7 @@ fn validate_automation_query(query: &AutomationSessionQuery) -> Result<(), LabEr
         | AutomationSessionQuery::Baseline { .. }
         | AutomationSessionQuery::Decision { .. }
         | AutomationSessionQuery::Performance { .. }
+        | AutomationSessionQuery::Dashboard { .. }
         | AutomationSessionQuery::ExportManifest { .. }
         | AutomationSessionQuery::ExportRead { .. } => Ok(()),
     }
@@ -3384,6 +3838,247 @@ pub fn result_text(result: CallToolResult) -> String {
         }
     }
     text
+}
+
+/// Explicit side-effect and safety annotation profile for an MCP tool (Requirement 3.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "mirrors the 4 MCP tool annotation booleans plus side-effect classification"
+)]
+pub struct McpToolSideEffectProfile {
+    pub tool_name: String,
+    pub read_only_hint: bool,
+    pub destructive_hint: bool,
+    pub idempotent_hint: bool,
+    pub open_world_hint: bool,
+    pub mutates_state: bool,
+    pub side_effect_summary: String,
+}
+
+/// Return the canonical side-effect profile for a registered MCP tool.
+#[must_use]
+pub fn tool_side_effect_profile(tool_name: &str) -> Option<McpToolSideEffectProfile> {
+    let read_only = mcp_tool_is_read_only(tool_name);
+    let destructive = mcp_tool_is_destructive(tool_name);
+    let open_world = mcp_tool_is_open_world(tool_name);
+    let known = read_only || destructive || open_world || mcp_tool_is_state_write(tool_name);
+    if !known {
+        return None;
+    }
+    let idempotent = read_only || mcp_tool_state_write_is_idempotent(tool_name);
+    let mutates_state = !read_only;
+    let side_effect_summary = if read_only {
+        "Pure read-only query; never mutates policies, sessions, ledgers, or trading control."
+            .to_owned()
+    } else if tool_name == "realtime_private_restart" {
+        "Restarts the native private account WebSocket and refreshes its REST baseline without changing order or trading controls."
+            .to_owned()
+    } else if destructive {
+        "Non-additive state change or deletion; tool-specific authorization and safety gates apply."
+            .to_owned()
+    } else {
+        "Bounded lab state write or background job submission.".to_owned()
+    };
+    Some(McpToolSideEffectProfile {
+        tool_name: tool_name.to_owned(),
+        read_only_hint: read_only,
+        destructive_hint: destructive,
+        idempotent_hint: idempotent,
+        open_world_hint: open_world,
+        mutates_state,
+        side_effect_summary,
+    })
+}
+
+fn mcp_tool_is_read_only(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "lab_status"
+            | "realtime_status"
+            | "preflight_backtest"
+            | "automation_session_query"
+            | "dataset_query"
+            | "decision_analysis_query"
+            | "history_query"
+            | "policy_query"
+            | "policy_delete_query"
+            | "paper_review_query"
+            | "result_query"
+            | "artifact_query"
+            | "resource_delete_preview"
+            | "upbit_account_balances"
+            | "upbit_order_chance"
+            | "upbit_order_get"
+            | "upbit_orders_open"
+            | "upbit_orders_closed"
+            | "upbit_order_preview"
+            | "upbit_order_reconcile"
+    )
+}
+
+fn mcp_tool_is_destructive(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "resource_hard_delete"
+            | "storage_maintenance"
+            | "policy_delete_write"
+            | "live_order_control"
+            | "trading_control"
+    )
+}
+
+fn mcp_tool_is_open_world(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "realtime_private_restart"
+            | "probe_upbit"
+            | "collect_data"
+            | "collection_schedule"
+            | "upbit_account_balances"
+            | "upbit_order_chance"
+            | "upbit_order_get"
+            | "upbit_orders_open"
+            | "upbit_orders_closed"
+            | "upbit_order_test"
+            | "upbit_order_reconcile"
+            | "automation_session_write"
+    )
+}
+
+fn mcp_tool_is_state_write(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "policy_write"
+            | "plan_backtest"
+            | "run_backtests"
+            | "portfolio_backtest"
+            | "verify_run"
+            | "export_report"
+            | "job_control"
+            | "research_suite"
+            | "paper_session_query"
+            | "paper_session_write"
+    )
+}
+
+fn mcp_tool_state_write_is_idempotent(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "collect_data"
+            | "portfolio_backtest"
+            | "policy_write"
+            | "policy_delete_write"
+            | "plan_backtest"
+            | "run_backtests"
+            | "verify_run"
+            | "export_report"
+            | "paper_session_write"
+            | "automation_session_write"
+            | "live_order_control"
+            | "trading_control"
+    )
+}
+
+/// Return a minimal, schema-valid invocation example for an MCP tool (Requirement 3.2).
+#[must_use]
+pub fn tool_minimal_invocation_example(tool_name: &str) -> Option<serde_json::Value> {
+    match tool_name {
+        "probe_upbit" => Some(serde_json::json!({
+            "market": "KRW-BTC",
+            "interval": "m1",
+            "count": 2
+        })),
+        "lab_status"
+        | "realtime_status"
+        | "realtime_private_restart"
+        | "upbit_account_balances" => Some(serde_json::json!({})),
+        "dataset_query" | "policy_query" => Some(serde_json::json!({
+            "action": "list",
+            "offset": 0,
+            "limit": 20
+        })),
+        "decision_analysis_query" => Some(serde_json::json!({
+            "action": "overview",
+            "population": {
+                "source": { "family": "paper", "session_id": "paper-session-example" },
+                "period": { "start": "2026-11-01T00:00:00Z", "end": "2026-11-02T00:00:00Z" }
+            }
+        })),
+        "automation_session_query" => Some(serde_json::json!({
+            "action": "dashboard",
+            "session_id": "automation-session-example"
+        })),
+        "preflight_backtest" => Some(serde_json::json!({
+            "schema_version": "1.0",
+            "dataset_ids": ["dataset-example"],
+            "markets": ["KRW-BTC"],
+            "range": { "start": "2026-11-10T00:00:00Z", "end": "2026-11-10T04:00:00Z" },
+            "strategies": [{ "kind": "BUY_AND_HOLD" }],
+            "decision_interval": "h1",
+            "execution_resolution": "h1",
+            "latency_ms": 0,
+            "initial_cash": "300000",
+            "costs": {
+                "buy_fee_bps": "0",
+                "sell_fee_bps": "0",
+                "maker_fee_bps": "0",
+                "half_spread_bps": "0",
+                "slippage_bps": "0",
+                "impact_bps": "0",
+                "assumption_label": "Synthetic schema example",
+                "dynamic": null
+            },
+            "execution": { "kind": "NEXT_BAR_OPEN", "participation_cap": "1" },
+            "market_rules": {
+                "id": "example-rules",
+                "provenance": "EXPLICIT_SCENARIO",
+                "valid_range": { "start": "2026-11-10T00:00:00Z", "end": "2026-11-10T04:00:00Z" },
+                "observed_at": "2026-11-10T00:00:00Z",
+                "source_refs": ["schema-example"],
+                "assumption_label": "Synthetic schema example",
+                "min_notional": "1",
+                "quantity_step": "0.0001",
+                "ticks": [{ "lower_bound": "0", "tick": "1" }],
+                "fee_schedule": null,
+                "trading_state": null,
+                "maintenance_windows": []
+            },
+            "terminal_policy": "LIQUIDATE_SCENARIO",
+            "evidence_snapshot_id": null,
+            "pit_policy": "STRICT_PIT",
+            "evidence_unavailable": "CASH_WITH_MATCHED_CONTROL",
+            "report_clock": { "timezone": "UTC", "min_annualization_days": 1, "risk_free_annual": 0.0 },
+            "seed": 42
+        })),
+        "upbit_orders_closed" => Some(serde_json::json!({
+            "market": "KRW-BTC",
+            "limit": 25,
+            "page": 1,
+            "snapshot_end_time_utc": "2026-11-10T00:00:00Z"
+        })),
+        "trading_control" | "live_order_control" => Some(serde_json::json!({
+            "action": "status"
+        })),
+        _ => None,
+    }
+}
+
+/// Build a focused parameter validation diagnostic distinguishing caller input errors from server faults.
+#[must_use]
+pub fn format_parameter_diagnostic(
+    parameter: &str,
+    message: &str,
+    example: Option<&str>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "error": "invalid_parameter",
+        "category": "CLIENT_INPUT_ERROR",
+        "server_fault": false,
+        "parameter": parameter,
+        "message": message,
+        "required_input_example": example,
+    })
 }
 
 #[cfg(test)]

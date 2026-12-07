@@ -417,16 +417,18 @@ fn missing_policy_ref() -> Result<PolicyRevisionRef, Box<dyn Error>> {
     })
 }
 
-fn typed_start(
+fn typed_start_with_mode(
     request_id: RequestId,
     policy_ref: PolicyRevisionRef,
+    market: &str,
+    mode: AutomationSessionMode,
 ) -> Result<AutomationSessionWrite, Box<dyn Error>> {
     Ok(AutomationSessionWrite::Start {
         request_id,
         policy_ref,
-        market: MarketId::parse_upbit("KRW-BTC")?,
+        market: MarketId::parse_upbit(market)?,
         decision_interval: CandleInterval::M1,
-        mode: AutomationSessionMode::Mock,
+        mode,
         risk: AutomationRiskPolicy {
             activation_loss_limit_krw: None,
             hard_stop_loss_bps: None,
@@ -440,6 +442,18 @@ fn typed_start(
             max_feed_age_seconds: 3_600,
         },
     })
+}
+
+fn typed_start(
+    request_id: RequestId,
+    policy_ref: PolicyRevisionRef,
+) -> Result<AutomationSessionWrite, Box<dyn Error>> {
+    typed_start_with_mode(
+        request_id,
+        policy_ref,
+        "KRW-BTC",
+        AutomationSessionMode::Live,
+    )
 }
 
 fn write_object(write: &AutomationSessionWrite) -> Result<JsonObject, Box<dyn Error>> {
@@ -517,9 +531,16 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
         })
         .await?;
     let upbit = UpbitClient::synthetic_local(&private_server.url)?;
-    let runtime = JobRuntime::start(database.handle(), upbit.clone(), root.0.clone(), None).await?;
     let private_client =
         UpbitPrivateClient::loopback_fixture(&private_server.url, LiveExecutionPolicy::Disabled)?;
+    let runtime = JobRuntime::start_with_venue(
+        database.handle(),
+        upbit.clone(),
+        private_client.clone(),
+        root.0.clone(),
+        None,
+    )
+    .await?;
     let exchange = UpbitExchangeService::from_fixture_client(private_client);
     let service = LabMcpService::new_with_exchange(
         database.handle(),
@@ -781,6 +802,32 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
             no_session["total_count"], 0,
             "invalid risk must not create a session"
         );
+        let retired_mock_start = typed_start_with_mode(
+            RequestId::new("oauth-control-retired-mock-start")?,
+            lifecycle_policy.snapshot.reference.clone(),
+            "KRW-BTC",
+            AutomationSessionMode::Mock,
+        )?;
+        let retired_mock_result = call_tool(
+            &control,
+            "automation_session_write",
+            serde_json::Value::Object(write_object(&retired_mock_start)?),
+        )
+        .await?;
+        assert_tool_denied(retired_mock_result, "MOCK automation mode is retired");
+        let after_retired_mock = tool_json(
+            call_tool(
+                &read,
+                "automation_session_query",
+                serde_json::json!({"action":"list", "offset":0, "limit":10}),
+            )
+            .await?,
+        )?;
+        assert_eq!(
+            after_retired_mock["total_count"], 0,
+            "retired MOCK start must be rejected at the MCP boundary without creating a session"
+        );
+
         let started = tool_json(
             call_tool(
                 &control,
@@ -790,9 +837,10 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
             .await?,
         )?;
         assert_eq!(started["receipt"]["action"], "START");
-        assert_eq!(started["receipt"]["outcome"], "APPLIED");
-        assert_eq!(started["session"]["mode"], "MOCK");
-        assert_eq!(started["session"]["state"], "RUNNING");
+        assert_eq!(started["receipt"]["outcome"], "DENIED");
+        assert_eq!(started["receipt"]["reason"], "LIVE_TRADING_DISABLED");
+        assert_eq!(started["session"]["mode"], "LIVE");
+        assert_eq!(started["session"]["state"], "BLOCKED_APPROVAL");
         let start_sequence = started["session"]["sequence"]
             .as_u64()
             .ok_or("automation start omitted its sequence")?;
@@ -802,16 +850,20 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
                 .as_str()
                 .ok_or("automation start omitted its session ID")?,
         )?;
-        assert_automation_lifecycle_readback(
-            &control,
-            &lifecycle_start_id,
-            "START",
-            start_sequence,
-            "RUNNING",
-        )
-        .await?;
+        let start_readback = automation_request_readback(&control, &lifecycle_start_id).await?;
+        assert_eq!(start_readback["state"], "APPLIED");
+        assert_eq!(start_readback["response"]["receipt"]["action"], "START");
+        assert_eq!(start_readback["response"]["receipt"]["outcome"], "DENIED");
+        assert_eq!(
+            start_readback["response"]["receipt"]["sequence"],
+            start_sequence
+        );
+        assert_eq!(
+            start_readback["response"]["session"]["state"],
+            "BLOCKED_APPROVAL"
+        );
         let started_durable = automation_session_get(&control, &session_id).await?;
-        assert_eq!(started_durable["state"], "RUNNING");
+        assert_eq!(started_durable["state"], "BLOCKED_APPROVAL");
         assert_eq!(started_durable["sequence"], start_sequence);
         for field in ["policy_ref", "market", "decision_interval", "mode", "risk"] {
             assert_eq!(
@@ -821,7 +873,7 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
         }
         assert!(
             started_durable["risk"]["activation_loss_limit_krw"].is_null(),
-            "MOCK preserves absent activation limit"
+            "LIVE start preserves absent activation limit"
         );
 
         let research_review = call_tool(
@@ -905,14 +957,45 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
             session_id.as_str()
         );
 
+        let live_stop_id = RequestId::new("oauth-control-live-stop")?;
+        let live_stopped = tool_json(
+            call_tool(
+                &control,
+                "automation_session_write",
+                write_object(&AutomationSessionWrite::Stop {
+                    request_id: live_stop_id.clone(),
+                    session_id: session_id.clone(),
+                    expected_sequence: start_sequence,
+                })
+                .map(serde_json::Value::Object)?,
+            )
+            .await?,
+        )?;
+        assert_eq!(live_stopped["receipt"]["action"], "STOP");
+        assert_eq!(live_stopped["receipt"]["outcome"], "APPLIED");
+        assert_eq!(live_stopped["session"]["state"], "STOPPED");
+
+        // Pre-existing internal RUNNING session remains controllable via MCP pause/stop.
+        let seeded = runtime
+            .service()
+            .automation_session_write(typed_start_with_mode(
+                RequestId::new("internal-legacy-running-session")?,
+                lifecycle_policy.snapshot.reference.clone(),
+                "KRW-ETH",
+                AutomationSessionMode::Mock,
+            )?)
+            .await?;
+        let running_session_id = seeded.session.session_id.clone();
+        let running_sequence = seeded.session.sequence;
+
         let read_pause_id = RequestId::new("oauth-read-lifecycle-pause-denied")?;
         let denied_lifecycle_pause = call_tool(
             &read,
             "automation_session_write",
             serde_json::to_value(AutomationSessionWrite::Pause {
                 request_id: read_pause_id.clone(),
-                session_id: session_id.clone(),
-                expected_sequence: start_sequence,
+                session_id: running_session_id.clone(),
+                expected_sequence: running_sequence,
             })?,
         )
         .await?;
@@ -921,9 +1004,9 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
             automation_request_readback(&read, &read_pause_id).await?["state"],
             "NOT_RECORDED"
         );
-        let after_read_pause_denial = automation_session_get(&read, &session_id).await?;
+        let after_read_pause_denial = automation_session_get(&read, &running_session_id).await?;
         assert_eq!(after_read_pause_denial["state"], "RUNNING");
-        assert_eq!(after_read_pause_denial["sequence"], start_sequence);
+        assert_eq!(after_read_pause_denial["sequence"], running_sequence);
         assert_eq!(
             private_fixture.requests(),
             provider_reads_before_read_mutations,
@@ -937,8 +1020,8 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
                 "automation_session_write",
                 write_object(&AutomationSessionWrite::Pause {
                     request_id: pause_request_id.clone(),
-                    session_id: session_id.clone(),
-                    expected_sequence: start_sequence,
+                    session_id: running_session_id.clone(),
+                    expected_sequence: running_sequence,
                 })
                 .map(serde_json::Value::Object)?,
             )
@@ -959,7 +1042,7 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
             "PAUSED",
         )
         .await?;
-        let paused_durable = automation_session_get(&control, &session_id).await?;
+        let paused_durable = automation_session_get(&control, &running_session_id).await?;
         assert_eq!(paused_durable["state"], "PAUSED");
         assert_eq!(paused_durable["sequence"], pause_sequence);
 
@@ -970,7 +1053,7 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
                 "automation_session_write",
                 write_object(&AutomationSessionWrite::Stop {
                     request_id: stop_request_id.clone(),
-                    session_id: session_id.clone(),
+                    session_id: running_session_id.clone(),
                     expected_sequence: pause_sequence,
                 })
                 .map(serde_json::Value::Object)?,
@@ -992,7 +1075,7 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
             "STOPPED",
         )
         .await?;
-        let stopped_durable = automation_session_get(&control, &session_id).await?;
+        let stopped_durable = automation_session_get(&control, &running_session_id).await?;
         assert_eq!(stopped_durable["state"], "STOPPED");
         assert_eq!(stopped_durable["sequence"], stop_sequence);
 
@@ -1022,20 +1105,13 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
         assert_eq!(replayed_stop["sequence"], emergency_stop["sequence"]);
 
         let before_denied_effects = private_fixture.requests();
-        for (name, args) in [
-            ("upbit_order_execute", serde_json::json!({})),
-            (
-                "upbit_order_test",
-                serde_json::json!({
-                    "market":"KRW-BTC", "side":"bid", "ord_type":"limit",
-                    "volume":"0.010", "price":"100000", "identifier":"oauth-denied-test"
-                }),
-            ),
-            (
-                "upbit_order_cancel",
-                serde_json::json!({"order_id":"fixture-filled", "unfilled_volume":"0.010"}),
-            ),
-        ] {
+        for (name, args) in [(
+            "upbit_order_test",
+            serde_json::json!({
+                "market":"KRW-BTC", "side":"bid", "ord_type":"limit",
+                "volume":"0.010", "price":"100000", "identifier":"oauth-denied-test"
+            }),
+        )] {
             let denied = call_tool(&control, name, args).await?;
             assert_tool_denied(denied, "require the native desktop capability");
         }
@@ -1482,6 +1558,156 @@ async fn native_desktop_trading_control_uses_trusted_attestation_without_order_e
     hard_off_cancel?;
     desktop_cancel?;
     hard_off_result?;
+    server_result?;
+    runtime_result?;
+    private_result?;
+    owner_result?;
+    Ok(())
+}
+
+async fn seed_legacy_paused_mock_session(
+    database: &crate::database::DatabaseHandle,
+) -> Result<(AutomationSessionId, u64), Box<dyn Error>> {
+    let (_, _, mut definition) = crate::contracts::builtin_policy_definitions()?
+        .into_iter()
+        .next()
+        .ok_or("repository omitted its built-in policy fixture")?;
+    definition.name = "Legacy MOCK resume retirement fixture".into();
+    let policy_write = PolicyWrite::Create {
+        request_id: RequestId::new("legacy-mock-resume-policy-create")?,
+        definition,
+    };
+    let policy = database
+        .call("legacy_mock_resume_policy_fixture", move |store| {
+            store.write_policy(&policy_write, UtcTimestamp::now())
+        })
+        .await?;
+    let start_write = typed_start_with_mode(
+        RequestId::new("legacy-mock-store-seed-start")?,
+        policy.snapshot.reference.clone(),
+        "KRW-BTC",
+        AutomationSessionMode::Mock,
+    )?;
+    let frozen_policy = policy.snapshot;
+    let paused = database
+        .call("legacy_mock_store_seed_paused", move |store| {
+            let now = UtcTimestamp::now();
+            store.automation_seed_mock_venue(now)?;
+            let started = store.automation_write(
+                &start_write,
+                Some(frozen_policy),
+                Some("mock:upbit-default".into()),
+                now,
+            )?;
+            let pause_write = AutomationSessionWrite::Pause {
+                request_id: RequestId::new("legacy-mock-store-seed-pause")?,
+                session_id: started.session.session_id,
+                expected_sequence: started.session.sequence,
+            };
+            store.automation_write(&pause_write, None, None, now)
+        })
+        .await?;
+    assert_eq!(paused.session.mode, AutomationSessionMode::Mock);
+    assert_eq!(
+        paused.session.state,
+        crate::contracts::AutomationSessionState::Paused
+    );
+    Ok((paused.session.session_id, paused.session.sequence))
+}
+
+#[tokio::test]
+async fn legacy_paused_mock_session_rejects_mcp_resume_while_allowing_stop()
+-> Result<(), Box<dyn Error>> {
+    install_crypto_provider()?;
+    let root = TempRoot::new()?;
+    let (private_server, _private_fixture) = start_private_api_fixture().await?;
+    let owner = DatabaseOwner::open(root.0.clone())?;
+    let database = owner.handle();
+    let (session_id, paused_sequence) = seed_legacy_paused_mock_session(&database).await?;
+
+    let upbit = UpbitClient::synthetic_local(&private_server.url)?;
+    let runtime = JobRuntime::start(database.clone(), upbit.clone(), root.0.clone(), None).await?;
+    let exchange = UpbitExchangeService::new_mock_with_policy_and_send_gate(
+        LiveExecutionPolicy::Disabled,
+        crate::upbit::execution::LiveOrderSendGate::new_disabled(),
+    );
+    let service = LabMcpService::new_with_exchange(
+        database,
+        upbit,
+        runtime.service(),
+        McpExposure::Desktop,
+        exchange,
+    );
+    let mcp_server = start_mcp_http_fixture(service).await?;
+    let desktop = connect_mcp(&mcp_server.url, Some("native-desktop-fixture")).await?;
+
+    let assertions = async {
+        let resume_request_id = RequestId::new("legacy-mock-mcp-resume-denied")?;
+        let resume_args = write_object(&AutomationSessionWrite::Resume {
+            request_id: resume_request_id.clone(),
+            session_id: session_id.clone(),
+            expected_sequence: paused_sequence,
+        })?;
+        let resume_result = call_tool(
+            &desktop,
+            "automation_session_write",
+            serde_json::Value::Object(resume_args),
+        )
+        .await?;
+        assert_eq!(resume_result.is_error, Some(true));
+        let resume_error = result_text(resume_result);
+        assert!(
+            resume_error.contains("INVALID_CONFIG")
+                && resume_error.contains("MOCK automation mode is retired; historical MOCK sessions may only be inspected, stopped, or deleted"),
+            "unexpected legacy MOCK resume denial: {resume_error}"
+        );
+        assert_eq!(
+            automation_request_readback(&desktop, &resume_request_id).await?["state"],
+            "NOT_RECORDED"
+        );
+        let after_denied = automation_session_get(&desktop, &session_id).await?;
+        assert_eq!(after_denied["mode"], "MOCK");
+        assert_eq!(after_denied["state"], "PAUSED");
+        assert_eq!(after_denied["sequence"], paused_sequence);
+
+        let stop_request_id = RequestId::new("legacy-mock-mcp-stop-allowed")?;
+        let stop_args = write_object(&AutomationSessionWrite::Stop {
+            request_id: stop_request_id.clone(),
+            session_id: session_id.clone(),
+            expected_sequence: paused_sequence,
+        })?;
+        let stopped = tool_json(
+            call_tool(
+                &desktop,
+                "automation_session_write",
+                serde_json::Value::Object(stop_args),
+            )
+            .await?,
+        )?;
+        assert_eq!(stopped["receipt"]["action"], "STOP");
+        assert_eq!(stopped["receipt"]["outcome"], "APPLIED");
+        assert_eq!(stopped["session"]["mode"], "MOCK");
+        assert_eq!(stopped["session"]["state"], "STOPPED");
+        let stop_sequence = stopped["session"]["sequence"]
+            .as_u64()
+            .ok_or("legacy MOCK stop omitted its sequence")?;
+        assert_automation_lifecycle_readback(&desktop, &stop_request_id, "STOP", stop_sequence, "STOPPED")
+            .await?;
+        let stopped_durable = automation_session_get(&desktop, &session_id).await?;
+        assert_eq!(stopped_durable["state"], "STOPPED");
+        assert_eq!(stopped_durable["sequence"], stop_sequence);
+        Ok::<(), Box<dyn Error>>(())
+    }
+    .await;
+
+    let desktop_cancel = desktop.cancel().await;
+    let server_result = mcp_server.shutdown().await;
+    let runtime_result = runtime.shutdown().await;
+    let private_result = private_server.shutdown().await;
+    let owner_result = owner.shutdown();
+
+    assertions?;
+    desktop_cancel?;
     server_result?;
     runtime_result?;
     private_result?;

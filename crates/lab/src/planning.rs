@@ -1,9 +1,9 @@
 //! Typed dataset admission and frozen input planning; no strategy interpretation.
 
 use crate::contracts::{
-    AdmissionStatus, CandleInterval, ContentHash, DatasetId, DatasetSnapshot, EvidenceSnapshot,
-    ExperimentSpec, FrozenPolicyRevision, LabError, LimitItem, LimitReport, MAX_DATASET_ROWS,
-    MAX_MODEL_EVENTS, MAX_RUN_EVENTS, MarketId, ModelAdmission, ModelId, PlanId, PlanRequest,
+    AdmissionStatus, BacktestPreflightResponse, CandleInterval, ContentHash, DatasetId,
+    DatasetSnapshot, EvidenceSnapshot, ExperimentSpec, FrozenPolicyRevision, LabError, LimitItem,
+    LimitReport, MAX_DATASET_ROWS, MarketId, ModelAdmission, ModelId, PlanId, PlanRequest,
     PolicyRevisionRef, RequestSize, ResolvedPlan, RuleProvenance, StrategyKind, StrategySpec,
     UtcTimestamp, Weight, active_limits, evaluation_days_ceil, experiment_config_digest,
 };
@@ -233,14 +233,23 @@ fn base_plan_warnings(spec: &ExperimentSpec) -> Vec<String> {
     warnings
 }
 
+const MODEL_EVENT_REDUCTIONS: &[&str] = &[
+    "shorten the evaluation range",
+    "use coarser decision or execution intervals",
+];
+const RUN_EVENT_REDUCTIONS: &[&str] = &[
+    "reduce markets or policy/strategy selections",
+    "shorten the evaluation range",
+    "use coarser decision or execution intervals",
+];
+
 fn validate_run_budget(
     spec: &ExperimentSpec,
     model_count: usize,
     max_model_events: u64,
     estimated_events: u64,
 ) -> Result<(), LabError> {
-    let allowed = u64::try_from(MAX_RUN_EVENTS)
-        .map_err(|_| LabError::ResourceLimit("run limit overflow".into()))?;
+    let allowed = active_limits().run_events;
     if estimated_events <= allowed {
         return Ok(());
     }
@@ -249,38 +258,31 @@ fn validate_run_budget(
         LimitItem::RunEvents,
         estimated_events,
         allowed,
-        &[
-            "reduce markets or policy/strategy selections",
-            "shorten the evaluation range",
-            "use coarser decision or execution intervals",
-        ],
+        RUN_EVENT_REDUCTIONS,
     ))))
 }
 
 fn estimate_model_events(spec: &ExperimentSpec) -> Result<u64, LabError> {
     let estimated = model_event_count(spec)?;
-    if estimated
-        > u64::try_from(MAX_MODEL_EVENTS)
-            .map_err(|_| LabError::ResourceLimit("event limit overflow".into()))?
-    {
-        let selection_count = spec.strategies.len() + spec.policy_selections.len();
-        let model_count = spec
-            .markets
-            .len()
-            .checked_mul(selection_count)
-            .ok_or_else(|| LabError::ResourceLimit("model count overflow".into()))?;
+    let allowed = active_limits().model_events;
+    if estimated > allowed {
         return Err(LabError::RequestLimit(Box::new(LimitReport::exceeded(
-            request_size(spec, model_count, estimated, None)?,
+            request_size(spec, model_count(spec)?, estimated, None)?,
             LimitItem::ModelEvents,
             estimated,
-            active_limits().model_events,
-            &[
-                "shorten the evaluation range",
-                "use coarser decision or execution intervals",
-            ],
+            allowed,
+            MODEL_EVENT_REDUCTIONS,
         ))));
     }
     Ok(estimated)
+}
+
+fn model_count(spec: &ExperimentSpec) -> Result<usize, LabError> {
+    let selections = spec.strategies.len() + spec.policy_selections.len();
+    spec.markets
+        .len()
+        .checked_mul(selections)
+        .ok_or_else(|| LabError::ResourceLimit("model count overflow".into()))
 }
 
 fn model_event_count(spec: &ExperimentSpec) -> Result<u64, LabError> {
@@ -305,6 +307,52 @@ pub fn plan_size(plan: &ResolvedPlan) -> Result<RequestSize, LabError> {
         model_event_count(&plan.spec)?,
         Some(plan.estimated_events),
     )
+}
+
+/// Estimate the backtest event budget assuming every candidate model is eligible.
+/// # Errors
+/// Returns an error for an invalid specification or unrepresentable event count.
+pub fn preflight_experiment_spec(
+    spec: &ExperimentSpec,
+) -> Result<BacktestPreflightResponse, LabError> {
+    spec.validate()?;
+    let per_model = model_event_count(spec)?;
+    let model_count = model_count(spec)?;
+    let run_events = per_model
+        .checked_mul(
+            u64::try_from(model_count)
+                .map_err(|_| LabError::ResourceLimit("model count overflow".into()))?,
+        )
+        .ok_or_else(|| LabError::ResourceLimit("run event estimate overflow".into()))?;
+    let request_size = request_size(spec, model_count, per_model, Some(run_events))?;
+    let limits = active_limits();
+    let exceeded_limits: Vec<_> = [
+        (
+            LimitItem::ModelEvents,
+            per_model,
+            limits.model_events,
+            MODEL_EVENT_REDUCTIONS,
+        ),
+        (
+            LimitItem::RunEvents,
+            run_events,
+            limits.run_events,
+            RUN_EVENT_REDUCTIONS,
+        ),
+    ]
+    .into_iter()
+    .filter(|&(_, requested, allowed, _)| requested > allowed)
+    .map(|(item, requested, allowed, reductions)| {
+        LimitReport::exceeded(request_size, item, requested, allowed, reductions).exceeded
+    })
+    .collect();
+    Ok(BacktestPreflightResponse {
+        request_size,
+        active_limits: limits,
+        within_limits: exceeded_limits.is_empty(),
+        exceeded_limits,
+        segment_mode_guidance: "Independent windows reset capital and policy state. Continuous segments carry both across boundaries. Internal segmentation does not raise the limits of a single run.".to_owned(),
+    })
 }
 
 fn request_size(
@@ -460,32 +508,26 @@ fn data_reasons(
         .map_err(|_| LabError::InvalidConfig("warmup count overflow".into()))?;
     let needed = spec.range.with_warmup(warmup, spec.decision_interval)?;
     let execution_needed = spec.range.with_warmup(1, spec.execution_resolution)?;
-    if crate::policy_engine::prepare_interval_bars(
+
+    // Check decision interval bars
+    check_prepared_stream(
         datasets,
         market,
         spec.decision_interval,
         crate::policy_engine::SourceWindow::declared_warmup(needed, spec.range.start()),
-    )
-    .is_err()
-    {
-        reasons.push(
-            "INSUFFICIENT_WARMUP / DATA_GAP: complete decision grid and lookback required".into(),
-        );
-    }
-    if crate::policy_engine::prepare_interval_bars(
+        &mut reasons,
+    );
+
+    // Check execution resolution bars
+    check_prepared_stream(
         datasets,
         market,
         spec.execution_resolution,
         execution_needed,
-    )
-    .is_err()
-    {
-        reasons.push(
-            "DATA_GAP: complete divisible execution grid including preceding volume bar required"
-                .into(),
-        );
-    }
-    // Cross-interval indicator sources need their own causal dataset window.
+        &mut reasons,
+    );
+
+    // Check cross-interval indicator sources
     for (source, source_warmup) in source_requirements {
         let source_needed = crate::policy_engine::source_causal_range(
             spec.range,
@@ -493,20 +535,44 @@ fn data_reasons(
             *source,
             *source_warmup,
         )?;
-        if crate::policy_engine::prepare_interval_bars(
+        check_prepared_stream(
             datasets,
             market,
             *source,
             crate::policy_engine::SourceWindow::declared_warmup(source_needed, spec.range.start()),
-        )
-        .is_err()
-        {
-            reasons.push(format!(
-                "DATA_GAP: no complete {source:?} source dataset covering the policy warmup window"
-            ));
+            &mut reasons,
+        );
+    }
+
+    Ok(reasons)
+}
+
+fn check_prepared_stream(
+    datasets: &[DatasetSnapshot],
+    market: &MarketId,
+    interval: CandleInterval,
+    window: impl Into<crate::policy_engine::SourceWindow>,
+    reasons: &mut Vec<String>,
+) {
+    let window = window.into();
+    let range = window.range();
+    if let Err(error) =
+        crate::policy_engine::prepare_interval_bars(datasets, market, interval, window)
+    {
+        let (category, detail) = match error {
+            LabError::InsufficientWarmup(detail) => ("INSUFFICIENT_WARMUP", detail),
+            LabError::DataGap(detail) => ("DATA_GAP", detail),
+            other => ("ERROR", other.to_string()),
+        };
+        let reason = format!(
+            "BLOCKED_DATA[{category}]: market={market} interval={interval:?} window=[{}..{}) - {detail}",
+            range.start(),
+            range.end(),
+        );
+        if !reasons.contains(&reason) {
+            reasons.push(reason);
         }
     }
-    Ok(reasons)
 }
 
 fn has_coverage(

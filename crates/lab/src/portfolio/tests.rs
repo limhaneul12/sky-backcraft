@@ -2,8 +2,9 @@ use super::*;
 use crate::contracts::{
     CandleInterval, CandleRecord, CollectRequest, DatasetId, DatasetManifest, DatasetStatus,
     ExecutionPolicy, MarketDataOrigin, MarketRuleSnapshot, ObservationId, PlanId,
-    PortfolioAssetSpec, RegimeLabel, ReportClock, RequestId, RuleProvenance, RuleSnapshotId,
-    SCHEMA_VERSION, StrategySpec, TickBand, UtcRange,
+    PortfolioAssetSpec, RegimeClassifierSpec, RegimeEntryAction, RegimeGateAction, RegimeGateRule,
+    RegimeGateSpec, RegimeLabel, RegimePositionAction, RegimeRiskBudgetAction, ReportClock,
+    RequestId, RuleProvenance, RuleSnapshotId, SCHEMA_VERSION, StrategySpec, TickBand, UtcRange,
 };
 use crate::engine::run_model;
 use std::str::FromStr;
@@ -224,6 +225,68 @@ fn portfolio_spec(
         },
         arbitration,
     }
+}
+
+fn adaptive_action(
+    entry: RegimeEntryAction,
+    position: RegimePositionAction,
+    risk_budget: RegimeRiskBudgetAction,
+    hysteresis_bars: u32,
+    min_dwell_bars: u32,
+) -> RegimeGateAction {
+    RegimeGateAction::AdaptiveV1 {
+        entry,
+        position,
+        risk_budget,
+        hysteresis_bars,
+        min_dwell_bars,
+    }
+}
+
+fn adaptive_gate(
+    trend_up: RegimeGateAction,
+    trend_down: RegimeGateAction,
+    chop: RegimeGateAction,
+    unknown: RegimeGateAction,
+) -> RegimeGateSpec {
+    RegimeGateSpec {
+        classifier: RegimeClassifierSpec {
+            revision: "portfolio-adaptive-regime-v1".into(),
+            sma_long: 6,
+            sma_mid: 2,
+            sma_short: 3,
+            slope_lookback: 2,
+            vol_lookback: 4,
+            atr_lookback: 3,
+            high_vol_annualized: None,
+            low_vol_annualized: None,
+        },
+        rules: RegimeGateRule {
+            trend_up,
+            trend_down,
+            chop,
+            unknown,
+        },
+    }
+}
+
+fn raw_regime_observations(
+    data: &DatasetSnapshot,
+    spec: &RegimeClassifierSpec,
+) -> Vec<crate::contracts::RegimeObservation> {
+    let mut classifier = RegimeClassifier::new(
+        spec.clone(),
+        data.manifest.request.markets[0].clone(),
+        ContentHash::of_bytes(b"portfolio-adaptive-regime-test"),
+    );
+    data.observations
+        .iter()
+        .filter_map(|bar| {
+            classifier
+                .observe(bar, CandleInterval::H1)
+                .expect("regime fixture classifies")
+        })
+        .collect()
 }
 
 fn run(plan: &ResolvedPlan, datasets: &[DatasetSnapshot], spec: &PortfolioSpec) -> PortfolioLedger {
@@ -811,6 +874,535 @@ fn regime_gating_changes_the_executed_path() {
         always.totals.terminal_equity, gated.totals.terminal_equity,
         "gating changes the executed path on a trending-then-falling market"
     );
+}
+
+#[test]
+fn legacy_regime_gate_keeps_legacy_wire_shape_and_portfolio_economics() {
+    let data = dataset("KRW-BTC", &["100"; 16]);
+    let plan = plan(&["KRW-BTC"], StrategySpec::BuyAndHold);
+    let portfolio = portfolio_spec(
+        "1000",
+        &[("KRW-BTC", "1")],
+        "1",
+        "0",
+        "0",
+        ArbitrationPolicy::Priority,
+    );
+    let no_gate = run(&plan, std::slice::from_ref(&data), &portfolio);
+    let legacy_gate = RegimeGateSpec {
+        classifier: adaptive_gate(
+            RegimeGateAction::Enabled,
+            RegimeGateAction::Enabled,
+            RegimeGateAction::Enabled,
+            RegimeGateAction::Enabled,
+        )
+        .classifier,
+        rules: RegimeGateRule {
+            trend_up: RegimeGateAction::Enabled,
+            trend_down: RegimeGateAction::Enabled,
+            chop: RegimeGateAction::Enabled,
+            unknown: RegimeGateAction::Enabled,
+        },
+    };
+    let gated = run_portfolio(
+        &plan,
+        std::slice::from_ref(&data),
+        &portfolio,
+        Some(&legacy_gate),
+        &RunId::new("run-portfolio").expect("run id"),
+        100,
+        &|| false,
+    )
+    .expect("legacy gated portfolio completes");
+
+    for (ungated, legacy) in [
+        (
+            serde_json::to_value(&no_gate.intents).expect("serialize intents"),
+            serde_json::to_value(&gated.intents).expect("serialize legacy intents"),
+        ),
+        (
+            serde_json::to_value(&no_gate.fills).expect("serialize fills"),
+            serde_json::to_value(&gated.fills).expect("serialize legacy fills"),
+        ),
+        (
+            serde_json::to_value(&no_gate.marks).expect("serialize marks"),
+            serde_json::to_value(&gated.marks).expect("serialize legacy marks"),
+        ),
+        (
+            serde_json::to_value(&no_gate.totals).expect("serialize totals"),
+            serde_json::to_value(&gated.totals).expect("serialize legacy totals"),
+        ),
+    ] {
+        assert_eq!(legacy, ungated, "legacy gate changes portfolio economics");
+    }
+
+    let legacy_action =
+        serde_json::to_value(RegimeGateAction::Enabled).expect("serialize legacy action");
+    assert_eq!(legacy_action, serde_json::json!({"kind": "ENABLED"}));
+    let decoded: RegimeGateAction =
+        serde_json::from_value(legacy_action).expect("deserialize stored legacy action");
+    assert!(matches!(decoded, RegimeGateAction::Enabled));
+    let adaptive_action = adaptive_action(
+        RegimeEntryAction::Allow,
+        RegimePositionAction::FollowStrategy,
+        RegimeRiskBudgetAction::PortfolioDefault,
+        1,
+        0,
+    );
+    let adaptive_json = serde_json::to_value(adaptive_action).expect("serialize adaptive action");
+    assert_eq!(adaptive_json["kind"], "ADAPTIVE_V1");
+    let decoded: RegimeGateAction =
+        serde_json::from_value(adaptive_json).expect("deserialize adaptive action");
+    assert!(matches!(
+        decoded,
+        RegimeGateAction::AdaptiveV1 {
+            hysteresis_bars: 1,
+            min_dwell_bars: 0,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn adaptive_regime_hysteresis_ignores_whipsaw_and_honors_minimum_dwell() {
+    let path = [
+        "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112",
+        "111", "113", "114", "115", "116", "117", "95", "90", "85", "80", "75", "70", "65", "60",
+        "55", "50", "45", "40", "35", "30", "25", "20", "20", "20", "20", "20", "20", "20",
+    ];
+    let data = dataset("KRW-XRP", &path);
+    let mut plan = plan(&["KRW-XRP"], StrategySpec::BuyAndHold);
+    plan.spec.range = UtcRange::new(time("2025-01-01T02:00:00Z"), data.manifest.coverage.end())
+        .expect("fixture range");
+    plan.spec.terminal_policy = TerminalPolicy::MarkToMarket;
+
+    let classifier_spec = adaptive_gate(
+        RegimeGateAction::Enabled,
+        RegimeGateAction::Enabled,
+        RegimeGateAction::Enabled,
+        RegimeGateAction::Enabled,
+    )
+    .classifier;
+    let raw = raw_regime_observations(&data, &classifier_spec);
+    let labels: Vec<_> = raw.iter().map(|observation| observation.regime).collect();
+    let first_stable_up = labels
+        .windows(2)
+        .position(|pair| pair[0] == RegimeLabel::TrendUp && pair[1] == RegimeLabel::TrendUp)
+        .map(|index| index + 1)
+        .expect("fixture contains a sustained up regime");
+    let transient = (1..labels.len() - 1)
+        .find(|index| {
+            labels[index - 1] == RegimeLabel::TrendUp
+                && labels[*index] != RegimeLabel::TrendUp
+                && labels[*index] != RegimeLabel::Unknown
+                && labels[index + 1] == RegimeLabel::TrendUp
+        })
+        .expect("fixture contains a one-bar regime whipsaw");
+    let persistent_down = labels
+        .windows(6)
+        .enumerate()
+        .find_map(|(index, window)| {
+            (index > transient && window.iter().all(|label| *label == RegimeLabel::TrendDown))
+                .then_some(index)
+        })
+        .expect("fixture contains a sustained down regime");
+    // Keep the up regime for two full bars beyond the first down candidate.
+    let min_dwell_bars =
+        u32::try_from(persistent_down - first_stable_up + 2).expect("bounded fixture dwell");
+    let action = || {
+        adaptive_action(
+            RegimeEntryAction::Allow,
+            RegimePositionAction::FollowStrategy,
+            RegimeRiskBudgetAction::PortfolioDefault,
+            2,
+            min_dwell_bars,
+        )
+    };
+    let gate = adaptive_gate(action(), action(), action(), action());
+    gate.validate().expect("adaptive gate validates");
+    let mut mismatched_guard = gate.clone();
+    if let RegimeGateAction::AdaptiveV1 { min_dwell_bars, .. } = &mut mismatched_guard.rules.unknown
+    {
+        *min_dwell_bars = 0;
+    }
+    assert!(mismatched_guard.validate().is_err());
+    let mut mixed_versions = gate.clone();
+    mixed_versions.rules.chop = RegimeGateAction::Enabled;
+    assert!(mixed_versions.validate().is_err());
+
+    let portfolio = portfolio_spec(
+        "10000",
+        &[("KRW-XRP", "1")],
+        "1",
+        "0",
+        "0",
+        ArbitrationPolicy::Priority,
+    );
+    let ledger = run_portfolio(
+        &plan,
+        std::slice::from_ref(&data),
+        &portfolio,
+        Some(&gate),
+        &RunId::new("run-adaptive-dwell").expect("run id"),
+        100,
+        &|| false,
+    )
+    .expect("adaptive portfolio completes");
+    let effective_at = |index: usize| {
+        let time = raw[index].decision_time;
+        ledger
+            .regime_observations
+            .iter()
+            .find(|observation| observation.decision_time == time)
+            .map(|observation| observation.regime)
+            .expect("effective regime is recorded for each evaluation bar")
+    };
+
+    let transition_index = (persistent_down + 1)
+        .max(first_stable_up + usize::try_from(min_dwell_bars).expect("dwell usize") + 1);
+    assert_eq!(effective_at(first_stable_up), RegimeLabel::TrendUp);
+    assert_eq!(effective_at(transient), RegimeLabel::TrendUp);
+    assert_eq!(effective_at(persistent_down), RegimeLabel::TrendUp);
+    assert_eq!(effective_at(transition_index - 1), RegimeLabel::TrendUp);
+    assert_eq!(effective_at(transition_index), RegimeLabel::TrendDown);
+}
+
+#[test]
+fn adaptive_entry_block_does_not_force_exit_of_an_existing_position() {
+    let path = [
+        "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112",
+        "111", "113", "114", "115", "116", "117", "95", "90", "85", "80", "75", "70", "65", "60",
+        "55", "50", "45", "40", "35", "30", "25", "20", "20", "20", "20", "20", "20", "20",
+    ];
+    let data = dataset("KRW-XRP", &path);
+    let mut plan = plan(&["KRW-XRP"], StrategySpec::BuyAndHold);
+    plan.spec.range = UtcRange::new(time("2025-01-01T02:00:00Z"), data.manifest.coverage.end())
+        .expect("fixture range");
+    plan.spec.terminal_policy = TerminalPolicy::MarkToMarket;
+
+    let allowed = || {
+        adaptive_action(
+            RegimeEntryAction::Allow,
+            RegimePositionAction::FollowStrategy,
+            RegimeRiskBudgetAction::PortfolioDefault,
+            1,
+            0,
+        )
+    };
+    let blocked = || {
+        adaptive_action(
+            RegimeEntryAction::Block,
+            RegimePositionAction::FollowStrategy,
+            RegimeRiskBudgetAction::PortfolioDefault,
+            1,
+            0,
+        )
+    };
+    let gate = adaptive_gate(allowed(), blocked(), allowed(), allowed());
+    let portfolio = portfolio_spec(
+        "10000",
+        &[("KRW-XRP", "1")],
+        "1",
+        "0",
+        "0",
+        ArbitrationPolicy::Priority,
+    );
+    let ledger = run_portfolio(
+        &plan,
+        std::slice::from_ref(&data),
+        &portfolio,
+        Some(&gate),
+        &RunId::new("run-entry-block").expect("run id"),
+        100,
+        &|| false,
+    )
+    .expect("adaptive portfolio completes");
+
+    assert!(ledger.fills.iter().any(|fill| fill.side == Side::Buy));
+    assert!(
+        ledger
+            .regime_observations
+            .iter()
+            .any(|observation| observation.regime == RegimeLabel::TrendDown)
+    );
+    assert!(
+        ledger.fills.iter().all(|fill| fill.side != Side::Sell),
+        "entry blocking alone must preserve the held position"
+    );
+}
+
+#[test]
+fn adaptive_account_risk_budget_caps_combined_market_exposure() {
+    let flat = ["100"; 16];
+    let btc = dataset("KRW-BTC", &flat);
+    let xrp = dataset("KRW-XRP", &flat);
+    let budget_plan = plan(&["KRW-BTC", "KRW-XRP"], StrategySpec::BuyAndHold);
+    let budget_action = || {
+        adaptive_action(
+            RegimeEntryAction::Allow,
+            RegimePositionAction::FollowStrategy,
+            RegimeRiskBudgetAction::MaxGrossExposure {
+                max_weight: Weight::new(decimal("0.25")).expect("risk budget"),
+            },
+            1,
+            0,
+        )
+    };
+    let gate = adaptive_gate(
+        budget_action(),
+        budget_action(),
+        budget_action(),
+        budget_action(),
+    );
+    let portfolio = portfolio_spec(
+        "1000",
+        &[("KRW-BTC", "1"), ("KRW-XRP", "1")],
+        "1",
+        "0",
+        "0",
+        ArbitrationPolicy::ProRata,
+    );
+    let capped = run_portfolio(
+        &budget_plan,
+        &[btc, xrp],
+        &portfolio,
+        Some(&gate),
+        &RunId::new("run-account-budget").expect("run id"),
+        100,
+        &|| false,
+    )
+    .expect("account risk budget completes");
+    assert!(
+        capped
+            .marks
+            .iter()
+            .all(|mark| { mark.gross_exposure_weight.get() <= decimal("0.25") })
+    );
+}
+
+#[test]
+fn adaptive_risk_budget_does_not_suppress_strategy_exits() {
+    let path = [
+        "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112",
+        "111", "113", "114", "115", "116", "117", "95", "90", "85", "80", "75", "70", "65", "60",
+        "55", "50", "45", "40", "35", "30", "25", "20", "20", "20", "20", "20", "20", "20",
+    ];
+    let data = dataset("KRW-XRP", &path);
+    let mut exit_plan = plan(
+        &["KRW-XRP"],
+        StrategySpec::S2 {
+            entry_length: 2,
+            exit_length: 2,
+        },
+    );
+    exit_plan.spec.range =
+        UtcRange::new(time("2025-01-01T03:00:00Z"), data.manifest.coverage.end())
+            .expect("fixture range");
+    exit_plan.spec.terminal_policy = TerminalPolicy::MarkToMarket;
+    let unbounded = adaptive_action(
+        RegimeEntryAction::Allow,
+        RegimePositionAction::FollowStrategy,
+        RegimeRiskBudgetAction::MaxGrossExposure {
+            max_weight: Weight::new(decimal("0.8")).expect("up-regime risk budget"),
+        },
+        1,
+        0,
+    );
+    let blocked_budget = adaptive_action(
+        RegimeEntryAction::Block,
+        RegimePositionAction::HoldExisting,
+        RegimeRiskBudgetAction::MaxGrossExposure {
+            max_weight: Weight::new(decimal("0.2")).expect("down-regime risk budget"),
+        },
+        1,
+        0,
+    );
+    let exit_gate = adaptive_gate(
+        unbounded.clone(),
+        blocked_budget,
+        unbounded.clone(),
+        unbounded,
+    );
+    exit_gate.validate().expect("adaptive exit gate validates");
+    let exit_portfolio = portfolio_spec(
+        "10000",
+        &[("KRW-XRP", "1")],
+        "1",
+        "0",
+        "0",
+        ArbitrationPolicy::Priority,
+    );
+    let baseline = run(&exit_plan, std::slice::from_ref(&data), &exit_portfolio);
+    let run_id = RunId::new("run-risk-exit-order").expect("run id");
+    let gated = run_portfolio(
+        &exit_plan,
+        std::slice::from_ref(&data),
+        &exit_portfolio,
+        Some(&exit_gate),
+        &run_id,
+        100,
+        &|| false,
+    )
+    .expect("risk-gated strategy exit completes");
+    let baseline_sell_times: Vec<_> = baseline
+        .fills
+        .iter()
+        .filter(|fill| fill.side == Side::Sell)
+        .map(|fill| fill.decision_time)
+        .collect();
+    let gated_sell_times: Vec<_> = gated
+        .fills
+        .iter()
+        .filter(|fill| fill.side == Side::Sell)
+        .map(|fill| fill.decision_time)
+        .collect();
+    assert!(
+        !baseline_sell_times.is_empty(),
+        "the strategy exits on the decline"
+    );
+    assert_eq!(gated_sell_times, baseline_sell_times);
+    let exit_time = gated_sell_times[0];
+    assert!(
+        gated
+            .regime_observations
+            .iter()
+            .any(|observation| observation.decision_time == exit_time
+                && observation.regime == RegimeLabel::TrendDown)
+    );
+    assert!(gated.marks.iter().any(|mark| mark.time == exit_time
+        && mark.gross_exposure_weight.get() > decimal("0.2")));
+
+    assert_split_exit_parity(
+        &data,
+        &exit_plan,
+        &exit_portfolio,
+        &exit_gate,
+        &run_id,
+        &gated,
+        exit_time,
+    );
+}
+
+fn assert_split_exit_parity(
+    data: &DatasetSnapshot,
+    plan: &ResolvedPlan,
+    portfolio: &PortfolioSpec,
+    gate: &RegimeGateSpec,
+    run_id: &RunId,
+    uninterrupted: &PortfolioLedger,
+    split_at: UtcTimestamp,
+) {
+    let decision_times: Vec<_> = data
+        .observations
+        .iter()
+        .map(|bar| bar.candle.close_time_utc)
+        .filter(|time| *time >= plan.spec.range.start() && *time < plan.spec.range.end())
+        .collect();
+    let split_index = decision_times
+        .iter()
+        .position(|time| *time == split_at)
+        .expect("risk-gated exit is on the shared decision grid");
+    assert!(split_index > 0 && split_index + 1 < decision_times.len());
+    assert!(
+        uninterrupted
+            .intents
+            .iter()
+            .any(|intent| { intent.decision_time == split_at && intent.side == Side::Sell })
+    );
+    let split = run_portfolio_split_continuous(
+        plan,
+        std::slice::from_ref(data),
+        portfolio,
+        Some(gate),
+        run_id,
+        100,
+        &|| false,
+        split_at,
+    )
+    .expect("split risk-gated portfolio completes");
+    assert_eq!(
+        serde_json::to_vec(&split).expect("serialize split ledger"),
+        serde_json::to_vec(uninterrupted).expect("serialize uninterrupted ledger"),
+        "split decision, active regime/risk state, and final ledger must remain byte-identical"
+    );
+}
+
+#[test]
+fn continuous_portfolio_split_rejects_non_interior_or_non_grid_boundaries() {
+    let data = dataset("KRW-BTC", &["100"; 16]);
+    let plan = plan(&["KRW-BTC"], StrategySpec::BuyAndHold);
+    let portfolio = portfolio_spec(
+        "1000",
+        &[("KRW-BTC", "1")],
+        "1",
+        "0",
+        "0",
+        ArbitrationPolicy::Priority,
+    );
+    let start = plan.spec.range.start();
+    let end = plan.spec.range.end();
+    assert!(validate_split(&plan, start).is_err());
+    assert!(validate_split(&plan, end).is_err());
+    let final_scheduled_close = UtcTimestamp(end.0 - plan.spec.decision_interval.duration());
+    assert!(validate_split(&plan, final_scheduled_close).is_err());
+    assert!(validate_split(&plan, UtcTimestamp(start.0 + chrono::Duration::minutes(30))).is_err());
+
+    let decision_times: Vec<_> = data
+        .observations
+        .iter()
+        .map(|bar| bar.candle.close_time_utc)
+        .filter(|time| *time >= start && *time < end)
+        .collect();
+    let slots = market_slots(
+        &plan,
+        std::slice::from_ref(&data),
+        &portfolio,
+        None,
+        &RunId::new("run-invalid-portfolio-split").expect("run id"),
+    )
+    .expect("portfolio slots");
+    let timeline = shared_timeline(&slots, &plan).expect("shared decision grid");
+    assert!(executable_split_index(&slots, &timeline, timeline[0]).is_err());
+    assert!(
+        executable_split_index(&slots, &timeline, *timeline.last().expect("decision grid"))
+            .is_err()
+    );
+    let valid_interior = timeline[2];
+    assert!(executable_split_index(&slots, &timeline, valid_interior).is_ok());
+    let mut missing_execution_slots = market_slots(
+        &plan,
+        std::slice::from_ref(&data),
+        &portfolio,
+        None,
+        &RunId::new("run-missing-split-open").expect("run id"),
+    )
+    .expect("portfolio slots");
+    missing_execution_slots[0].execution_bars = missing_execution_slots[0]
+        .execution_bars
+        .iter()
+        .filter(|bar| bar.candle.open_time_utc != valid_interior)
+        .cloned()
+        .collect::<Vec<_>>()
+        .into();
+    assert!(executable_split_index(&missing_execution_slots, &timeline, valid_interior).is_err());
+
+    let split = |at| {
+        run_portfolio_split_continuous(
+            &plan,
+            std::slice::from_ref(&data),
+            &portfolio,
+            None,
+            &RunId::new("run-invalid-portfolio-split").expect("run id"),
+            100,
+            &|| false,
+            at,
+        )
+    };
+    let first_observed_close = decision_times[0];
+    assert!(split(first_observed_close).is_err());
+    let final_observed_close = *decision_times.last().expect("decision grid");
+    assert!(validate_split(&plan, final_observed_close).is_err());
+    assert!(split(final_observed_close).is_err());
 }
 
 #[test]

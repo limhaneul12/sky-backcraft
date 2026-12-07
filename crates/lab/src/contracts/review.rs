@@ -60,6 +60,9 @@ pub enum PaperReviewQuery {
     Counterfactual {
         request: CounterfactualAnalysisRequest,
     },
+    Shadow {
+        request: super::PaperShadowRequest,
+    },
 }
 
 impl PaperReviewQuery {
@@ -83,6 +86,7 @@ impl PaperReviewQuery {
                 }
             }
             Self::Counterfactual { request } => request.validate_bounds()?,
+            Self::Shadow { request } => request.validate()?,
         }
         if serde_json::to_vec(self)?.len() > MAX_PAPER_REVIEW_INPUT_BYTES {
             return Err(LabError::ResourceLimit(

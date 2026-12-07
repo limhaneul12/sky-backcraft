@@ -15,7 +15,10 @@ use super::state::FrameDisposition;
 use super::subscription::{
     PublicMarketSubscription, websocket_subscription_message, websocket_type_for_interval,
 };
+use super::telemetry::FeedTelemetrySnapshot;
 use super::{CLOSE_TIMEOUT, FeedShared, PublicFeedErrorCategory, PublicMarketFeedConfig};
+
+const WS_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
 type PublicSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
@@ -73,6 +76,7 @@ pub(super) async fn run_feed(
     let mut subscriptions = subscription_changes.borrow_and_update().clone();
     let mut reconnect_delay = shared.config.reconnect_min;
     let mut connection_epoch = 0_u64;
+    let mut consecutive_connect_failures = 0_u64;
     let mut prior_connection = false;
     // Retain across subscription changes and all reconnect outcomes.
     let mut last_handshake_attempt = None;
@@ -170,12 +174,19 @@ pub(super) async fn run_feed(
         let (mut socket, _response) = match connection {
             Ok(connection) => connection,
             Err(failure) => {
+                consecutive_connect_failures = consecutive_connect_failures.saturating_add(1);
                 record_connection_failure(&shared, failure, prior_connection, None);
                 prior_connection = true;
+                let jitter_seed = connection_epoch.wrapping_add(consecutive_connect_failures);
+                let wait_delay = jittered_reconnect_delay(
+                    reconnect_delay,
+                    shared.config.reconnect_max,
+                    jitter_seed,
+                );
                 if wait_reconnect(
                     &mut subscription_changes,
                     &mut subscriptions,
-                    reconnect_delay,
+                    wait_delay,
                     &cancellation,
                 )
                 .await?
@@ -207,25 +218,33 @@ pub(super) async fn run_feed(
 
         let ticket = format!("spot-lab-public-{connection_epoch}");
         let subscription_message = websocket_subscription_message(&supported, &ticket)?;
-        if socket
-            .send(Message::Text(subscription_message.into()))
-            .await
-            .is_err()
-        {
+        let subscription_send = tokio::time::timeout(
+            WS_SEND_TIMEOUT,
+            socket.send(Message::Text(subscription_message.into())),
+        )
+        .await;
+        let subscription_failure_detail = match subscription_send {
+            Ok(Ok(())) => None,
+            Ok(Err(_)) => Some("subscription_send_failed"),
+            Err(_) => Some("subscription_send_timeout"),
+        };
+        if let Some(detail) = subscription_failure_detail {
             let connection_duration = connection_started_at.elapsed();
             record_connection_failure(
                 &shared,
-                ConnectionFailure::new(
-                    PublicFeedErrorCategory::Subscription,
-                    "subscription_send_failed",
-                ),
+                ConnectionFailure::new(PublicFeedErrorCategory::Subscription, detail),
                 true,
                 Some(connection_duration),
+            );
+            let wait_delay = jittered_reconnect_delay(
+                reconnect_delay,
+                shared.config.reconnect_max,
+                connection_epoch,
             );
             if wait_reconnect(
                 &mut subscription_changes,
                 &mut subscriptions,
-                reconnect_delay,
+                wait_delay,
                 &cancellation,
             )
             .await?
@@ -236,6 +255,8 @@ pub(super) async fn run_feed(
             reconnect_delay = next_backoff(reconnect_delay, shared.config.reconnect_max);
             continue;
         }
+        consecutive_connect_failures = 0;
+        record_reconnected(&shared, UtcTimestamp::now());
 
         let exit = run_feed_connection(
             &shared,
@@ -270,10 +291,15 @@ pub(super) async fn run_feed(
                 );
                 set_connection_state(&shared, RealtimeConnectionState::Recovering, 0, false);
                 record_connection_failure(&shared, failure, true, Some(connection_duration));
+                let wait_delay = jittered_reconnect_delay(
+                    reconnect_delay,
+                    shared.config.reconnect_max,
+                    connection_epoch,
+                );
                 if wait_reconnect(
                     &mut subscription_changes,
                     &mut subscriptions,
-                    reconnect_delay,
+                    wait_delay,
                     &cancellation,
                 )
                 .await?
@@ -364,11 +390,25 @@ async fn run_feed_connection(
                 if pending_ping.is_some() {
                     continue;
                 }
-                if sink.send(Message::Ping(Vec::from(&b"spot-lab-heartbeat"[..]).into())).await.is_err() {
-                    return Ok(ConnectionExit::Disconnected(ConnectionFailure::new(
-                        PublicFeedErrorCategory::Heartbeat,
-                        "heartbeat_send_failed",
-                    )));
+                match tokio::time::timeout(
+                    WS_SEND_TIMEOUT,
+                    sink.send(Message::Ping(Vec::from(&b"spot-lab-heartbeat"[..]).into())),
+                )
+                .await
+                {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) => {
+                        return Ok(ConnectionExit::Disconnected(ConnectionFailure::new(
+                            PublicFeedErrorCategory::Heartbeat,
+                            "heartbeat_send_failed",
+                        )));
+                    }
+                    Err(_) => {
+                        return Ok(ConnectionExit::Disconnected(ConnectionFailure::new(
+                            PublicFeedErrorCategory::Heartbeat,
+                            "heartbeat_send_timeout",
+                        )));
+                    }
                 }
                 pending_ping = Some(Instant::now());
             }
@@ -398,11 +438,22 @@ async fn run_feed_connection(
             message = stream.next() => {
                 match message {
                     Some(Ok(Message::Ping(payload))) => {
-                        if sink.send(Message::Pong(payload)).await.is_err() {
-                            return Ok(ConnectionExit::Disconnected(ConnectionFailure::new(
-                                PublicFeedErrorCategory::Heartbeat,
-                                "peer_ping_response_failed",
-                            )));
+                        match tokio::time::timeout(WS_SEND_TIMEOUT, sink.send(Message::Pong(payload)))
+                            .await
+                        {
+                            Ok(Ok(())) => {}
+                            Ok(Err(_)) => {
+                                return Ok(ConnectionExit::Disconnected(ConnectionFailure::new(
+                                    PublicFeedErrorCategory::Heartbeat,
+                                    "peer_ping_response_failed",
+                                )));
+                            }
+                            Err(_) => {
+                                return Ok(ConnectionExit::Disconnected(ConnectionFailure::new(
+                                    PublicFeedErrorCategory::Heartbeat,
+                                    "peer_ping_response_timeout",
+                                )));
+                            }
                         }
                     }
                     Some(Ok(Message::Pong(_))) => {
@@ -533,12 +584,19 @@ fn accept_market_message(
         .signed_duration_since(provider_at.0)
         .num_milliseconds();
     let max_skew_ms = super::state::MAX_PROVIDER_CLOCK_SKEW_SECONDS * 1_000;
+    let telemetry_snapshot = shared.telemetry.lock().ok().map(|mut telemetry| {
+        telemetry.record_event(received_at);
+        telemetry.snapshot(received_at)
+    });
     shared.health.send_modify(|health| {
         health.status.last_received_at_utc = Some(received_at);
         health.last_provider_at_utc = Some(provider_at);
         health.last_data_lag_millis = (lag_ms >= -max_skew_ms)
             .then(|| u64::try_from(lag_ms.max(0)).ok())
             .flatten();
+        if let Some(snapshot) = telemetry_snapshot.as_ref() {
+            apply_telemetry_snapshot(&mut health.status, snapshot);
+        }
         health.status.ready_for_decisions = all_ready
             && health.last_pong_at_utc.is_some()
             && (health.status.connection_count == 1
@@ -664,6 +722,52 @@ fn next_backoff(current: Duration, maximum: Duration) -> Duration {
     current.saturating_mul(2).min(maximum)
 }
 
+/// Deterministic bounded additive jitter (`0..=25%`) derived from `connection_epoch`
+/// so reconnect storms spread out without violating the configured maximum backoff.
+fn jittered_reconnect_delay(base: Duration, maximum: Duration, connection_epoch: u64) -> Duration {
+    let base_ms = base.as_millis();
+    if base_ms / 4 == 0 {
+        return base.min(maximum);
+    }
+    let mixed = connection_epoch
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .rotate_left(27);
+    let pct = u128::from(mixed % 26);
+    let jitter_ms = base_ms.saturating_mul(pct) / 100;
+    let total_ms = base_ms.saturating_add(jitter_ms);
+    Duration::from_millis(u64::try_from(total_ms).unwrap_or(u64::MAX)).min(maximum)
+}
+
+fn apply_telemetry_snapshot(
+    status: &mut crate::contracts::RealtimeFeedStatus,
+    snapshot: &FeedTelemetrySnapshot,
+) {
+    status.received_event_count = snapshot.received_event_count;
+    status.events_last_60s = snapshot.events_last_60s;
+    status.disconnect_count = snapshot.disconnect_count;
+    status.last_disconnected_at_utc = snapshot.last_disconnected_at_utc;
+    status.last_reconnect_duration_ms = snapshot.last_reconnect_duration_ms;
+    status.total_downtime_ms = snapshot.total_downtime_ms;
+    status
+        .recent_reconnects
+        .clone_from(&snapshot.recent_reconnects);
+    status
+        .throughput_history
+        .clone_from(&snapshot.throughput_history);
+}
+
+fn record_reconnected(shared: &FeedShared, at: UtcTimestamp) {
+    let telemetry_snapshot = shared.telemetry.lock().ok().map(|mut telemetry| {
+        telemetry.record_reconnected(at);
+        telemetry.snapshot(at)
+    });
+    if let Some(snapshot) = telemetry_snapshot {
+        shared.health.send_modify(|health| {
+            apply_telemetry_snapshot(&mut health.status, &snapshot);
+        });
+    }
+}
+
 fn set_connection_state(
     shared: &FeedShared,
     state: RealtimeConnectionState,
@@ -691,6 +795,11 @@ fn record_connection_failure(
     recovering: bool,
     connection_duration: Option<Duration>,
 ) {
+    let disconnected_at = UtcTimestamp::now();
+    let telemetry_snapshot = shared.telemetry.lock().ok().map(|mut telemetry| {
+        telemetry.record_disconnect(disconnected_at, failure.detail);
+        telemetry.snapshot(disconnected_at)
+    });
     shared.health.send_modify(|health| {
         health.status.state = if recovering {
             RealtimeConnectionState::Recovering
@@ -710,6 +819,9 @@ fn record_connection_failure(
             health.status.dropped_messages = health.status.dropped_messages.saturating_add(1);
         }
         health.last_error_category = Some(failure.category);
+        if let Some(snapshot) = telemetry_snapshot.as_ref() {
+            apply_telemetry_snapshot(&mut health.status, snapshot);
+        }
     });
     shared.notify.notify_one();
     let connection_duration_ms =

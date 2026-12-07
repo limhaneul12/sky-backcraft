@@ -20,7 +20,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::Read as _;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -34,6 +34,10 @@ const APPROVAL_TTL: Duration = Duration::from_mins(10);
 const CODE_TTL: Duration = Duration::from_mins(5);
 const TOKEN_TTL: Duration = Duration::from_hours(1);
 const REFRESH_TOKEN_TTL: Duration = Duration::from_hours(30 * 24);
+const MAX_CONSECUTIVE_OWNER_AUTH_FAILURES: u32 = 5;
+const OWNER_AUTH_LOCKOUT_DURATION: Duration = Duration::from_mins(5);
+const MAX_DCR_REQUESTS_PER_WINDOW: usize = 5;
+const DCR_RATE_LIMIT_WINDOW: Duration = Duration::from_mins(1);
 const SCOPE: &str = "mcp";
 // This must match the private confirmation enforced by LiveOrderControlService.
 const LIVE_ORDER_ENABLE_CONFIRMATION: &str = "ENABLE_LIVE_ORDER_SENDING";
@@ -176,6 +180,14 @@ struct OAuthInner {
     managed_live_order_control: Mutex<Option<LiveOrderControlService>>,
 }
 
+impl Drop for OAuthInner {
+    fn drop(&mut self) {
+        self.owner_code
+            .replace_range(.., &"\0".repeat(self.owner_code.len()));
+        std::hint::black_box(self.owner_code.as_str());
+    }
+}
+
 #[derive(Default)]
 struct Grants {
     clients: HashMap<String, Client>,
@@ -187,6 +199,49 @@ struct Grants {
     codes: HashMap<String, AuthorizationCode>,
     tokens: HashMap<String, AccessToken>,
     refresh_tokens: HashMap<String, AccessToken>,
+    owner_auth_consecutive_failures: u32,
+    owner_auth_locked_until: Option<Instant>,
+    dcr_requests: VecDeque<Instant>,
+}
+
+/// Sanitized client and active grant summary exposed only to the local Desktop UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuthClientGrantInfo {
+    pub client_id: String,
+    pub client_name: String,
+    pub pinned: bool,
+    pub redirect_uris: Vec<String>,
+    pub active_access_tokens: usize,
+    pub active_refresh_tokens: usize,
+    pub persisted_refresh_grants: usize,
+    pub scopes: Vec<String>,
+    pub has_refresh_grant: bool,
+    pub has_active_grant: bool,
+    pub latest_refresh_expires_at_utc: Option<String>,
+}
+
+/// Snapshot of registered OAuth clients and active grant counts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuthGrantsSnapshot {
+    pub oauth_enabled: bool,
+    pub issuer: Option<String>,
+    pub clients: Vec<OAuthClientGrantInfo>,
+    pub total_active_access_tokens: usize,
+    pub total_active_refresh_tokens: usize,
+    pub total_persisted_refresh_grants: usize,
+}
+
+/// Result of an immediate OAuth grant revocation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuthRevokeOutcome {
+    pub client_id: Option<String>,
+    pub revoked_access_tokens: usize,
+    pub revoked_refresh_tokens: usize,
+    pub revoked_persisted_refresh_grants: usize,
+    pub revoked_authorization_codes: usize,
+    pub revoked_pending_approvals: usize,
+    #[serde(default)]
+    pub removed_clients: usize,
 }
 
 #[derive(Clone)]
@@ -253,6 +308,7 @@ enum GrantError {
     InvalidGrant,
     InvalidScope,
     Capacity,
+    LockedOut,
 }
 
 #[derive(Deserialize)]
@@ -442,11 +498,8 @@ impl OAuthState {
             })
             .await?;
         let now_secs = chrono::Utc::now().timestamp();
-        let active_refresh_clients = database
-            .call("oauth_load_active_refresh_clients", {
-                let issuer = self.inner.public_url.clone();
-                move |store| store.load_oauth_active_refresh_client_expiries(&issuer, now_secs)
-            })
+        let active_refresh_clients = self
+            .load_startup_refresh_clients(&database, now_secs)
             .await?;
 
         let mut restored = Vec::with_capacity(stored_clients.len());
@@ -525,6 +578,32 @@ impl OAuthState {
         *bound = Some(database);
         drop(bound);
         Ok(self)
+    }
+
+    async fn load_startup_refresh_clients(
+        &self,
+        database: &DatabaseHandle,
+        now_secs: i64,
+    ) -> Result<Vec<(String, i64)>, crate::contracts::LabError> {
+        let issuer = self.inner.public_url.clone();
+        let downgraded_control_grants = database
+            .call("oauth_downgrade_control_grants_on_startup", {
+                let issuer = issuer.clone();
+                move |store| store.downgrade_oauth_control_grants_on_startup(&issuer, now_secs)
+            })
+            .await?;
+        if downgraded_control_grants > 0 {
+            tracing::info!(
+                target: "spot_lab::security",
+                event = "oauth_startup_control_grants_downgraded",
+                downgraded_count = downgraded_control_grants,
+            );
+        }
+        database
+            .call("oauth_load_active_refresh_clients", move |store| {
+                store.load_oauth_active_refresh_client_expiries(&issuer, now_secs)
+            })
+            .await
     }
 
     /// Bind the process-owned durable control service used after fresh,
@@ -628,6 +707,319 @@ impl OAuthState {
         grants.valid_access_permissions(token, &self.inner.resource, Instant::now())
     }
 
+    /// Inspect request headers and authenticate bearer credentials with RFC 6750 diagnostics.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::contracts::McpDiagnosticError`] if the Authorization header is missing,
+    /// malformed, or references an invalid or expired token.
+    #[allow(clippy::result_large_err)]
+    pub fn authenticate_request_headers(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<OAuthPermissions, crate::contracts::McpDiagnosticError> {
+        let _auth_header = match headers.get(axum::http::header::AUTHORIZATION) {
+            Some(value) => match value.to_str() {
+                Ok(v) => v,
+                Err(_) => {
+                    return Err(crate::contracts::McpDiagnosticError {
+                        error_code: crate::contracts::McpDiagnosticErrorCode::AuthenticationFailed,
+                        rfc_error: "invalid_request".into(),
+                        error_description: "Authorization header contains non-ASCII characters"
+                            .into(),
+                        remediation:
+                            "Format Authorization header with standard ASCII: 'Bearer <token>'."
+                                .into(),
+                        retry_after_secs: None,
+                        required_scope: None,
+                    });
+                }
+            },
+            None => {
+                return Err(crate::contracts::McpDiagnosticError {
+                    error_code: crate::contracts::McpDiagnosticErrorCode::AuthenticationFailed,
+                    rfc_error: "invalid_token".into(),
+                    error_description: "Missing Authorization header".into(),
+                    remediation: "Provide Authorization header with valid Bearer token: 'Authorization: Bearer <token>'.".into(),
+                    retry_after_secs: None,
+                    required_scope: Some("mcp".into()),
+                });
+            }
+        };
+
+        let Some(token) = bearer_token(headers) else {
+            return Err(crate::contracts::McpDiagnosticError {
+                error_code: crate::contracts::McpDiagnosticErrorCode::AuthenticationFailed,
+                rfc_error: "invalid_request".into(),
+                error_description: "Authorization scheme must be Bearer".into(),
+                remediation: "Prefix access token with 'Bearer ': 'Authorization: Bearer <token>'."
+                    .into(),
+                retry_after_secs: None,
+                required_scope: None,
+            });
+        };
+
+        let Ok(mut grants) = self.inner.grants.lock() else {
+            return Err(crate::contracts::McpDiagnosticError {
+                error_code: crate::contracts::McpDiagnosticErrorCode::ServerOutage,
+                rfc_error: "temporarily_unavailable".into(),
+                error_description: "OAuth grant store lock poisoned".into(),
+                remediation: "Server internal concurrency error; retry with exponential backoff."
+                    .into(),
+                retry_after_secs: Some(5),
+                required_scope: None,
+            });
+        };
+
+        grants.check_access_token(token, &self.inner.resource, Instant::now())
+    }
+
+    /// Return sanitized metadata and active grant counts for all registered OAuth clients.
+    ///
+    /// # Errors
+    /// Reports poisoned lock or SQLite read failures.
+    pub async fn list_oauth_client_grants(
+        &self,
+    ) -> Result<OAuthGrantsSnapshot, crate::contracts::LabError> {
+        let database = self
+            .inner
+            .client_database
+            .lock()
+            .map_err(|_| {
+                crate::contracts::LabError::Internal("OAuth client store lock poisoned".into())
+            })?
+            .clone();
+        let now_secs = chrono::Utc::now().timestamp();
+        let persisted_summaries = if let Some(database) = database {
+            let issuer = self.inner.public_url.clone();
+            database
+                .call("oauth_list_refresh_grants", move |store| {
+                    store.list_oauth_refresh_grant_summaries(&issuer, now_secs)
+                })
+                .await?
+        } else {
+            Vec::new()
+        };
+        let persisted_by_client: HashMap<String, crate::storage::StoredOAuthRefreshGrantSummary> =
+            persisted_summaries
+                .into_iter()
+                .map(|summary| (summary.client_id.clone(), summary))
+                .collect();
+
+        let now = Instant::now();
+        let mut grants = self.inner.grants.lock().map_err(|_| {
+            crate::contracts::LabError::Internal("OAuth grant lock poisoned".into())
+        })?;
+        grants.prune(now);
+
+        let mut ordered_clients: Vec<(&String, &Client)> = grants.clients.iter().collect();
+        ordered_clients.sort_by(|(left_id, left), (right_id, right)| {
+            left.registration_order
+                .cmp(&right.registration_order)
+                .then_with(|| left_id.cmp(right_id))
+        });
+
+        let mut total_active_access_tokens = 0_usize;
+        let mut total_active_refresh_tokens = 0_usize;
+        let mut total_persisted_refresh_grants = 0_usize;
+        let mut clients = Vec::with_capacity(ordered_clients.len());
+
+        for (client_id, client) in ordered_clients {
+            let mut scopes: BTreeSet<String> = BTreeSet::new();
+            let mut access_count = 0_usize;
+            for token in grants.tokens.values() {
+                if &token.client_id == client_id {
+                    access_count = access_count.saturating_add(1);
+                    scopes.insert(token.permissions.scope().to_owned());
+                }
+            }
+            let mut refresh_count = 0_usize;
+            for token in grants.refresh_tokens.values() {
+                if &token.client_id == client_id {
+                    refresh_count = refresh_count.saturating_add(1);
+                    scopes.insert(token.permissions.scope().to_owned());
+                }
+            }
+            let persisted = persisted_by_client.get(client_id);
+            let persisted_count = persisted.map_or(0, |summary| summary.grant_count);
+            if let Some(summary) = persisted {
+                for scope in &summary.scopes {
+                    scopes.insert(scope.clone());
+                }
+            }
+            let latest_refresh_expires_at_utc = persisted.and_then(|summary| {
+                chrono::DateTime::from_timestamp(summary.latest_expires_at_epoch_secs, 0)
+                    .map(|dt| crate::contracts::UtcTimestamp(dt).to_rfc3339())
+            });
+            total_active_access_tokens = total_active_access_tokens.saturating_add(access_count);
+            total_active_refresh_tokens = total_active_refresh_tokens.saturating_add(refresh_count);
+            total_persisted_refresh_grants =
+                total_persisted_refresh_grants.saturating_add(persisted_count);
+
+            clients.push(OAuthClientGrantInfo {
+                client_id: client_id.clone(),
+                client_name: client.display_name.clone(),
+                pinned: client.pinned,
+                redirect_uris: client.redirect_uris.clone(),
+                active_access_tokens: access_count,
+                active_refresh_tokens: refresh_count,
+                persisted_refresh_grants: persisted_count,
+                scopes: scopes.into_iter().collect(),
+                has_refresh_grant: refresh_count > 0 || persisted_count > 0,
+                has_active_grant: access_count > 0 || refresh_count > 0 || persisted_count > 0,
+                latest_refresh_expires_at_utc,
+            });
+        }
+        drop(grants);
+
+        Ok(OAuthGrantsSnapshot {
+            oauth_enabled: true,
+            issuer: Some(self.inner.public_url.clone()),
+            clients,
+            total_active_access_tokens,
+            total_active_refresh_tokens,
+            total_persisted_refresh_grants,
+        })
+    }
+
+    /// Immediately revoke active access tokens, refresh tokens, pending approvals,
+    /// authorization codes, and durable SQLite refresh grants for one client or all clients.
+    ///
+    /// # Errors
+    /// Reports poisoned locks or priority SQLite revocation failures.
+    pub async fn revoke_oauth_grants(
+        &self,
+        client_id: Option<&str>,
+    ) -> Result<OAuthRevokeOutcome, crate::contracts::LabError> {
+        self.revoke_oauth_grants_with_options(client_id, false)
+            .await
+    }
+
+    /// Immediately revoke grants and optionally delete unpinned DCR client registrations
+    /// from both memory and SQLite.
+    ///
+    /// # Errors
+    /// Reports poisoned locks or priority SQLite revocation failures.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "single atomic OAuth revocation coordinates in-memory token/client purge and priority SQLite deletion"
+    )]
+    pub async fn revoke_oauth_grants_with_options(
+        &self,
+        client_id: Option<&str>,
+        purge_clients: bool,
+    ) -> Result<OAuthRevokeOutcome, crate::contracts::LabError> {
+        let (
+            revoked_access_tokens,
+            revoked_refresh_tokens,
+            revoked_authorization_codes,
+            revoked_pending_approvals,
+            purged_client_ids,
+        ) = {
+            let mut grants = self.inner.grants.lock().map_err(|_| {
+                crate::contracts::LabError::Internal("OAuth grant lock poisoned".into())
+            })?;
+            let before_tokens = grants.tokens.len();
+            let before_refresh = grants.refresh_tokens.len();
+            let before_codes = grants.codes.len();
+            let before_pending = grants.pending.len();
+            let mut purged_ids = Vec::new();
+            if let Some(target) = client_id {
+                grants.tokens.retain(|_, grant| grant.client_id != target);
+                grants
+                    .refresh_tokens
+                    .retain(|_, grant| grant.client_id != target);
+                grants.codes.retain(|_, grant| grant.client_id != target);
+                grants.pending.retain(|_, grant| grant.client_id != target);
+                grants.persisted_refresh_clients.remove(target);
+                if purge_clients
+                    && grants
+                        .clients
+                        .get(target)
+                        .is_some_and(|client| !client.pinned)
+                {
+                    grants.clients.remove(target);
+                    grants.reserved_client_evictions.remove(target);
+                    purged_ids.push(target.to_owned());
+                }
+            } else {
+                grants.tokens.clear();
+                grants.refresh_tokens.clear();
+                grants.codes.clear();
+                grants.pending.clear();
+                grants.persisted_refresh_clients.clear();
+                if purge_clients {
+                    grants.clients.retain(|id, client| {
+                        if client.pinned {
+                            true
+                        } else {
+                            purged_ids.push(id.clone());
+                            false
+                        }
+                    });
+                    for id in &purged_ids {
+                        grants.reserved_client_evictions.remove(id);
+                    }
+                }
+            }
+            (
+                before_tokens.saturating_sub(grants.tokens.len()),
+                before_refresh.saturating_sub(grants.refresh_tokens.len()),
+                before_codes.saturating_sub(grants.codes.len()),
+                before_pending.saturating_sub(grants.pending.len()),
+                purged_ids,
+            )
+        };
+
+        let database = self
+            .inner
+            .client_database
+            .lock()
+            .map_err(|_| {
+                crate::contracts::LabError::Internal("OAuth client store lock poisoned".into())
+            })?
+            .clone();
+        let (revoked_persisted_refresh_grants, removed_clients) = if let Some(database) = database {
+            let issuer = self.inner.public_url.clone();
+            let target = client_id.map(str::to_owned);
+            let ids_to_delete = purged_client_ids.clone();
+            database
+                .call_priority("oauth_revoke_grants", move |store| {
+                    let revoked = store.revoke_oauth_refresh_grants(&issuer, target.as_deref())?;
+                    let deleted = if ids_to_delete.is_empty() {
+                        0
+                    } else {
+                        store.delete_oauth_public_clients(&issuer, &ids_to_delete)?
+                    };
+                    Ok((revoked, deleted))
+                })
+                .await?
+        } else {
+            (0, purged_client_ids.len())
+        };
+
+        tracing::warn!(
+            target: "spot_lab::security",
+            event = "oauth_grants_revoked",
+            client_id = ?client_id,
+            purge_clients,
+            revoked_access_tokens,
+            revoked_refresh_tokens,
+            revoked_persisted_refresh_grants,
+            removed_clients,
+        );
+
+        Ok(OAuthRevokeOutcome {
+            client_id: client_id.map(str::to_owned),
+            revoked_access_tokens,
+            revoked_refresh_tokens,
+            revoked_persisted_refresh_grants,
+            revoked_authorization_codes,
+            revoked_pending_approvals,
+            removed_clients,
+        })
+    }
+
     fn supported_scopes(&self) -> Vec<&'static str> {
         if self.inner.consent_policy.supports_trading_scopes() {
             vec![SCOPE, "trading:read", "trading:control"]
@@ -686,8 +1078,10 @@ fn consent_live_order_request_id(client_id: &str, code: &str, resource: &str) ->
 
 fn discard_unreturned_tokens(state: &OAuthState, access_token: &str, refresh_token: &str) {
     if let Ok(mut grants) = state.inner.grants.lock() {
-        grants.tokens.remove(access_token);
-        grants.refresh_tokens.remove(refresh_token);
+        grants.tokens.remove(&token_sha256_hex(access_token));
+        grants
+            .refresh_tokens
+            .remove(&token_sha256_hex(refresh_token));
     }
 }
 
@@ -938,6 +1332,21 @@ impl Grants {
         Ok(())
     }
 
+    fn try_take_dcr_slot(&mut self, now: Instant) -> bool {
+        while self
+            .dcr_requests
+            .front()
+            .is_some_and(|started_at| now.duration_since(*started_at) >= DCR_RATE_LIMIT_WINDOW)
+        {
+            self.dcr_requests.pop_front();
+        }
+        if self.dcr_requests.len() >= MAX_DCR_REQUESTS_PER_WINDOW {
+            return false;
+        }
+        self.dcr_requests.push_back(now);
+        true
+    }
+
     fn approve_pending(
         &mut self,
         request: ApprovalRequest<'_>,
@@ -945,18 +1354,40 @@ impl Grants {
         now: Instant,
     ) -> Result<ApprovalRedirect, GrantError> {
         self.prune(now);
+        if let Some(locked_until) = self.owner_auth_locked_until {
+            if now < locked_until {
+                return Err(GrantError::LockedOut);
+            }
+            self.owner_auth_locked_until = None;
+            self.owner_auth_consecutive_failures = 0;
+        }
         let Some(pending) = self.pending.get(request.flow_id) else {
             return Err(GrantError::InvalidRequest);
         };
-        if !constant_time_eq(request.csrf.as_bytes(), pending.csrf.as_bytes())
-            || !constant_time_eq(
-                request.owner_code.as_bytes(),
-                request.expected_owner.as_bytes(),
-            )
-        {
+        if !constant_time_eq(request.csrf.as_bytes(), pending.csrf.as_bytes()) {
             self.pending.remove(request.flow_id);
             return Err(GrantError::AccessDenied);
         }
+        if !constant_time_eq(
+            request.owner_code.as_bytes(),
+            request.expected_owner.as_bytes(),
+        ) {
+            self.pending.remove(request.flow_id);
+            self.owner_auth_consecutive_failures =
+                self.owner_auth_consecutive_failures.saturating_add(1);
+            if self.owner_auth_consecutive_failures >= MAX_CONSECUTIVE_OWNER_AUTH_FAILURES {
+                self.owner_auth_locked_until = Some(now + OWNER_AUTH_LOCKOUT_DURATION);
+                tracing::warn!(
+                    target: "spot_lab::security",
+                    event = "oauth_owner_code_lockout",
+                    consecutive_failures = self.owner_auth_consecutive_failures,
+                    lockout_seconds = OWNER_AUTH_LOCKOUT_DURATION.as_secs(),
+                );
+            }
+            return Err(GrantError::AccessDenied);
+        }
+        self.owner_auth_consecutive_failures = 0;
+        self.owner_auth_locked_until = None;
         if self.reserved_client_evictions.contains(&pending.client_id) {
             return Err(GrantError::Capacity);
         }
@@ -987,7 +1418,7 @@ impl Grants {
     fn redeem_code(
         &mut self,
         request: CodeRedemption<'_>,
-        issued: IssuedTokenPair,
+        issued: &IssuedTokenPair,
         now: Instant,
     ) -> Result<OAuthPermissions, GrantError> {
         self.prune(now);
@@ -1019,7 +1450,7 @@ impl Grants {
             return Err(GrantError::InvalidGrant);
         };
         self.tokens.insert(
-            issued.access_token,
+            token_sha256_hex(&issued.access_token),
             AccessToken {
                 permissions: grant.permissions,
                 client_id: request.client_id.into(),
@@ -1028,7 +1459,7 @@ impl Grants {
             },
         );
         self.refresh_tokens.insert(
-            issued.refresh_token,
+            token_sha256_hex(&issued.refresh_token),
             AccessToken {
                 permissions: grant.permissions,
                 client_id: request.client_id.into(),
@@ -1042,21 +1473,22 @@ impl Grants {
     fn rotate_refresh(
         &mut self,
         request: RefreshRequest<'_>,
-        issued: IssuedTokenPair,
+        issued: &IssuedTokenPair,
         now: Instant,
     ) -> Result<(OAuthPermissions, AccessToken), GrantError> {
         self.prune(now);
         if !self.clients.contains_key(request.client_id) {
             return Err(GrantError::InvalidGrant);
         }
-        let Some(grant) = self.refresh_tokens.get(request.refresh_token) else {
+        let refresh_key = token_sha256_hex(request.refresh_token);
+        let Some(grant) = self.refresh_tokens.get(&refresh_key) else {
             return Err(GrantError::InvalidGrant);
         };
         if grant.client_id != request.client_id
             || grant.resource != request.resource
             || grant.resource != request.expected_resource
         {
-            self.refresh_tokens.remove(request.refresh_token);
+            self.refresh_tokens.remove(&refresh_key);
             return Err(GrantError::InvalidGrant);
         }
         if request
@@ -1068,12 +1500,12 @@ impl Grants {
         if self.tokens.len().saturating_add(self.reserved_token_pairs) >= MAX_TOKENS {
             return Err(GrantError::Capacity);
         }
-        let Some(grant) = self.refresh_tokens.remove(request.refresh_token) else {
+        let Some(grant) = self.refresh_tokens.remove(&refresh_key) else {
             return Err(GrantError::InvalidGrant);
         };
         let permissions = grant.permissions;
         self.tokens.insert(
-            issued.access_token,
+            token_sha256_hex(&issued.access_token),
             AccessToken {
                 permissions,
                 client_id: request.client_id.into(),
@@ -1082,7 +1514,7 @@ impl Grants {
             },
         );
         self.refresh_tokens.insert(
-            issued.refresh_token,
+            token_sha256_hex(&issued.refresh_token),
             AccessToken {
                 permissions,
                 client_id: request.client_id.into(),
@@ -1105,13 +1537,145 @@ impl Grants {
         resource: &str,
         now: Instant,
     ) -> Option<OAuthPermissions> {
-        let access = self.tokens.get(token)?;
+        let token_key = token_sha256_hex(token);
+        let access = self.tokens.get(&token_key)?;
         if access.resource == resource && access.expires_at > now {
             return Some(access.permissions);
         }
-        self.tokens.remove(token);
+        self.tokens.remove(&token_key);
         None
     }
+
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn check_access_token(
+        &mut self,
+        token: &str,
+        resource: &str,
+        now: Instant,
+    ) -> Result<OAuthPermissions, crate::contracts::McpDiagnosticError> {
+        let token_key = token_sha256_hex(token);
+        let Some(access) = self.tokens.get(&token_key) else {
+            return Err(crate::contracts::McpDiagnosticError {
+                error_code: crate::contracts::McpDiagnosticErrorCode::AuthenticationFailed,
+                rfc_error: "invalid_token".into(),
+                error_description: "Access token is unrecognized, revoked, or invalid".into(),
+                remediation:
+                    "Re-authenticate via OAuth authorization flow to obtain a valid access token."
+                        .into(),
+                retry_after_secs: None,
+                required_scope: None,
+            });
+        };
+
+        if access.resource != resource {
+            return Err(crate::contracts::McpDiagnosticError {
+                error_code: crate::contracts::McpDiagnosticErrorCode::AuthenticationFailed,
+                rfc_error: "invalid_token".into(),
+                error_description: "Access token was issued for a different resource server".into(),
+                remediation: "Request an access token specifically targeting this server resource."
+                    .into(),
+                retry_after_secs: None,
+                required_scope: None,
+            });
+        }
+
+        if access.expires_at <= now {
+            self.tokens.remove(&token_key);
+            return Err(crate::contracts::McpDiagnosticError {
+                error_code: crate::contracts::McpDiagnosticErrorCode::TokenExpired,
+                rfc_error: "invalid_token".into(),
+                error_description: "Access token has expired".into(),
+                remediation: "Exchange your refresh token via the OAuth /token endpoint to obtain a new access token.".into(),
+                retry_after_secs: Some(0),
+                required_scope: None,
+            });
+        }
+
+        Ok(access.permissions)
+    }
+}
+
+/// Convert diagnostic error into RFC 6750-compliant HTTP response with structured JSON body.
+pub fn diagnostic_to_http_response(
+    diagnostic: &crate::contracts::McpDiagnosticError,
+    resource_metadata_url: &str,
+) -> axum::response::Response {
+    let is_missing = diagnostic.error_description.contains("Missing");
+    let desc = &diagnostic.error_description;
+    let rfc_err = &diagnostic.rfc_error;
+    let (status, www_auth) = match diagnostic.error_code {
+        crate::contracts::McpDiagnosticErrorCode::TokenExpired => (
+            axum::http::StatusCode::UNAUTHORIZED,
+            format!(
+                "Bearer resource_metadata=\"{resource_metadata_url}\", error=\"invalid_token\", error_description=\"{desc}\""
+            ),
+        ),
+        crate::contracts::McpDiagnosticErrorCode::AuthenticationFailed => {
+            if is_missing {
+                (
+                    axum::http::StatusCode::UNAUTHORIZED,
+                    format!("Bearer resource_metadata=\"{resource_metadata_url}\", scope=\"mcp\""),
+                )
+            } else {
+                (
+                    axum::http::StatusCode::UNAUTHORIZED,
+                    format!(
+                        "Bearer resource_metadata=\"{resource_metadata_url}\", error=\"{rfc_err}\", error_description=\"{desc}\""
+                    ),
+                )
+            }
+        }
+        crate::contracts::McpDiagnosticErrorCode::InsufficientPermissions => {
+            let scope_clause = diagnostic
+                .required_scope
+                .as_deref()
+                .map_or(String::new(), |s| format!(", scope=\"{s}\""));
+            (
+                axum::http::StatusCode::FORBIDDEN,
+                format!(
+                    "Bearer resource_metadata=\"{resource_metadata_url}\", error=\"insufficient_scope\", error_description=\"{desc}\"{scope_clause}"
+                ),
+            )
+        }
+        crate::contracts::McpDiagnosticErrorCode::ServerOutage => (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            format!(
+                "Bearer resource_metadata=\"{resource_metadata_url}\", error=\"temporarily_unavailable\", error_description=\"{desc}\""
+            ),
+        ),
+        crate::contracts::McpDiagnosticErrorCode::RateLimitExceeded { .. } => (
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            format!(
+                "Bearer resource_metadata=\"{}\", error=\"slow_down\", error_description=\"{}\"",
+                resource_metadata_url, diagnostic.error_description
+            ),
+        ),
+        crate::contracts::McpDiagnosticErrorCode::ToolMismatch
+        | crate::contracts::McpDiagnosticErrorCode::ReconnectNeeded => (
+            axum::http::StatusCode::BAD_REQUEST,
+            format!(
+                "Bearer resource_metadata=\"{}\", error=\"invalid_request\", error_description=\"{}\"",
+                resource_metadata_url, diagnostic.error_description
+            ),
+        ),
+    };
+
+    let body_json = serde_json::to_string_pretty(diagnostic).unwrap_or_else(|_| "{}".to_string());
+    let mut builder = axum::http::Response::builder()
+        .status(status)
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/json; charset=utf-8",
+        )
+        .header(axum::http::header::WWW_AUTHENTICATE, www_auth);
+
+    if let Some(retry_after) = diagnostic.retry_after_secs {
+        builder = builder.header(axum::http::header::RETRY_AFTER, retry_after.to_string());
+    }
+
+    builder
+        .body(axum::body::Body::from(body_json))
+        .unwrap_or_else(|_| axum::response::Response::default())
 }
 
 #[derive(Clone, Copy)]
@@ -1236,6 +1800,19 @@ async fn register_persistent_client(
 }
 
 async fn register(State(state): State<OAuthState>, body: String) -> Response {
+    {
+        let Ok(mut grants) = state.inner.grants.lock() else {
+            return oauth_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error");
+        };
+        if !grants.try_take_dcr_slot(Instant::now()) {
+            tracing::warn!(target: "spot_lab::security", event = "oauth_dcr_rate_limited");
+            return oauth_error_with_retry_after(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too_many_requests",
+                DCR_RATE_LIMIT_WINDOW.as_secs(),
+            );
+        }
+    }
     let Ok(request) = serde_json::from_str::<RegistrationRequest>(&body) else {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_client_metadata");
     };
@@ -1469,6 +2046,24 @@ async fn approve(State(state): State<OAuthState>, RawForm(body): RawForm) -> Res
                         .into(),
                 );
             }
+            Err(GrantError::LockedOut) => {
+                let mut response = consent_response_with_status(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    r#"<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>승인 일시 차단</title></head>
+<body style="font-family:-apple-system,sans-serif;max-width:560px;margin:60px auto;padding:0 20px;line-height:1.6">
+<h2 style="color:#d32f2f">연속 승인 실패로 일시 차단되었습니다</h2>
+<p>운영자 승인 코드가 5회 연속 일치하지 않아 보안을 위해 5분 동안 승인 요청이 차단됩니다.</p>
+<p>잠시 후 Sky Backcraft 앱에서 최신 승인 코드를 확인해 다시 시도하세요.</p>
+</body></html>"#
+                        .into(),
+                );
+                if let Ok(value) = axum::http::HeaderValue::from_str(
+                    &OWNER_AUTH_LOCKOUT_DURATION.as_secs().to_string(),
+                ) {
+                    response.headers_mut().insert(header::RETRY_AFTER, value);
+                }
+                return response;
+            }
             Err(error) => return grant_error_response(error),
         }
     };
@@ -1563,7 +2158,7 @@ async fn token(State(state): State<OAuthState>, RawForm(body): RawForm) -> Respo
                 expected_resource: &state.inner.resource,
                 challenge: &challenge,
             },
-            IssuedTokenPair {
+            &IssuedTokenPair {
                 access_token: access_token.clone(),
                 refresh_token: refresh_token.clone(),
             },
@@ -1648,7 +2243,7 @@ async fn refresh_token(state: &OAuthState, params: &HashMap<String, String>) -> 
             resource,
             expected_resource: &state.inner.resource,
         },
-        IssuedTokenPair {
+        &IssuedTokenPair {
             access_token: access_token.clone(),
             refresh_token: next_refresh.clone(),
         },
@@ -1721,7 +2316,7 @@ async fn refresh_token(state: &OAuthState, params: &HashMap<String, String>) -> 
 fn rotate_in_memory_refresh(
     state: &OAuthState,
     request: RefreshRequest<'_>,
-    issued: IssuedTokenPair,
+    issued: &IssuedTokenPair,
 ) -> Result<Result<(OAuthPermissions, AccessToken), GrantError>, ()> {
     let mut grants = state.inner.grants.lock().map_err(|_| ())?;
     Ok(grants.rotate_refresh(request, issued, Instant::now()))
@@ -1735,8 +2330,10 @@ fn restore_failed_refresh_rotation(
     previous_grant: AccessToken,
 ) {
     if let Ok(mut grants) = state.inner.grants.lock() {
-        grants.tokens.remove(access_token);
-        grants.refresh_tokens.remove(next_refresh);
+        grants.tokens.remove(&token_sha256_hex(access_token));
+        grants
+            .refresh_tokens
+            .remove(&token_sha256_hex(next_refresh));
         if grants.clients.contains_key(&previous_grant.client_id)
             && grants
                 .refresh_tokens
@@ -1746,7 +2343,7 @@ fn restore_failed_refresh_rotation(
         {
             grants
                 .refresh_tokens
-                .insert(refresh_token.to_owned(), previous_grant);
+                .insert(token_sha256_hex(refresh_token), previous_grant);
         }
     }
 }
@@ -1949,7 +2546,7 @@ fn finalize_persistent_refresh_after_restart(
         .persisted_refresh_clients
         .insert(ctx.client_id.into(), now + REFRESH_TOKEN_TTL);
     grants.tokens.insert(
-        ctx.access_token.into(),
+        token_sha256_hex(ctx.access_token),
         AccessToken {
             permissions,
             client_id: ctx.client_id.into(),
@@ -1958,7 +2555,7 @@ fn finalize_persistent_refresh_after_restart(
         },
     );
     grants.refresh_tokens.insert(
-        ctx.next_refresh.into(),
+        token_sha256_hex(ctx.next_refresh),
         AccessToken {
             permissions,
             client_id: ctx.client_id.into(),
@@ -2004,6 +2601,18 @@ fn oauth_error(status: StatusCode, error: &'static str) -> Response {
     json_response(status, &serde_json::json!({ "error": error }))
 }
 
+fn oauth_error_with_retry_after(
+    status: StatusCode,
+    error: &'static str,
+    retry_after_secs: u64,
+) -> Response {
+    let mut response = oauth_error(status, error);
+    if let Ok(value) = axum::http::HeaderValue::from_str(&retry_after_secs.to_string()) {
+        response.headers_mut().insert(header::RETRY_AFTER, value);
+    }
+    response
+}
+
 fn grant_error_response(error: GrantError) -> Response {
     match error {
         GrantError::InvalidRequest => oauth_error(StatusCode::BAD_REQUEST, "invalid_request"),
@@ -2013,6 +2622,11 @@ fn grant_error_response(error: GrantError) -> Response {
         GrantError::Capacity => {
             oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable")
         }
+        GrantError::LockedOut => oauth_error_with_retry_after(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too_many_requests",
+            OWNER_AUTH_LOCKOUT_DURATION.as_secs(),
+        ),
     }
 }
 
@@ -2304,11 +2918,11 @@ mod tests {
         let now = Instant::now();
         let mut grants = Grants::default();
         grants.tokens.insert(
-            "valid".into(),
+            token_sha256_hex("valid"),
             test_access("client", now + Duration::from_secs(1)),
         );
         grants.tokens.insert(
-            "expired".into(),
+            token_sha256_hex("expired"),
             test_access(
                 "client",
                 now.checked_sub(Duration::from_secs(1)).unwrap_or(now),
@@ -2325,8 +2939,9 @@ mod tests {
         assert!(grants.valid_access_token("valid", "https://skybackcraft.store/mcp", now));
         assert!(grants.pending.contains_key("pending"));
         assert!(!grants.valid_access_token("expired", "https://skybackcraft.store/mcp", now));
-        assert!(!grants.tokens.contains_key("expired"));
-        assert!(grants.tokens.contains_key("valid"));
+        assert!(!grants.tokens.contains_key(&token_sha256_hex("expired")));
+        assert!(grants.tokens.contains_key(&token_sha256_hex("valid")));
+        assert!(!grants.tokens.contains_key("valid"));
     }
 
     #[test]
@@ -2369,7 +2984,7 @@ mod tests {
                 expected_resource: "https://skybackcraft.store/mcp",
                 challenge: "wrong-challenge",
             },
-            IssuedTokenPair {
+            &IssuedTokenPair {
                 access_token: "unused-access".into(),
                 refresh_token: "unused-refresh".into(),
             },
@@ -2573,12 +3188,12 @@ mod tests {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             grants.clients.insert("client".into(), test_client(0));
             grants.refresh_tokens.insert(
-                "refresh".into(),
+                token_sha256_hex("refresh"),
                 test_access("client", now + REFRESH_TOKEN_TTL),
             );
             for index in 0..MAX_TOKENS {
                 grants.tokens.insert(
-                    format!("access-{index}"),
+                    token_sha256_hex(&format!("access-{index}")),
                     test_access("other", now + TOKEN_TTL),
                 );
             }
@@ -2595,7 +3210,11 @@ mod tests {
             .grants
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        assert!(grants.refresh_tokens.contains_key("refresh"));
+        assert!(
+            grants
+                .refresh_tokens
+                .contains_key(&token_sha256_hex("refresh"))
+        );
     }
 
     #[test]
@@ -2677,6 +3296,489 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(grants.pending.len(), MAX_PENDING_APPROVALS);
         assert!(!grants.pending.contains_key("flow-0"));
+    }
+
+    #[tokio::test]
+    async fn diagnostic_to_http_response_expired_token_emits_rfc6750_401() {
+        let diagnostic = crate::contracts::McpDiagnosticError {
+            error_code: crate::contracts::McpDiagnosticErrorCode::TokenExpired,
+            rfc_error: "invalid_token".into(),
+            error_description: "Access token has expired".into(),
+            remediation: "Exchange your refresh token via the OAuth /token endpoint to obtain a new access token.".into(),
+            retry_after_secs: Some(0),
+            required_scope: None,
+        };
+        let metadata_url = "https://skybackcraft.store/.well-known/oauth-protected-resource";
+
+        let response = diagnostic_to_http_response(&diagnostic, metadata_url);
+
+        // 1. HTTP Status Code 401 Unauthorized per RFC 6750 Section 3.1
+        assert_eq!(response.status(), axum::http::StatusCode::UNAUTHORIZED);
+
+        // 2. Content-Type header
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/json; charset=utf-8")
+        );
+
+        // 3. WWW-Authenticate header matching RFC 6750
+        let auth_header = response
+            .headers()
+            .get(axum::http::header::WWW_AUTHENTICATE)
+            .expect("WWW-Authenticate header must be present")
+            .to_str()
+            .expect("valid header string");
+
+        assert!(auth_header.starts_with("Bearer "));
+        assert!(
+            auth_header.contains("resource_metadata=\"https://skybackcraft.store/.well-known/oauth-protected-resource\""),
+            "must include resource_metadata attribute"
+        );
+        assert!(
+            auth_header.contains("error=\"invalid_token\""),
+            "must include RFC 6750 error=\"invalid_token\""
+        );
+        assert!(
+            auth_header.contains("error_description=\"Access token has expired\""),
+            "must include error_description attribute"
+        );
+
+        // 4. Retry-After header
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some("0")
+        );
+
+        // 5. Response body matches structured McpDiagnosticError JSON
+        let body_bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("read response body");
+        let parsed: crate::contracts::McpDiagnosticError = serde_json::from_slice(&body_bytes)
+            .expect("response body must deserialize into McpDiagnosticError");
+        assert_eq!(parsed, diagnostic);
+    }
+
+    #[tokio::test]
+    async fn diagnostic_to_http_response_insufficient_scope_emits_rfc6750_403() {
+        let diagnostic = crate::contracts::McpDiagnosticError {
+            error_code: crate::contracts::McpDiagnosticErrorCode::InsufficientPermissions,
+            rfc_error: "insufficient_scope".into(),
+            error_description:
+                "INSUFFICIENT_SCOPE: Trading order execution requires 'trading:control' scope"
+                    .into(),
+            remediation: "Re-authorize with scope 'trading:control' via OAuth.".into(),
+            retry_after_secs: None,
+            required_scope: Some("trading:control".into()),
+        };
+        let metadata_url = "https://skybackcraft.store/.well-known/oauth-protected-resource";
+
+        let response = diagnostic_to_http_response(&diagnostic, metadata_url);
+
+        // 1. HTTP Status Code 403 Forbidden per RFC 6750 Section 3.1
+        assert_eq!(response.status(), axum::http::StatusCode::FORBIDDEN);
+
+        // 2. Content-Type header
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/json; charset=utf-8")
+        );
+
+        // 3. WWW-Authenticate header matching RFC 6750
+        let auth_header = response
+            .headers()
+            .get(axum::http::header::WWW_AUTHENTICATE)
+            .expect("WWW-Authenticate header must be present")
+            .to_str()
+            .expect("valid header string");
+
+        assert!(auth_header.starts_with("Bearer "));
+        assert!(
+            auth_header.contains("resource_metadata=\"https://skybackcraft.store/.well-known/oauth-protected-resource\""),
+            "must include resource_metadata attribute"
+        );
+        assert!(
+            auth_header.contains("error=\"insufficient_scope\""),
+            "must include RFC 6750 error=\"insufficient_scope\""
+        );
+        assert!(
+            auth_header.contains("error_description=\"INSUFFICIENT_SCOPE: Trading order execution requires 'trading:control' scope\""),
+            "must include error_description attribute"
+        );
+        assert!(
+            auth_header.contains("scope=\"trading:control\""),
+            "must include scope attribute when required_scope is provided"
+        );
+
+        // 4. Retry-After header absent
+        assert!(
+            response
+                .headers()
+                .get(axum::http::header::RETRY_AFTER)
+                .is_none()
+        );
+
+        // 5. Response body matches structured McpDiagnosticError JSON
+        let body_bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("read response body");
+        let parsed: crate::contracts::McpDiagnosticError = serde_json::from_slice(&body_bytes)
+            .expect("response body must deserialize into McpDiagnosticError");
+        assert_eq!(parsed, diagnostic);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn diagnostic_to_http_response_auth_failed_and_server_outage_variants() {
+        let metadata_url = "https://skybackcraft.store/.well-known/oauth-protected-resource";
+
+        // 1. Missing Authorization header: AuthenticationFailed with "Missing" in description
+        let missing_diag = crate::contracts::McpDiagnosticError {
+            error_code: crate::contracts::McpDiagnosticErrorCode::AuthenticationFailed,
+            rfc_error: "invalid_token".into(),
+            error_description: "Missing Authorization header".into(),
+            remediation: "Provide Authorization header with valid Bearer token.".into(),
+            retry_after_secs: None,
+            required_scope: Some("mcp".into()),
+        };
+        let missing_resp = diagnostic_to_http_response(&missing_diag, metadata_url);
+        assert_eq!(missing_resp.status(), axum::http::StatusCode::UNAUTHORIZED);
+        let missing_auth = missing_resp
+            .headers()
+            .get(axum::http::header::WWW_AUTHENTICATE)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert_eq!(
+            missing_auth,
+            "Bearer resource_metadata=\"https://skybackcraft.store/.well-known/oauth-protected-resource\", scope=\"mcp\""
+        );
+
+        // 2. Invalid Token (not missing): AuthenticationFailed without "Missing" in description
+        let invalid_diag = crate::contracts::McpDiagnosticError {
+            error_code: crate::contracts::McpDiagnosticErrorCode::AuthenticationFailed,
+            rfc_error: "invalid_token".into(),
+            error_description: "Access token is unrecognized, revoked, or invalid".into(),
+            remediation: "Re-authenticate via OAuth authorization flow.".into(),
+            retry_after_secs: None,
+            required_scope: None,
+        };
+        let invalid_resp = diagnostic_to_http_response(&invalid_diag, metadata_url);
+        assert_eq!(invalid_resp.status(), axum::http::StatusCode::UNAUTHORIZED);
+        let invalid_auth = invalid_resp
+            .headers()
+            .get(axum::http::header::WWW_AUTHENTICATE)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(invalid_auth.contains("error=\"invalid_token\""));
+        assert!(
+            invalid_auth.contains(
+                "error_description=\"Access token is unrecognized, revoked, or invalid\""
+            )
+        );
+
+        // 3. Server Outage: 503 SERVICE_UNAVAILABLE
+        let outage_diag = crate::contracts::McpDiagnosticError {
+            error_code: crate::contracts::McpDiagnosticErrorCode::ServerOutage,
+            rfc_error: "temporarily_unavailable".into(),
+            error_description: "Service temporarily unavailable".into(),
+            remediation: "Retry later.".into(),
+            retry_after_secs: Some(15),
+            required_scope: None,
+        };
+        let outage_resp = diagnostic_to_http_response(&outage_diag, metadata_url);
+        assert_eq!(
+            outage_resp.status(),
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        );
+        let outage_auth = outage_resp
+            .headers()
+            .get(axum::http::header::WWW_AUTHENTICATE)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(outage_auth.contains("error=\"temporarily_unavailable\""));
+        assert_eq!(
+            outage_resp
+                .headers()
+                .get(axum::http::header::RETRY_AFTER)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "15"
+        );
+
+        // 4. Rate Limit Exceeded: 429 TOO_MANY_REQUESTS
+        let rate_diag = crate::contracts::McpDiagnosticError {
+            error_code: crate::contracts::McpDiagnosticErrorCode::RateLimitExceeded {
+                retry_after_secs: 60,
+            },
+            rfc_error: "slow_down".into(),
+            error_description: "Too many requests".into(),
+            remediation: "Back off requests.".into(),
+            retry_after_secs: Some(60),
+            required_scope: None,
+        };
+        let rate_resp = diagnostic_to_http_response(&rate_diag, metadata_url);
+        assert_eq!(
+            rate_resp.status(),
+            axum::http::StatusCode::TOO_MANY_REQUESTS
+        );
+        let rate_auth = rate_resp
+            .headers()
+            .get(axum::http::header::WWW_AUTHENTICATE)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(rate_auth.contains("error=\"slow_down\""));
+        assert_eq!(
+            rate_resp
+                .headers()
+                .get(axum::http::header::RETRY_AFTER)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "60"
+        );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn authenticate_request_headers_integrates_with_diagnostic_to_http_response() {
+        let state = OAuthState::new("https://skybackcraft.store", "owner-code-123456".into())
+            .expect("valid OAuthState");
+        let now = Instant::now();
+
+        // Register test client and insert an expired access token
+        {
+            let mut grants = state.inner.grants.lock().expect("lock grants");
+            grants.clients.insert("test-client".into(), test_client(0));
+            grants.tokens.insert(
+                token_sha256_hex("expired-test-token"),
+                AccessToken {
+                    permissions: OAuthPermissions::Research,
+                    client_id: "test-client".into(),
+                    resource: state.inner.resource.clone(),
+                    expires_at: now
+                        .checked_sub(Duration::from_secs(60))
+                        .expect("valid subtraction"), // Expired 60s ago
+                },
+            );
+        }
+
+        // A. Missing Authorization Header -> 401 with scope="mcp"
+        let empty_headers = axum::http::HeaderMap::new();
+        let missing_err = state
+            .authenticate_request_headers(&empty_headers)
+            .expect_err("missing header must error");
+        assert_eq!(
+            missing_err.error_code,
+            crate::contracts::McpDiagnosticErrorCode::AuthenticationFailed
+        );
+        let missing_resp =
+            diagnostic_to_http_response(&missing_err, &state.resource_metadata_url());
+        assert_eq!(missing_resp.status(), axum::http::StatusCode::UNAUTHORIZED);
+        let missing_auth = missing_resp
+            .headers()
+            .get(axum::http::header::WWW_AUTHENTICATE)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(missing_auth.contains("scope=\"mcp\""));
+
+        // B. Expired Bearer Token -> 401 with error="invalid_token"
+        let mut expired_headers = axum::http::HeaderMap::new();
+        expired_headers.insert(
+            axum::http::header::AUTHORIZATION,
+            "Bearer expired-test-token".parse().unwrap(),
+        );
+        let expired_err = state
+            .authenticate_request_headers(&expired_headers)
+            .expect_err("expired token must error");
+        assert_eq!(
+            expired_err.error_code,
+            crate::contracts::McpDiagnosticErrorCode::TokenExpired
+        );
+        let expired_resp =
+            diagnostic_to_http_response(&expired_err, &state.resource_metadata_url());
+        assert_eq!(expired_resp.status(), axum::http::StatusCode::UNAUTHORIZED);
+        let expired_auth = expired_resp
+            .headers()
+            .get(axum::http::header::WWW_AUTHENTICATE)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(expired_auth.contains("error=\"invalid_token\""));
+        assert!(expired_auth.contains("error_description=\"Access token has expired\""));
+
+        // C. Non-existent Token -> 401 with error="invalid_token"
+        let mut invalid_headers = axum::http::HeaderMap::new();
+        invalid_headers.insert(
+            axum::http::header::AUTHORIZATION,
+            "Bearer non-existent-token".parse().unwrap(),
+        );
+        let invalid_err = state
+            .authenticate_request_headers(&invalid_headers)
+            .expect_err("non-existent token must error");
+        assert_eq!(
+            invalid_err.error_code,
+            crate::contracts::McpDiagnosticErrorCode::AuthenticationFailed
+        );
+        let invalid_resp =
+            diagnostic_to_http_response(&invalid_err, &state.resource_metadata_url());
+        assert_eq!(invalid_resp.status(), axum::http::StatusCode::UNAUTHORIZED);
+        let invalid_auth = invalid_resp
+            .headers()
+            .get(axum::http::header::WWW_AUTHENTICATE)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(invalid_auth.contains("error=\"invalid_token\""));
+        assert!(invalid_auth.contains("Access token is unrecognized, revoked, or invalid"));
+
+        // D. Valid Token -> Returns Ok(OAuthPermissions)
+        let valid_token = "valid-test-token";
+        {
+            let mut grants = state.inner.grants.lock().expect("lock grants");
+            grants.tokens.insert(
+                token_sha256_hex(valid_token),
+                AccessToken {
+                    permissions: OAuthPermissions::TradingRead,
+                    client_id: "test-client".into(),
+                    resource: state.inner.resource.clone(),
+                    expires_at: now + Duration::from_secs(3600),
+                },
+            );
+        }
+        let mut valid_headers = axum::http::HeaderMap::new();
+        valid_headers.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {valid_token}").parse().unwrap(),
+        );
+        let permissions = state
+            .authenticate_request_headers(&valid_headers)
+            .expect("valid token must authenticate");
+        assert_eq!(permissions, OAuthPermissions::TradingRead);
+    }
+
+    #[tokio::test]
+    async fn owner_code_lockout_blocks_after_five_consecutive_failures_and_resets_on_success() {
+        let state = OAuthState::new("https://skybackcraft.store", "owner-code-123456".into())
+            .expect("valid OAuthState");
+        let now = Instant::now();
+
+        // 4 failures followed by 1 valid approval must reset the consecutive counter.
+        {
+            let mut grants = state.inner.grants.lock().expect("lock grants");
+            for attempt in 0..4 {
+                let flow_id = format!("reset-fail-{attempt}");
+                grants
+                    .pending
+                    .insert(flow_id.clone(), test_pending("client", now + APPROVAL_TTL));
+                let result = grants.approve_pending(
+                    ApprovalRequest {
+                        flow_id: &flow_id,
+                        csrf: "csrf",
+                        owner_code: "wrong-code",
+                        expected_owner: &state.inner.owner_code,
+                    },
+                    format!("unused-{attempt}"),
+                    now,
+                );
+                assert!(matches!(result, Err(GrantError::AccessDenied)));
+            }
+            grants.pending.insert(
+                "reset-ok".into(),
+                test_pending("client", now + APPROVAL_TTL),
+            );
+            let ok = grants.approve_pending(
+                ApprovalRequest {
+                    flow_id: "reset-ok",
+                    csrf: "csrf",
+                    owner_code: "owner-code-123456",
+                    expected_owner: &state.inner.owner_code,
+                },
+                "valid-code".into(),
+                now,
+            );
+            assert!(ok.is_ok());
+            assert_eq!(grants.owner_auth_consecutive_failures, 0);
+            assert!(grants.owner_auth_locked_until.is_none());
+        }
+
+        // 5 consecutive failures arm the 5-minute lockout; subsequent attempts return 429 even with valid code.
+        for attempt in 0..5 {
+            let flow_id = format!("lock-fail-{attempt}");
+            {
+                let mut grants = state.inner.grants.lock().expect("lock grants");
+                grants
+                    .pending
+                    .insert(flow_id.clone(), test_pending("client", now + APPROVAL_TTL));
+            }
+            let response = approve(
+                State(state.clone()),
+                RawForm(axum::body::Bytes::from(format!(
+                    "flow_id={flow_id}&csrf=csrf&owner_code=wrong-owner-code"
+                ))),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+
+        {
+            let mut grants = state.inner.grants.lock().expect("lock grants");
+            grants.pending.insert(
+                "locked-valid".into(),
+                test_pending("client", now + APPROVAL_TTL),
+            );
+        }
+        let locked = approve(
+            State(state.clone()),
+            RawForm(axum::body::Bytes::from_static(
+                b"flow_id=locked-valid&csrf=csrf&owner_code=owner-code-123456",
+            )),
+        )
+        .await;
+        assert_eq!(locked.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(locked.headers().contains_key(header::RETRY_AFTER));
+    }
+
+    #[tokio::test]
+    async fn dcr_register_is_rate_limited_to_five_per_minute() {
+        let state = OAuthState::new("https://skybackcraft.store", "owner-code-123456".into())
+            .expect("valid OAuthState");
+        for index in 0..MAX_DCR_REQUESTS_PER_WINDOW {
+            let response = register(
+                State(state.clone()),
+                serde_json::json!({
+                    "redirect_uris": ["http://127.0.0.1/callback"],
+                    "client_name": format!("Rate Client {index}")
+                })
+                .to_string(),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::CREATED);
+        }
+        let limited = register(
+            State(state.clone()),
+            serde_json::json!({
+                "redirect_uris": ["http://127.0.0.1/callback"],
+                "client_name": "Sixth Client"
+            })
+            .to_string(),
+        )
+        .await;
+        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(limited.headers().contains_key(header::RETRY_AFTER));
     }
 }
 

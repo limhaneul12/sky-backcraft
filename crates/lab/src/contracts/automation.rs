@@ -666,6 +666,11 @@ pub enum AutomationSessionQuery {
     Performance {
         session_id: AutomationSessionId,
     },
+    Dashboard {
+        session_id: AutomationSessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kst_date: Option<String>,
+    },
     ExportManifest {
         session_id: AutomationSessionId,
     },
@@ -727,6 +732,52 @@ pub struct AutomationSessionView {
     pub fill_count: u64,
     pub recovery_reason: Option<String>,
     pub account_risk: Option<AutomationAccountRiskProjection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protection: Option<PositionProtectionState>,
+}
+
+/// Complete pricing and stop-loss protection lifecycle state for an open position.
+///
+/// Disentangles actual execution fills, strategy reference benchmarks, evaluated
+/// stop-loss trigger levels, and estimated liquidation proceeds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PositionProtectionState {
+    /// Volume-weighted average execution price per unit of active fills (excluding fees).
+    pub average_fill_price: Option<PriceKrw>,
+
+    /// Strategy price reference used for stop-loss evaluation.
+    /// MUST be positive (`> 0`) for protection to activate.
+    pub strategy_reference_price: Option<PriceKrw>,
+
+    /// Evaluated price threshold at or below which stop-loss liquidation triggers:
+    /// `strategy_reference_price * (1 - hard_stop_loss_bps / 10,000)`.
+    pub stop_loss_trigger_price: Option<PriceKrw>,
+
+    /// Available market mark adjusted by the saved taker sell fee.
+    pub estimated_liquidation_price: Option<PriceKrw>,
+
+    /// True ONLY IF `actual_qty > 0`, `hard_stop_loss_bps > 0`,
+    /// and `strategy_reference_price` is initialized to a valid positive value.
+    pub protection_active: bool,
+}
+
+impl PositionProtectionState {
+    /// Invariant: Zero or uninitialized reference price MUST reject `protection_active`
+    /// from being true or displayed as protected.
+    #[must_use]
+    pub fn inactive(
+        average_fill_price: Option<PriceKrw>,
+        estimated_liquidation_price: Option<PriceKrw>,
+    ) -> Self {
+        Self {
+            average_fill_price,
+            strategy_reference_price: None,
+            stop_loss_trigger_price: None,
+            estimated_liquidation_price,
+            protection_active: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -897,6 +948,42 @@ pub struct AutomationAccountRiskProjection {
     pub admission_block_reasons: Vec<String>,
 }
 
+/// Origin and isolation boundary of an account asset holding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AssetOwnershipSource {
+    /// Assets held by the user prior to session start or acquired outside this automation session.
+    /// Invariant: NEVER liquidated by automation, NEVER causes manual account divergence,
+    /// and EXCLUDED from strategy target weight rebalancing.
+    UserHeld,
+
+    /// Assets explicitly acquired by fills executed by this automation session.
+    StrategyAcquired { session_id: AutomationSessionId },
+}
+
+/// Comprehensive status report produced when stopping an automation session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationSessionStopReport {
+    /// Count of venue-open orders cancelled during the stop transition.
+    pub cancelled_order_count: u32,
+
+    /// Detailed views of any orders that remain open or partially filled.
+    pub remaining_open_orders: Vec<AutomationOrderView>,
+
+    /// Client identifiers of orders whose state on the exchange could not be confirmed.
+    pub unconfirmed_orders: Vec<AutomationOrderIdentifier>,
+
+    /// Remaining base asset quantity acquired and still owned by this strategy session.
+    pub remaining_strategy_position: Option<AssetQuantity>,
+
+    /// Base asset quantity belonging to the user (`UserHeld`), left completely untouched.
+    pub user_held_position: Option<AssetQuantity>,
+
+    /// Summary explanation of stop outcome.
+    pub summary: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AutomationSessionCommandResponse {
@@ -905,6 +992,9 @@ pub struct AutomationSessionCommandResponse {
     pub order: Option<AutomationOrderView>,
     #[serde(default)]
     pub baseline: Option<AutomationAccountDayBaselineView>,
+    /// Detailed stop execution report populated when stopping a session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_report: Option<AutomationSessionStopReport>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -969,7 +1059,7 @@ pub enum AutomationOrderState {
     NeedsReconciliation,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AutomationOrderView {
     pub client_identifier: AutomationOrderIdentifier,

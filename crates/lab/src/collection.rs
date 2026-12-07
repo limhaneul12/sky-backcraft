@@ -681,19 +681,36 @@ fn record_source_gaps(
             .map(|object| object.id.clone())
             .collect();
         let mut cursor = coverage.start();
-        let mut gap_start = None;
-        let mut gap_count = 0;
+        let mut gap_start: Option<UtcTimestamp> = None;
+        let mut gap_count = 0_u64;
         while cursor < coverage.end() {
             if market_rows.contains(&cursor) {
                 if let Some(start) = gap_start.take() {
-                    issues.push(source_gap_issue(
-                        market,
-                        start,
-                        cursor,
-                        gap_count,
-                        &raw_object_ids,
-                        "Upbit omits no-trade intervals; missing source interval is not synthesized",
-                    ));
+                    if start == coverage.start() {
+                        // Leading gap: source coverage began after requested window start
+                        issues.push(QualityIssue {
+                            kind: QualityKind::UnknownSourceGap,
+                            severity: QualitySeverity::Error,
+                            market: market.clone(),
+                            start,
+                            end: cursor,
+                            count: gap_count,
+                            raw_object_ids: raw_object_ids.clone(),
+                            detail: "source began after requested coverage start".into(),
+                        });
+                    } else {
+                        // Interior gap bounded by observed trades: benign zero-volume trading interval
+                        issues.push(QualityIssue {
+                            kind: QualityKind::ZeroVolume,
+                            severity: QualitySeverity::Warning,
+                            market: market.clone(),
+                            start,
+                            end: cursor,
+                            count: gap_count,
+                            raw_object_ids: raw_object_ids.clone(),
+                            detail: "Upbit omits no-trade intervals; verified zero-volume trading interval bounded by observed trades".into(),
+                        });
+                    }
                     gap_count = 0;
                 }
             } else {
@@ -708,37 +725,20 @@ fn record_source_gaps(
             );
         }
         if let Some(start) = gap_start {
-            issues.push(source_gap_issue(
-                market,
+            // Trailing gap: source ended prematurely before coverage end
+            issues.push(QualityIssue {
+                kind: QualityKind::UnknownSourceGap,
+                severity: QualitySeverity::Error,
+                market: market.clone(),
                 start,
-                coverage.end(),
-                gap_count,
-                &raw_object_ids,
-                "source ended before the requested completed grid was covered",
-            ));
+                end: coverage.end(),
+                count: gap_count,
+                raw_object_ids,
+                detail: "source ended before the requested completed grid was covered".into(),
+            });
         }
     }
     Ok(())
-}
-
-fn source_gap_issue(
-    market: &MarketId,
-    start: UtcTimestamp,
-    end: UtcTimestamp,
-    count: u64,
-    raw_object_ids: &[RawObjectId],
-    detail: &str,
-) -> QualityIssue {
-    QualityIssue {
-        kind: QualityKind::UnknownSourceGap,
-        severity: QualitySeverity::Error,
-        market: market.clone(),
-        start,
-        end,
-        count,
-        raw_object_ids: raw_object_ids.to_vec(),
-        detail: detail.into(),
-    }
 }
 
 fn issue_for(
@@ -796,19 +796,32 @@ pub fn resample(
         let last = constituents
             .last()
             .ok_or_else(|| LabError::DataGap("empty resampling group".into()))?;
-        let ratio =
-            target.duration().num_seconds() / first.candle.interval.duration().num_seconds();
-        if i64::try_from(constituents.len()).ok() != Some(ratio)
-            || first.candle.open_time_utc.0.timestamp() != anchor
+        let source_step = first.candle.interval.duration().num_seconds();
+        let target_step = target.duration().num_seconds();
+        if constituents.is_empty()
+            || first.candle.open_time_utc.0.timestamp() < anchor
+            || last.candle.close_time_utc.0.timestamp() > anchor + target_step
+            || constituents.iter().any(|c| {
+                let offset = c.candle.open_time_utc.0.timestamp() - anchor;
+                offset < 0
+                    || offset % source_step != 0
+                    || c.candle.close_time_utc.0.timestamp()
+                        != c.candle.open_time_utc.0.timestamp() + source_step
+            })
             || constituents.windows(2).any(|p| {
-                p[0].candle.close_time_utc != p[1].candle.open_time_utc
+                p[0].candle.close_time_utc > p[1].candle.open_time_utc
                     || p[0].candle.interval != p[1].candle.interval
             })
         {
             return Err(LabError::DataGap(
-                "resampling has missing, duplicate or mixed constituents".into(),
+                "resampling has misaligned, overlapping or mixed constituents".into(),
             ));
         }
+        let target_open =
+            UtcTimestamp(chrono::DateTime::from_timestamp(anchor, 0).ok_or_else(|| {
+                LabError::InvalidConfig("target candle anchor timestamp invalid".into())
+            })?);
+        let target_close = UtcTimestamp(target_open.0 + target.duration());
         let mut volume = Decimal::ZERO;
         let mut turnover = Decimal::ZERO;
         let mut high = first.candle.high;
@@ -828,8 +841,8 @@ pub fn resample(
         let candle = CandleRecord {
             market: first.candle.market.clone(),
             interval: target,
-            open_time_utc: first.candle.open_time_utc,
-            close_time_utc: last.candle.close_time_utc,
+            open_time_utc: target_open,
+            close_time_utc: target_close,
             open: first.candle.open,
             high,
             low,

@@ -14,8 +14,9 @@ use crate::contracts::policy::{
 use crate::contracts::{
     AdmissionStatus, CandleInterval, CandleObservation, CausalExecutionPolicy, ContentHash,
     DatasetSnapshot, FrozenPolicyRevision, IndicatorSnapshot, LabError, MarketId, ObservationId,
-    PositionState, ReasonCode, ResolvedPlan, StrategyBinding, UtcRange, UtcTimestamp,
-    VerifiedProviderCoverage, Weight, checked, strategy_binding, validate_frozen_policy,
+    PositionState, QualityKind, QualitySeverity, ReasonCode, ResolvedPlan, StrategyBinding,
+    UtcRange, UtcTimestamp, VerifiedProviderCoverage, Weight, checked, strategy_binding,
+    validate_frozen_policy,
 };
 use crate::evidence::EvidenceEvaluator;
 use crate::strategy::indicators::{
@@ -630,7 +631,7 @@ impl SourceWindow {
         }
     }
 
-    fn range(self) -> UtcRange {
+    pub(crate) fn range(self) -> UtcRange {
         match self {
             Self::Complete(range) | Self::DeclaredWarmup { range, .. } => range,
         }
@@ -832,7 +833,7 @@ pub(crate) fn prepare_interval_bars(
     if native_declared {
         let exact = collect_interval_rows(datasets, market, target, range);
         reject_quality_issues(datasets, market, target, range)?;
-        validate_interval_bars(&exact, market, target, window)?;
+        validate_interval_bars(&exact, market, target, window, datasets)?;
         return Ok(exact);
     }
 
@@ -854,9 +855,9 @@ pub(crate) fn prepare_interval_bars(
         })?;
     reject_quality_issues(datasets, market, source, range)?;
     let source_rows = collect_interval_rows(datasets, market, source, range);
-    validate_interval_bars(&source_rows, market, source, window)?;
+    validate_interval_bars(&source_rows, market, source, window, datasets)?;
     let derived = crate::collection::resample(&source_rows, target)?;
-    validate_interval_bars(&derived, market, target, window)?;
+    validate_interval_bars(&derived, market, target, window, datasets)?;
     Ok(derived)
 }
 
@@ -866,18 +867,26 @@ fn reject_quality_issues(
     interval: CandleInterval,
     range: UtcRange,
 ) -> Result<(), LabError> {
-    if datasets.iter().any(|dataset| {
-        dataset.manifest.request.data_resolution == interval
-            && dataset.manifest.request.markets.contains(market)
-            && dataset.manifest.quality_issues.iter().any(|issue| {
-                issue.market == *market
-                    && issue.severity == crate::contracts::QualitySeverity::Error
-                    && issue.start < range.end()
-                    && issue.end > range.start()
-            })
-    }) {
+    let issue = datasets
+        .iter()
+        .filter(|dataset| {
+            dataset.manifest.request.data_resolution == interval
+                && dataset.manifest.request.markets.contains(market)
+        })
+        .flat_map(|dataset| &dataset.manifest.quality_issues)
+        .find(|issue| {
+            issue.market == *market
+                && issue.severity == crate::contracts::QualitySeverity::Error
+                && issue.start < range.end()
+                && issue.end > range.start()
+        });
+    if let Some(issue) = issue {
         return Err(LabError::DataGap(format!(
-            "{interval:?} source for {market} has an overlapping error-severity quality issue"
+            "{interval:?} source for {market} has {} over [{}..{}) ({} affected)",
+            issue.kind.as_str(),
+            issue.start,
+            issue.end,
+            issue.count,
         )));
     }
     Ok(())
@@ -914,6 +923,7 @@ fn validate_interval_bars(
     market: &MarketId,
     interval: CandleInterval,
     window: SourceWindow,
+    datasets: &[DatasetSnapshot],
 ) -> Result<(), LabError> {
     let range = window.range();
     let Some(first) = rows.first() else {
@@ -941,14 +951,42 @@ fn validate_interval_bars(
                 || row.candle.open_time_utc.0.timestamp().rem_euclid(seconds) != 0
                 || row.candle.close_time_utc.0 - row.candle.open_time_utc.0 != interval.duration()
         })
-        || rows
-            .windows(2)
-            .any(|pair| pair[0].candle.close_time_utc != pair[1].candle.open_time_utc)
     {
         return Err(LabError::DataGap(format!(
             "{interval:?} source window for {market} is incomplete, duplicated or misaligned"
         )));
     }
+
+    let zero_volume_spans: Vec<(UtcTimestamp, UtcTimestamp)> = datasets
+        .iter()
+        .flat_map(|d| &d.manifest.quality_issues)
+        .filter(|issue| {
+            issue.market == *market
+                && issue.kind == QualityKind::ZeroVolume
+                && issue.severity == QualitySeverity::Warning
+        })
+        .map(|issue| (issue.start, issue.end))
+        .collect();
+
+    for pair in rows.windows(2) {
+        let prev_close = pair[0].candle.close_time_utc;
+        let next_open = pair[1].candle.open_time_utc;
+        if prev_close < next_open {
+            let covered = zero_volume_spans
+                .iter()
+                .any(|(start, end)| *start <= prev_close && *end >= next_open);
+            if !covered {
+                return Err(LabError::DataGap(format!(
+                    "{interval:?} source window for {market} is incomplete, duplicated or misaligned"
+                )));
+            }
+        } else if prev_close > next_open {
+            return Err(LabError::DataGap(format!(
+                "{interval:?} source window for {market} is incomplete, duplicated or misaligned"
+            )));
+        }
+    }
+
     Ok(())
 }
 

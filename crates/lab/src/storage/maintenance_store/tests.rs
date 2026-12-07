@@ -535,3 +535,816 @@ fn active_managed_child_blocks_parent_deletion() {
         blocker.class == DeleteBlockerClass::ActiveJob && blocker.reference == "job:job-active"
     }));
 }
+
+#[test]
+fn stopped_paper_sessions_rank_in_retention_and_reclaim_exclusive_observations() {
+    let root = TempRoot::new("paper-retention");
+    let mut store = Store::open(&root.0).expect("open store");
+    store
+        .connection
+        .execute(
+            "INSERT INTO policies(policy_id,family,origin,created_at_ms,head_revision_id,revision_count,name) VALUES ('pol-1','s1','USER',0,'rev-1',1,'pol-1')",
+            [],
+        )
+        .expect("insert policy");
+    store
+        .connection
+        .execute(
+            "INSERT INTO policy_revisions(policy_id,revision_id,revision_number,parent_revision_id,request_id,request_digest,definition_digest,created_at_ms,name,definition_json) VALUES ('pol-1','rev-1',1,NULL,'req-pol-1',?1,?1,0,'pol-1','{}')",
+            [ContentHash::of_bytes(b"pol-1").as_str()],
+        )
+        .expect("insert revision");
+    for (id, state, created_at, stopped_at) in [
+        (
+            "paper-old",
+            "STOPPED",
+            "2024-01-01T00:00:00Z",
+            Some("2024-01-01T01:00:00Z"),
+        ),
+        (
+            "paper-new",
+            "STOPPED",
+            "2024-01-02T00:00:00Z",
+            Some("2024-01-02T01:00:00Z"),
+        ),
+        ("paper-running", "RUNNING", "2024-01-01T00:00:00Z", None),
+    ] {
+        store
+            .connection
+            .execute(
+                "INSERT INTO paper_sessions(session_id,origin_request_id,state,sequence,schema_version,engine_version,policy_id,policy_revision_id,policy_ref_json,decision_interval,execution_resolution,latency_ms,execution_json,markets_json,created_at_utc,started_at_utc,paused_at_utc,stopped_at_utc,last_evaluated_at_utc,event_count,recovery_reason,view_json) VALUES (?1,?2,?3,1,'v1','v1','pol-1','rev-1','{}','m5','m5',0,'{}','[]',?4,?4,NULL,?5,NULL,1,NULL,'{}')",
+                params![id, format!("req-{id}"), state, created_at, stopped_at],
+            )
+            .expect("insert paper session");
+    }
+    store
+        .connection
+        .execute(
+            "INSERT INTO candle_observations(id,market,interval,open_time_ms,close_time_ms,open_decimal,high_decimal,low_decimal,close_decimal,volume_decimal,quote_turnover_decimal,completed,content_digest,observation_json) VALUES ('obs-exclusive','KRW-BTC','m5',0,300000,'1','1','1','1','1','1',1,?1,'{}')",
+            [ContentHash::of_bytes(b"obs-exclusive").as_str()],
+        )
+        .expect("insert exclusive observation");
+    store
+        .connection
+        .execute(
+            "INSERT INTO paper_session_events(session_id,sequence,market,kind,occurred_at_utc,event_json) VALUES ('paper-old',1,'KRW-BTC','CANDLE_PROCESSED','2024-01-01T00:05:00Z','{\"candle\":{\"observation_id\":\"obs-exclusive\"}}')",
+            [],
+        )
+        .expect("insert paper event");
+
+    let page = store
+        .retention_candidates(
+            time("2024-02-01T00:00:00Z"),
+            1,
+            0,
+            100,
+            time("2024-02-02T00:00:00Z"),
+        )
+        .expect("retention candidates");
+    let old_resource = DeleteResource::PaperSession {
+        session_id: crate::contracts::PaperSessionId::new("paper-old").expect("session ID"),
+    };
+    let candidate = page
+        .records
+        .iter()
+        .find(|item| item.resource == old_resource)
+        .expect("old stopped paper session is a retention candidate");
+    assert!(!page.records.iter().any(|item| {
+        item.resource
+            == DeleteResource::PaperSession {
+                session_id: crate::contracts::PaperSessionId::new("paper-running")
+                    .expect("session ID"),
+            }
+    }));
+
+    store
+        .execute_hard_delete(
+            &HardDeleteRequest {
+                preview: candidate.preview.clone(),
+                cascade: false,
+            },
+            time("2024-02-02T00:01:00Z"),
+        )
+        .expect("delete old paper session");
+    let obs_remaining: i64 = store
+        .connection
+        .query_row(
+            "SELECT COUNT(*) FROM candle_observations WHERE id='obs-exclusive'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count remaining exclusive observation");
+    assert_eq!(obs_remaining, 0);
+}
+
+#[test]
+fn compact_database_prunes_aged_orphan_raw_objects_and_idle_paper_event_traces() {
+    let root = TempRoot::new("compact-gc");
+    let mut store = Store::open(&root.0).expect("open store");
+    for (id, rel, persisted_at_ms) in [
+        ("raw-aged-orphan", "raw/aa/raw-aged-orphan", 1_000_i64),
+        (
+            "raw-recent-orphan",
+            "raw/bb/raw-recent-orphan",
+            2_000_000_i64,
+        ),
+        ("raw-referenced", "raw/cc/raw-referenced", 1_000_i64),
+    ] {
+        let dir = root.0.join(rel);
+        fs::create_dir_all(&dir).expect("create raw dir");
+        fs::write(dir.join("body.bin.zst"), b"payload").expect("write raw payload");
+        store
+            .connection
+            .execute(
+                "INSERT INTO raw_objects(id,relative_path,source_url,fetched_at_ms,persisted_at_ms,http_status,remaining_req,raw_sha256,compressed_sha256,raw_bytes,compressed_bytes,origin,object_json) VALUES (?1,?2,'https://api.upbit.com/v1/candles',?3,?3,200,NULL,?4,?4,7,7,'EXCHANGE_OBSERVED','{}')",
+                params![
+                    id,
+                    rel,
+                    persisted_at_ms,
+                    ContentHash::of_bytes(id.as_bytes()).as_str()
+                ],
+            )
+            .expect("insert raw object");
+    }
+    store
+        .connection
+        .execute(
+            "INSERT INTO candle_observations(id,market,interval,open_time_ms,close_time_ms,open_decimal,high_decimal,low_decimal,close_decimal,volume_decimal,quote_turnover_decimal,completed,content_digest,observation_json) VALUES ('obs-ref','KRW-BTC','m5',0,300000,'1','1','1','1','1','1',1,?1,'{}')",
+            [ContentHash::of_bytes(b"obs-ref").as_str()],
+        )
+        .expect("insert observation");
+    store
+        .connection
+        .execute(
+            "INSERT INTO observation_raw_objects(observation_id,raw_object_id,position) VALUES ('obs-ref','raw-referenced',0)",
+            [],
+        )
+        .expect("link observation raw object");
+
+    store
+        .connection
+        .execute(
+            "INSERT INTO policies(policy_id,family,origin,created_at_ms,head_revision_id,revision_count,name) VALUES ('pol-gc','s1','USER',0,'rev-gc',1,'pol-gc')",
+            [],
+        )
+        .expect("insert policy");
+    store
+        .connection
+        .execute(
+            "INSERT INTO policy_revisions(policy_id,revision_id,revision_number,parent_revision_id,request_id,request_digest,definition_digest,created_at_ms,name,definition_json) VALUES ('pol-gc','rev-gc',1,NULL,'req-pol-gc',?1,?1,0,'pol-gc','{}')",
+            [ContentHash::of_bytes(b"pol-gc").as_str()],
+        )
+        .expect("insert revision");
+    store
+        .connection
+        .execute(
+            "INSERT INTO paper_sessions(session_id,origin_request_id,state,sequence,schema_version,engine_version,policy_id,policy_revision_id,policy_ref_json,decision_interval,execution_resolution,latency_ms,execution_json,markets_json,created_at_utc,started_at_utc,paused_at_utc,stopped_at_utc,last_evaluated_at_utc,event_count,recovery_reason,view_json) VALUES ('paper-gc','req-paper-gc','RUNNING',300,'v1','v1','pol-gc','rev-gc','{}','m5','m5',0,'{}','[]','2024-01-01T00:00:00Z','2024-01-01T00:00:00Z',NULL,NULL,NULL,300,NULL,'{}')",
+            [],
+        )
+        .expect("insert paper session");
+    for (seq, outcome) in [
+        (10_i64, "NO_ACTION"),
+        (50_i64, "NO_ACTION"),
+        (100_i64, "EXECUTED"),
+        (290_i64, "NO_ACTION"),
+    ] {
+        let json = format!(
+            "{{\"sequence\":{seq},\"kind\":\"CANDLE_PROCESSED\",\"signals\":[{{\"outcome\":\"{outcome}\",\"policy_trace\":{{\"condition_trace\":[]}},\"decision_trace\":{{\"steps\":[]}}}}],\"orders\":[],\"order_events\":[],\"fills\":[],\"episodes\":[]}}"
+        );
+        store
+            .connection
+            .execute(
+                "INSERT INTO paper_session_events(session_id,sequence,market,kind,occurred_at_utc,event_json) VALUES ('paper-gc',?1,'KRW-BTC','CANDLE_PROCESSED','2024-01-01T00:05:00Z',?2)",
+                params![seq, json],
+            )
+            .expect("insert paper event");
+    }
+
+    store.compact_database().expect("compact database");
+
+    assert!(!root.0.join("raw/aa/raw-aged-orphan").exists());
+    assert!(root.0.join("raw/bb/raw-recent-orphan").exists());
+    assert!(root.0.join("raw/cc/raw-referenced").exists());
+
+    let has_trace = |seq: i64| -> bool {
+        store
+            .connection
+            .query_row(
+                "SELECT json_extract(event_json, '$.signals[0].policy_trace') IS NOT NULL FROM paper_session_events WHERE session_id='paper-gc' AND sequence=?1",
+                [seq],
+                |row| row.get(0),
+            )
+            .expect("query trace presence")
+    };
+    assert!(!has_trace(10), "aged idle event trace should be stripped");
+    assert!(
+        has_trace(50),
+        "idle event within 64 sequences before an actionable event must retain trace"
+    );
+    assert!(has_trace(100), "actionable event must retain trace");
+    assert!(has_trace(290), "recent idle event must retain trace");
+}
+
+#[test]
+fn database_health_diagnostics_enumerates_tables_and_indexes() {
+    let root = TempRoot::new("diag-tables");
+    let store = Store::open(&root.0).expect("open store");
+
+    // Seed candle_observations
+    store
+        .connection
+        .execute(
+            "INSERT INTO candle_observations(\
+            id,market,interval,open_time_ms,close_time_ms,\
+            open_decimal,high_decimal,low_decimal,close_decimal,\
+            volume_decimal,quote_turnover_decimal,completed,content_digest,observation_json\
+         ) VALUES (\
+            'obs-1','KRW-BTC','1m',1000,2000,\
+            '100','110','90','105',\
+            '1.5','150',1,'digest-1','{}'\
+         )",
+            [],
+        )
+        .expect("insert fixture candle observation");
+
+    // Seed automation_sessions and automation_session_events
+    store
+        .connection
+        .execute(
+            "INSERT INTO automation_sessions(\
+            session_id,start_request_id,account_identity,mode,state,sequence,\
+            policy_ref_json,frozen_policy_json,market,decision_interval,\
+            risk_json,checkpoint_json,created_at_utc,updated_at_utc\
+         ) VALUES (\
+            'sess-1','req-sess-1','acc-1','MOCK','RUNNING',1,\
+            '{}','{}','KRW-BTC','1m',\
+            '{}','{}','2024-01-01T00:00:00Z','2024-01-01T00:00:00Z'\
+         )",
+            [],
+        )
+        .expect("insert fixture automation session");
+
+    store
+        .connection
+        .execute(
+            "INSERT INTO automation_session_events(session_id,sequence,kind,at_utc,detail_json) \
+         VALUES ('sess-1',1,'STARTED','2024-01-01T00:00:00Z','{}')",
+            [],
+        )
+        .expect("insert fixture automation session event");
+
+    let diag = store
+        .database_health_diagnostics()
+        .expect("run health diagnostics");
+
+    // Verify basic SQLite physical metrics
+    assert!(diag.page_size > 0, "page size must be positive");
+    assert!(diag.total_pages > 0, "total page count must be positive");
+
+    // Verify candle_observations table stats
+    let candle_table = diag
+        .tables
+        .iter()
+        .find(|t| t.name == "candle_observations")
+        .expect("candle_observations table present in diagnostics");
+    assert_eq!(candle_table.row_count, 1);
+    assert!(
+        candle_table.page_count > 0,
+        "candle_observations page count must be positive"
+    );
+    assert!(
+        candle_table.estimated_bytes > 0,
+        "estimated bytes must be positive"
+    );
+    assert!(
+        candle_table
+            .indexes
+            .iter()
+            .any(|idx| idx.name == "candle_observations_slot"),
+        "candle_observations_slot index must be enumerated under candle_observations"
+    );
+
+    // Verify automation_session_events table stats
+    let event_table = diag
+        .tables
+        .iter()
+        .find(|t| t.name == "automation_session_events")
+        .expect("automation_session_events table present in diagnostics");
+    assert_eq!(event_table.row_count, 1);
+    assert!(
+        event_table.page_count > 0,
+        "automation_session_events page count must be positive"
+    );
+    assert!(
+        event_table.estimated_bytes > 0,
+        "estimated bytes must be positive"
+    );
+
+    // Verify other schema tables are enumerated
+    assert!(diag.tables.iter().any(|t| t.name == "jobs"));
+    assert!(diag.tables.iter().any(|t| t.name == "plans"));
+    assert!(diag.tables.iter().any(|t| t.name == "runs"));
+}
+
+#[test]
+fn database_health_diagnostics_reports_wal_frames_without_checkpointing() {
+    let root = TempRoot::new("diag-wal");
+    let store = Store::open(&root.0).expect("open store");
+
+    // Initial check: database in WAL mode has page size defined
+    let initial_diag = store
+        .database_health_diagnostics()
+        .expect("initial diagnostics");
+    assert_eq!(initial_diag.wal_health.page_size, initial_diag.page_size);
+
+    // Open an external concurrent read connection to hold a read transaction snapshot
+    let reader =
+        rusqlite::Connection::open(root.0.join(DATABASE_FILE)).expect("open reader connection");
+    reader
+        .execute_batch("BEGIN DEFERRED; SELECT count(*) FROM jobs;")
+        .expect("acquire read lock snapshot");
+
+    // Perform multiple writes on store connection while reader holds old snapshot
+    for i in 0..10 {
+        insert_job(
+            &store,
+            &format!("wal-lag-job-{i}"),
+            time("2024-01-01T00:00:00Z"),
+            "completed",
+        );
+    }
+
+    // Capture the WAL state without changing it, then verify diagnostics are
+    // observational and do not advance the checkpoint.
+    let before_diagnostics: (i64, i64, i64) = store
+        .connection
+        .query_row("PRAGMA wal_checkpoint(NOOP);", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .expect("read WAL state before diagnostics");
+    let lag_diag = store
+        .database_health_diagnostics()
+        .expect("diagnostics during lag");
+    let after_diagnostics: (i64, i64, i64) = store
+        .connection
+        .query_row("PRAGMA wal_checkpoint(NOOP);", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .expect("read WAL state after diagnostics");
+    assert_eq!(
+        after_diagnostics, before_diagnostics,
+        "read-only diagnostics must not change WAL checkpoint state"
+    );
+    assert!(
+        lag_diag.wal_health.total_frames > 0,
+        "total WAL frames must be non-zero after writes"
+    );
+    assert!(
+        lag_diag.wal_health.wal_bytes > 0,
+        "WAL file size must be non-zero after writes"
+    );
+    assert!(
+        lag_diag.wal_health.uncheckpointed_frame_lag > 0,
+        "uncheckpointed frame lag must be positive when reader holds back the checkpoint (total: {}, checkpointed: {})",
+        lag_diag.wal_health.total_frames,
+        lag_diag.wal_health.checkpointed_frames
+    );
+
+    // Release reader lock
+    drop(reader);
+
+    // Diagnostics remain read-only even after the blocking reader exits.
+    let before_explicit_checkpoint: (i64, i64, i64) = store
+        .connection
+        .query_row("PRAGMA wal_checkpoint(NOOP);", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .expect("read WAL state after reader release");
+    let still_lagging_diag = store
+        .database_health_diagnostics()
+        .expect("diagnostics after reader release");
+    assert_eq!(
+        still_lagging_diag.wal_health.uncheckpointed_frame_lag,
+        lag_diag.wal_health.uncheckpointed_frame_lag,
+        "read-only diagnostics must not clear lag after the reader releases"
+    );
+    assert_eq!(
+        still_lagging_diag.wal_health.checkpointed_frames, lag_diag.wal_health.checkpointed_frames,
+        "read-only diagnostics must preserve measured checkpointed frames"
+    );
+    assert!(
+        still_lagging_diag.wal_health.uncheckpointed_frame_lag > 0,
+        "lag remains until an explicit checkpoint"
+    );
+    let after_diagnostics: (i64, i64, i64) = store
+        .connection
+        .query_row("PRAGMA wal_checkpoint(NOOP);", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .expect("read WAL state after read-only diagnostics");
+    assert_eq!(after_diagnostics, before_explicit_checkpoint);
+
+    store
+        .checkpoint_wal(crate::contracts::CheckpointMode::Passive)
+        .expect("explicit passive checkpoint");
+    let cleared_diag = store
+        .database_health_diagnostics()
+        .expect("diagnostics after explicit checkpoint");
+    assert_eq!(
+        cleared_diag.wal_health.uncheckpointed_frame_lag, 0,
+        "explicit checkpoint clears lag once the blocking reader is released"
+    );
+    assert!(
+        !cleared_diag.wal_health.busy,
+        "WAL must not be busy after reader release"
+    );
+}
+
+#[test]
+fn storage_growth_compares_exact_bytes_and_signed_rates_for_controlled_samples() {
+    let root = TempRoot::new("growth");
+    let store = Store::open(&root.0).expect("open store");
+
+    let start = time("2024-01-01T00:00:00Z");
+    let first = store
+        .storage_growth(None, start)
+        .expect("first growth observation");
+    assert!(
+        first.comparison.is_none(),
+        "first observation has no comparison"
+    );
+    assert_eq!(first.sample.observed_at_utc, start);
+    let first_json = serde_json::to_value(&first).expect("serialize first observation");
+    assert!(
+        first_json.get("comparison").is_none(),
+        "an absent comparison stays absent instead of being reported as zero"
+    );
+    assert_eq!(
+        first.sample.usage.exports_bytes, 0,
+        "an absent exports directory is an exact zero-byte measurement"
+    );
+    let sample_json = serde_json::to_vec(&first.sample).expect("serialize growth sample");
+    let mut growth_request = br#"{"action":"growth","earlier":"#.to_vec();
+    growth_request.extend_from_slice(&sample_json);
+    growth_request.push(b'}');
+    let parsed_request: crate::contracts::StorageMaintenanceAction =
+        serde_json::from_slice(&growth_request).expect("round-trip sample in Growth request");
+    assert!(matches!(
+        parsed_request,
+        crate::contracts::StorageMaintenanceAction::Growth { earlier: Some(_) }
+    ));
+
+    let unchanged = store
+        .storage_growth(Some(&first.sample), time("2024-01-01T00:00:30Z"))
+        .expect("compare unchanged observation");
+    let zero_growth = unchanged
+        .comparison
+        .as_ref()
+        .expect("zero-byte comparison is present");
+    assert_eq!(zero_growth.total_managed.delta_bytes, 0);
+    assert!(zero_growth.total_managed.bytes_per_second.abs() < 1e-9);
+
+    let exports = root.0.join("exports");
+    fs::create_dir_all(&exports).expect("create exports directory");
+    let payload = vec![b'x'; 600];
+    fs::write(exports.join("growth-fixture.bin"), &payload).expect("write growth fixture");
+    let grown = store
+        .storage_growth(Some(&first.sample), time("2024-01-01T00:01:00Z"))
+        .expect("compare grown observation");
+    let growth = grown.comparison.as_ref().expect("growth comparison");
+    assert_eq!(grown.sample.usage.exports_bytes, 600);
+    assert_eq!(growth.exports.delta_bytes, 600);
+    assert!((growth.exports.bytes_per_second - 10.0).abs() < 1e-9);
+    assert_eq!(growth.total_managed.delta_bytes, 600);
+    assert_eq!(growth.elapsed_nanoseconds, 60_000_000_000);
+
+    fs::remove_file(exports.join("growth-fixture.bin")).expect("remove growth fixture");
+    let reduction_observation = store
+        .storage_growth(Some(&grown.sample), time("2024-01-01T00:02:00Z"))
+        .expect("compare shrunk observation");
+    let reduction_comparison = reduction_observation
+        .comparison
+        .as_ref()
+        .expect("shrink comparison");
+    assert_eq!(reduction_observation.sample.usage.exports_bytes, 0);
+    assert_eq!(reduction_comparison.exports.delta_bytes, -600);
+    assert!((reduction_comparison.exports.bytes_per_second + 10.0).abs() < 1e-9);
+    assert_eq!(reduction_comparison.total_managed.delta_bytes, -600);
+
+    let other_root = TempRoot::new("growth-other-scope");
+    let other_store = Store::open(&other_root.0).expect("open other store");
+    assert!(matches!(
+        other_store.storage_growth(Some(&first.sample), time("2024-01-01T00:01:00Z")),
+        Err(crate::contracts::LabError::Conflict(_))
+    ));
+    assert!(matches!(
+        store.storage_growth(Some(&first.sample), start),
+        Err(crate::contracts::LabError::InvalidConfig(_))
+    ));
+    assert!(matches!(
+        store.storage_growth(Some(&first.sample), time("2023-12-31T23:59:59Z")),
+        Err(crate::contracts::LabError::InvalidConfig(_))
+    ));
+}
+
+#[test]
+fn storage_growth_scope_digest_includes_the_managed_backup_namespace() {
+    let root = TempRoot::new("growth-scope");
+    let lexical_alias = PathBuf::from(format!("{}/.", root.0.display()));
+    assert_eq!(
+        fs::canonicalize(&root.0).expect("canonical root"),
+        fs::canonicalize(&lexical_alias).expect("canonical lexical alias")
+    );
+    assert_ne!(
+        managed_backup_root(&root.0).expect("original backup root"),
+        managed_backup_root(&lexical_alias).expect("alias backup root")
+    );
+    assert_ne!(
+        storage_scope_digest(&root.0).expect("original storage scope"),
+        storage_scope_digest(&lexical_alias).expect("alias storage scope")
+    );
+}
+
+#[test]
+fn storage_growth_is_additive_to_existing_usage_json() {
+    let usage_action: crate::contracts::StorageMaintenanceAction =
+        serde_json::from_value(serde_json::json!({"action": "usage"}))
+            .expect("existing usage action remains valid");
+    assert!(matches!(
+        usage_action,
+        crate::contracts::StorageMaintenanceAction::Usage
+    ));
+    assert_eq!(
+        serde_json::to_value(usage_action).expect("serialize existing usage action"),
+        serde_json::json!({"action": "usage"})
+    );
+    let first_growth: crate::contracts::StorageMaintenanceAction =
+        serde_json::from_value(serde_json::json!({"action": "growth"}))
+            .expect("growth action accepts an absent earlier sample");
+    assert!(matches!(
+        first_growth,
+        crate::contracts::StorageMaintenanceAction::Growth { earlier: None }
+    ));
+}
+
+#[test]
+fn database_health_diagnostics_propagates_sql_failures() {
+    let root = TempRoot::new("diag-sql-error");
+    let store = Store::open(&root.0).expect("open store");
+    store
+        .connection
+        .execute_batch("DROP TABLE run_ledger_chunks;")
+        .expect("remove ledger catalog to simulate corruption");
+
+    assert!(
+        store.database_health_diagnostics().is_err(),
+        "a failed ledger query must remain an error rather than a zero-valued diagnostic"
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn database_health_diagnostics_reports_sealed_ledger_compaction_headroom() {
+    let root = TempRoot::new("diag-ledger");
+    let store = Store::open(&root.0).expect("open store");
+
+    let plan_id = PlanId::new("plan-diag").expect("plan ID");
+    insert_plan(&store, &plan_id);
+
+    // 1. DETAIL run (unsealed)
+    insert_job(
+        &store,
+        "job-detail",
+        time("2024-01-01T00:00:00Z"),
+        "completed",
+    );
+    store
+        .connection
+        .execute(
+            "INSERT INTO job_attempts(\
+            id,job_id,attempt_number,input_digest,status,state_json,progress_stage,\
+            committed_records,last_committed_event_seq,queued_at_ms\
+         ) VALUES ('attempt-detail','job-detail',1,'digest-1','completed','{}','completed',0,0,0)",
+            [],
+        )
+        .expect("insert attempt detail");
+    store
+        .connection
+        .execute(
+            "INSERT INTO runs(\
+            id,job_id,attempt_id,plan_id,state,created_at_ms,\
+            last_committed_event_seq,manifest_json,ledger_state\
+         ) VALUES ('run-detail','job-detail','attempt-detail',?1,'completed',0,0,'{}','DETAIL')",
+            params![plan_id.as_str()],
+        )
+        .expect("insert run detail");
+
+    // 2. SEALED run with 2 chunks
+    insert_job(
+        &store,
+        "job-sealed",
+        time("2024-01-01T00:00:00Z"),
+        "completed",
+    );
+    store
+        .connection
+        .execute(
+            "INSERT INTO job_attempts(\
+            id,job_id,attempt_number,input_digest,status,state_json,progress_stage,\
+            committed_records,last_committed_event_seq,queued_at_ms\
+         ) VALUES ('attempt-sealed','job-sealed',1,'digest-2','completed','{}','completed',0,0,0)",
+            [],
+        )
+        .expect("insert attempt sealed");
+    store
+        .connection
+        .execute(
+            "INSERT INTO runs(\
+            id,job_id,attempt_id,plan_id,state,created_at_ms,\
+            last_committed_event_seq,manifest_json,ledger_state\
+         ) VALUES ('run-sealed','job-sealed','attempt-sealed',?1,'completed',0,0,'{}','SEALED')",
+            params![plan_id.as_str()],
+        )
+        .expect("insert run sealed");
+
+    store
+        .connection
+        .execute(
+            "INSERT INTO run_ledger_chunks(\
+            run_id,chunk_index,event_seq_start,event_seq_end,event_count,\
+            sha256,uncompressed_bytes,compressed_bytes,format_version,relative_path\
+         ) VALUES ('run-sealed',0,1,500,500,'sha-chunk-0',10000,2000,'v1','run-sealed-chunk-0')",
+            [],
+        )
+        .expect("insert chunk 0");
+    store
+        .connection
+        .execute(
+            "INSERT INTO run_ledger_chunks(\
+            run_id,chunk_index,event_seq_start,event_seq_end,event_count,\
+            sha256,uncompressed_bytes,compressed_bytes,format_version,relative_path\
+         ) VALUES ('run-sealed',1,501,800,300,'sha-chunk-1',6000,1200,'v1','run-sealed-chunk-1')",
+            [],
+        )
+        .expect("insert chunk 1");
+
+    // 3. COMPACTED run with 1 chunk
+    insert_job(
+        &store,
+        "job-compacted",
+        time("2024-01-01T00:00:00Z"),
+        "completed",
+    );
+    store.connection.execute(
+        "INSERT INTO job_attempts(\
+            id,job_id,attempt_number,input_digest,status,state_json,progress_stage,\
+            committed_records,last_committed_event_seq,queued_at_ms\
+         ) VALUES ('attempt-compacted','job-compacted',1,'digest-3','completed','{}','completed',0,0,0)",
+        [],
+    ).expect("insert attempt compacted");
+    store.connection.execute(
+        "INSERT INTO runs(\
+            id,job_id,attempt_id,plan_id,state,created_at_ms,\
+            last_committed_event_seq,manifest_json,ledger_state\
+         ) VALUES ('run-compacted','job-compacted','attempt-compacted',?1,'completed',0,0,'{}','COMPACTED')",
+        params![plan_id.as_str()],
+    ).expect("insert run compacted");
+
+    store.connection.execute(
+        "INSERT INTO run_ledger_chunks(\
+            run_id,chunk_index,event_seq_start,event_seq_end,event_count,\
+            sha256,uncompressed_bytes,compressed_bytes,format_version,relative_path\
+         ) VALUES ('run-compacted',0,1,1000,1000,'sha-chunk-c0',20000,4000,'v1','run-compacted-chunk-0')",
+        [],
+    ).expect("insert compacted chunk");
+
+    let diag = store
+        .database_health_diagnostics()
+        .expect("run health diagnostics");
+    let ledger = diag.ledger_health;
+
+    // Verify run state partitioning
+    assert_eq!(ledger.runs_detail_count, 1, "runs_detail_count");
+    assert_eq!(ledger.runs_sealed_count, 1, "runs_sealed_count");
+    assert_eq!(ledger.runs_compacted_count, 1, "runs_compacted_count");
+    assert_eq!(ledger.uncompacted_sealed_runs, 1, "uncompacted_sealed_runs");
+
+    // Verify total chunk counts and byte aggregates across all runs
+    assert_eq!(
+        ledger.sealed_chunk_files_count, 3,
+        "sealed_chunk_files_count (2 sealed + 1 compacted)"
+    );
+    assert_eq!(
+        ledger.sealed_chunk_total_bytes, 7200,
+        "sealed_chunk_total_bytes (2000 + 1200 + 4000)"
+    );
+    assert_eq!(
+        ledger.sealed_chunk_uncompressed_bytes, 36000,
+        "sealed_chunk_uncompressed_bytes (10000 + 6000 + 20000)"
+    );
+
+    // Verify reclaimable headroom: only SEALED runs qualify (COMPACTED are already reclaimed)
+    assert_eq!(
+        ledger.reclaimable_detail_rows, 800,
+        "reclaimable_detail_rows (500 + 300 from run-sealed)"
+    );
+    assert_eq!(
+        ledger.reclaimable_estimated_bytes, 16000,
+        "reclaimable_estimated_bytes (10000 + 6000 from run-sealed)"
+    );
+}
+
+#[test]
+fn database_health_diagnostics_is_pure_read_only_and_mutation_free() {
+    let root = TempRoot::new("diag-readonly");
+    let store = Store::open(&root.0).expect("open store");
+
+    let plan_id = PlanId::new("plan-safe").expect("plan ID");
+    insert_plan(&store, &plan_id);
+    insert_job(
+        &store,
+        "job-safe",
+        time("2024-01-01T00:00:00Z"),
+        "completed",
+    );
+
+    // Snapshot pre-diagnostics state
+    let count_before_jobs: i64 = store
+        .connection
+        .query_row("SELECT count(*) FROM jobs", [], |r| r.get(0))
+        .expect("count jobs");
+    let count_before_plans: i64 = store
+        .connection
+        .query_row("SELECT count(*) FROM plans", [], |r| r.get(0))
+        .expect("count plans");
+    let user_version_before: i64 = store
+        .connection
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .expect("user_version");
+    let integrity_before: String = store
+        .connection
+        .pragma_query_value(None, "integrity_check", |r| r.get(0))
+        .expect("integrity_check");
+    assert_eq!(integrity_before, "ok");
+
+    // Call diagnostics repeatedly
+    let diag1 = store.database_health_diagnostics().expect("diagnostics 1");
+    let diag2 = store.database_health_diagnostics().expect("diagnostics 2");
+    let diag3 = store.database_health_diagnostics().expect("diagnostics 3");
+
+    // Verify output idempotence (excluding observed_at_utc timestamp)
+    assert_eq!(diag1.page_size, diag2.page_size);
+    assert_eq!(diag1.total_pages, diag2.total_pages);
+    assert_eq!(diag1.tables, diag2.tables);
+    assert_eq!(diag1.ledger_health, diag2.ledger_health);
+    assert_eq!(diag2.tables, diag3.tables);
+
+    // Verify row counts and integrity after repeated calls
+    let count_after_jobs: i64 = store
+        .connection
+        .query_row("SELECT count(*) FROM jobs", [], |r| r.get(0))
+        .expect("count jobs");
+    let count_after_plans: i64 = store
+        .connection
+        .query_row("SELECT count(*) FROM plans", [], |r| r.get(0))
+        .expect("count plans");
+    let user_version_after: i64 = store
+        .connection
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .expect("user_version");
+    let integrity_after: String = store
+        .connection
+        .pragma_query_value(None, "integrity_check", |r| r.get(0))
+        .expect("integrity_check");
+
+    assert_eq!(
+        count_before_jobs, count_after_jobs,
+        "job row count must not change"
+    );
+    assert_eq!(
+        count_before_plans, count_after_plans,
+        "plan row count must not change"
+    );
+    assert_eq!(
+        user_version_before, user_version_after,
+        "schema user_version must not change"
+    );
+    assert_eq!(integrity_after, "ok", "integrity check must remain ok");
+
+    // Verify no lock contention: store remains writable immediately
+    insert_job(
+        &store,
+        "job-after-diag",
+        time("2024-01-01T00:01:00Z"),
+        "completed",
+    );
+    let count_final: i64 = store
+        .connection
+        .query_row("SELECT count(*) FROM jobs", [], |r| r.get(0))
+        .expect("count jobs");
+    assert_eq!(
+        count_final,
+        count_before_jobs + 1,
+        "subsequent writes must succeed without lock contention"
+    );
+}

@@ -1,11 +1,42 @@
 use super::{Store, enum_text, json_error, sql_error, timestamp_from_ms, timestamp_ms};
 use crate::contracts::{
-    ContentHash, FrozenPolicyRevision, HistoryPage, LabError, PolicyDefinition, PolicyHeader,
-    PolicyId, PolicyOrigin, PolicyRevision, PolicyRevisionId, PolicyRevisionRef,
-    PolicyRevisionSummary, PolicySweepResult, PolicyWrite, RequestId, StrategyKind, SweepCandidate,
-    SweepPlan, UtcTimestamp,
+    CandleInterval, ContentHash, FrozenPolicyRevision, HistoryPage, LabError, NumericExpr,
+    PolicyConditionRole, PolicyDefinition, PolicyHeader, PolicyId, PolicyIndicator,
+    PolicyIndicatorKind, PolicyOrigin, PolicyProgram, PolicyRevision, PolicyRevisionId,
+    PolicyRevisionRef, PolicyRevisionSummary, PolicySweepResult, PolicyTarget, PolicyWrite,
+    RequestId, RulesProgram, StrategyKind, StrategySpec, SweepCandidate, SweepPlan, UtcTimestamp,
 };
 use rusqlite::{OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
+
+/// Summary entry for the Desktop UI Strategy Overview (`GET /desktop/ui/policies-overview`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyOverviewEntry {
+    pub policy_id: String,
+    pub name: String,
+    pub description: String,
+    pub origin: PolicyOrigin,
+    pub family: String,
+    pub head_revision_id: String,
+    pub revision_count: u32,
+    pub created_at: UtcTimestamp,
+    pub indicators_summary: Vec<String>,
+    pub rules_summary: String,
+    pub run_count: u64,
+    pub active_paper_count: u64,
+    pub active_live_count: u64,
+    pub referenced: bool,
+}
+
+/// Complete Desktop UI Policy Overview response payload.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyOverviewPage {
+    pub total_count: u64,
+    pub unreferenced_user_count: u64,
+    pub items: Vec<PolicyOverviewEntry>,
+}
 
 const MAX_HISTORY_LIMIT: u32 = 100;
 
@@ -391,6 +422,37 @@ impl Store {
         page_by_extra(items, limit, total, |item| item.policy_id.clone())
     }
 
+    /// Single-round-trip policy overview with head definition summaries and live reference counts.
+    ///
+    /// # Errors
+    /// Returns corrupt stored definitions or SQLite failure.
+    pub fn list_policies_overview(&self) -> Result<PolicyOverviewPage, LabError> {
+        let mut statement = self
+            .connection
+            .prepare(POLICIES_OVERVIEW_SQL)
+            .map_err(sql_error)?;
+        let rows = statement
+            .query_map([], map_policy_overview_row)
+            .map_err(sql_error)?;
+
+        let mut items = Vec::new();
+        let mut unreferenced_user_count = 0_u64;
+        for row in rows {
+            let entry = build_policy_overview_entry(row.map_err(sql_error)?)?;
+            if entry.origin == PolicyOrigin::User && !entry.referenced {
+                unreferenced_user_count = unreferenced_user_count.saturating_add(1);
+            }
+            items.push(entry);
+        }
+        let total_count = u64::try_from(items.len())
+            .map_err(|_| LabError::DataCorrupt("policy overview count overflow".into()))?;
+        Ok(PolicyOverviewPage {
+            total_count,
+            unreferenced_user_count,
+            items,
+        })
+    }
+
     /// List immutable revision summaries newest-first without definition bodies.
     ///
     /// # Errors
@@ -711,4 +773,292 @@ fn page_by_extra<T, C>(
         next_cursor,
         truncated_reason: has_more.then(|| "LIMIT".into()),
     })
+}
+
+const POLICIES_OVERVIEW_SQL: &str = "\
+SELECT p.policy_id,
+       p.name,
+       p.origin,
+       p.family,
+       p.head_revision_id,
+       p.revision_count,
+       p.created_at_ms,
+       r.definition_json,
+       (
+           SELECT COUNT(DISTINCT run_id) FROM (
+               SELECT rm.run_id AS run_id FROM run_models rm WHERE rm.policy_id = p.policy_id
+               UNION
+               SELECT pr.id AS run_id
+               FROM portfolio_runs pr
+               JOIN plan_policy_revisions ppr ON ppr.plan_id = pr.plan_id
+               WHERE ppr.policy_id = p.policy_id
+           )
+       ) AS run_count,
+       (
+           SELECT COUNT(*) FROM paper_sessions ps
+           WHERE ps.policy_id = p.policy_id AND ps.state != 'STOPPED'
+       ) AS active_paper_count,
+       (
+           SELECT COUNT(*) FROM automation_sessions a
+           WHERE a.mode = 'LIVE'
+             AND a.state != 'STOPPED'
+             AND json_extract(a.policy_ref_json, '$.policy_id') = p.policy_id
+       ) AS active_live_count,
+       (
+           p.origin = 'BUILTIN'
+           OR EXISTS(SELECT 1 FROM run_models rm WHERE rm.policy_id = p.policy_id)
+           OR EXISTS(SELECT 1 FROM plan_policy_revisions ppr WHERE ppr.policy_id = p.policy_id)
+           OR EXISTS(SELECT 1 FROM paper_sessions ps WHERE ps.policy_id = p.policy_id)
+           OR EXISTS(
+               SELECT 1 FROM automation_sessions a
+               WHERE json_extract(a.policy_ref_json, '$.policy_id') = p.policy_id
+           )
+       ) AS referenced
+FROM policies p
+JOIN policy_revisions r
+  ON r.policy_id = p.policy_id AND r.revision_id = p.head_revision_id
+ORDER BY CASE WHEN p.origin = 'USER' THEN 0 ELSE 1 END, p.created_at_ms DESC, p.policy_id ASC";
+
+struct RawPolicyOverviewRow {
+    policy_id: String,
+    name: String,
+    raw_origin: String,
+    raw_family: String,
+    head_revision_id: String,
+    revision_count: u32,
+    created_at_ms: i64,
+    definition_json: String,
+    run_count_raw: i64,
+    active_paper_raw: i64,
+    active_live_raw: i64,
+    referenced_sql: bool,
+}
+
+fn map_policy_overview_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawPolicyOverviewRow> {
+    Ok(RawPolicyOverviewRow {
+        policy_id: row.get(0)?,
+        name: row.get(1)?,
+        raw_origin: row.get(2)?,
+        raw_family: row.get(3)?,
+        head_revision_id: row.get(4)?,
+        revision_count: row.get(5)?,
+        created_at_ms: row.get(6)?,
+        definition_json: row.get(7)?,
+        run_count_raw: row.get(8)?,
+        active_paper_raw: row.get(9)?,
+        active_live_raw: row.get(10)?,
+        referenced_sql: row.get(11)?,
+    })
+}
+
+fn build_policy_overview_entry(row: RawPolicyOverviewRow) -> Result<PolicyOverviewEntry, LabError> {
+    let origin: PolicyOrigin = enum_from_text(&row.raw_origin)?;
+    let definition: PolicyDefinition =
+        serde_json::from_str(&row.definition_json).map_err(json_error)?;
+    let (family, indicators_summary, rules_summary) =
+        summarize_policy_program(&definition.program, &row.raw_family);
+    let run_count = u64::try_from(row.run_count_raw)
+        .map_err(|_| LabError::DataCorrupt("negative policy run count".into()))?;
+    let active_paper_count = u64::try_from(row.active_paper_raw)
+        .map_err(|_| LabError::DataCorrupt("negative active paper count".into()))?;
+    let active_live_count = u64::try_from(row.active_live_raw)
+        .map_err(|_| LabError::DataCorrupt("negative active live count".into()))?;
+    let referenced = origin == PolicyOrigin::Builtin || row.referenced_sql || run_count > 0;
+    Ok(PolicyOverviewEntry {
+        policy_id: row.policy_id,
+        name: row.name,
+        description: definition.description,
+        origin,
+        family,
+        head_revision_id: row.head_revision_id,
+        revision_count: row.revision_count,
+        created_at: timestamp_from_ms(row.created_at_ms)?,
+        indicators_summary,
+        rules_summary,
+        run_count,
+        active_paper_count,
+        active_live_count,
+        referenced,
+    })
+}
+
+fn summarize_policy_program(
+    program: &PolicyProgram,
+    stored_family: &str,
+) -> (String, Vec<String>, String) {
+    match program {
+        PolicyProgram::Builtin { strategy } => {
+            let kind_label = strategy_kind_label(strategy.kind());
+            let family = if stored_family.is_empty() {
+                kind_label.to_owned()
+            } else {
+                stored_family.to_owned()
+            };
+            (
+                family,
+                summarize_builtin_indicators(strategy),
+                format!("내장 전략 ({kind_label})"),
+            )
+        }
+        PolicyProgram::Rules { program } => (
+            "RULES".to_owned(),
+            program
+                .indicators
+                .iter()
+                .map(format_policy_indicator)
+                .collect(),
+            summarize_rules_program(program),
+        ),
+    }
+}
+
+fn summarize_builtin_indicators(strategy: &StrategySpec) -> Vec<String> {
+    match strategy {
+        StrategySpec::S1 { state }
+        | StrategySpec::S5 { state }
+        | StrategySpec::S1CoverageControl { state } => vec![
+            format!("EMA({})", state.ema_length),
+            format!("VOL({}, k={})", state.vol_length, state.k),
+        ],
+        StrategySpec::S2 {
+            entry_length,
+            exit_length,
+        } => vec![
+            format!("PriorHigh({entry_length})"),
+            format!("PriorLow({exit_length})"),
+        ],
+        StrategySpec::S3 {
+            trend_length,
+            rsi_length,
+            ..
+        } => vec![format!("EMA({trend_length})"), format!("RSI({rsi_length})")],
+        StrategySpec::S4 {
+            state,
+            target_annual_vol,
+            ..
+        } => vec![
+            format!("EMA({})", state.ema_length),
+            format!("VOL({})", state.vol_length),
+            format!("TargetVol({target_annual_vol})"),
+        ],
+        StrategySpec::BuyAndHold => vec!["BUY_AND_HOLD".to_owned()],
+    }
+}
+
+fn summarize_rules_program(program: &RulesProgram) -> String {
+    let mut parts = Vec::with_capacity(4);
+    parts.push(format!("규칙 {}개", program.rules.len()));
+    if !program.states.is_empty() {
+        parts.push(format!("상태 {}개", program.states.len()));
+    }
+    if program
+        .condition_roles
+        .iter()
+        .any(|decl| decl.role == PolicyConditionRole::EntryQuota)
+    {
+        parts.push("진입쿼터(ENTRY_QUOTA) 포함".to_owned());
+    }
+    let fallback = match &program.fallback {
+        PolicyTarget::Hold => "기본 HOLD".to_owned(),
+        PolicyTarget::Weight {
+            value: NumericExpr::Constant { value },
+        } if value.abs() < f64::EPSILON => "기본 CASH".to_owned(),
+        PolicyTarget::Weight {
+            value: NumericExpr::Constant { value },
+        } => format!("기본 비중 {value}"),
+        PolicyTarget::Weight { .. } => "기본 동적 비중".to_owned(),
+    };
+    parts.push(fallback);
+    parts.join(" · ")
+}
+
+fn format_policy_indicator(indicator: &PolicyIndicator) -> String {
+    let suffix = indicator
+        .source_interval
+        .map(|interval| format!(" · {}", interval_code(interval)));
+    let with_params = |name: &str, params: String| match &suffix {
+        Some(iv) => format!("{name}({params}{iv})"),
+        None => format!("{name}({params})"),
+    };
+    let no_params = |name: &str| match indicator.source_interval {
+        Some(interval) => format!("{name}({})", interval_code(interval)),
+        None => name.to_owned(),
+    };
+    match &indicator.indicator {
+        PolicyIndicatorKind::Open => no_params("OPEN"),
+        PolicyIndicatorKind::High => no_params("HIGH"),
+        PolicyIndicatorKind::Low => no_params("LOW"),
+        PolicyIndicatorKind::Close => no_params("CLOSE"),
+        PolicyIndicatorKind::Volume => no_params("VOLUME"),
+        PolicyIndicatorKind::QuoteTurnover => no_params("TURNOVER"),
+        PolicyIndicatorKind::Sma { window } => with_params("SMA", window.to_string()),
+        PolicyIndicatorKind::Ema { window } => with_params("EMA", window.to_string()),
+        PolicyIndicatorKind::Rsi { window } => with_params("RSI", window.to_string()),
+        PolicyIndicatorKind::SampleVol { window } => with_params("SampleVol", window.to_string()),
+        PolicyIndicatorKind::AnnualVol { window } => with_params("AnnualVol", window.to_string()),
+        PolicyIndicatorKind::PriorHigh { window } => with_params("PriorHigh", window.to_string()),
+        PolicyIndicatorKind::PriorLow { window } => with_params("PriorLow", window.to_string()),
+        PolicyIndicatorKind::Atr { window } => with_params("ATR", window.to_string()),
+        PolicyIndicatorKind::BollingerUpper { window, multiplier } => {
+            with_params("BB_UPPER", format!("{window},{multiplier}"))
+        }
+        PolicyIndicatorKind::BollingerLower { window, multiplier } => {
+            with_params("BB_LOWER", format!("{window},{multiplier}"))
+        }
+        PolicyIndicatorKind::BollingerBandwidth { window, multiplier } => {
+            with_params("BB_WIDTH", format!("{window},{multiplier}"))
+        }
+        PolicyIndicatorKind::BollingerPercentB { window, multiplier } => {
+            with_params("BB_%B", format!("{window},{multiplier}"))
+        }
+        PolicyIndicatorKind::MacdLine {
+            fast_window,
+            slow_window,
+        } => with_params("MACD", format!("{fast_window},{slow_window}")),
+        PolicyIndicatorKind::MacdSignal {
+            fast_window,
+            slow_window,
+            signal_window,
+        } => with_params(
+            "MACD_SIG",
+            format!("{fast_window},{slow_window},{signal_window}"),
+        ),
+        PolicyIndicatorKind::MacdHistogram {
+            fast_window,
+            slow_window,
+            signal_window,
+        } => with_params(
+            "MACD_HIST",
+            format!("{fast_window},{slow_window},{signal_window}"),
+        ),
+        PolicyIndicatorKind::ZScore { window } => with_params("ZSCORE", window.to_string()),
+        PolicyIndicatorKind::Roc { window } => with_params("ROC", window.to_string()),
+        PolicyIndicatorKind::DrawdownFromHigh { window } => {
+            with_params("DD_HIGH", window.to_string())
+        }
+    }
+}
+
+const fn interval_code(interval: CandleInterval) -> &'static str {
+    match interval {
+        CandleInterval::M1 => "m1",
+        CandleInterval::M5 => "m5",
+        CandleInterval::M15 => "m15",
+        CandleInterval::H1 => "h1",
+        CandleInterval::H4 => "h4",
+        CandleInterval::D1 => "d1",
+    }
+}
+
+const fn strategy_kind_label(kind: StrategyKind) -> &'static str {
+    match kind {
+        StrategyKind::S1 => "S1",
+        StrategyKind::S2 => "S2",
+        StrategyKind::S3 => "S3",
+        StrategyKind::S4 => "S4",
+        StrategyKind::S5 => "S5",
+        StrategyKind::BuyAndHold => "BUY_AND_HOLD",
+        StrategyKind::S1CoverageControl => "S1_COVERAGE_CONTROL",
+        StrategyKind::Other => "OTHER",
+    }
 }

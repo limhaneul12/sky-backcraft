@@ -866,7 +866,12 @@ fn paper_decision_detail(
         &explanation,
         period_placement,
     );
-    Ok(DecisionAnalysisDecisionDetail { row, explanation })
+    let unified_rationale = Some(explanation.unified_rationale());
+    Ok(DecisionAnalysisDecisionDetail {
+        row,
+        explanation,
+        unified_rationale,
+    })
 }
 
 fn paper_observations(
@@ -1193,7 +1198,11 @@ fn project_automation_record(
         period_placement,
     );
     Ok(AutomationRecordProjection {
-        detail: Some(DecisionAnalysisDecisionDetail { row, explanation }),
+        detail: Some(DecisionAnalysisDecisionDetail {
+            row,
+            unified_rationale: Some(explanation.unified_rationale()),
+            explanation,
+        }),
         warmup_observation: None,
         linked_facts,
         explanation_bytes,

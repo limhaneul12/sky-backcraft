@@ -292,6 +292,9 @@ pub struct PortfolioRunRequest {
     /// Optional causal regime gating; absent keeps every strategy enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regime: Option<super::RegimeGateSpec>,
+    /// Interior shared decision-grid close where the second execution segment starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_at_utc: Option<UtcTimestamp>,
 }
 
 /// Closed ledger fact kinds exposed by the facts query.

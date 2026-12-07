@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 
 pub const NORMALIZER_VERSION: &str = "upbit-candles-v2";
 pub const RESAMPLE_VERSION: &str = "utc-ohlcv-sum-v1";
-pub const MAX_DATASET_ROWS: usize = 30_000;
+pub const MAX_DATASET_ROWS: usize = 200_000;
 pub const MAX_COLLECTION_CALLS: u32 = 256;
 
 #[derive(
@@ -246,6 +246,23 @@ pub enum QualityKind {
     SourceCorrupt,
     DuplicateIdentical,
     ZeroVolume,
+}
+
+impl QualityKind {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::UnknownSourceGap => "UNKNOWN_SOURCE_GAP",
+            Self::DuplicateConflict => "DUPLICATE_CONFLICT",
+            Self::InvalidOhlc => "INVALID_OHLC",
+            Self::IncompleteCandle => "INCOMPLETE_CANDLE",
+            Self::InsufficientWarmup => "INSUFFICIENT_WARMUP",
+            Self::DataUnavailable => "DATA_UNAVAILABLE",
+            Self::SourceCorrupt => "SOURCE_CORRUPT",
+            Self::DuplicateIdentical => "DUPLICATE_IDENTICAL",
+            Self::ZeroVolume => "ZERO_VOLUME",
+        }
+    }
 }
 
 #[derive(

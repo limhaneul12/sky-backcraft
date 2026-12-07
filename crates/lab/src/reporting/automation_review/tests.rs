@@ -16,7 +16,7 @@ fn ts(hour: u32, minute: u32) -> UtcTimestamp {
     clippy::too_many_lines,
     reason = "One explicit hand-computed fixture spells out linked typed candles, partial fills, fees and opening evidence"
 )]
-fn fixture() -> AutomationReviewSnapshot {
+pub(super) fn fixture() -> AutomationReviewSnapshot {
     let (policy_id, family, definition) = builtin_policy_definitions().expect("seeds").remove(0);
     let policy_ref = PolicyRevisionRef {
         policy_id,

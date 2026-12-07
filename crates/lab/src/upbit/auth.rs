@@ -261,6 +261,16 @@ fn load_credentials_file(
             "credential file must be a regular non-symlink file".into(),
         ));
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if metadata.mode() & 0o077 != 0 {
+            return Err(AuthError::Io(
+                "credential file permissions must be 0600 or stricter (no group or other access)"
+                    .into(),
+            ));
+        }
+    }
     if metadata.len() > MAX_CREDENTIAL_FILE_BYTES {
         return Err(AuthError::Io(
             "credential file exceeds the 64 KiB limit".into(),
@@ -504,15 +514,29 @@ mod credential_file_tests {
     }
 
     #[test]
-    fn credential_file_accepts_0644_and_rejects_symlink_and_size()
+    fn credential_file_requires_0600_and_rejects_symlink_and_size()
     -> Result<(), Box<dyn std::error::Error>> {
         let malformed = temporary_path("malformed")?;
         write_mode(&malformed, b"UNRELATED=value\n", 0o600)?;
         assert!(load_credentials_file(&malformed, "ACCESS", "SECRET")?.is_none());
 
-        let compatible = temporary_path("compatible-0644")?;
-        write_mode(&compatible, b"ACCESS=a\nSECRET=b\n", 0o644)?;
-        assert!(load_credentials_file(&compatible, "ACCESS", "SECRET")?.is_some());
+        let readonly_owner = temporary_path("readonly-0400")?;
+        write_mode(&readonly_owner, b"ACCESS=a\nSECRET=b\n", 0o400)?;
+        assert!(load_credentials_file(&readonly_owner, "ACCESS", "SECRET")?.is_some());
+
+        let world_readable = temporary_path("permissive-0644")?;
+        write_mode(&world_readable, b"ACCESS=a\nSECRET=b\n", 0o644)?;
+        assert!(matches!(
+            load_credentials_file(&world_readable, "ACCESS", "SECRET"),
+            Err(AuthError::Io(message)) if message.contains("0600")
+        ));
+
+        let group_readable = temporary_path("permissive-0640")?;
+        write_mode(&group_readable, b"ACCESS=a\nSECRET=b\n", 0o640)?;
+        assert!(matches!(
+            load_credentials_file(&group_readable, "ACCESS", "SECRET"),
+            Err(AuthError::Io(message)) if message.contains("0600")
+        ));
 
         let oversized = temporary_path("oversized")?;
         write_mode(
@@ -529,7 +553,9 @@ mod credential_file_tests {
         assert!(load_credentials_file(&link, "ACCESS", "SECRET").is_err());
 
         std::fs::remove_file(malformed)?;
-        std::fs::remove_file(compatible)?;
+        std::fs::remove_file(readonly_owner)?;
+        std::fs::remove_file(world_readable)?;
+        std::fs::remove_file(group_readable)?;
         std::fs::remove_file(oversized)?;
         std::fs::remove_file(link)?;
         std::fs::remove_file(target)?;

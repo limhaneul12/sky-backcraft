@@ -3,20 +3,25 @@
 #[path = "automation/service.rs"]
 mod automation_service;
 mod coordinator;
+mod operations_dashboard;
 mod realtime_runtime;
 mod research_control;
 mod review_control;
+mod shadow;
 
 const AUTOMATION_REVIEW_WORK_CAPACITY: usize = 2;
 
-use crate::automation::{AutomationDueSessionCursor, PersistentMockVenue, VenueAdapter};
+#[cfg(test)]
+use crate::automation::PersistentMockVenue;
+use crate::automation::{AutomationDueSessionCursor, VenueAdapter};
 use crate::contracts::{
-    AccountMark, ArtifactId, AttemptState, ContentHash, DatasetStatus, ENGINE_VERSION,
-    FailureRecord, FillRecord, INDICATOR_VERSION, JobAttempt, JobControl, JobId, JobOutput,
-    JobPayload, JobProgress, JobRecord, JobStatus, JobSubmission, LabError, MAX_RUN_EVENTS,
-    MarketDataOrigin, ModelLedger, ModelStatus, OrderRecord, ProgressCountUnit, ROUNDING_VERSION,
-    RealtimeStatus, RunBundle, RunHeader, RunId, RunManifest, RunRequest, SCHEMA_VERSION,
-    SignalRecord, UtcTimestamp, ValidationStatus,
+    AccountMark, AdmissionStatus, ArtifactId, AttemptId, AttemptState, ContentHash,
+    DatasetSnapshot, DatasetStatus, ENGINE_VERSION, EvidenceSnapshot, FailureRecord, FillRecord,
+    INDICATOR_VERSION, JobAttempt, JobControl, JobId, JobOutput, JobPayload, JobProgress,
+    JobRecord, JobStatus, JobSubmission, LabError, MAX_RUN_EVENTS, MarketDataOrigin,
+    ModelAdmission, ModelLedger, ModelStatus, OrderRecord, ProgressCountUnit, ROUNDING_VERSION,
+    RealtimeStatus, ResolvedPlan, RunBundle, RunHeader, RunId, RunManifest, RunRequest,
+    SCHEMA_VERSION, SignalRecord, UtcTimestamp, ValidationStatus,
 };
 use crate::database::DatabaseHandle;
 use crate::market_data::UpbitClient;
@@ -30,7 +35,7 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
-use tokio::sync::Notify;
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
@@ -57,11 +62,20 @@ impl Drop for ActiveGuard<'_> {
     }
 }
 
+struct StopOnDrop(CancellationToken);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 struct Inner {
     database: DatabaseHandle,
     upbit: UpbitClient,
     public_market_feed: Option<crate::realtime::PublicMarketFeed>,
     automation_live_venue: UpbitPrivateClient,
+    #[cfg(test)]
     automation_mock_venue: PersistentMockVenue,
     risk_guard: RiskGuard,
     automation_due_cursor: Mutex<Option<AutomationDueSessionCursor>>,
@@ -73,12 +87,19 @@ struct Inner {
     revision: Option<String>,
     wake: Notify,
     realtime_status: tokio::sync::watch::Sender<RealtimeStatus>,
+    private_restart_tx: mpsc::Sender<PrivateRealtimeRestartRequest>,
+    private_restart_admission: Arc<Semaphore>,
     stop: CancellationToken,
     admitting: AtomicBool,
     admission_gate: Arc<tokio::sync::Mutex<()>>,
     automation_review_budget: Arc<tokio::sync::Semaphore>,
     runner_available: AtomicBool,
     active: Mutex<Option<(JobId, CancellationToken)>>,
+}
+
+struct PrivateRealtimeRestartRequest {
+    acknowledgement: oneshot::Sender<Result<(), LabError>>,
+    _admission: OwnedSemaphorePermit,
 }
 
 fn new_realtime_status_channel() -> tokio::sync::watch::Sender<RealtimeStatus> {
@@ -216,6 +237,8 @@ impl JobRuntime {
         revision: Option<String>,
         feed_config: Option<crate::realtime::PublicMarketFeedConfig>,
     ) -> Result<Self, LabError> {
+        let (private_restart_tx, private_restart_requests) = mpsc::channel(1);
+        let private_restart_admission = Arc::new(Semaphore::new(1));
         let exchange_read_mode = if automation_live_venue.is_live() {
             ExchangeReadMode::LiveRead
         } else {
@@ -226,17 +249,21 @@ impl JobRuntime {
         TradingControlService::production(database.clone(), risk_guard.clone(), exchange_read_mode)
             .synchronize_from_storage()
             .await?;
+        #[cfg(test)]
         let automation_mock_venue = PersistentMockVenue::new(database.clone());
         // Seed idempotently without snapshotting: a prior process may have a
         // committed MOCK venue fill whose durable order is still UNKNOWN. The
         // coordinator must GET its identifier and book the fill before the
         // next account snapshot is validated against the ledger.
-        let mock_seed_at = UtcTimestamp::now();
-        database
-            .call("seed_automation_mock_venue", move |store| {
-                store.automation_seed_mock_venue(mock_seed_at)
-            })
-            .await?;
+        #[cfg(test)]
+        {
+            let mock_seed_at = UtcTimestamp::now();
+            database
+                .call("seed_automation_mock_venue", move |store| {
+                    store.automation_seed_mock_venue(mock_seed_at)
+                })
+                .await?;
+        }
         database
             .call("recover_interrupted", |store| {
                 store.recover_interrupted(UtcTimestamp::now())
@@ -248,6 +275,7 @@ impl JobRuntime {
                 upbit,
                 public_market_feed: None,
                 automation_live_venue,
+                #[cfg(test)]
                 automation_mock_venue,
                 risk_guard,
                 automation_due_cursor: Mutex::new(None),
@@ -259,6 +287,8 @@ impl JobRuntime {
                 revision,
                 wake: Notify::new(),
                 realtime_status: new_realtime_status_channel(),
+                private_restart_tx,
+                private_restart_admission,
                 stop: CancellationToken::new(),
                 admitting: AtomicBool::new(true),
                 admission_gate: Arc::new(tokio::sync::Mutex::new(())),
@@ -308,21 +338,32 @@ impl JobRuntime {
             Some((producer, consumer)) => (Some(producer), Some(consumer)),
             None => (None, None),
         };
-        let private_task = private_producer.map(|producer| {
-            realtime_runtime::spawn_private_stream(
-                service.inner.automation_live_venue.clone(),
-                service.inner.stop.clone(),
-                producer,
-            )
-        });
+        let private_stop = private_producer
+            .as_ref()
+            .map(|_| service.inner.stop.child_token());
+        let private_task =
+            private_producer
+                .as_ref()
+                .zip(private_stop.as_ref())
+                .map(|(producer, stop)| {
+                    realtime_runtime::spawn_private_stream(
+                        service.inner.automation_live_venue.clone(),
+                        stop.clone(),
+                        producer.clone(),
+                    )
+                });
         realtime_runtime::publish_status_if_changed(&service);
         let owned_realtime = realtime_runtime::OwnedRealtimeRuntime {
             market_owner,
             private_consumer,
+            private_producer,
+            private_stop,
             private_task,
+            private_restart_requests,
         };
         let runtime_service = service.clone();
         let runner = tokio::spawn(async move {
+            let _stop_guard = StopOnDrop(runtime_service.inner.stop.clone());
             realtime_runtime::run_owned_runtime(runtime_service, owned_realtime).await
         });
         Ok(Self { service, runner })
@@ -394,10 +435,63 @@ impl JobService {
         realtime_runtime::status_snapshot(self)
     }
 
+    /// Restart only the owner-supervised private account WebSocket.
+    ///
+    /// The acknowledgement means the owner accepted and started a new stream
+    /// generation. `realtime_status` reports when its REST baseline is ready.
+    /// # Errors
+    /// Rejects MOCK feeds, shutdown runtimes, and concurrent restart requests.
+    pub async fn restart_private_realtime(&self) -> Result<(), LabError> {
+        if !self.inner.automation_live_venue.is_live() {
+            return Err(LabError::BlockedEvidence(
+                "private account WebSocket requires a configured LIVE account".into(),
+            ));
+        }
+        if !self.inner.admitting.load(Ordering::Acquire) || self.inner.stop.is_cancelled() {
+            return Err(LabError::Cancelled(
+                "private account WebSocket owner is stopping".into(),
+            ));
+        }
+        let admission = self
+            .inner
+            .private_restart_admission
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| {
+                LabError::Conflict("private account WebSocket restart is already pending".into())
+            })?;
+        let (acknowledgement, accepted) = oneshot::channel();
+        self.inner
+            .private_restart_tx
+            .try_send(PrivateRealtimeRestartRequest {
+                acknowledgement,
+                _admission: admission,
+            })
+            .map_err(|error| match error {
+                mpsc::error::TrySendError::Full(_) => LabError::ResourceLimit(
+                    "private account WebSocket restart queue is full".into(),
+                ),
+                mpsc::error::TrySendError::Closed(_) => LabError::NetworkUnavailable(
+                    "private account WebSocket owner is unavailable".into(),
+                ),
+            })?;
+        accepted.await.map_err(|_| {
+            LabError::NetworkUnavailable(
+                "private account WebSocket owner stopped before accepting the restart".into(),
+            )
+        })?
+    }
+
     /// Subscribe to coalesced connection-health transitions.
     #[must_use]
     pub fn subscribe_realtime_status(&self) -> tokio::sync::watch::Receiver<RealtimeStatus> {
         self.inner.realtime_status.subscribe()
+    }
+
+    /// Cancellation token that fires when the owned `JobRuntime` stops.
+    #[must_use]
+    pub fn stopped(&self) -> CancellationToken {
+        self.inner.stop.child_token()
     }
 
     pub(super) fn live_execution_policy(&self) -> LiveExecutionPolicy {
@@ -408,21 +502,27 @@ impl JobService {
         &self,
         mode: crate::contracts::AutomationSessionMode,
     ) -> &dyn VenueAdapter {
+        #[cfg(test)]
         match mode {
             crate::contracts::AutomationSessionMode::Mock => {
-                #[cfg(test)]
                 if let Some(venue) = self.inner.automation_mock_venue_override.as_deref() {
                     return venue;
                 }
                 &self.inner.automation_mock_venue
             }
             crate::contracts::AutomationSessionMode::Live => {
-                #[cfg(test)]
                 if let Some(venue) = self.inner.automation_live_venue_override.as_deref() {
                     return venue;
                 }
                 &self.inner.automation_live_venue
             }
+        }
+        #[cfg(not(test))]
+        {
+            // Production compiles without PersistentMockVenue; returning the live
+            // adapter ensures `verify_venue_mode` rejects any MOCK session fail-closed.
+            let _ = mode;
+            &self.inner.automation_live_venue
         }
     }
 }
@@ -495,6 +595,9 @@ impl JobService {
                         "submitted plan digest mismatch".into(),
                     ));
                 }
+                if let Some(split_at) = request.split_at_utc {
+                    crate::engine::validate_split(&plan.resolved, split_at)?;
+                }
             }
             JobPayload::PortfolioBacktest { request } => {
                 request.portfolio.validate()?;
@@ -517,6 +620,9 @@ impl JobService {
                     return Err(LabError::InputHashMismatch(
                         "submitted plan digest mismatch".into(),
                     ));
+                }
+                if let Some(split_at) = request.split_at_utc {
+                    crate::portfolio::validate_split(&plan.resolved, split_at)?;
                 }
             }
             JobPayload::Export { .. } | JobPayload::Verify { .. } => {}
@@ -629,11 +735,21 @@ impl JobService {
             if self.inner.stop.is_cancelled() {
                 break;
             }
-            let attempt = self
+            let attempt = match self
                 .inner
                 .database
                 .call("claim_next", |store| store.claim_next(UtcTimestamp::now()))
-                .await?;
+                .await
+            {
+                Ok(attempt) => attempt,
+                Err(LabError::ResourceLimit(ref msg))
+                    if msg.contains("storage command queue is full") =>
+                {
+                    tracing::warn!(event = "job_claim_deferred_queue_full", error = %msg);
+                    None
+                }
+                Err(error) => return Err(error),
+            };
             let Some(attempt) = attempt else {
                 tokio::select! { () = self.inner.stop.cancelled() => break, () = self.inner.wake.notified() => {}, _tick = poll.tick() => {} }
                 continue;
@@ -980,25 +1096,42 @@ impl JobService {
         if stored.resolved.input_digest != request.input_digest {
             return Err(LabError::InputHashMismatch("frozen plan mismatch".into()));
         }
+        if let Some(split_at) = request.split_at_utc {
+            crate::portfolio::validate_split(&stored.resolved, split_at)?;
+        }
         let (datasets, _evidence) =
             crate::planning::load_inputs(&self.inner.database, &stored.resolved.spec).await?;
         let run_id = RunId::from_seed(attempt.id.as_str());
         let plan = stored.resolved.clone();
         let spec = request.portfolio.clone();
         let regime = request.regime.clone();
+        let split_at = request.split_at_utc;
         let worker_run = run_id.clone();
         let token = cancellation.clone();
         let (ledger, benchmarks) = tokio::task::spawn_blocking(move || {
             let cancelled = || token.is_cancelled();
-            let ledger = crate::portfolio::run_portfolio(
-                &plan,
-                &datasets,
-                &spec,
-                regime.as_ref(),
-                &worker_run,
-                1,
-                &cancelled,
-            )?;
+            let ledger = if let Some(split_at) = split_at {
+                crate::portfolio::run_portfolio_split_continuous(
+                    &plan,
+                    &datasets,
+                    &spec,
+                    regime.as_ref(),
+                    &worker_run,
+                    1,
+                    &cancelled,
+                    split_at,
+                )?
+            } else {
+                crate::portfolio::run_portfolio(
+                    &plan,
+                    &datasets,
+                    &spec,
+                    regime.as_ref(),
+                    &worker_run,
+                    1,
+                    &cancelled,
+                )?
+            };
             let benchmarks = crate::portfolio::portfolio_benchmarks(&plan, &datasets, &spec)?;
             Ok::<_, LabError>((
                 ledger,
@@ -1019,6 +1152,7 @@ impl JobService {
             input_digest: request.input_digest.clone(),
             portfolio: published.spec.clone(),
             regime: request.regime.clone(),
+            split_at_utc: request.split_at_utc,
         };
         self.inner
             .database
@@ -1063,6 +1197,9 @@ impl JobService {
         if stored.resolved.input_digest != request.input_digest {
             return Err(LabError::InputHashMismatch("frozen plan mismatch".into()));
         }
+        if let Some(split_at) = request.split_at_utc {
+            crate::engine::validate_split(&stored.resolved, split_at)?;
+        }
         let (datasets, evidence) =
             crate::planning::load_inputs(&self.inner.database, &stored.resolved.spec).await?;
         let run_id = RunId::from_seed(attempt.id.as_str());
@@ -1101,34 +1238,34 @@ impl JobService {
             .await
             .map_err(|_| LabError::Internal("bar prewarm worker panicked".into()))?,
         );
-        let mut models = Vec::new();
+        let mut models = Vec::with_capacity(plan.admissions.len());
         let mut next_seq = 1_u64;
         let mut total_records = 0usize;
-        for admission in &plan.admissions {
+        let mut admissions = plan.admissions.iter();
+        let mut pending_compute = if let Some(first) = admissions.next() {
             check_cancel(cancellation)?;
-            let worker_plan = plan.clone();
-            let worker_data = datasets.clone();
-            let worker_evidence = evidence.clone();
-            let worker_cache = bar_cache.clone();
-            let worker_run = run_id.clone();
-            let worker_admission = admission.clone();
-            let token = cancellation.clone();
-            let (model, batches) = tokio::task::spawn_blocking(move || {
-                let model = crate::engine::run_model_with_cache(
-                    &worker_plan,
-                    &worker_data,
-                    worker_evidence.as_ref().as_ref(),
-                    &worker_run,
-                    &worker_admission,
-                    next_seq,
-                    &|| token.is_cancelled(),
-                    Some(worker_cache.as_ref()),
-                )?;
-                let batches = fact_batches(&model)?;
-                Ok::<_, LabError>((model, batches))
-            })
-            .await
-            .map_err(|_| LabError::Internal("model worker panicked".into()))??;
+            let compute_token = cancellation.child_token();
+            let handle = spawn_backtest_model(BacktestComputeJob {
+                plan: plan.clone(),
+                datasets: datasets.clone(),
+                evidence: evidence.clone(),
+                bar_cache: bar_cache.clone(),
+                run_id: run_id.clone(),
+                admission: first.clone(),
+                next_seq,
+                split_at: request.split_at_utc,
+                token: compute_token.clone(),
+            });
+            Some((compute_token, handle))
+        } else {
+            None
+        };
+
+        while let Some((_token, compute_handle)) = pending_compute.take() {
+            let (model, batches) = compute_handle
+                .await
+                .map_err(|_| LabError::Internal("model worker panicked".into()))??;
+            check_cancel(cancellation)?;
             total_records = total_records
                 .checked_add(
                     model.signals.len()
@@ -1142,41 +1279,42 @@ impl JobService {
             if total_records > MAX_RUN_EVENTS {
                 return Err(LabError::ResourceLimit("run record budget exceeded".into()));
             }
-            for batch in batches {
-                check_cancel(cancellation)?;
-                let run = run_id.clone();
-                let model_id = model.model_id.clone();
-                let attempt_id = attempt.id.clone();
-                self.inner
-                    .database
-                    .call("append_facts", move |store| {
-                        let seq = store.append_model_facts(&run, &model_id, &batch)?;
-                        store.update_progress(
-                            &attempt_id,
-                            &JobProgress {
-                                stage: "facts_committed".into(),
-                                committed_records: Some(seq),
-                                count_unit: Some(ProgressCountUnit::LedgerFacts),
-                                last_committed_event_seq: Some(seq),
-                            },
-                        )?;
-                        Ok(seq)
-                    })
-                    .await?;
-            }
-            let run = run_id.clone();
-            let model = self
-                .inner
-                .database
-                .call("finish_model", move |store| {
-                    store.finish_model(&run, &model)?;
-                    Ok(model)
-                })
-                .await?;
             next_seq = model
                 .last_event_seq
                 .checked_add(1)
                 .ok_or_else(|| LabError::ResourceLimit("run sequence overflow".into()))?;
+
+            // Compute the next admission concurrently once its deterministic
+            // seq_start is known while persisting this model's facts to SQLite.
+            if let Some(next_admission) = admissions.next() {
+                let compute_token = cancellation.child_token();
+                let handle = spawn_backtest_model(BacktestComputeJob {
+                    plan: plan.clone(),
+                    datasets: datasets.clone(),
+                    evidence: evidence.clone(),
+                    bar_cache: bar_cache.clone(),
+                    run_id: run_id.clone(),
+                    admission: next_admission.clone(),
+                    next_seq,
+                    split_at: request.split_at_utc,
+                    token: compute_token.clone(),
+                });
+                pending_compute = Some((compute_token, handle));
+            }
+
+            let persist_result = self
+                .persist_backtest_model(&run_id, &attempt.id, model, batches, cancellation)
+                .await;
+            let model = match persist_result {
+                Ok(model) => model,
+                Err(error) => {
+                    if let Some((compute_token, handle)) = pending_compute.take() {
+                        compute_token.cancel();
+                        let _joined = handle.await;
+                    }
+                    return Err(error);
+                }
+            };
             models.push(model);
         }
         check_cancel(cancellation)?;
@@ -1255,6 +1393,100 @@ impl JobService {
             reservation: None,
         })
     }
+
+    async fn persist_backtest_model(
+        &self,
+        run_id: &RunId,
+        attempt_id: &AttemptId,
+        model: ModelLedger,
+        batches: Vec<ModelFactBatch>,
+        cancellation: &CancellationToken,
+    ) -> Result<ModelLedger, LabError> {
+        let batch_count = batches.len();
+        for (index, batch) in batches.into_iter().enumerate() {
+            check_cancel(cancellation)?;
+            let run = run_id.clone();
+            let model_id = model.model_id.clone();
+            let attempt_id = attempt_id.clone();
+            // Update durable progress every 8th batch and on each model's final batch.
+            let should_update_progress = index + 1 == batch_count || index % 8 == 7;
+            self.inner
+                .database
+                .call("append_facts", move |store| {
+                    let seq = store.append_model_facts(&run, &model_id, &batch)?;
+                    if should_update_progress {
+                        store.update_progress(
+                            &attempt_id,
+                            &JobProgress {
+                                stage: "facts_committed".into(),
+                                committed_records: Some(seq),
+                                count_unit: Some(ProgressCountUnit::LedgerFacts),
+                                last_committed_event_seq: Some(seq),
+                            },
+                        )?;
+                    }
+                    Ok(seq)
+                })
+                .await?;
+        }
+        check_cancel(cancellation)?;
+        let run = run_id.clone();
+        self.inner
+            .database
+            .call("finish_model", move |store| {
+                store.finish_model(&run, &model)?;
+                Ok(model)
+            })
+            .await
+    }
+}
+
+struct BacktestComputeJob {
+    plan: Arc<ResolvedPlan>,
+    datasets: Arc<Vec<DatasetSnapshot>>,
+    evidence: Arc<Option<EvidenceSnapshot>>,
+    bar_cache: Arc<crate::policy_engine::PreparedBarCache>,
+    run_id: RunId,
+    admission: ModelAdmission,
+    next_seq: u64,
+    split_at: Option<UtcTimestamp>,
+    token: CancellationToken,
+}
+
+fn spawn_backtest_model(
+    job: BacktestComputeJob,
+) -> JoinHandle<Result<(ModelLedger, Vec<ModelFactBatch>), LabError>> {
+    tokio::task::spawn_blocking(move || {
+        let BacktestComputeJob {
+            plan,
+            datasets,
+            evidence,
+            bar_cache,
+            run_id,
+            admission,
+            next_seq,
+            split_at,
+            token,
+        } = job;
+        let cancelled = || token.is_cancelled();
+        let evidence = evidence.as_ref().as_ref();
+        let cache = Some(bar_cache.as_ref());
+        let model = if let Some(split_at) =
+            split_at.filter(|_| admission.status == AdmissionStatus::Eligible)
+        {
+            crate::engine::run_model_split_with_cache(
+                &plan, &datasets, evidence, &run_id, &admission, next_seq, split_at, &cancelled,
+                cache,
+            )?
+            .1
+        } else {
+            crate::engine::run_model_with_cache(
+                &plan, &datasets, evidence, &run_id, &admission, next_seq, &cancelled, cache,
+            )?
+        };
+        let batches = fact_batches(&model)?;
+        Ok((model, batches))
+    })
 }
 
 fn terminal_state(output: JobOutput, status: JobStatus, ended_at: UtcTimestamp) -> AttemptState {
@@ -1350,7 +1582,14 @@ fn fact_batches(model: &ModelLedger) -> Result<Vec<ModelFactBatch>, LabError> {
         Fill(&'a FillRecord),
         Mark(&'a AccountMark),
     }
-    let mut facts = Vec::new();
+    let total_facts = model.signals.len()
+        + model.order_events.len()
+        + model.fills.len()
+        + model.account_marks.len();
+    if total_facts == 0 {
+        return Ok(Vec::new());
+    }
+    let mut facts = Vec::with_capacity(total_facts);
     facts.extend(
         model
             .signals
@@ -1376,7 +1615,7 @@ fn fact_batches(model: &ModelLedger) -> Result<Vec<ModelFactBatch>, LabError> {
             .map(|r| (r.context.event_seq, Fact::Mark(r))),
     );
     facts.sort_by_key(|(seq, _)| *seq);
-    let mut batches = Vec::new();
+    let mut batches = Vec::with_capacity(total_facts.div_ceil(256));
     let mut start = 0;
     while start < facts.len() {
         let mut end = (start + 256).min(facts.len());

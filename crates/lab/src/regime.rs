@@ -33,6 +33,78 @@ pub struct RegimeClassifier {
     decision_bars: u64,
 }
 
+/// Per-market applied-regime state for the opt-in adaptive gate.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RegimeHysteresisState {
+    current: RegimeLabel,
+    pending: Option<RegimeLabel>,
+    pending_bars: u32,
+    dwell_bars: u32,
+}
+
+impl Default for RegimeHysteresisState {
+    fn default() -> Self {
+        Self {
+            current: RegimeLabel::Unknown,
+            pending: None,
+            pending_bars: 0,
+            dwell_bars: 0,
+        }
+    }
+}
+
+impl RegimeHysteresisState {
+    /// Advance the applied label using temporal hysteresis and minimum dwell.
+    /// UNKNOWN takes effect immediately to fail closed; known transitions from
+    /// UNKNOWN need candidate confirmation but do not inherit UNKNOWN dwell.
+    #[must_use]
+    pub(crate) fn observe(
+        &mut self,
+        candidate: RegimeLabel,
+        hysteresis_bars: u32,
+        min_dwell_bars: u32,
+    ) -> RegimeLabel {
+        if candidate == RegimeLabel::Unknown {
+            self.current = RegimeLabel::Unknown;
+            self.pending = None;
+            self.pending_bars = 0;
+            self.dwell_bars = 0;
+            return self.current;
+        }
+
+        if candidate == self.current {
+            self.pending = None;
+            self.pending_bars = 0;
+            if self.current != RegimeLabel::Unknown {
+                self.dwell_bars = self.dwell_bars.saturating_add(1);
+            }
+            return self.current;
+        }
+
+        if self.pending == Some(candidate) {
+            self.pending_bars = self.pending_bars.saturating_add(1);
+        } else {
+            self.pending = Some(candidate);
+            self.pending_bars = 1;
+        }
+
+        let dwell_satisfied =
+            self.current == RegimeLabel::Unknown || self.dwell_bars >= min_dwell_bars;
+        if dwell_satisfied && self.pending_bars >= hysteresis_bars {
+            self.current = candidate;
+            self.pending = None;
+            self.pending_bars = 0;
+            self.dwell_bars = 0;
+            return self.current;
+        }
+
+        if self.current != RegimeLabel::Unknown {
+            self.dwell_bars = self.dwell_bars.saturating_add(1);
+        }
+        self.current
+    }
+}
+
 impl RegimeClassifier {
     /// Bind one classifier to one market/dataset identity.
     #[must_use]

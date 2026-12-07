@@ -5,16 +5,22 @@ use crate::upbit::client::UpbitPrivateClient;
 use crate::upbit::realtime::{
     PrivateRealtimeConsumer, PrivateRealtimeError, PrivateRealtimeProducer,
     private_account_realtime_channels, run_private_account_stream,
+    run_private_account_stream_for_generation,
 };
 use crate::{contracts::LabError, database::DatabaseHandle, market_data::UpbitClient};
-use tokio::sync::watch;
+use std::time::Duration;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
+const PRIVATE_RESTART_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) struct OwnedRealtimeRuntime {
     pub(super) market_owner: Option<PublicMarketFeedRuntime>,
     pub(super) private_consumer: Option<PrivateRealtimeConsumer>,
+    pub(super) private_producer: Option<PrivateRealtimeProducer>,
+    pub(super) private_stop: Option<CancellationToken>,
     pub(super) private_task: Option<JoinHandle<Result<(), PrivateRealtimeError>>>,
+    pub(super) private_restart_requests: mpsc::Receiver<super::PrivateRealtimeRestartRequest>,
 }
 
 enum RuntimeCompletion {
@@ -113,6 +119,17 @@ pub(super) fn spawn_private_stream(
     tokio::spawn(run_private_account_stream(client, stop, producer))
 }
 
+pub(super) fn spawn_private_stream_for_generation(
+    client: UpbitPrivateClient,
+    stop: CancellationToken,
+    producer: PrivateRealtimeProducer,
+    generation: u64,
+) -> JoinHandle<Result<(), PrivateRealtimeError>> {
+    tokio::spawn(run_private_account_stream_for_generation(
+        client, stop, producer, generation,
+    ))
+}
+
 pub(super) fn private_task_error(
     result: &Result<Result<(), PrivateRealtimeError>, tokio::task::JoinError>,
 ) -> LabError {
@@ -123,6 +140,84 @@ pub(super) fn private_task_error(
         }
         Err(_) => LabError::Internal("private realtime task panicked or was aborted".into()),
     }
+}
+
+async fn accept_private_restart(
+    service: &JobService,
+    producer: Option<&PrivateRealtimeProducer>,
+    private_task: &mut Option<JoinHandle<Result<(), PrivateRealtimeError>>>,
+    private_stop: &mut Option<CancellationToken>,
+) -> Result<(), LabError> {
+    let Some(producer) = producer else {
+        return Err(LabError::BlockedEvidence(
+            "private account WebSocket is unavailable for this account".into(),
+        ));
+    };
+    if service.inner.stop.is_cancelled() {
+        return Err(LabError::Cancelled(
+            "private account WebSocket owner is stopping".into(),
+        ));
+    }
+
+    let readiness = service
+        .inner
+        .automation_live_venue
+        .private_readiness_fence();
+    let generation = readiness
+        .prepare_manual_restart()
+        .map_err(|error| LabError::Internal(format!("prepare private stream restart: {error}")))?;
+    publish_status_if_changed(service);
+
+    if let Some(stop) = private_stop.take() {
+        stop.cancel();
+    }
+    if let Some(mut task) = private_task.take() {
+        match tokio::time::timeout(PRIVATE_RESTART_JOIN_TIMEOUT, &mut task).await {
+            Ok(Ok(Ok(()))) => {}
+            Ok(Ok(Err(error))) => {
+                tracing::info!(
+                    event = "private_realtime_previous_generation_joined",
+                    error = %error
+                );
+            }
+            Ok(Err(error)) => {
+                tracing::warn!(
+                    event = "private_realtime_previous_generation_panicked",
+                    error = %error
+                );
+            }
+            Err(_) => {
+                task.abort();
+                let joined = task.await;
+                tracing::warn!(
+                    event = "private_realtime_previous_generation_force_joined",
+                    timeout_seconds = PRIVATE_RESTART_JOIN_TIMEOUT.as_secs(),
+                    aborted = joined.is_err()
+                );
+            }
+        }
+    }
+
+    if service.inner.stop.is_cancelled() {
+        readiness.mark_stopped(generation);
+        return Err(LabError::Cancelled(
+            "private account WebSocket owner stopped during restart".into(),
+        ));
+    }
+
+    let stop = service.inner.stop.child_token();
+    *private_task = Some(spawn_private_stream_for_generation(
+        service.inner.automation_live_venue.clone(),
+        stop.clone(),
+        producer.clone(),
+        generation,
+    ));
+    *private_stop = Some(stop);
+    tracing::info!(
+        event = "private_realtime_manual_restart_accepted",
+        state = "CONNECTING"
+    );
+    Ok(())
 }
 
 #[expect(
@@ -136,7 +231,10 @@ pub(super) async fn run_owned_runtime(
     let OwnedRealtimeRuntime {
         market_owner,
         private_consumer,
+        private_producer,
+        private_stop,
         private_task,
+        private_restart_requests,
     } = realtime;
     let owner = service.clone();
     let coordinator_service = service.clone();
@@ -145,7 +243,10 @@ pub(super) async fn run_owned_runtime(
     let mut coordinator =
         tokio::spawn(async move { coordinator_service.coordinate(private_consumer).await });
     let mut market_owner = market_owner;
+    let private_producer = private_producer;
+    let mut private_stop = private_stop;
     let mut private_task = private_task;
+    let mut private_restart_requests = Some(private_restart_requests);
     let mut private_result = None;
     let mut monitor = tokio::time::interval(std::time::Duration::from_millis(250));
     monitor.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -184,6 +285,30 @@ pub(super) async fn run_owned_runtime(
                     publish_status_if_changed(&supervisor);
                 }
                 private_task = None;
+                private_stop = None;
+            }
+            request = async {
+                match private_restart_requests.as_mut() {
+                    Some(requests) => requests.recv().await,
+                    None => std::future::pending().await,
+                }
+            }, if private_restart_requests.is_some() => {
+                match request {
+                    Some(request) => {
+                        let result = accept_private_restart(
+                            &supervisor,
+                            private_producer.as_ref(),
+                            &mut private_task,
+                            &mut private_stop,
+                        ).await;
+                        if result.is_ok() {
+                            private_result = None;
+                        }
+                        publish_status_if_changed(&supervisor);
+                        let _ignored = request.acknowledgement.send(result);
+                    }
+                    None => private_restart_requests = None,
+                }
             }
             _ = monitor.tick() => {
                 if market_owner.as_ref().is_some_and(PublicMarketFeedRuntime::is_finished) {
@@ -202,6 +327,9 @@ pub(super) async fn run_owned_runtime(
         .admitting
         .store(false, std::sync::atomic::Ordering::Release);
     supervisor.inner.stop.cancel();
+    if let Some(stop) = private_stop.as_ref() {
+        stop.cancel();
+    }
     if let Some(owner) = market_owner.as_ref() {
         owner.cancel();
     }
@@ -351,6 +479,14 @@ fn private_status(client: &UpbitPrivateClient) -> RealtimeFeedStatus {
         reconnect_count: health.reconnect_count,
         dropped_messages: health.dropped_messages,
         ready_for_decisions: health.ready_for_decisions,
+        received_event_count: health.received_event_count,
+        events_last_60s: health.events_last_60s,
+        disconnect_count: health.disconnect_count,
+        last_disconnected_at_utc: health.last_disconnected_at_utc,
+        last_reconnect_duration_ms: health.last_reconnect_duration_ms,
+        total_downtime_ms: health.total_downtime_ms,
+        recent_reconnects: health.recent_reconnects,
+        throughput_history: health.throughput_history,
         readiness_blockers: Vec::new(),
         subscription_readiness: Vec::new(),
     }
@@ -368,6 +504,11 @@ fn same_feed_health(left: &RealtimeFeedStatus, right: &RealtimeFeedStatus) -> bo
         && left.reconnect_count == right.reconnect_count
         && left.dropped_messages == right.dropped_messages
         && left.ready_for_decisions == right.ready_for_decisions
+        && left.disconnect_count == right.disconnect_count
+        && left.last_disconnected_at_utc == right.last_disconnected_at_utc
+        && left.last_reconnect_duration_ms == right.last_reconnect_duration_ms
+        && left.total_downtime_ms == right.total_downtime_ms
+        && left.recent_reconnects == right.recent_reconnects
         && left.readiness_blockers == right.readiness_blockers
         && left.subscription_readiness.len() == right.subscription_readiness.len()
         && left

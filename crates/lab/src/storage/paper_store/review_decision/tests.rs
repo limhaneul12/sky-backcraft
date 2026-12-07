@@ -60,6 +60,65 @@ fn signal() -> SignalRecord {
     }
 }
 
+#[test]
+fn decision_quality_counts_explicit_not_captured_conditions_as_partial_capture() {
+    let mut selected = signal();
+    selected.policy_trace = Some(crate::contracts::PolicyTrace {
+        matched_rule_id: None,
+        state_before: Vec::new(),
+        state_after: Vec::new(),
+        evidence: None,
+        condition_trace: Some(vec![crate::contracts::PolicyConditionTrace {
+            scope: crate::contracts::PolicyConditionScope::RuleCondition {
+                rule_id: "entry-rule".into(),
+            },
+            ast_path: "rule:entry:missing".into(),
+            role: crate::contracts::PolicyConditionRole::Entry,
+            outcome: crate::contracts::PolicyConditionOutcome::NotCaptured(
+                crate::contracts::PolicyConditionReason::TraceNotCaptured,
+            ),
+            engine_result: None,
+            evidence: None,
+        }]),
+        source_provenance: None,
+    });
+
+    let quality = super::decision_quality(Some(&selected), Some(true)).expect("decision quality");
+
+    assert_eq!(
+        quality.condition_trace,
+        crate::contracts::SavedFactCaptureStatus::PartialCapture
+    );
+    assert_eq!(
+        super::decision_quality(Some(&signal()), None)
+            .expect("legacy decision quality")
+            .condition_trace,
+        crate::contracts::SavedFactCaptureStatus::NotCaptured
+    );
+}
+
+#[test]
+fn decision_quality_uses_saved_builtin_trace_when_policy_trace_is_absent() {
+    let mut selected = signal();
+    selected.decision_trace = Some(vec![crate::contracts::PolicyConditionTrace {
+        scope: crate::contracts::PolicyConditionScope::BuiltinStrategy {
+            strategy: selected.strategy,
+        },
+        ast_path: "builtin:entry:condition".into(),
+        role: crate::contracts::PolicyConditionRole::Unspecified,
+        outcome: crate::contracts::PolicyConditionOutcome::True,
+        engine_result: Some(true),
+        evidence: None,
+    }]);
+
+    let quality = super::decision_quality(Some(&selected), Some(true)).expect("decision quality");
+
+    assert_eq!(
+        quality.condition_trace,
+        crate::contracts::SavedFactCaptureStatus::Captured
+    );
+}
+
 fn order(
     selected: &SignalRecord,
     id: &str,

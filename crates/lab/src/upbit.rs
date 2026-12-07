@@ -5,12 +5,10 @@
 //! - [`client`]: Typed private client for read-only accounts/orders and official test orders.
 //! - [`preview`]: Order preview engine with tick rules, minimum notional, fees, and intent digests.
 //! - [`risk`]: Independent risk guard with emergency stop and volume/frequency ceilings.
-//! - [`approval`]: Human operator approval gate with cryptographic binding and replay defense.
 //! - [`execution`]: Explicit default-off live execution policy and order gate.
-//! - [`reconciliation`]: Order state reconciliation and mock cancellation.
+//! - [`reconciliation`]: Order state reconciliation.
 //! - [`realtime`]: Bounded authenticated account/order observations and recovery fence.
 
-pub mod approval;
 pub mod auth;
 pub mod client;
 pub mod control;
@@ -24,20 +22,17 @@ pub mod risk;
 #[cfg(test)]
 mod tests;
 
-use approval::HumanApprovalGate;
 use auth::{UpbitCredentials, explicit_configuration_present};
 use client::{ClientError, UpbitPrivateClient};
-use execution::{LiveExecutionPolicy, LiveOrderSendGate, OrderExecutionService};
+use execution::{LiveExecutionPolicy, LiveOrderSendGate};
 use risk::{RiskConfig, RiskGuard};
 use std::path::Path;
 
-/// Unified Upbit Exchange Service managing credentials, client, risk, and approval gates.
+/// Unified Upbit Exchange Service managing credentials, client, and risk gates.
 #[derive(Clone)]
 pub struct UpbitExchangeService {
     client: UpbitPrivateClient,
     risk_guard: RiskGuard,
-    approval_gate: HumanApprovalGate,
-    execution_service: OrderExecutionService,
 }
 
 impl UpbitExchangeService {
@@ -153,16 +148,8 @@ impl UpbitExchangeService {
 
     fn from_client(client: UpbitPrivateClient) -> Self {
         let risk_guard = RiskGuard::new(RiskConfig::default());
-        let approval_gate = HumanApprovalGate::default();
-        let execution_service =
-            OrderExecutionService::new(risk_guard.clone(), approval_gate.clone());
 
-        Self {
-            client,
-            risk_guard,
-            approval_gate,
-            execution_service,
-        }
+        Self { client, risk_guard }
     }
 
     #[cfg(test)]
@@ -180,18 +167,6 @@ impl UpbitExchangeService {
     #[must_use]
     pub fn risk_guard(&self) -> &RiskGuard {
         &self.risk_guard
-    }
-
-    /// Access the human approval gate.
-    #[must_use]
-    pub fn approval_gate(&self) -> &HumanApprovalGate {
-        &self.approval_gate
-    }
-
-    /// Access the execution service.
-    #[must_use]
-    pub fn execution_service(&self) -> &OrderExecutionService {
-        &self.execution_service
     }
 
     /// Stable source classification for private read projections.

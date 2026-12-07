@@ -5,6 +5,37 @@ use rmcp::{
 };
 
 #[test]
+fn private_realtime_restart_is_only_exposed_to_native_desktop() {
+    for exposure in [
+        McpExposure::Desktop,
+        McpExposure::Local,
+        McpExposure::PublicNoAuth,
+        McpExposure::Bearer,
+        McpExposure::OAuth,
+    ] {
+        let mut router = LabMcpService::tool_router();
+        apply_tool_exposure_policy(exposure, &mut router);
+        assert_eq!(
+            router.map.contains_key("realtime_private_restart"),
+            matches!(exposure, McpExposure::Desktop),
+            "unexpected private restart exposure for {exposure:?}"
+        );
+    }
+
+    assert_eq!(
+        tool_minimal_invocation_example("realtime_private_restart"),
+        Some(serde_json::json!({}))
+    );
+    let profile = tool_side_effect_profile("realtime_private_restart")
+        .expect("restart tool should declare its runtime side effect");
+    assert!(!profile.read_only_hint);
+    assert!(!profile.destructive_hint);
+    assert!(!profile.idempotent_hint);
+    assert!(profile.open_world_hint);
+    assert!(profile.mutates_state);
+}
+
+#[test]
 fn decision_analysis_wire_budget_includes_escaping_and_rpc_envelope()
 -> Result<(), Box<dyn std::error::Error>> {
     let request_id = rmcp::model::RequestId::Number(17);
@@ -46,13 +77,108 @@ fn decision_analysis_wire_budget_includes_escaping_and_rpc_envelope()
     Ok(())
 }
 
+#[test]
+fn decision_detail_selector_is_optional_and_limited_to_decision_action() {
+    let schema = decision_analysis_tool_input_schema();
+    let branches = schema["oneOf"]
+        .as_array()
+        .expect("decision analysis schema is a tagged union");
+    let decision = branches
+        .iter()
+        .find(|branch| branch["properties"]["action"]["const"] == "decision")
+        .expect("decision action is present");
+    assert!(decision["properties"].get("detail").is_some());
+    assert!(
+        !decision["required"]
+            .as_array()
+            .is_some_and(|required| required.iter().any(|field| field == "detail"))
+    );
+    let overview = tool_minimal_invocation_example("decision_analysis_query")
+        .expect("decision example is available");
+    let mut invalid_overview = overview;
+    invalid_overview["detail"] = serde_json::json!("summary");
+    assert!(serde_json::from_value::<DecisionAnalysisToolInput>(invalid_overview).is_err());
+}
+
+#[test]
+fn closed_order_page_is_stable_and_reports_the_provider_cap()
+-> Result<(), Box<dyn std::error::Error>> {
+    let order = |uuid: &str, created_at: &str| -> Result<UpbitOrderDetail, serde_json::Error> {
+        serde_json::from_value(serde_json::json!({
+            "uuid": uuid,
+            "side": "bid",
+            "ord_type": "limit",
+            "state": "done",
+            "market": "KRW-BTC",
+            "created_at": created_at
+        }))
+    };
+    let same_time = "2026-11-11T00:00:00+00:00";
+    let records = vec![
+        order("order-b", same_time)?,
+        order("order-c", "2026-11-10T23:59:00+00:00")?,
+        order("order-a", same_time)?,
+    ];
+    let first = closed_orders_page(records.clone(), 1, 2, false, true)?;
+    assert_eq!(
+        first
+            .records
+            .iter()
+            .map(|record| record.uuid.as_str())
+            .collect::<Vec<_>>(),
+        ["order-a", "order-b"]
+    );
+    assert_eq!(first.next_page, Some(2));
+    assert_eq!(first.truncated_reason, Some("PAGE_LIMIT_REACHED"));
+
+    let second = closed_orders_page(records.clone(), 2, 2, false, true)?;
+    assert_eq!(first.snapshot_digest, second.snapshot_digest);
+    assert_eq!(
+        second
+            .records
+            .iter()
+            .map(|record| record.uuid.as_str())
+            .collect::<Vec<_>>(),
+        ["order-c"]
+    );
+    assert_eq!(second.next_page, None);
+    assert_eq!(second.truncated_reason, None);
+
+    let legacy = closed_orders_page(records.clone(), 1, 2, false, false)?;
+    assert_eq!(
+        legacy
+            .records
+            .iter()
+            .map(|record| record.uuid.as_str())
+            .collect::<Vec<_>>(),
+        ["order-b", "order-c"]
+    );
+    assert_eq!(legacy.next_page, None);
+    assert_eq!(legacy.truncated_reason, Some("TIME_RANGE_OR_LIMIT_REACHED"));
+    assert_eq!(legacy.snapshot_digest, first.snapshot_digest);
+
+    let capped = closed_orders_page(records, 1, 2, true, true)?;
+    assert_eq!(
+        capped.truncated_reason,
+        Some("POSSIBLY_TRUNCATED_AT_UPBIT_LIMIT_NARROW_TIME_RANGE")
+    );
+    Ok(())
+}
+
 async fn analysis_rpc(
     peer: &rmcp::service::Peer<rmcp::RoleClient>,
     query: crate::contracts::DecisionAnalysisQuery,
 ) -> Result<serde_json::Value, LabError> {
+    analysis_rpc_arguments(peer, serde_json::to_value(query)?).await
+}
+
+async fn analysis_rpc_arguments(
+    peer: &rmcp::service::Peer<rmcp::RoleClient>,
+    arguments: serde_json::Value,
+) -> Result<serde_json::Value, LabError> {
     let mut request = CallToolRequestParams::default();
     request.name = "decision_analysis_query".into();
-    request.arguments = Some(object(serde_json::to_value(query)?));
+    request.arguments = Some(object(arguments));
     let result = peer
         .call_tool(request)
         .await
@@ -202,6 +328,35 @@ fn saved_decision_analysis_mcp_workflow_preserves_both_source_families()
                 assert_eq!(
                     detail["decision"]["row"]["decision_id"],
                     serde_json::to_value(&selected)?
+                );
+                assert!(detail["decision"]["explanation"]["condition_trace"].is_array());
+                assert!(detail["decision"].get("unified_rationale").is_some());
+                let mut summary_arguments = serde_json::to_value(
+                    DecisionAnalysisQuery::Decision {
+                        selection: selection.clone(),
+                        decision_id: selected.clone(),
+                    },
+                )?;
+                summary_arguments["detail"] = serde_json::json!("summary");
+                let summary = analysis_rpc_arguments(client.peer(), summary_arguments).await?;
+                assert_eq!(summary["decision"]["row"]["decision_id"], detail["decision"]["row"]["decision_id"]);
+                assert_eq!(
+                    summary["decision"]["explanation"]["condition_trace"],
+                    serde_json::json!([])
+                );
+                assert_eq!(
+                    summary["decision"]["explanation"]["condition_trace_capture"],
+                    detail["decision"]["explanation"]["condition_trace_capture"]
+                );
+                assert_eq!(
+                    summary["decision"]["unified_rationale"],
+                    detail["decision"]["unified_rationale"]
+                );
+                assert_eq!(
+                    summary["measurement"]["response_bytes"],
+                    serde_json::json!(u64::try_from(serde_json::to_vec(&summary)?.len()).map_err(
+                        |_| LabError::ResourceLimit("decision response byte count overflow".into())
+                    )?)
                 );
                 let comparison = analysis_rpc(
                     client.peer(),
@@ -647,9 +802,19 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
         .build()?;
     let result = runtime.block_on(async {
         let upbit = UpbitClient::new()?;
-        let jobs =
-            crate::jobs::JobRuntime::start(database.handle(), upbit.clone(), root.clone(), None)
-                .await?;
+        let live_fixture_venue = crate::upbit::client::UpbitPrivateClient::loopback_fixture(
+            "http://127.0.0.1:9",
+            crate::upbit::execution::LiveExecutionPolicy::Disabled,
+        )
+        .map_err(|error| LabError::Internal(error.to_string()))?;
+        let jobs = crate::jobs::JobRuntime::start_with_venue(
+            database.handle(),
+            upbit.clone(),
+            live_fixture_venue,
+            root.clone(),
+            None,
+        )
+        .await?;
         let service = LabMcpService::new(
             database.handle(),
             upbit,
@@ -704,9 +869,7 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
                     .is_some_and(|warning| !warning.is_empty()),
                 public
             );
-            let expected_deletion = if matches!(exposure, McpExposure::Desktop) {
-                "PREVIEW_ONLY"
-            } else if public {
+            let expected_deletion = if public {
                 "DISABLED_IN_PUBLIC_NO_AUTH"
             } else {
                 "HARD_DELETE_ROWS_AND_EXCLUSIVE_FILES"
@@ -728,6 +891,20 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
                 })
             );
         }
+        let mut preflight_request = CallToolRequestParams::default();
+        preflight_request.name = "preflight_backtest".into();
+        preflight_request.arguments = Some(object(
+            tool_minimal_invocation_example("preflight_backtest")
+                .ok_or_else(|| LabError::Internal("preflight example is missing".into()))?,
+        ));
+        let preflight = client
+            .peer()
+            .call_tool(preflight_request)
+            .await
+            .map_err(|error| LabError::Internal(format!("preflight MCP call: {error}")))?;
+        assert_ne!(preflight.is_error, Some(true));
+        let preflight_value: serde_json::Value = serde_json::from_str(&result_text(preflight))?;
+        assert_eq!(preflight_value["within_limits"], true);
         let desktop = LabMcpService::new_with_exchange(
             service.database.clone(),
             service.upbit.clone(),
@@ -735,6 +912,68 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             McpExposure::Desktop,
             UpbitExchangeService::credential_free_mock(),
         );
+        let closed_orders = desktop
+            .upbit_orders_closed(
+                object(serde_json::json!({
+                    "market": "KRW-BTC",
+                    "page": 1,
+                    "limit": 25,
+                    "snapshot_end_time_utc": "2026-11-11T00:00:00Z"
+                })),
+                context(),
+            )
+            .await
+            .map_err(|error| LabError::Internal(format!("closed orders MCP read: {error:?}")))?;
+        assert_ne!(closed_orders.is_error, Some(true));
+        let closed_order_page: serde_json::Value =
+            serde_json::from_str(&result_text(closed_orders))?;
+        assert_eq!(closed_order_page["page"], 1);
+        assert_eq!(closed_order_page["limit"], 25);
+        assert_eq!(
+            closed_order_page["snapshot_end_time_utc"],
+            "2026-11-11T00:00:00Z"
+        );
+        assert_eq!(
+            closed_order_page["snapshot_fence"],
+            "CREATED_AT_UPPER_BOUND_ONLY"
+        );
+        assert_eq!(closed_order_page["records"], serde_json::json!([]));
+        let snapshot_digest = closed_order_page["snapshot_digest"]
+            .as_str()
+            .ok_or_else(|| LabError::Internal("closed order snapshot digest is missing".into()))?;
+        let closed_orders_next_page = desktop
+            .upbit_orders_closed(
+                object(serde_json::json!({
+                    "market": "KRW-BTC",
+                    "page": 2,
+                    "limit": 25,
+                    "snapshot_end_time_utc": "2026-11-11T00:00:00Z",
+                    "expected_snapshot_digest": snapshot_digest
+                })),
+                context(),
+            )
+            .await
+            .map_err(|error| LabError::Internal(format!("closed orders continuation: {error:?}")))?;
+        assert_ne!(closed_orders_next_page.is_error, Some(true));
+        let continued_page: serde_json::Value =
+            serde_json::from_str(&result_text(closed_orders_next_page))?;
+        assert_eq!(continued_page["page"], 2);
+        assert_eq!(continued_page["snapshot_digest"], snapshot_digest);
+        let changed_snapshot = desktop
+            .upbit_orders_closed(
+                object(serde_json::json!({
+                    "market": "KRW-BTC",
+                    "page": 2,
+                    "limit": 25,
+                    "snapshot_end_time_utc": "2026-11-11T00:00:00Z",
+                    "expected_snapshot_digest": "0000000000000000000000000000000000000000000000000000000000000000"
+                })),
+                context(),
+            )
+            .await
+            .map_err(|error| LabError::Internal(format!("closed orders snapshot check: {error:?}")))?;
+        assert_eq!(changed_snapshot.is_error, Some(true));
+        assert!(result_text(changed_snapshot).contains("snapshot changed between pages"));
         let mut desktop_names = desktop
             .tool_router
             .map
@@ -779,7 +1018,7 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             },
             market: crate::contracts::MarketId::parse_upbit("KRW-BTC")?,
             decision_interval: crate::contracts::CandleInterval::M1,
-            mode: crate::contracts::AutomationSessionMode::Mock,
+            mode: crate::contracts::AutomationSessionMode::Live,
             risk: crate::contracts::AutomationRiskPolicy {
                 activation_loss_limit_krw: None,
                 hard_stop_loss_bps: None,
@@ -823,6 +1062,20 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
         let request_readback: serde_json::Value =
             serde_json::from_str(&result_text(request_readback))?;
         assert_eq!(request_readback["state"], "REJECTED");
+        let mut retired_mock_args = rejected_write_args.clone();
+        retired_mock_args.insert(
+            "request_id".into(),
+            serde_json::json!("automation-mcp-retired-mock"),
+        );
+        retired_mock_args.insert("mode".into(), serde_json::json!("MOCK"));
+        let retired_mock_result = desktop
+            .automation_session_write(retired_mock_args, context())
+            .await
+            .map_err(|error| LabError::Internal(format!("desktop retired mock write: {error:?}")))?;
+        assert_eq!(retired_mock_result.is_error, Some(true));
+        let retired_mock_text = result_text(retired_mock_result);
+        assert!(retired_mock_text.contains("INVALID_CONFIG"));
+        assert!(retired_mock_text.contains("MOCK automation mode is retired"));
         for exposure in [
             McpExposure::PublicNoAuth,
             McpExposure::OAuth,
@@ -995,7 +1248,6 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
                 "collection_schedule",
                 "dataset_query",
                 "decision_analysis_query",
-                "evidence_register",
                 "export_report",
                 "history_query",
                 "job_control",
@@ -1010,6 +1262,7 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
                 "policy_query",
                 "policy_write",
                 "portfolio_backtest",
+                "preflight_backtest",
                 "probe_upbit",
                 "realtime_status",
                 "research_suite",
@@ -1020,9 +1273,7 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
                 "storage_maintenance",
                 "trading_control",
                 "upbit_account_balances",
-                "upbit_order_cancel",
                 "upbit_order_chance",
-                "upbit_order_execute",
                 "upbit_order_get",
                 "upbit_order_preview",
                 "upbit_order_reconcile",
@@ -1036,10 +1287,11 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             .iter()
             .find(|tool| tool.name.as_ref() == "decision_analysis_query")
             .expect("saved decision analysis is in the catalog");
-        assert_eq!(
-            serde_json::to_value(&analysis_tool.input_schema)?,
-            serde_json::to_value(decision_analysis_tool_input_schema().as_ref())?
-        );
+        let mut analysis_schema = serde_json::to_value(decision_analysis_tool_input_schema().as_ref())?;
+        analysis_schema["examples"] =
+            serde_json::json!([tool_minimal_invocation_example("decision_analysis_query")
+                .expect("decision analysis example")]);
+        assert_eq!(serde_json::to_value(&analysis_tool.input_schema)?, analysis_schema);
         for exposure in [
             McpExposure::Local,
             McpExposure::PublicNoAuth,
@@ -1093,6 +1345,7 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
                 "compare_contract",
                 "counterfactual",
                 "decision",
+                "shadow",
             ]
         );
         let expected_selection = serde_json::json!({
@@ -1176,6 +1429,7 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
                 tool.name.as_ref(),
                 "lab_status"
                     | "realtime_status"
+                    | "preflight_backtest"
                     | "automation_session_query"
                     | "dataset_query"
                     | "decision_analysis_query"
@@ -1196,7 +1450,11 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             );
             let expected_destructive = matches!(
                 tool.name.as_ref(),
-                "resource_hard_delete" | "policy_delete_write"
+                "resource_hard_delete"
+                    | "storage_maintenance"
+                    | "policy_delete_write"
+                    | "live_order_control"
+                    | "trading_control"
             );
             assert_eq!(annotations.read_only_hint, Some(expected_read_only));
             assert_eq!(annotations.destructive_hint, Some(expected_destructive));
@@ -1221,6 +1479,22 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
                 tool.input_schema.get("type"),
                 Some(&serde_json::json!("object"))
             );
+            let profile = tool_side_effect_profile(tool.name.as_ref())
+                .ok_or_else(|| LabError::Internal(format!("{} lacks side-effect profile", tool.name)))?;
+            assert_eq!(annotations.read_only_hint, Some(profile.read_only_hint));
+            assert_eq!(annotations.destructive_hint, Some(profile.destructive_hint));
+            assert_eq!(annotations.idempotent_hint, Some(profile.idempotent_hint));
+            assert_eq!(annotations.open_world_hint, Some(profile.open_world_hint));
+            if let Some(example) = tool_minimal_invocation_example(tool.name.as_ref()) {
+                assert_eq!(
+                    tool.input_schema.get("examples"),
+                    Some(&serde_json::json!([example])),
+                    "{} schema publishes its minimal invocation example",
+                    tool.name
+                );
+            } else {
+                assert!(tool.input_schema.get("examples").is_none());
+            }
         }
 
         for (tool_name, arguments, expected) in [
@@ -1561,6 +1835,27 @@ fn public_no_auth_blocks_mutations_and_permits_reads() -> Result<(), Box<dyn std
             .map_err(|e| LabError::Internal(e.to_string()))?;
         assert_ne!(status_output.is_error, Some(true));
 
+        let mut earlier = None;
+        for _ in 0..2 {
+            let mut growth_params = CallToolRequestParams::default();
+            growth_params.name = "storage_maintenance".into();
+            growth_params.arguments = Some(object(serde_json::json!({
+                "action": "growth", "earlier": earlier
+            })));
+            let growth_output = client
+                .call_tool(growth_params)
+                .await
+                .map_err(|error| LabError::Internal(error.to_string()))?;
+            assert_ne!(growth_output.is_error, Some(true), "{growth_output:?}");
+            let growth: serde_json::Value = serde_json::from_str(&result_text(growth_output))
+                .map_err(|error| LabError::Internal(error.to_string()))?;
+            assert_eq!(growth["result"], "growth");
+            let observation = &growth["observation"];
+            assert_eq!(observation.get("comparison").is_some(), earlier.is_some());
+            assert!(observation["sample"]["database_scope_digest"].is_string());
+            earlier = Some(observation["sample"].clone());
+        }
+
         let mut list_params = CallToolRequestParams::default();
         list_params.name = "policy_query".into();
         list_params.arguments = Some(object(serde_json::json!({ "action": "list", "limit": 10 })));
@@ -1596,10 +1891,6 @@ fn public_no_auth_blocks_mutations_and_permits_reads() -> Result<(), Box<dyn std
             ),
             ("upbit_account_balances", serde_json::json!({})),
             ("upbit_orders_open", serde_json::json!({"limit": 10})),
-            (
-                "upbit_order_cancel",
-                serde_json::json!({"order_id": "mock-order"}),
-            ),
             ("trading_control", serde_json::json!({"action": "status"})),
             ("live_order_control", serde_json::json!({"action": "status"})),
             ("live_order_control", serde_json::json!({"action": "enable", "request_id":"public-denied", "expected_sequence":0, "expected_epoch":"uninitialized", "confirmation":"ENABLE_LIVE_ORDER_SENDING"})),

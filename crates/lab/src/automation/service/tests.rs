@@ -23,11 +23,16 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use tokio::sync::Notify;
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 #[cfg(test)]
 #[path = "tests/live_mcp_tests.rs"]
 mod live_mcp_tests;
+
+#[cfg(test)]
+#[path = "tests/chaos_mock.rs"]
+mod chaos_mock;
 
 fn position(quantity: &str, weight: &str, equity: &str) -> AutomationAccountPosition {
     AutomationAccountPosition {
@@ -38,10 +43,10 @@ fn position(quantity: &str, weight: &str, equity: &str) -> AutomationAccountPosi
         equity_krw: QuoteAmount::new(Decimal::from_str_exact(equity).expect("equity"))
             .expect("valid equity"),
         episode_opened_at: None,
-        average_entry_price_krw: None,
         account_observed_at: crate::contracts::UtcTimestamp::now(),
         execution: None,
         accounting: None,
+        protection: None,
     }
 }
 
@@ -443,6 +448,40 @@ fn frozen_policy_fills_through_mock_venue_and_restart_does_not_duplicate_it()
             "SUBMITTED_UNKNOWN"
         );
         assert_eq!(ledger_before_restart["orders"][0]["side"], "BID");
+        let dashboard: crate::contracts::AutomationOperationalDashboard = serde_json::from_value(
+            service
+                .automation_session_query(AutomationSessionQuery::Dashboard {
+                    session_id: session_id.clone(),
+                    kst_date: None,
+                })
+                .await?,
+        )?;
+        assert_eq!(dashboard.session.mode, AutomationSessionMode::Mock);
+        assert_eq!(dashboard.session.unresolved_order_count, 1);
+        assert_eq!(dashboard.session.fill_count, 0);
+        assert!(dashboard.market_readiness.is_none());
+        let regime = dashboard
+            .market_regime
+            .expect("saved market regime projection");
+        assert_eq!(
+            regime.status,
+            crate::contracts::AutomationMarketRegimeStatus::InsufficientHistory
+        );
+        assert_eq!(
+            regime.source_cutoff_utc,
+            dashboard.session.last_finalized_candle_at
+        );
+        assert!(regime.observation.is_none());
+        let readiness = dashboard.entry_readiness.expect("entry readiness");
+        assert!(!readiness.order_capable);
+        assert!(!readiness.can_enter_new_position);
+        assert!(
+            readiness
+                .entry_block_reasons
+                .contains(&crate::contracts::EntryBlockCategory::ReconciliationRequired,)
+        );
+        assert!(!dashboard.review_limit_reached);
+        assert_eq!(submit_count.load(Ordering::SeqCst), 1);
         let claimed_session = session_id.clone();
         let claimed_events: serde_json::Value = database
             .call("test_read_durable_send_claim", move |store| {
@@ -954,6 +993,7 @@ fn make_service_with_venue_overrides(
     automation_live_venue_override: Option<Arc<dyn crate::automation::VenueAdapter>>,
     risk_guard: RiskGuard,
 ) -> JobService {
+    let (private_restart_tx, _private_restart_rx) = mpsc::channel(1);
     JobService {
         inner: Arc::new(Inner {
             database,
@@ -969,6 +1009,8 @@ fn make_service_with_venue_overrides(
             revision: None,
             wake: Notify::new(),
             realtime_status: crate::jobs::new_realtime_status_channel(),
+            private_restart_tx,
+            private_restart_admission: Arc::new(tokio::sync::Semaphore::new(1)),
             stop: CancellationToken::new(),
             admitting: AtomicBool::new(true),
             admission_gate: Arc::new(tokio::sync::Mutex::new(())),
@@ -2471,6 +2513,582 @@ fn fast_emergency_latch_before_claim_prevents_service_submit()
         assert_eq!(chance_calls.load(Ordering::SeqCst), 1);
         assert_eq!(submit_calls.load(Ordering::SeqCst), 0);
         assert!(risk_guard.is_emergency_stopped());
+        drop(service);
+        drop(database);
+        Ok::<(), Box<dyn std::error::Error>>(())
+    });
+    drop(runtime);
+    let closed = owner.shutdown();
+    std::fs::remove_dir_all(root)?;
+    outcome?;
+    closed?;
+    Ok(())
+}
+
+struct RolloverTestLiveVenue {
+    account_identity: String,
+    balances: Arc<Mutex<Vec<UpbitAccountBalance>>>,
+    balance_calls: Arc<AtomicUsize>,
+}
+
+impl VenueAdapter for RolloverTestLiveVenue {
+    fn is_live(&self) -> bool {
+        true
+    }
+
+    fn account_identity(&self) -> String {
+        self.account_identity.clone()
+    }
+
+    fn account_balances(&self) -> VenueFuture<'_, Vec<UpbitAccountBalance>> {
+        self.balance_calls.fetch_add(1, Ordering::SeqCst);
+        let balances = self
+            .balances
+            .lock()
+            .expect("rollover balances lock")
+            .clone();
+        Box::pin(async move { Ok(balances) })
+    }
+
+    fn order_chance<'a>(
+        &'a self,
+        _market: &'a crate::contracts::MarketId,
+    ) -> VenueFuture<'a, UpbitOrderChance> {
+        Box::pin(async { Err(ClientError::LiveTradingDisabled) })
+    }
+
+    fn submit_order<'a>(
+        &'a self,
+        _request: &'a AutomationOrderRequest,
+        _decision_mark: PriceKrw,
+        _send_generation: Option<u64>,
+    ) -> VenueFuture<'a, UpbitOrderDetail> {
+        Box::pin(async { Err(ClientError::LiveTradingDisabled) })
+    }
+
+    fn order_by_identifier<'a>(
+        &'a self,
+        _identifier: &'a AutomationOrderIdentifier,
+    ) -> VenueFuture<'a, Option<UpbitOrderDetail>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn cancel_order<'a>(&'a self, _uuid: &'a str) -> VenueFuture<'a, UpbitOrderDetail> {
+        Box::pin(async { Err(ClientError::LiveTradingDisabled) })
+    }
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "single deterministic rollover fixture proves missing-mark fail-closed, divergence fail-closed, exact rollover, and idempotency"
+)]
+fn live_midnight_baseline_rollover_watchdog_rolls_over_exact_ledger_and_fails_closed()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::contracts::{
+        AutomationAccountDayBaselineView, AutomationAssetValuationBasis,
+        AutomationBaselineAssetEntry, AutomationBaselineId, AutomationBaselineSource,
+        AutomationBaselineVerificationState, AutomationIntentId, AutomationSessionId,
+        CandleObservation, CandleRecord, ContentHash, MarketId, ObservationId, UtcTimestamp,
+        observation_digest,
+    };
+    use crate::upbit::execution::LiveExecutionPolicy;
+
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "spot-lab-live-auto-rollover-{}-{nonce}",
+        std::process::id()
+    ));
+    std::fs::create_dir(&root)?;
+    let owner = DatabaseOwner::open(root.clone())?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let outcome = runtime.block_on(async {
+        let database = owner.handle();
+        let mock_venue = PersistentMockVenue::new(database.clone());
+        let account_hex = "d".repeat(64);
+        let live_identity = format!("live:upbit:{account_hex}");
+        let exact_day2_balances = vec![
+            UpbitAccountBalance {
+                currency: "KRW".into(),
+                balance: Decimal::from(4_997_500),
+                locked: Decimal::ZERO,
+                avg_buy_price: Decimal::ZERO,
+                avg_buy_price_modified: false,
+                unit_currency: "KRW".into(),
+            },
+            UpbitAccountBalance {
+                currency: "BTC".into(),
+                balance: Decimal::new(5, 2),
+                locked: Decimal::ZERO,
+                avg_buy_price: Decimal::from(100_000_000),
+                avg_buy_price_modified: false,
+                unit_currency: "KRW".into(),
+            },
+        ];
+        let shared_balances = Arc::new(Mutex::new(exact_day2_balances.clone()));
+        let balance_calls = Arc::new(AtomicUsize::new(0));
+        let adapter: Arc<dyn VenueAdapter> = Arc::new(RolloverTestLiveVenue {
+            account_identity: live_identity.clone(),
+            balances: Arc::clone(&shared_balances),
+            balance_calls: Arc::clone(&balance_calls),
+        });
+        let mut service = make_service_with_live_override(
+            database.clone(),
+            UpbitClient::synthetic_local("http://127.0.0.1:1")?,
+            mock_venue,
+            root.clone(),
+            adapter,
+        );
+        let inner = Arc::get_mut(&mut service.inner).expect("unique test service");
+        inner.automation_live_venue = UpbitPrivateClient::loopback_fixture(
+            "http://127.0.0.1:1",
+            LiveExecutionPolicy::OperatorEnabled,
+        )?;
+
+        let day1_start = UtcTimestamp::parse_rfc3339("2026-10-14T00:00:00Z")?;
+        let day1_fill_time = UtcTimestamp::parse_rfc3339("2026-10-14T12:00:00Z")?;
+        let day2_start = UtcTimestamp::parse_rfc3339("2026-10-15T00:00:00Z")?;
+        let session_id = AutomationSessionId::new("live-watchdog-rollover-session")?;
+        let day1_digest = {
+            let session_id = session_id.clone();
+            let live_identity = live_identity.clone();
+            database
+                .call("seed_live_rollover_day1", move |store| {
+                    let definition = PolicyDefinition {
+                        schema_version: "1.0".into(),
+                        name: "live_watchdog_rollover_policy".into(),
+                        description: "synthetic live rollover fixture".into(),
+                        program: PolicyProgram::Builtin {
+                            strategy: crate::contracts::StrategySpec::S1 {
+                                state: crate::contracts::StateParameters {
+                                    ema_length: 2,
+                                    vol_length: 2,
+                                    k: 0.0,
+                                },
+                            },
+                        },
+                    };
+                    let definition_digest = ContentHash::of_value(&definition)?;
+                    let frozen_policy = crate::contracts::FrozenPolicyRevision {
+                        reference: PolicyRevisionRef {
+                            policy_id: PolicyId::new("live-watchdog-rollover-policy")?,
+                            revision_id: PolicyRevisionId::new("live-watchdog-rollover-rev1")?,
+                            definition_digest,
+                        },
+                        revision_number: 1,
+                        parent_revision_id: None,
+                        family: crate::contracts::StrategyKind::S1,
+                        origin: crate::contracts::PolicyOrigin::Builtin,
+                        definition,
+                    };
+                    let risk = AutomationRiskPolicy {
+                        max_order_notional_krw: QuoteAmount::new(Decimal::from(100_000))?,
+                        max_daily_notional_krw: QuoteAmount::new(Decimal::from(10_000_000))?,
+                        max_asset_exposure_krw: QuoteAmount::new(Decimal::from(10_000_000))?,
+                        max_daily_loss_krw: QuoteAmount::new(Decimal::from(500_000))?,
+                        activation_loss_limit_krw: None,
+                        hard_stop_loss_bps: None,
+                        max_open_orders: 2,
+                        max_orders_per_interval: 1,
+                        max_balance_age_seconds: 60,
+                        max_feed_age_seconds: 60,
+                    };
+                    store
+                        .connection
+                        .execute(
+                            "INSERT INTO automation_sessions(\
+                                 session_id,start_request_id,account_identity,mode,state,sequence,policy_ref_json,\
+                                 frozen_policy_json,market,decision_interval,risk_json,checkpoint_json,created_at_utc,updated_at_utc\
+                             ) VALUES (?1,'start-watchdog-rollover',?2,'LIVE','RUNNING',1,?3,?4,'KRW-BTC','h1',?5,'{}',?6,?6)",
+                            rusqlite::params![
+                                session_id.as_str(),
+                                live_identity,
+                                serde_json::to_string(&frozen_policy.reference)?,
+                                serde_json::to_string(&frozen_policy)?,
+                                serde_json::to_string(&risk)?,
+                                day1_start.to_rfc3339(),
+                            ],
+                        )
+                        .map_err(|error| crate::contracts::LabError::Internal(error.to_string()))?;
+
+                    // Seed a VERIFIED Day 1 baseline (10,000,000 KRW).
+                    let day1_balances = vec![UpbitAccountBalance {
+                        currency: "KRW".into(),
+                        balance: Decimal::from(10_000_000),
+                        locked: Decimal::ZERO,
+                        avg_buy_price: Decimal::ZERO,
+                        avg_buy_price_modified: false,
+                        unit_currency: "KRW".into(),
+                    }];
+                    let day1_balances_json = serde_json::to_string(&day1_balances)?;
+                    let day1_balances_digest = ContentHash::of_value(&day1_balances)?;
+                    let day1_baseline_id = AutomationBaselineId::from_seed("watchdog-day1");
+                    let day1_req = RequestId::new("seed-day1-verified")?;
+                    let mut day1_view = AutomationAccountDayBaselineView {
+                        baseline_id: day1_baseline_id.clone(),
+                        account_identity: live_identity.clone(),
+                        mode: AutomationSessionMode::Live,
+                        day_utc: "2026-10-14".into(),
+                        reference_time_utc: day1_start,
+                        recorded_at_utc: day1_start,
+                        source: AutomationBaselineSource::ExchangeObservedDayStart,
+                        verification_state: AutomationBaselineVerificationState::Verified,
+                        sufficient_for_risk_admission: true,
+                        total_equity_krw: Some(QuoteAmount::new(Decimal::from(10_000_000))?),
+                        assets: vec![AutomationBaselineAssetEntry {
+                            currency: "KRW".into(),
+                            free: AssetQuantity::new(Decimal::from(10_000_000))?,
+                            locked: AssetQuantity::new(Decimal::ZERO)?,
+                            total: AssetQuantity::new(Decimal::from(10_000_000))?,
+                            valuation_basis: AutomationAssetValuationBasis::QuoteCurrencyParity,
+                            mark_price_krw: Some(PriceKrw::new(Decimal::ONE)?),
+                            valuation_krw: Some(QuoteAmount::new(Decimal::from(10_000_000))?),
+                            candle_observation_id: None,
+                            candle_content_digest: None,
+                        }],
+                        exchange_evidence: None,
+                        block_reasons: Vec::new(),
+                        baseline_digest: ContentHash::of_bytes(b"placeholder"),
+                        request_id: Some(day1_req.clone()),
+                        operator_note: None,
+                    };
+                    let digest = ContentHash::of_value(&(
+                        &day1_view.baseline_id,
+                        &day1_view.account_identity,
+                        day1_view.mode,
+                        &day1_view.day_utc,
+                        day1_view.reference_time_utc,
+                        day1_view.source,
+                        day1_view.verification_state,
+                        day1_view.sufficient_for_risk_admission,
+                        day1_view.total_equity_krw,
+                        &day1_view.assets,
+                        &day1_view.exchange_evidence,
+                        &day1_view.block_reasons,
+                        &day1_view.request_id,
+                    ))?;
+                    day1_view.baseline_digest = digest.clone();
+                    store
+                        .connection
+                        .execute(
+                            "INSERT INTO automation_account_day_baselines(\
+                                 baseline_id,account_identity,day_utc,mode,reference_time_utc,source,\
+                                 verification_state,sufficient_for_risk_admission,total_equity_krw,\
+                                 baseline_balances_digest,baseline_balances_json,valuation_evidence_json,\
+                                 block_reasons_json,baseline_digest,request_id,record_json,created_at_utc\
+                             ) VALUES (?1,?2,'2026-10-14','LIVE',?3,'EXCHANGE_OBSERVED_DAY_START',\
+                                       'VERIFIED',1,'10000000',?4,?5,'null','[]',?6,?7,?8,?3)",
+                            rusqlite::params![
+                                day1_baseline_id.as_str(),
+                                live_identity,
+                                day1_start.to_rfc3339(),
+                                day1_balances_digest.as_str(),
+                                day1_balances_json,
+                                digest.as_str(),
+                                day1_req.as_str(),
+                                serde_json::to_string(&day1_view)?,
+                            ],
+                        )
+                        .map_err(|error| crate::contracts::LabError::Internal(error.to_string()))?;
+                    store
+                        .connection
+                        .execute(
+                            "INSERT INTO automation_account_days(\
+                                 account_identity,day_utc,baseline_equity_krw,baseline_balances_digest,\
+                                 baseline_balances_json,created_at_utc\
+                             ) VALUES (?1,'2026-10-14','10000000',?2,?3,?4)",
+                            rusqlite::params![
+                                live_identity,
+                                day1_balances_digest.as_str(),
+                                day1_balances_json,
+                                day1_start.to_rfc3339(),
+                            ],
+                        )
+                        .map_err(|error| crate::contracts::LabError::Internal(error.to_string()))?;
+
+                    // Record a terminal Day 1 BUY fill: 0.05 BTC @ 100,000,000 KRW + 2,500 KRW fee.
+                    let fill_candle = CandleRecord {
+                        market: MarketId::parse_upbit("KRW-BTC")?.code(),
+                        interval: CandleInterval::H1,
+                        open_time_utc: UtcTimestamp::parse_rfc3339("2026-10-14T11:00:00Z")?,
+                        close_time_utc: day1_fill_time,
+                        open: PriceKrw::new(Decimal::from(100_000_000))?,
+                        high: PriceKrw::new(Decimal::from(100_000_000))?,
+                        low: PriceKrw::new(Decimal::from(100_000_000))?,
+                        close: PriceKrw::new(Decimal::from(100_000_000))?,
+                        volume: AssetQuantity::new(Decimal::ONE)?,
+                        quote_turnover: QuoteAmount::new(Decimal::from(100_000_000))?,
+                        completed: true,
+                    };
+                    let fill_obs_digest = observation_digest(&fill_candle)?;
+                    let fill_obs = CandleObservation {
+                        id: ObservationId::from_seed(fill_obs_digest.as_str()),
+                        candle: fill_candle,
+                        content_digest: fill_obs_digest,
+                        raw_object_ids: vec![crate::contracts::RawObjectId::from_seed(
+                            "day1-fill-raw",
+                        )],
+                        constituent_ids: Vec::new(),
+                    };
+                    store
+                        .connection
+                        .execute(
+                            "INSERT INTO automation_candles(session_id,observation_id,close_time_utc,content_digest,candle_json,checkpoint_json) \
+                             VALUES (?1,?2,?3,?4,?5,'{}')",
+                            rusqlite::params![
+                                session_id.as_str(),
+                                fill_obs.id.as_str(),
+                                day1_fill_time.to_rfc3339(),
+                                fill_obs.content_digest.as_str(),
+                                serde_json::to_string(&fill_obs)?,
+                            ],
+                        )
+                        .map_err(|error| crate::contracts::LabError::Internal(error.to_string()))?;
+                    let intent_id = AutomationIntentId::from_seed("watchdog-day1-buy-intent");
+                    store
+                        .connection
+                        .execute(
+                            "INSERT INTO automation_intents(intent_id,session_id,observation_id,decision_time_utc,action,state,evaluation_json,created_at_utc) \
+                             VALUES (?1,?2,?3,?4,'BUY','ORDER_RECONCILED','{}',?4)",
+                            rusqlite::params![
+                                intent_id.as_str(),
+                                session_id.as_str(),
+                                fill_obs.id.as_str(),
+                                day1_fill_time.to_rfc3339(),
+                            ],
+                        )
+                        .map_err(|error| crate::contracts::LabError::Internal(error.to_string()))?;
+                    let client_id = AutomationOrderIdentifier::from_intent(&intent_id);
+                    store
+                        .connection
+                        .execute(
+                            "INSERT INTO automation_orders(\
+                                 client_identifier,intent_id,session_id,account_identity,order_request_json,\
+                                 rules_snapshot_json,request_digest,market,side,state,requested_notional_krw,\
+                                 decision_mark_krw,reserve_quote_krw,reserve_asset,reserved_asset_volume,\
+                                 reserved_fee_krw,remaining_fee_krw,executed_volume,remaining_volume,paid_fee_krw,\
+                                 locked_amount,locked_currency,trades_count,created_at_utc,updated_at_utc\
+                             ) VALUES (?1,?2,?3,?4,'{}','{}','digest','KRW-BTC','BID','FILLED',\
+                                       '5000000','100000000','5002500','BTC','0','2500','0','0.05','0','2500','0','KRW',1,?5,?5)",
+                            rusqlite::params![
+                                client_id.as_str(),
+                                intent_id.as_str(),
+                                session_id.as_str(),
+                                live_identity,
+                                day1_fill_time.to_rfc3339(),
+                            ],
+                        )
+                        .map_err(|error| crate::contracts::LabError::Internal(error.to_string()))?;
+                    store
+                        .connection
+                        .execute(
+                            "INSERT INTO automation_fills(\
+                                 trade_uuid,client_identifier,session_id,market,side,\
+                                 price_krw,volume,funds_krw,trade_time_utc,source_digest,created_at_utc\
+                             ) VALUES ('watchdog-trade-1',?1,?2,'KRW-BTC','BID','100000000','0.05','5000000',?3,'digest',?3)",
+                            rusqlite::params![
+                                client_id.as_str(),
+                                session_id.as_str(),
+                                day1_fill_time.to_rfc3339(),
+                            ],
+                        )
+                        .map_err(|error| crate::contracts::LabError::Internal(error.to_string()))?;
+                    store
+                        .connection
+                        .execute(
+                            "INSERT INTO automation_fee_accruals(\
+                                 client_identifier,sequence,delta_paid_fee_krw,cumulative_paid_fee_krw,observed_at_utc\
+                             ) VALUES (?1,1,'2500','2500',?2)",
+                            rusqlite::params![client_id.as_str(), day1_fill_time.to_rfc3339()],
+                        )
+                        .map_err(|error| crate::contracts::LabError::Internal(error.to_string()))?;
+                    Ok(digest)
+                })
+                .await?
+        };
+
+        // 1. Fail-closed when finalized 00:00:00Z candle mark is missing (must not poison day with blocked baseline).
+        let t_missing_mark = UtcTimestamp::parse_rfc3339("2026-10-15T00:00:05Z")?;
+        service.process_due_automation_sessions(t_missing_mark).await?;
+        let status_missing = {
+            let session_id = session_id.clone();
+            database
+                .call("read_status_missing_mark", move |store| {
+                    store.automation_baseline_status_with_policy(
+                        &session_id,
+                        Some("2026-10-15"),
+                        t_missing_mark,
+                        LiveExecutionPolicy::OperatorEnabled,
+                    )
+                })
+                .await?
+        };
+        assert!(
+            status_missing.baseline.is_none(),
+            "missing midnight mark must fail closed without persisting a blocked baseline"
+        );
+
+        // Insert finalized 00:00:00Z candle at close = 102,000,000 KRW.
+        {
+            let session_id = session_id.clone();
+            database
+                .call("seed_midnight_candle", move |store| {
+                    let candle = CandleRecord {
+                        market: MarketId::parse_upbit("KRW-BTC")?.code(),
+                        interval: CandleInterval::H1,
+                        open_time_utc: UtcTimestamp::parse_rfc3339("2026-10-14T23:00:00Z")?,
+                        close_time_utc: day2_start,
+                        open: PriceKrw::new(Decimal::from(102_000_000))?,
+                        high: PriceKrw::new(Decimal::from(102_000_000))?,
+                        low: PriceKrw::new(Decimal::from(102_000_000))?,
+                        close: PriceKrw::new(Decimal::from(102_000_000))?,
+                        volume: AssetQuantity::new(Decimal::ONE)?,
+                        quote_turnover: QuoteAmount::new(Decimal::from(102_000_000))?,
+                        completed: true,
+                    };
+                    let content_digest = observation_digest(&candle)?;
+                    let obs = CandleObservation {
+                        id: ObservationId::from_seed(content_digest.as_str()),
+                        candle,
+                        content_digest,
+                        raw_object_ids: vec![crate::contracts::RawObjectId::from_seed(
+                            "day2-midnight-raw",
+                        )],
+                        constituent_ids: Vec::new(),
+                    };
+                    store
+                        .connection
+                        .execute(
+                            "INSERT INTO automation_candles(session_id,observation_id,close_time_utc,content_digest,candle_json,checkpoint_json) \
+                             VALUES (?1,?2,?3,?4,?5,'{}')",
+                            rusqlite::params![
+                                session_id.as_str(),
+                                obs.id.as_str(),
+                                day2_start.to_rfc3339(),
+                                obs.content_digest.as_str(),
+                                serde_json::to_string(&obs)?,
+                            ],
+                        )
+                        .map_err(|error| crate::contracts::LabError::Internal(error.to_string()))?;
+                    Ok(())
+                })
+                .await?;
+        }
+
+        // 2. Fail-closed on ledger divergence (unrecorded +100,000 KRW external deposit).
+        {
+            let mut guard = shared_balances.lock().expect("balances lock");
+            guard[0].balance = Decimal::from(5_097_500);
+        }
+        let t_diverged = UtcTimestamp::parse_rfc3339("2026-10-15T00:00:10Z")?;
+        service.process_due_automation_sessions(t_diverged).await?;
+        let status_diverged = {
+            let session_id = session_id.clone();
+            database
+                .call("read_status_diverged", move |store| {
+                    store.automation_baseline_status_with_policy(
+                        &session_id,
+                        Some("2026-10-15"),
+                        t_diverged,
+                        LiveExecutionPolicy::OperatorEnabled,
+                    )
+                })
+                .await?
+        };
+        assert!(
+            status_diverged.baseline.is_none(),
+            "balance divergence must fail closed without silent adjustment"
+        );
+
+        // 3. Exact ledger balances + finalized 00:00:00Z mark automatically persist a VERIFIED rollover.
+        {
+            let mut guard = shared_balances.lock().expect("balances lock");
+            *guard = exact_day2_balances;
+        }
+        let t_exact = UtcTimestamp::parse_rfc3339("2026-10-15T00:00:15Z")?;
+        service.process_due_automation_sessions(t_exact).await?;
+        let status_verified = {
+            let session_id = session_id.clone();
+            database
+                .call("read_status_verified", move |store| {
+                    store.automation_baseline_status_with_policy(
+                        &session_id,
+                        Some("2026-10-15"),
+                        t_exact,
+                        LiveExecutionPolicy::OperatorEnabled,
+                    )
+                })
+                .await?
+        };
+        let rollover = status_verified
+            .baseline
+            .as_ref()
+            .expect("automatic day 2 rollover baseline persisted");
+        assert_eq!(
+            rollover.source,
+            AutomationBaselineSource::PriorDayVerifiedLedgerRollover
+        );
+        assert_eq!(
+            rollover.verification_state,
+            AutomationBaselineVerificationState::Verified
+        );
+        assert!(rollover.sufficient_for_risk_admission);
+        // 4,997,500 KRW + 0.05 BTC * 102,000,000 KRW = 10,097,500 KRW.
+        assert_eq!(
+            rollover.total_equity_krw,
+            Some(QuoteAmount::new(Decimal::from(10_097_500))?)
+        );
+        assert_eq!(
+            rollover.request_id.as_ref().map(RequestId::as_str),
+            Some(format!("auto-rollover-{account_hex}-2026-10-15").as_str())
+        );
+        assert_eq!(
+            rollover
+                .exchange_evidence
+                .as_ref()
+                .and_then(|ev| ev.prior_day_baseline_digest.as_ref()),
+            Some(&day1_digest)
+        );
+
+        // 4. Idempotency: a subsequent tick on the same UTC day performs zero extra rollover writes/calls.
+        let calls_after_rollover = balance_calls.load(Ordering::SeqCst);
+        let seq_after_rollover = {
+            let session_id = session_id.clone();
+            database
+                .call("read_seq_after_rollover", move |store| {
+                    Ok(store
+                        .automation_get_session_with_policy(
+                            &session_id,
+                            t_exact,
+                            LiveExecutionPolicy::OperatorEnabled,
+                        )?
+                        .sequence)
+                })
+                .await?
+        };
+        let t_repeat = UtcTimestamp::parse_rfc3339("2026-10-15T00:00:20Z")?;
+        service.process_due_automation_sessions(t_repeat).await?;
+        let seq_after_repeat = {
+            let session_id = session_id.clone();
+            database
+                .call("read_seq_after_repeat", move |store| {
+                    Ok(store
+                        .automation_get_session_with_policy(
+                            &session_id,
+                            t_repeat,
+                            LiveExecutionPolicy::OperatorEnabled,
+                        )?
+                        .sequence)
+                })
+                .await?
+        };
+        assert_eq!(balance_calls.load(Ordering::SeqCst), calls_after_rollover);
+        assert_eq!(seq_after_repeat, seq_after_rollover);
+
         drop(service);
         drop(database);
         Ok::<(), Box<dyn std::error::Error>>(())

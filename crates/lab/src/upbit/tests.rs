@@ -1,15 +1,13 @@
 //! Comprehensive tests for Upbit integration modules.
 
-use super::approval::HumanApprovalGate;
 use super::auth::{UpbitCredentials, verify_host_allowlist};
 use super::client::{UpbitOrderDetail, UpbitPrivateClient, UpbitTestOrderRequest};
 use super::control::{
     ExchangeReadMode, TradingControlAction, TradingControlDeniedCode, TradingControlOutcome,
     TradingControlRequest, TradingControlService, TradingControlState,
 };
-use super::execution::{OrderExecuteRequest, OrderExecutionService};
 use super::preview::{OrderPreview, OrderPreviewRequest};
-use super::reconciliation::{NormalizedOrderState, mock_cancel_order, reconcile_order_detail};
+use super::reconciliation::{NormalizedOrderState, reconcile_order_detail};
 use super::risk::{RiskConfig, RiskGuard};
 use chrono::Utc;
 use rust_decimal::Decimal;
@@ -237,26 +235,12 @@ fn cancelled_emergency_reply_still_commits_and_blocks_execution()
             Utc::now(),
         )
         .map_err(|error| crate::contracts::LabError::InvalidConfig(error.to_string()))?;
-        let approval = HumanApprovalGate::default();
-        let token = approval
-            .issue_token(&preview.preview_digest, preview.valid_until_utc)
-            .await?;
-        let execution = OrderExecutionService::new(risk.clone(), approval)
-            .execute(
-                OrderExecuteRequest {
-                    preview,
-                    human_approval_token: Some(token),
-                    client_identifier: Some("blocked-after-cancel".into()),
-                    allow_mock_execution: true,
-                },
-                Utc::now(),
-            )
+        let risk_outcome = risk
+            .validate_order(&preview.market, preview.calculated_notional_krw, Utc::now())
             .await;
         assert!(matches!(
-            execution,
-            Err(super::execution::ExecutionError::Risk(
-                super::risk::RiskError::EmergencyStopActive
-            ))
+            risk_outcome,
+            Err(super::risk::RiskError::EmergencyStopActive)
         ));
         Ok::<(), Box<dyn std::error::Error>>(())
     })?;
@@ -388,27 +372,12 @@ fn isolated_mock_control_exercises_approval_and_transitions()
             Utc::now(),
         )
         .map_err(|error| crate::contracts::LabError::InvalidConfig(error.to_string()))?;
-        let approval = HumanApprovalGate::default();
-        let token = approval
-            .issue_token(&preview.preview_digest, preview.valid_until_utc)
-            .await
-            .map_err(|error| crate::contracts::LabError::InvalidConfig(error.to_string()))?;
-        let execution = OrderExecutionService::new(risk.clone(), approval)
-            .execute(
-                OrderExecuteRequest {
-                    preview,
-                    human_approval_token: Some(token),
-                    client_identifier: Some("blocked-after-replay".into()),
-                    allow_mock_execution: true,
-                },
-                Utc::now(),
-            )
+        let risk_outcome = risk
+            .validate_order(&preview.market, preview.calculated_notional_krw, Utc::now())
             .await;
         assert!(matches!(
-            execution,
-            Err(super::execution::ExecutionError::Risk(
-                super::risk::RiskError::EmergencyStopActive
-            ))
+            risk_outcome,
+            Err(super::risk::RiskError::EmergencyStopActive)
         ));
         Ok::<(), crate::contracts::LabError>(())
     })?;
@@ -543,100 +512,6 @@ async fn test_risk_guard_violations() {
 }
 
 #[tokio::test]
-async fn test_human_approval_lifecycle() {
-    let gate = HumanApprovalGate::default();
-    let now = Utc::now();
-    let digest = "test-digest-abcdef123456";
-    let valid_until = now + chrono::Duration::seconds(60);
-
-    let token = gate.issue_token(digest, valid_until).await.unwrap();
-
-    // Missing token fails
-    assert!(gate.verify_and_consume(None, digest, now).await.is_err());
-
-    // Mismatched digest fails
-    assert!(
-        gate.verify_and_consume(Some(&token), "other-digest", now)
-            .await
-            .is_err()
-    );
-
-    // Valid verification passes
-    assert!(
-        gate.verify_and_consume(Some(&token), digest, now)
-            .await
-            .is_ok()
-    );
-
-    // Replay fails
-    assert!(
-        gate.verify_and_consume(Some(&token), digest, now)
-            .await
-            .is_err()
-    );
-
-    let expired = gate
-        .issue_token(digest, now - chrono::Duration::seconds(1))
-        .await
-        .unwrap();
-    assert!(matches!(
-        gate.verify_and_consume(Some(&expired), digest, now).await,
-        Err(super::approval::ApprovalError::Expired { .. })
-    ));
-}
-
-#[tokio::test]
-async fn test_execution_gate_live_disabled_and_mock() {
-    let risk_guard = RiskGuard::new(RiskConfig::default());
-    let approval_gate = HumanApprovalGate::default();
-    let exec = OrderExecutionService::new(risk_guard, approval_gate.clone());
-    let now = Utc::now();
-
-    let preview = OrderPreview::build(
-        OrderPreviewRequest {
-            market: "KRW-BTC".into(),
-            side: "bid".into(),
-            ord_type: "limit".into(),
-            price: Some(Decimal::new(95_000_000, 0)),
-            volume: Some(Decimal::new(1, 2)),
-            current_krw_balance: None,
-            current_coin_balance: None,
-            stop_price: None,
-            max_loss_krw: None,
-        },
-        now,
-    )
-    .unwrap();
-
-    let token = approval_gate
-        .issue_token(&preview.preview_digest, preview.valid_until_utc)
-        .await
-        .unwrap();
-
-    // 1. Attempt live execution -> BLOCKED by hardcoded contract
-    let live_req = OrderExecuteRequest {
-        preview: preview.clone(),
-        human_approval_token: Some(token.clone()),
-        client_identifier: Some("test-client-1".into()),
-        allow_mock_execution: false,
-    };
-    let err = exec.execute(live_req, now).await;
-    assert!(err.is_err());
-
-    // 2. The same token and same timestamp still pass in mock mode, proving
-    // config-off rejection consumed neither approval nor risk budget.
-    let mock_req = OrderExecuteRequest {
-        preview,
-        human_approval_token: Some(token),
-        client_identifier: Some("test-client-2".into()),
-        allow_mock_execution: true,
-    };
-    let receipt = exec.execute(mock_req, now).await.unwrap();
-    assert_eq!(receipt.status, "MOCK_EXECUTED_ACCEPTED");
-    assert!(receipt.is_mock);
-}
-
-#[tokio::test]
 async fn test_client_mock_methods() {
     let client = UpbitPrivateClient::new_mock();
     assert!(!client.is_live());
@@ -737,8 +612,4 @@ async fn test_auth_and_reconciliation() {
     let report = reconcile_order_detail(Decimal::new(1, 2), &detail);
     assert_eq!(report.normalized_state, NormalizedOrderState::Filled);
     assert_eq!(report.executed_volume, Decimal::new(1, 2));
-
-    let cancel = mock_cancel_order("test-uuid-reconcile", Decimal::ZERO);
-    assert_eq!(cancel.status, "MOCK_CANCELLED");
-    assert!(!cancel.real_exchange_delete_called);
 }

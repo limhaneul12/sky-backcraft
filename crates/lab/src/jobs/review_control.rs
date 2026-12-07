@@ -95,6 +95,9 @@ impl JobService {
                 )
                 .await?
             }
+            PaperReviewQuery::Shadow { request } => {
+                serde_json::to_value(super::shadow::evaluate(self, request).await?)?
+            }
         };
         if serde_json::to_vec(&value)?.len() > MAX_PAPER_REVIEW_OUTPUT_BYTES {
             return Err(LabError::ResourceLimit(

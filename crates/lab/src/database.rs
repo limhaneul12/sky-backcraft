@@ -6,21 +6,87 @@
 
 use crate::contracts::LabError;
 use crate::storage::Store;
+use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 
 const COMMAND_CAPACITY: usize = 32;
+pub const PRIORITY_CAPACITY: usize = 16;
 type Work = Box<dyn FnOnce(&mut Store) + Send + 'static>;
 enum Command {
     Run(Work),
 }
 
+struct CommandQueues {
+    priority: VecDeque<Command>,
+    normal: VecDeque<Command>,
+    closed: bool,
+}
+
+impl CommandQueues {
+    fn new() -> Self {
+        Self {
+            priority: VecDeque::with_capacity(PRIORITY_CAPACITY),
+            normal: VecDeque::with_capacity(COMMAND_CAPACITY),
+            closed: false,
+        }
+    }
+}
+
+struct QueueSender {
+    state: Arc<(Mutex<CommandQueues>, Condvar)>,
+}
+
+impl QueueSender {
+    fn try_send(&self, command: Command, high_priority: bool) -> Result<(), LabError> {
+        let (lock, condvar) = &*self.state;
+        let mut queues = lock
+            .lock()
+            .map_err(|_| LabError::Internal("storage queue lock poisoned".into()))?;
+        if queues.closed {
+            return Err(LabError::Internal(
+                "storage owner unavailable before admission".into(),
+            ));
+        }
+        if high_priority {
+            if queues.priority.len() >= PRIORITY_CAPACITY {
+                return Err(LabError::ResourceLimit(
+                    "storage priority command queue is full".into(),
+                ));
+            }
+            queues.priority.push_back(command);
+        } else {
+            if queues.normal.len() >= COMMAND_CAPACITY {
+                return Err(LabError::ResourceLimit(
+                    "storage command queue is full".into(),
+                ));
+            }
+            queues.normal.push_back(command);
+        }
+        drop(queues);
+        condvar.notify_one();
+        Ok(())
+    }
+
+    fn close(&self) {
+        let (lock, condvar) = &*self.state;
+        let mut queues = match lock.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        queues.closed = true;
+        drop(queues);
+        condvar.notify_one();
+    }
+}
+
 #[derive(Clone)]
 pub struct DatabaseHandle {
     // Admission and closure are serialized without ever holding a guard over await.
-    sender: Arc<Mutex<Option<mpsc::Sender<Command>>>>,
+    sender: Arc<Mutex<Option<QueueSender>>>,
+    default_priority: bool,
 }
 
 pub struct DatabaseOwner {
@@ -65,48 +131,12 @@ impl DatabaseOwner {
         let startup_at = startup_time.to_rfc3339();
         let boot_epoch = new_boot_epoch();
         let builtin_policies = crate::contracts::builtin_policy_definitions()?;
-        std::fs::create_dir_all(&root)
-            .map_err(|error| LabError::Internal(format!("create data root: {error}")))?;
-        if std::fs::symlink_metadata(&root)
-            .map_err(|error| LabError::Internal(format!("inspect data root: {error}")))?
-            .file_type()
-            .is_symlink()
-        {
-            return Err(LabError::InvalidConfig(
-                "data root cannot be a symlink".into(),
-            ));
-        }
-        let lock_path = root.join(".lab-owner.lock");
-        match std::fs::symlink_metadata(&lock_path) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(LabError::InvalidConfig(
-                    "data-root lock cannot be a symlink".into(),
-                ));
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(LabError::Internal(format!(
-                    "inspect data-root lock: {error}"
-                )));
-            }
-        }
-        let root_lock = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(lock_path)
-            .map_err(|error| LabError::Internal(format!("open data-root lock: {error}")))?;
-        root_lock.try_lock().map_err(|error| match error {
-            std::fs::TryLockError::WouldBlock => {
-                LabError::Conflict("another application owns this data root".into())
-            }
-            std::fs::TryLockError::Error(error) => {
-                LabError::Internal(format!("lock data root: {error}"))
-            }
-        })?;
-        let (sender, mut receiver) = mpsc::channel::<Command>(COMMAND_CAPACITY);
+        let root_lock = acquire_root_lock(&root)?;
+        let queue_state = Arc::new((Mutex::new(CommandQueues::new()), Condvar::new()));
+        let owner_queues = Arc::clone(&queue_state);
+        let sender = QueueSender {
+            state: Arc::clone(&queue_state),
+        };
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
         let thread = thread::Builder::new()
             .name("spot-lab-storage".into())
@@ -134,10 +164,12 @@ impl DatabaseOwner {
                 if ready_tx.send(Ok(())).is_err() {
                     return store.close();
                 }
-                tracing::info!(event = "storage_started", queue_capacity = COMMAND_CAPACITY);
-                while let Some(Command::Run(work)) = receiver.blocking_recv() {
-                    work(&mut store);
-                }
+                tracing::info!(
+                    event = "storage_started",
+                    queue_capacity = COMMAND_CAPACITY,
+                    priority_capacity = PRIORITY_CAPACITY,
+                );
+                run_owner_loop(&owner_queues, &mut store);
                 let result = store.close();
                 tracing::info!(event = "storage_closed", success = result.is_ok());
                 result
@@ -147,11 +179,13 @@ impl DatabaseOwner {
             Ok(Ok(())) => Ok(Self {
                 handle: DatabaseHandle {
                     sender: Arc::new(Mutex::new(Some(sender))),
+                    default_priority: false,
                 },
                 thread: Some(thread),
                 _root_lock: root_lock,
             }),
             other => {
+                sender.close();
                 drop(sender);
                 let _joined = thread.join();
                 Err(LabError::Internal(format!(
@@ -178,7 +212,9 @@ impl DatabaseOwner {
             Ok(mut guard) => (guard.take(), false),
             Err(error) => (error.into_inner().take(), true),
         };
-        drop(sender);
+        if let Some(sender) = sender {
+            sender.close();
+        }
         if let Some(thread) = self.thread.take() {
             thread
                 .join()
@@ -190,6 +226,82 @@ impl DatabaseOwner {
             ))
         } else {
             Ok(())
+        }
+    }
+}
+
+fn acquire_root_lock(root: &std::path::Path) -> Result<std::fs::File, LabError> {
+    std::fs::create_dir_all(root)
+        .map_err(|error| LabError::Internal(format!("create data root: {error}")))?;
+    if std::fs::symlink_metadata(root)
+        .map_err(|error| LabError::Internal(format!("inspect data root: {error}")))?
+        .file_type()
+        .is_symlink()
+    {
+        return Err(LabError::InvalidConfig(
+            "data root cannot be a symlink".into(),
+        ));
+    }
+    let lock_path = root.join(".lab-owner.lock");
+    match std::fs::symlink_metadata(&lock_path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(LabError::InvalidConfig(
+                "data-root lock cannot be a symlink".into(),
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(LabError::Internal(format!(
+                "inspect data-root lock: {error}"
+            )));
+        }
+    }
+    let root_lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(lock_path)
+        .map_err(|error| LabError::Internal(format!("open data-root lock: {error}")))?;
+    root_lock.try_lock().map_err(|error| match error {
+        std::fs::TryLockError::WouldBlock => {
+            LabError::Conflict("another application owns this data root".into())
+        }
+        std::fs::TryLockError::Error(error) => {
+            LabError::Internal(format!("lock data root: {error}"))
+        }
+    })?;
+    Ok(root_lock)
+}
+
+fn run_owner_loop(owner_queues: &(Mutex<CommandQueues>, Condvar), store: &mut Store) {
+    let (lock, condvar) = owner_queues;
+    loop {
+        let next_command = {
+            let mut queues = match lock.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            loop {
+                if let Some(command) = queues.priority.pop_front() {
+                    break Some(command);
+                }
+                if let Some(command) = queues.normal.pop_front() {
+                    break Some(command);
+                }
+                if queues.closed {
+                    break None;
+                }
+                queues = match condvar.wait(queues) {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+            }
+        };
+        match next_command {
+            Some(Command::Run(work)) => work(store),
+            None => break,
         }
     }
 }
@@ -216,6 +328,16 @@ impl Drop for DatabaseOwner {
 }
 
 impl DatabaseHandle {
+    /// Return a handle sharing the same storage owner whose `call` invocations
+    /// default to the high-priority control queue.
+    #[must_use]
+    pub fn with_priority_default(&self) -> Self {
+        Self {
+            sender: Arc::clone(&self.sender),
+            default_priority: true,
+        }
+    }
+
     /// Execute a typed storage operation without blocking an async worker.
     /// # Errors
     /// Rejects before admission on full/closed queues; after admission loss is unknown.
@@ -224,7 +346,24 @@ impl DatabaseHandle {
         T: Send + 'static,
         F: FnOnce(&mut Store) -> Result<T, LabError> + Send + 'static,
     {
-        let receiver = self.enqueue(operation, work)?;
+        let receiver = self.enqueue(operation, work, self.default_priority)?;
+        receiver.await.map_err(|_| {
+            LabError::OutcomeUnknown(format!(
+                "storage {operation} was admitted but reply was lost; read back durable request ID"
+            ))
+        })?
+    }
+
+    /// Execute a high-priority control/safety storage operation that preempts
+    /// queued normal commands and uses its own bounded admission queue.
+    /// # Errors
+    /// Rejects before admission on full/closed priority queues; after admission loss is unknown.
+    pub async fn call_priority<T, F>(&self, operation: &'static str, work: F) -> Result<T, LabError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Store) -> Result<T, LabError> + Send + 'static,
+    {
+        let receiver = self.enqueue(operation, work, true)?;
         receiver.await.map_err(|_| {
             LabError::OutcomeUnknown(format!(
                 "storage {operation} was admitted but reply was lost; read back durable request ID"
@@ -240,15 +379,20 @@ impl DatabaseHandle {
         T: Send + 'static,
         F: FnOnce(&mut Store) -> Result<T, LabError> + Send + 'static,
     {
-        self.enqueue(operation, work)?.blocking_recv().map_err(|_| LabError::OutcomeUnknown(format!(
-            "storage {operation} was admitted but reply was lost; read back durable request ID"
-        )))?
+        self.enqueue(operation, work, self.default_priority)?
+            .blocking_recv()
+            .map_err(|_| {
+                LabError::OutcomeUnknown(format!(
+                    "storage {operation} was admitted but reply was lost; read back durable request ID"
+                ))
+            })?
     }
 
     fn enqueue<T, F>(
         &self,
         operation: &'static str,
         work: F,
+        high_priority: bool,
     ) -> Result<oneshot::Receiver<Result<T, LabError>>, LabError>
     where
         T: Send + 'static,
@@ -262,6 +406,7 @@ impl DatabaseHandle {
             tracing::debug!(
                 event = "storage_operation",
                 operation,
+                priority = high_priority,
                 success = result.is_ok()
             );
             if reply.send(result).is_err() {
@@ -279,17 +424,196 @@ impl DatabaseHandle {
         let sender = guard
             .as_ref()
             .ok_or_else(|| LabError::ResourceLimit("storage owner is shutting down".into()))?;
-        sender.try_send(command).map_err(|error| match error {
-            mpsc::error::TrySendError::Full(_) => {
-                LabError::ResourceLimit("storage command queue is full".into())
-            }
-            mpsc::error::TrySendError::Closed(_) => {
-                LabError::Internal("storage owner unavailable before admission".into())
-            }
-        })?;
+        sender.try_send(command, high_priority)?;
         Ok(receiver)
     }
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod priority_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    static PRIORITY_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct PriorityTempRoot(PathBuf);
+
+    impl PriorityTempRoot {
+        fn new(label: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "sky-backcraft-db-priority-{label}-{}-{}",
+                std::process::id(),
+                PRIORITY_TEST_SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir(&path).expect("create database priority test root");
+            Self(path)
+        }
+    }
+
+    impl Drop for PriorityTempRoot {
+        fn drop(&mut self) {
+            let _ignored = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "single integration test proves normal queue saturation, overflow rejection, and priority preemption ordering"
+    )]
+    async fn priority_queue_preempts_saturated_normal_queue_and_drains_first() {
+        let root = PriorityTempRoot::new("preempt");
+        let owner = DatabaseOwner::open(root.0.clone()).expect("open owner");
+        let handle = owner.handle();
+
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+        let order = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let blocker_handle = handle.clone();
+        let blocker_order = Arc::clone(&order);
+        let blocker = tokio::spawn(async move {
+            blocker_handle
+                .call("priority_test_blocker", move |_store| {
+                    started_tx
+                        .send(())
+                        .map_err(|()| LabError::Internal("blocker signal".into()))?;
+                    release_rx
+                        .recv_timeout(Duration::from_secs(5))
+                        .map_err(|error| LabError::Internal(error.to_string()))?;
+                    blocker_order
+                        .lock()
+                        .expect("order lock")
+                        .push("blocker".into());
+                    Ok(())
+                })
+                .await
+        });
+        started_rx.await.expect("blocker started");
+
+        // Fill every normal queue slot (COMMAND_CAPACITY = 32).
+        let mut normal_tasks = Vec::with_capacity(COMMAND_CAPACITY);
+        for index in 0..COMMAND_CAPACITY {
+            let task_handle = handle.clone();
+            let task_order = Arc::clone(&order);
+            let rx = task_handle
+                .enqueue(
+                    "normal_queued",
+                    move |_store| {
+                        task_order
+                            .lock()
+                            .expect("order lock")
+                            .push(format!("normal-{index}"));
+                        Ok(())
+                    },
+                    false,
+                )
+                .expect("normal slot available");
+            normal_tasks.push(rx);
+        }
+
+        // Next normal call must fail closed while the normal queue is full.
+        assert!(matches!(
+            handle.call("normal_overflow", |_store| Ok(())).await,
+            Err(LabError::ResourceLimit(_))
+        ));
+
+        // Priority calls succeed despite saturated normal queue, including via with_priority_default.
+        let priority_order_1 = Arc::clone(&order);
+        let priority_handle = handle.clone();
+        let priority_rx_1 = priority_handle
+            .enqueue(
+                "priority_1",
+                move |_store| {
+                    priority_order_1
+                        .lock()
+                        .expect("order lock")
+                        .push("priority-1".into());
+                    Ok(())
+                },
+                true,
+            )
+            .expect("priority slot 1 admitted");
+
+        let priority_default = handle.with_priority_default();
+        let priority_order_2 = Arc::clone(&order);
+        let priority_task_2 = tokio::spawn(async move {
+            priority_default
+                .call("priority_default_2", move |_store| {
+                    priority_order_2
+                        .lock()
+                        .expect("order lock")
+                        .push("priority-2".into());
+                    Ok(())
+                })
+                .await
+        });
+
+        let priority_order_3 = Arc::clone(&order);
+        let priority_handle_3 = handle.clone();
+        let priority_task_3 = tokio::spawn(async move {
+            priority_handle_3
+                .call_priority("priority_3", move |_store| {
+                    priority_order_3
+                        .lock()
+                        .expect("order lock")
+                        .push("priority-3".into());
+                    Ok(())
+                })
+                .await
+        });
+
+        // Wait until both spawned priority calls are queued before releasing the blocker.
+        let wait_deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let queued_priority = {
+                let guard = handle.sender.lock().expect("sender lock");
+                let sender = guard.as_ref().expect("sender open");
+                sender.state.0.lock().expect("queues lock").priority.len()
+            };
+            if queued_priority == 3 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < wait_deadline,
+                "spawned priority calls did not enqueue"
+            );
+            tokio::task::yield_now().await;
+        }
+
+        release_tx.send(()).expect("release blocker");
+        blocker.await.expect("blocker join").expect("blocker ok");
+        priority_rx_1
+            .await
+            .expect("priority 1 recv")
+            .expect("priority 1 ok");
+        priority_task_2
+            .await
+            .expect("priority 2 join")
+            .expect("priority 2 ok");
+        priority_task_3
+            .await
+            .expect("priority 3 join")
+            .expect("priority 3 ok");
+        for rx in normal_tasks {
+            rx.await.expect("normal recv").expect("normal ok");
+        }
+
+        let observed = order.lock().expect("order lock").clone();
+        assert_eq!(observed.len(), 1 + 3 + COMMAND_CAPACITY);
+        assert_eq!(observed[0], "blocker");
+        assert!(
+            observed[1..4]
+                .iter()
+                .all(|item| item.starts_with("priority-"))
+        );
+        assert_eq!(observed[4], "normal-0");
+        assert_eq!(observed[observed.len() - 1], "normal-31");
+
+        owner.shutdown().expect("shutdown owner");
+    }
+}

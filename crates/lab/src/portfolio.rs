@@ -14,13 +14,14 @@ use crate::contracts::{
     CandleObservation, ContentHash, DatasetSnapshot, LabError, MAX_PORTFOLIO_EVENTS, MarketId,
     ModelId, PortfolioAttribution, PortfolioFillRecord, PortfolioIntentRecord, PortfolioLedger,
     PortfolioMarkRecord, PortfolioRejectionReason, PortfolioRejectionRecord, PortfolioSpec,
-    PortfolioStatus, PortfolioTotals, PriceKrw, QuoteAmount, ReasonCode, RegimeGateSpec,
-    RegimeLabel, RegimeObservation, ResolvedPlan, RunId, Side, SignedAmount, StrategyBinding,
-    StrategyKind, TerminalPolicy, UtcTimestamp, Weight,
+    PortfolioStatus, PortfolioTotals, PriceKrw, QuoteAmount, ReasonCode, RegimeEntryAction,
+    RegimeGateAction, RegimeGateSpec, RegimeLabel, RegimeObservation, RegimePositionAction,
+    ResolvedPlan, RunId, Side, SignedAmount, StrategyBinding, StrategyKind, TerminalPolicy,
+    UtcTimestamp, Weight,
 };
 use crate::engine::execution::{bps_rate, floor_to_step, market_price, tick_for};
 use crate::policy_engine::{CrossIntervalFeed, PolicyEvaluator, PreparedBarCache};
-use crate::regime::{RegimeClassifier, gate_action};
+use crate::regime::{RegimeClassifier, RegimeHysteresisState, gate_action};
 use crate::strategy::{
     ExecutionContextSnapshot, MarketContextSnapshot, PositionAccountingSnapshot, PositionView,
 };
@@ -62,7 +63,11 @@ struct MarketSlot {
     last_fill_qty: Option<AssetQuantity>,
     last_fill_at: Option<UtcTimestamp>,
     last_fill_side: Option<Side>,
-    gate: Option<(RegimeClassifier, Vec<CandleObservation>)>,
+    gate: Option<(
+        RegimeClassifier,
+        Vec<CandleObservation>,
+        RegimeHysteresisState,
+    )>,
     /// Bounded causal cross-interval feed; empty for single-interval policies.
     source_feed: CrossIntervalFeed,
 }
@@ -275,14 +280,6 @@ struct Signal {
 /// Rejects invalid specs, mismatched frozen inputs, misaligned market grids,
 /// nonzero latency, unsupported terminal policies, arithmetic or invariant
 /// failures, and explicit cancellation.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the shared-capital decision loop is one ordered state-machine phase"
-)]
-#[allow(
-    clippy::needless_range_loop,
-    reason = "the decision loop mutates and reads several market slots by index"
-)]
 pub fn run_portfolio(
     plan: &ResolvedPlan,
     datasets: &[DatasetSnapshot],
@@ -292,7 +289,94 @@ pub fn run_portfolio(
     seq_start: u64,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<PortfolioLedger, LabError> {
+    run_portfolio_with_split(
+        plan, datasets, spec, regime, run_id, seq_start, cancelled, None,
+    )
+}
+
+/// Validate the plan-level shape of a continuous portfolio split.
+///
+/// The loaded market grids are checked separately before either replay phase.
+pub(crate) fn validate_split(plan: &ResolvedPlan, split_at: UtcTimestamp) -> Result<(), LabError> {
+    let range = plan.spec.range;
+    if split_at <= range.start() || split_at >= range.end() {
+        return Err(LabError::InvalidConfig(
+            "continuous portfolio split must be strictly inside the evaluation range".into(),
+        ));
+    }
+    let final_scheduled_close = range
+        .end()
+        .0
+        .checked_sub_signed(plan.spec.decision_interval.duration())
+        .ok_or_else(|| {
+            LabError::InvalidConfig(
+                "evaluation range cannot represent its final decision close".into(),
+            )
+        })?;
+    if split_at.0 >= final_scheduled_close {
+        return Err(LabError::InvalidConfig(
+            "continuous portfolio split must precede the final scheduled decision close".into(),
+        ));
+    }
+    let split_range = crate::contracts::UtcRange::new(range.start(), split_at)?;
+    split_range.aligned(plan.spec.decision_interval)?;
+    split_range.aligned(plan.spec.execution_resolution)?;
+    Ok(())
+}
+
+/// Run one shared-capital portfolio continuously across two in-memory phases.
+///
+/// The first phase stops after evaluating the split-time decision. The second
+/// phase consumes that pending decision, continues the same owned replay state,
+/// and performs terminal accounting once at the end of the full range.
+///
+/// # Errors
+/// Rejects invalid split boundaries and the same run inputs/errors as
+/// `run_portfolio`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "same portfolio inputs as run_portfolio plus the requested split boundary"
+)]
+pub(crate) fn run_portfolio_split_continuous(
+    plan: &ResolvedPlan,
+    datasets: &[DatasetSnapshot],
+    spec: &PortfolioSpec,
+    regime: Option<&RegimeGateSpec>,
+    run_id: &RunId,
+    seq_start: u64,
+    cancelled: &dyn Fn() -> bool,
+    split_at: UtcTimestamp,
+) -> Result<PortfolioLedger, LabError> {
+    run_portfolio_with_split(
+        plan,
+        datasets,
+        spec,
+        regime,
+        run_id,
+        seq_start,
+        cancelled,
+        Some(split_at),
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "keeps the established run inputs and adds only an optional in-memory boundary"
+)]
+fn run_portfolio_with_split(
+    plan: &ResolvedPlan,
+    datasets: &[DatasetSnapshot],
+    spec: &PortfolioSpec,
+    regime: Option<&RegimeGateSpec>,
+    run_id: &RunId,
+    seq_start: u64,
+    cancelled: &dyn Fn() -> bool,
+    split_at: Option<UtcTimestamp>,
+) -> Result<PortfolioLedger, LabError> {
     plan.spec.validate()?;
+    if let Some(split_at) = split_at {
+        validate_split(plan, split_at)?;
+    }
     spec.validate()?;
     if let Some(regime) = regime {
         regime.validate()?;
@@ -323,65 +407,198 @@ pub fn run_portfolio(
             participation_cap, ..
         } => participation_cap,
     };
-    let mut slots = market_slots(plan, datasets, spec, regime, run_id)?;
-    // One shared decision timeline inside the evaluation range; every market
-    // must close a decision bar at the same instants or arbitration is
-    // undefined and the run fails closed.
-    let timeline = shared_timeline(&slots, plan)?;
-    for slot in &mut slots {
-        for bar in slot.decision_bars.iter() {
-            if bar.candle.close_time_utc >= plan.spec.range.start() {
-                break;
-            }
-            let view = PositionView::cash()?;
-            slot.source_feed
-                .feed_until(&mut slot.evaluator, bar.candle.close_time_utc)?;
-            slot.evaluator.observe(bar, view, None)?;
+    let (mut replay, split_index) = PortfolioReplay::new(
+        plan,
+        datasets,
+        spec,
+        regime,
+        run_id,
+        seq_start,
+        participation_cap,
+        split_at,
+    )?;
+    if let Some(split_index) = split_index {
+        replay.run_phase(split_index + 1, Some(split_index), cancelled)?;
+        if replay
+            .pending_round
+            .as_ref()
+            .is_none_or(|pending| pending.step_index != split_index)
+        {
+            return Err(LabError::Internal(
+                "portfolio split did not retain its boundary decision".into(),
+            ));
         }
-        if let Some((gate, gate_bars)) = &mut slot.gate {
-            for bar in gate_bars {
+        let step_count = replay.timeline.len();
+        replay.run_phase(step_count, None, cancelled)?;
+    } else {
+        let step_count = replay.timeline.len();
+        replay.run_phase(step_count, None, cancelled)?;
+    }
+    replay.finish()
+}
+
+struct PendingPortfolioRound {
+    step_index: usize,
+    time: UtcTimestamp,
+    signals: Vec<Signal>,
+    regime_gross_cap: Option<Weight>,
+}
+
+/// Owned state for both phases of one shared-capital portfolio replay.
+struct PortfolioReplay<'a> {
+    plan: &'a ResolvedPlan,
+    regime: Option<&'a RegimeGateSpec>,
+    run_id: &'a RunId,
+    participation_cap: Weight,
+    adaptive_controls: Option<(u32, u32)>,
+    timeline: Vec<UtcTimestamp>,
+    next_step: usize,
+    pending_round: Option<PendingPortfolioRound>,
+    slots: Vec<MarketSlot>,
+    cash: SharedCash,
+    state: RunnerState,
+}
+
+impl<'a> PortfolioReplay<'a> {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "constructs the one replay owner from the established runner inputs"
+    )]
+    fn new(
+        plan: &'a ResolvedPlan,
+        datasets: &[DatasetSnapshot],
+        spec: &PortfolioSpec,
+        regime: Option<&'a RegimeGateSpec>,
+        run_id: &'a RunId,
+        seq_start: u64,
+        participation_cap: Weight,
+        split_at: Option<UtcTimestamp>,
+    ) -> Result<(Self, Option<usize>), LabError> {
+        let mut slots = market_slots(plan, datasets, spec, regime, run_id)?;
+        let timeline = shared_timeline(&slots, plan)?;
+        let split_index = split_at
+            .map(|split_at| executable_split_index(&slots, &timeline, split_at))
+            .transpose()?;
+        let adaptive_controls =
+            regime.and_then(|regime_spec| regime_spec.rules.adaptive_controls());
+        for slot in &mut slots {
+            for bar in slot.decision_bars.iter() {
                 if bar.candle.close_time_utc >= plan.spec.range.start() {
                     break;
                 }
-                gate.observe(bar, plan.spec.decision_interval)?;
+                let view = PositionView::cash()?;
+                slot.source_feed
+                    .feed_until(&mut slot.evaluator, bar.candle.close_time_utc)?;
+                slot.evaluator.observe(bar, view, None)?;
+            }
+            if let Some((gate, gate_bars, hysteresis)) = &mut slot.gate {
+                for bar in gate_bars {
+                    if bar.candle.close_time_utc >= plan.spec.range.start() {
+                        break;
+                    }
+                    let observation = gate.observe(bar, plan.spec.decision_interval)?;
+                    if let (Some(observation), Some((hysteresis_bars, min_dwell_bars))) =
+                        (observation, adaptive_controls)
+                    {
+                        let _ =
+                            hysteresis.observe(observation.regime, hysteresis_bars, min_dwell_bars);
+                    }
+                }
             }
         }
+        let cash = SharedCash {
+            initial: spec.initial_cash.get(),
+            total: spec.initial_cash.get(),
+            reserved: Decimal::ZERO,
+        };
+        let state = RunnerState {
+            seq: seq_start,
+            spec: spec.clone(),
+            intents: Vec::new(),
+            fills: Vec::new(),
+            rejections: Vec::new(),
+            marks: Vec::new(),
+            observations: Vec::new(),
+            peak_equity: spec.initial_cash.get(),
+            record_count: 0,
+            portfolio_exposure_seconds: 0,
+        };
+        Ok((
+            Self {
+                plan,
+                regime,
+                run_id,
+                participation_cap,
+                adaptive_controls,
+                timeline,
+                next_step: 0,
+                pending_round: None,
+                slots,
+                cash,
+                state,
+            },
+            split_index,
+        ))
     }
-    let mut cash = SharedCash {
-        initial: spec.initial_cash.get(),
-        total: spec.initial_cash.get(),
-        reserved: Decimal::ZERO,
-    };
-    let mut state = RunnerState {
-        seq: seq_start,
-        spec: spec.clone(),
-        intents: Vec::new(),
-        fills: Vec::new(),
-        rejections: Vec::new(),
-        marks: Vec::new(),
-        observations: Vec::new(),
-        peak_equity: spec.initial_cash.get(),
-        record_count: 0,
-        portfolio_exposure_seconds: 0,
-    };
-    for (step_index, time) in timeline.iter().enumerate() {
+
+    /// Run complete rounds up to `end_exclusive`; optionally leave one evaluated
+    /// boundary round pending so the next phase must consume that owned state.
+    fn run_phase(
+        &mut self,
+        end_exclusive: usize,
+        defer_after_evaluation_at: Option<usize>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(), LabError> {
+        if self.pending_round.is_some() {
+            self.settle_pending_round()?;
+        }
+        while self.next_step < end_exclusive {
+            let step_index = self.next_step;
+            let pending_round = self.prepare_round(step_index, cancelled)?;
+            self.pending_round = Some(pending_round);
+            self.next_step = step_index
+                .checked_add(1)
+                .ok_or_else(|| LabError::ResourceLimit("portfolio time cursor overflow".into()))?;
+            if defer_after_evaluation_at == Some(step_index) {
+                return Ok(());
+            }
+            self.settle_pending_round()?;
+        }
+        Ok(())
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one shared decision mark evaluates every slot and advances its causal gates"
+    )]
+    #[allow(
+        clippy::needless_range_loop,
+        reason = "the decision round mutates and reads several market slots by index"
+    )]
+    fn prepare_round(
+        &mut self,
+        step_index: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<PendingPortfolioRound, LabError> {
+        let time = *self
+            .timeline
+            .get(step_index)
+            .ok_or_else(|| LabError::Internal("portfolio time cursor exceeded its grid".into()))?;
         crate::engine::check_cancelled(cancelled)?;
-        let marked = mark_state(&slots, cash.total, *time)?;
-        state.push_mark(&marked, &slots, &cash, *time)?;
+        let marked = mark_state(&self.slots, self.cash.total, time)?;
+        self.state
+            .push_mark(&marked, &self.slots, &self.cash, time)?;
         let mut signals = Vec::new();
-        #[allow(
-            clippy::needless_range_loop,
-            reason = "the loop mutates and reads several market slots by index"
-        )]
-        for slot_index in 0..slots.len() {
-            let Some(bar) = decision_bar_at(&slots[slot_index], *time).cloned() else {
+        let mut regime_gross_cap: Option<Weight> = None;
+        for slot_index in 0..self.slots.len() {
+            let Some(bar) = decision_bar_at(&self.slots[slot_index], time).cloned() else {
                 return Err(LabError::DataGap(format!(
                     "market {} lacks a decision bar at {time}",
-                    slots[slot_index].market
+                    self.slots[slot_index].market
                 )));
             };
             let position_value = checked_mul(
-                slots[slot_index].qty,
+                self.slots[slot_index].qty,
                 bar.candle.close.get(),
                 "position value",
             )?;
@@ -391,7 +608,7 @@ pub fn run_portfolio(
                 checked_div(position_value, marked.equity, "actual weight")?
             };
             {
-                let slot = &mut slots[slot_index];
+                let slot = &mut self.slots[slot_index];
                 if slot.qty > Decimal::ZERO {
                     if slot.episode_opened_at.is_none() {
                         slot.episode_opened_at = Some(bar.candle.close_time_utc);
@@ -408,9 +625,9 @@ pub fn run_portfolio(
                     slot.decision_marks_since_open = 0;
                 }
             }
-            let holding = slots[slot_index].qty > Decimal::ZERO;
-            let rules = plan.spec.rules_at(*time)?;
-            let fees = plan.spec.fee_policy_at(*time)?;
+            let holding = self.slots[slot_index].qty > Decimal::ZERO;
+            let rules = self.plan.spec.rules_at(time)?;
+            let fees = self.plan.spec.fee_policy_at(time)?;
             let close = bar.candle.close;
             let tick = PriceKrw::new(tick_for(close.get(), rules)?)?;
             let market_snapshot = MarketContextSnapshot {
@@ -420,22 +637,22 @@ pub fn run_portfolio(
                 tick_size_krw: tick,
                 sell_fee_bps: fees.sell,
                 buy_fee_bps: fees.buy,
-                tradable: rules.tradable_at(*time),
+                tradable: rules.tradable_at(time),
             };
             let execution_snapshot = ExecutionContextSnapshot {
-                episode_fill_count: slots[slot_index].episode_fill_count,
-                episode_buy_fill_count: slots[slot_index].episode_buy_fill_count,
-                episode_sell_fill_count: slots[slot_index].episode_sell_fill_count,
-                last_fill_price: slots[slot_index].last_fill_price,
-                last_fill_qty: slots[slot_index].last_fill_qty,
-                last_fill_at: slots[slot_index].last_fill_at,
-                last_fill_side: slots[slot_index].last_fill_side,
+                episode_fill_count: self.slots[slot_index].episode_fill_count,
+                episode_buy_fill_count: self.slots[slot_index].episode_buy_fill_count,
+                episode_sell_fill_count: self.slots[slot_index].episode_sell_fill_count,
+                last_fill_price: self.slots[slot_index].last_fill_price,
+                last_fill_qty: self.slots[slot_index].last_fill_qty,
+                last_fill_at: self.slots[slot_index].last_fill_at,
+                last_fill_side: self.slots[slot_index].last_fill_side,
                 has_pending_order: false,
                 pending_remaining_notional_krw: QuoteAmount::new(Decimal::ZERO)?,
                 pending_partially_filled: false,
             };
             let accounting_snapshot = if holding {
-                let slot = &slots[slot_index];
+                let slot = &self.slots[slot_index];
                 let qty = slot.qty;
                 let price_basis = slot.price_basis;
                 let entry_fee = slot.open_entry_fee;
@@ -454,7 +671,7 @@ pub fn run_portfolio(
                 let net_unrealized =
                     checked_sub(position_value, total_cost_basis, "portfolio net unrealized")?;
                 let (exit_price, exit_unit_cost) =
-                    market_price(close, Side::Sell, &plan.spec.costs, rules)?;
+                    market_price(close, Side::Sell, &self.plan.spec.costs, rules)?;
                 let exit_notional =
                     checked_mul(qty, exit_price.get(), "portfolio estimated exit notional")?;
                 let sell_fee_rate = bps_rate(fees.sell)?;
@@ -487,9 +704,9 @@ pub fn run_portfolio(
                     estimated_exit_fee_krw: QuoteAmount::new(exit_fee)?,
                     estimated_exit_embedded_cost_krw: QuoteAmount::new(exit_embedded_cost)?,
                     estimated_liquidation_net_pnl_krw: SignedAmount::new(liquidation_net_pnl)?,
-                    cash_total_krw: QuoteAmount::new(cash.total)?,
-                    cash_free_krw: QuoteAmount::new(cash.free()?)?,
-                    cash_locked_krw: QuoteAmount::new(cash.reserved)?,
+                    cash_total_krw: QuoteAmount::new(self.cash.total)?,
+                    cash_free_krw: QuoteAmount::new(self.cash.free()?)?,
+                    cash_locked_krw: QuoteAmount::new(self.cash.reserved)?,
                     equity_krw: QuoteAmount::new(marked.equity)?,
                     cumulative_realized_pnl_krw: SignedAmount::new(slot.realized)?,
                     cumulative_fees_krw: QuoteAmount::new(slot.fees)?,
@@ -498,18 +715,19 @@ pub fn run_portfolio(
                 None
             };
             let view = PositionView {
-                actual_qty: AssetQuantity::new(slots[slot_index].qty)?,
+                actual_qty: AssetQuantity::new(self.slots[slot_index].qty)?,
                 actual_weight: Weight::new(actual_weight)?,
                 episode_opened_at: holding
-                    .then_some(slots[slot_index].episode_opened_at)
+                    .then_some(self.slots[slot_index].episode_opened_at)
                     .flatten(),
-                held_decision_bars: holding.then_some(slots[slot_index].decision_marks_since_open),
+                held_decision_bars: holding
+                    .then_some(self.slots[slot_index].decision_marks_since_open),
                 execution: Some(execution_snapshot),
                 accounting: accounting_snapshot,
                 market: Some(market_snapshot),
             };
             let evaluation = {
-                let slot = &mut slots[slot_index];
+                let slot = &mut self.slots[slot_index];
                 slot.source_feed
                     .feed_until(&mut slot.evaluator, bar.candle.close_time_utc)?;
                 slot.evaluator.observe(&bar, view, None)?
@@ -520,21 +738,72 @@ pub fn run_portfolio(
                 )
             })?;
             let mut target = evaluation.constrained_target_weight.get();
-            if let (Some(regime_spec), Some((gate, _))) = (regime, &mut slots[slot_index].gate) {
+            if let (Some(regime_spec), Some((gate, _, hysteresis))) =
+                (self.regime, &mut self.slots[slot_index].gate)
+            {
                 // Warmup-incomplete classification applies the frozen UNKNOWN
                 // rule: the gate never silently bypasses itself.
-                let observation = gate.observe(&bar, plan.spec.decision_interval)?;
-                let action = match &observation {
-                    Some(observation) => gate_action(regime_spec, observation.regime),
-                    None => gate_action(regime_spec, RegimeLabel::Unknown),
-                };
-                if !action.allows_entries() && target > Decimal::ZERO {
-                    target = Decimal::ZERO;
-                } else if let Some(cap) = action.exposure_cap() {
-                    target = target.min(cap.get());
+                let mut observation = gate.observe(&bar, self.plan.spec.decision_interval)?;
+                let classified_regime = observation
+                    .as_ref()
+                    .map_or(RegimeLabel::Unknown, |observation| observation.regime);
+                let applied_regime =
+                    if let Some((hysteresis_bars, min_dwell_bars)) = self.adaptive_controls {
+                        hysteresis.observe(classified_regime, hysteresis_bars, min_dwell_bars)
+                    } else {
+                        classified_regime
+                    };
+                let action = gate_action(regime_spec, applied_regime);
+                match &action {
+                    RegimeGateAction::AdaptiveV1 {
+                        entry,
+                        position,
+                        risk_budget,
+                        ..
+                    } => {
+                        if holding {
+                            target = match position {
+                                RegimePositionAction::FollowStrategy => target,
+                                RegimePositionAction::HoldExisting => target.min(actual_weight),
+                                RegimePositionAction::ReduceTo { max_weight } => {
+                                    target.min(actual_weight).min(max_weight.get())
+                                }
+                                RegimePositionAction::Liquidate => Decimal::ZERO,
+                            };
+                            if *entry == RegimeEntryAction::Block {
+                                target = target.min(actual_weight);
+                            }
+                        } else if *entry == RegimeEntryAction::Block {
+                            target = Decimal::ZERO;
+                        }
+                        if let Some(cap) = risk_budget.max_gross_exposure() {
+                            // Any market's regime can tighten the shared
+                            // account budget; the strictest active cap wins.
+                            regime_gross_cap = Some(match regime_gross_cap {
+                                Some(current) if current.get() <= cap.get() => current,
+                                _ => cap,
+                            });
+                        }
+                    }
+                    RegimeGateAction::Enabled
+                    | RegimeGateAction::Disabled
+                    | RegimeGateAction::ReducedExposure { .. } => {
+                        // Keep the legacy target semantics for existing
+                        // serialized gates; ADAPTIVE_V1 is explicit opt-in.
+                        if !action.allows_entries() && target > Decimal::ZERO {
+                            target = Decimal::ZERO;
+                        } else if let Some(cap) = action.exposure_cap() {
+                            target = target.min(cap.get());
+                        }
+                    }
+                }
+                if let Some(observation) = &mut observation {
+                    // The ledger records the regime actually applied by the
+                    // gate; causal_input_digest remains the classifier input.
+                    observation.regime = applied_regime;
                 }
                 if let Some(observation) = observation {
-                    state.observations.push(observation);
+                    self.state.observations.push(observation);
                 }
             }
             signals.push(Signal {
@@ -543,132 +812,200 @@ pub fn run_portfolio(
                 raw_target: evaluation.raw_target_weight.get(),
             });
         }
+        Ok(PendingPortfolioRound {
+            step_index,
+            time,
+            signals,
+            regime_gross_cap,
+        })
+    }
+
+    fn settle_pending_round(&mut self) -> Result<(), LabError> {
+        let pending = self.pending_round.take().ok_or_else(|| {
+            LabError::Internal("portfolio phase has no pending decision round".into())
+        })?;
         arbitrate_and_fill(
-            &mut slots,
-            &mut cash,
-            &mut state,
-            &signals,
-            *time,
-            plan,
-            participation_cap,
+            &mut self.slots,
+            &mut self.cash,
+            &mut self.state,
+            &pending.signals,
+            pending.time,
+            self.plan,
+            self.participation_cap,
+            pending.regime_gross_cap,
         )?;
-        let next_time = if let Some(next) = timeline.get(step_index + 1) {
-            *next
-        } else {
-            plan.spec.range.end()
-        };
-        let step_seconds = u64::try_from((next_time.0 - time.0).num_seconds()).unwrap_or(0);
+        let next_time = self
+            .timeline
+            .get(pending.step_index + 1)
+            .copied()
+            .unwrap_or(self.plan.spec.range.end());
+        let step_seconds = u64::try_from((next_time.0 - pending.time.0).num_seconds()).unwrap_or(0);
         if step_seconds > 0 {
             let mut portfolio_has_position = false;
-            for slot in &mut slots {
+            for slot in &mut self.slots {
                 if slot.qty > Decimal::ZERO {
                     slot.exposure_seconds = slot.exposure_seconds.saturating_add(step_seconds);
                     portfolio_has_position = true;
                 }
             }
             if portfolio_has_position {
-                state.portfolio_exposure_seconds = state
+                self.state.portfolio_exposure_seconds = self
+                    .state
                     .portfolio_exposure_seconds
                     .saturating_add(step_seconds);
             }
         }
+        Ok(())
     }
-    // Terminal handling: optional liquidation at the terminal execution close.
-    if plan.spec.terminal_policy == TerminalPolicy::LiquidateScenario {
-        let terminal_time = plan.spec.range.end();
-        #[allow(
-            clippy::needless_range_loop,
-            reason = "terminal liquidation mutates each slot by index after reads"
-        )]
-        for slot_index in 0..slots.len() {
-            if slots[slot_index].qty.is_zero() {
-                continue;
-            }
-            let bar = slots[slot_index]
-                .execution_bars
-                .last()
-                .cloned()
-                .ok_or_else(|| LabError::DataGap("terminal execution bar missing".into()))?;
-            if bar.candle.close_time_utc != terminal_time {
-                return Err(LabError::DataGap(
-                    "terminal execution bar does not close at the range end".into(),
-                ));
-            }
-            let liquidity_index = slots[slot_index]
-                .execution_bars
-                .len()
-                .checked_sub(2)
-                .ok_or_else(|| {
-                    LabError::InsufficientWarmup(
-                        "terminal liquidation needs a prior liquidity bar".into(),
-                    )
-                })?;
-            let liquidity_source = slots[slot_index].execution_bars[liquidity_index].clone();
-            let terminal_qty = slots[slot_index].qty;
-            execute_fill(
-                &mut slots[slot_index],
-                &mut cash,
-                &mut state,
-                Side::Sell,
-                terminal_qty,
-                None,
-                bar.candle.close.get(),
-                bar.candle.close.get(),
-                &bar,
-                &liquidity_source,
-                participation_cap,
-                plan,
-                ReasonCode::ArtificialTerminalExit,
-                terminal_time,
-                terminal_time,
-            )?;
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "terminal liquidation and portfolio-wide accounting close the one completed run"
+    )]
+    #[allow(
+        clippy::needless_range_loop,
+        reason = "terminal liquidation mutates each slot by index after reads"
+    )]
+    fn finish(mut self) -> Result<PortfolioLedger, LabError> {
+        if self.pending_round.is_some() || self.next_step != self.timeline.len() {
+            return Err(LabError::Internal(
+                "portfolio finalization began before both replay phases completed".into(),
+            ));
         }
-    }
-    let terminal_time = plan.spec.range.end();
-    let terminal_mark = mark_state(&slots, cash.total, terminal_time)?;
-    state.push_mark(&terminal_mark, &slots, &cash, terminal_time)?;
-    let attribution = attribution(&slots, terminal_time)?;
-    let totals = totals(&slots, &cash, &state, terminal_time)?;
-    reconcile(&slots, &cash)?;
-    // Attribution reconciliation: the per-asset contributions must explain the
-    // whole portfolio PnL inside the accounting tolerance (doc §16).
-    {
-        let portfolio_pnl =
-            checked_sub(totals.terminal_equity.get(), cash.initial, "portfolio pnl")?;
-        let explained = attribution
+        if self.plan.spec.terminal_policy == TerminalPolicy::LiquidateScenario {
+            let terminal_time = self.plan.spec.range.end();
+            for slot_index in 0..self.slots.len() {
+                if self.slots[slot_index].qty.is_zero() {
+                    continue;
+                }
+                let bar = self.slots[slot_index]
+                    .execution_bars
+                    .last()
+                    .cloned()
+                    .ok_or_else(|| LabError::DataGap("terminal execution bar missing".into()))?;
+                if bar.candle.close_time_utc != terminal_time {
+                    return Err(LabError::DataGap(
+                        "terminal execution bar does not close at the range end".into(),
+                    ));
+                }
+                let liquidity_index = self.slots[slot_index]
+                    .execution_bars
+                    .len()
+                    .checked_sub(2)
+                    .ok_or_else(|| {
+                        LabError::InsufficientWarmup(
+                            "terminal liquidation needs a prior liquidity bar".into(),
+                        )
+                    })?;
+                let liquidity_source =
+                    self.slots[slot_index].execution_bars[liquidity_index].clone();
+                let terminal_qty = self.slots[slot_index].qty;
+                execute_fill(
+                    &mut self.slots[slot_index],
+                    &mut self.cash,
+                    &mut self.state,
+                    Side::Sell,
+                    terminal_qty,
+                    None,
+                    bar.candle.close.get(),
+                    bar.candle.close.get(),
+                    &bar,
+                    &liquidity_source,
+                    self.participation_cap,
+                    self.plan,
+                    ReasonCode::ArtificialTerminalExit,
+                    terminal_time,
+                    terminal_time,
+                )?;
+            }
+        }
+        let terminal_time = self.plan.spec.range.end();
+        let terminal_mark = mark_state(&self.slots, self.cash.total, terminal_time)?;
+        self.state
+            .push_mark(&terminal_mark, &self.slots, &self.cash, terminal_time)?;
+        let attribution = attribution(&self.slots, terminal_time)?;
+        let totals = totals(&self.slots, &self.cash, &self.state, terminal_time)?;
+        reconcile(&self.slots, &self.cash)?;
+        // Attribution reconciliation: per-asset contributions explain whole-run PnL.
+        {
+            let portfolio_pnl = checked_sub(
+                totals.terminal_equity.get(),
+                self.cash.initial,
+                "portfolio pnl",
+            )?;
+            let explained = attribution
+                .iter()
+                .map(|item| {
+                    item.realized_pnl
+                        .get()
+                        .checked_add(item.unrealized_pnl.get())
+                        .and_then(|value| value.checked_sub(item.fees.get()))
+                })
+                .sum::<Option<Decimal>>()
+                .ok_or_else(|| LabError::AccountingInvariant("attribution sum overflow".into()))?;
+            let residual = checked_sub(portfolio_pnl, explained, "attribution residual")?;
+            if residual.abs() > NUMERIC_TOLERANCE {
+                return Err(LabError::AccountingInvariant(format!(
+                    "attribution does not reconcile: portfolio_pnl={portfolio_pnl}, explained={explained}, residual={residual}"
+                )));
+            }
+        }
+        let model_ids = self
+            .slots
             .iter()
-            .map(|item| {
-                item.realized_pnl
-                    .get()
-                    .checked_add(item.unrealized_pnl.get())
-                    .and_then(|value| value.checked_sub(item.fees.get()))
-            })
-            .sum::<Option<Decimal>>()
-            .ok_or_else(|| LabError::AccountingInvariant("attribution sum overflow".into()))?;
-        let residual = checked_sub(portfolio_pnl, explained, "attribution residual")?;
-        if residual.abs() > NUMERIC_TOLERANCE {
-            return Err(LabError::AccountingInvariant(format!(
-                "attribution does not reconcile: portfolio_pnl={portfolio_pnl}, explained={explained}, residual={residual}"
+            .map(|slot| slot.model_id.clone())
+            .collect();
+        let state = self.state;
+        Ok(PortfolioLedger {
+            run_id: self.run_id.clone(),
+            model_ids,
+            spec: state.spec,
+            decision_interval: self.plan.spec.decision_interval,
+            execution_resolution: self.plan.spec.execution_resolution,
+            status: PortfolioStatus::Completed,
+            status_reason: None,
+            intents: state.intents,
+            fills: state.fills,
+            rejections: state.rejections,
+            marks: state.marks,
+            attribution,
+            totals,
+            regime_observations: state.observations,
+            last_event_seq: state.seq.saturating_sub(1),
+        })
+    }
+}
+
+fn executable_split_index(
+    slots: &[MarketSlot],
+    timeline: &[UtcTimestamp],
+    split_at: UtcTimestamp,
+) -> Result<usize, LabError> {
+    let index = timeline.binary_search(&split_at).map_err(|_| {
+        LabError::InvalidConfig(
+            "continuous portfolio split must match a shared decision close".into(),
+        )
+    })?;
+    if index == 0 || index + 1 >= timeline.len() {
+        return Err(LabError::InvalidConfig(
+            "continuous portfolio split must be a strict interior point of the shared grid".into(),
+        ));
+    }
+    for slot in slots {
+        let execution_index = execution_bar_index_at(slot, split_at).ok_or_else(|| {
+            LabError::DataGap(format!(
+                "market {} has no executable open at portfolio split {split_at}",
+                slot.market
+            ))
+        })?;
+        if execution_index == 0 {
+            return Err(LabError::InsufficientWarmup(format!(
+                "market {} has no prior liquidity bar at portfolio split {split_at}",
+                slot.market
             )));
         }
     }
-    Ok(PortfolioLedger {
-        run_id: run_id.clone(),
-        model_ids: slots.iter().map(|slot| slot.model_id.clone()).collect(),
-        spec: spec.clone(),
-        decision_interval: plan.spec.decision_interval,
-        execution_resolution: plan.spec.execution_resolution,
-        status: PortfolioStatus::Completed,
-        status_reason: None,
-        intents: state.intents,
-        fills: state.fills,
-        rejections: state.rejections,
-        marks: state.marks,
-        attribution,
-        totals,
-        regime_observations: state.observations,
-        last_event_seq: state.seq.saturating_sub(1),
-    })
+    Ok(index)
 }
 
 /// One strategy binding per market, matching the portfolio asset list.
@@ -780,6 +1117,7 @@ fn market_slots(
                         plan_dataset_digest(plan),
                     ),
                     gate_bars,
+                    RegimeHysteresisState::default(),
                 ))
             }
             None => None,
@@ -968,6 +1306,7 @@ fn arbitrate_and_fill(
     time: UtcTimestamp,
     plan: &ResolvedPlan,
     participation_cap: Weight,
+    regime_gross_cap: Option<Weight>,
 ) -> Result<(), LabError> {
     if signals.is_empty() {
         return Ok(());
@@ -1086,6 +1425,7 @@ fn arbitrate_and_fill(
             plan,
             equity,
             participation_cap,
+            regime_gross_cap,
         )?;
     } else {
         for (rank, signal) in buys.iter().enumerate() {
@@ -1099,6 +1439,7 @@ fn arbitrate_and_fill(
                 plan,
                 equity,
                 participation_cap,
+                regime_gross_cap,
             )?;
         }
     }
@@ -1138,6 +1479,7 @@ fn allocate_pro_rata(
     plan: &ResolvedPlan,
     equity: Decimal,
     participation_cap: Weight,
+    regime_gross_cap: Option<Weight>,
 ) -> Result<(), LabError> {
     // Pro-rata scales every competing buy by one common factor so the shared
     // pool is never double-spent and no buy is silently preferred.
@@ -1179,7 +1521,7 @@ fn allocate_pro_rata(
         cash_demands.push(cash_demand);
     }
 
-    let gross = state.spec.risk.max_gross_exposure.get();
+    let gross = gross_exposure_cap(state, regime_gross_cap);
     let gross_headroom = checked_sub(
         checked_mul(gross, equity, "gross budget")?,
         gross_value(slots, time)?,
@@ -1223,7 +1565,7 @@ fn allocate_pro_rata(
 
         if allocation < min_notional || allocation.is_zero() {
             let binding = if allocation.is_zero() {
-                binding_reason(slots, cash, state, signal, equity, time)?
+                binding_reason(slots, cash, state, signal, equity, time, regime_gross_cap)?
             } else {
                 PortfolioRejectionReason::MinNotional
             };
@@ -1281,6 +1623,15 @@ fn desired_notional(
     Ok(checked_sub(target_value, position_value, "buy gap")?.max(Decimal::ZERO))
 }
 
+fn gross_exposure_cap(state: &RunnerState, regime_gross_cap: Option<Weight>) -> Decimal {
+    state
+        .spec
+        .risk
+        .max_gross_exposure
+        .get()
+        .min(regime_gross_cap.map_or(Decimal::ONE, Weight::get))
+}
+
 /// Combined headroom for one buy: asset cap, gross cap and cash reserve.
 fn buy_headroom(
     slots: &[MarketSlot],
@@ -1288,8 +1639,9 @@ fn buy_headroom(
     state: &RunnerState,
     equity: Decimal,
     time: UtcTimestamp,
+    regime_gross_cap: Option<Weight>,
 ) -> Result<Decimal, LabError> {
-    let gross = state.spec.risk.max_gross_exposure.get();
+    let gross = gross_exposure_cap(state, regime_gross_cap);
     let gross_headroom = checked_sub(
         checked_mul(gross, equity, "gross budget")?,
         gross_value(slots, time)?,
@@ -1314,6 +1666,7 @@ fn binding_reason(
     signal: &Signal,
     equity: Decimal,
     time: UtcTimestamp,
+    regime_gross_cap: Option<Weight>,
 ) -> Result<PortfolioRejectionReason, LabError> {
     let slot = &slots[signal.slot_index];
     let close = close_at(slot, time)?;
@@ -1331,7 +1684,7 @@ fn binding_reason(
     } else {
         checked_div(checked_sub(peak, equity, "drawdown")?, peak, "drawdown")?
     };
-    let gross_headroom = buy_headroom(slots, cash, state, equity, time)?;
+    let gross_headroom = buy_headroom(slots, cash, state, equity, time, regime_gross_cap)?;
     if stop > Decimal::ZERO && drawdown >= stop {
         Ok(PortfolioRejectionReason::PortfolioStop)
     } else if asset_headroom.is_zero() {
@@ -1354,6 +1707,7 @@ fn allocate_buy(
     plan: &ResolvedPlan,
     equity: Decimal,
     participation_cap: Weight,
+    regime_gross_cap: Option<Weight>,
 ) -> Result<(), LabError> {
     let market = slots[signal.slot_index].market.clone();
     let requested = desired_notional(slots, signal, equity, time)?;
@@ -1388,7 +1742,7 @@ fn allocate_buy(
         "asset headroom",
     )?
     .max(Decimal::ZERO);
-    let gross = state.spec.risk.max_gross_exposure.get();
+    let gross = gross_exposure_cap(state, regime_gross_cap);
     let gross_headroom = checked_sub(
         checked_mul(gross, equity, "gross budget")?,
         gross_value(slots, time)?,

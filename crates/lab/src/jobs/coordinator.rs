@@ -36,9 +36,10 @@ fn private_event_generation(event: &PrivateAccountEvent) -> u64 {
 fn invalidate_private_generation(
     readiness: &crate::upbit::realtime::PrivateReadinessFence,
     generation: u64,
-) -> Result<(), LabError> {
+) -> Result<Option<u64>, LabError> {
     match readiness.invalidate_for_recovery(generation) {
-        Ok(_) | Err(crate::upbit::realtime::PrivateRealtimeError::StaleGeneration) => Ok(()),
+        Ok(next_generation) => Ok(Some(next_generation)),
+        Err(crate::upbit::realtime::PrivateRealtimeError::StaleGeneration) => Ok(None),
         Err(error) => Err(LabError::Internal(format!(
             "private readiness invalidation failed: {error}"
         ))),
@@ -56,16 +57,40 @@ fn private_recovery_error_is_transient(error: &LabError) -> bool {
     )
 }
 
+fn is_transient_storage_backpressure(error: &LabError) -> bool {
+    matches!(
+        error,
+        LabError::ResourceLimit(message) if message.contains("storage command queue is full")
+    )
+}
+
+fn handle_reconcile_outcome(outcome: Result<(), LabError>) -> Result<(), LabError> {
+    match outcome {
+        Ok(()) => Ok(()),
+        Err(error) if is_transient_storage_backpressure(&error) => {
+            tracing::warn!(event = "coordinator_reconcile_deferred", error = %error);
+            Ok(())
+        }
+        Err(error) if matches!(error, LabError::StoragePressure(_)) => {
+            tracing::warn!(
+                event = "coordinator_storage_pressure_deferred",
+                error = %error,
+                disposition = "COORDINATOR_CONTINUES_FOR_MAINTENANCE"
+            );
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
 fn disable_private_lane(
     readiness: &crate::upbit::realtime::PrivateReadinessFence,
     generation: u64,
     failure: crate::upbit::realtime::PrivateRealtimeFailure,
     baseline_sequence: &mut Option<(u64, u64)>,
-    private_events: &mut Option<tokio::sync::mpsc::Receiver<PrivateAccountEvent>>,
 ) {
     readiness.mark_owner_failure(generation, failure);
     *baseline_sequence = None;
-    *private_events = None;
 }
 
 #[derive(Debug)]
@@ -170,14 +195,13 @@ impl JobService {
                             generation,
                             crate::upbit::realtime::PrivateRealtimeFailure::ConsumerClosed,
                             &mut private_baseline_sequence,
-                            &mut private_events,
                         );
                         private_health = None;
                         super::realtime_runtime::publish_status_if_changed(&self);
                     }
                 }
                 CoordinatorWake::MarketData | CoordinatorWake::Safety => {
-                    self.reconcile_active_sessions(&mut active_subscriptions)
+                    self.reconcile_active_sessions_or_defer(&mut active_subscriptions)
                         .await?;
                 }
                 CoordinatorWake::PrivateEvent(event) => {
@@ -186,17 +210,28 @@ impl JobService {
                             "private event arrived without an owned readiness fence".into(),
                         ));
                     };
+                    if readiness.snapshot().state
+                        == crate::upbit::realtime::PrivateRealtimeState::Error
+                    {
+                        continue;
+                    }
                     self.handle_private_event(
                         *event,
                         readiness,
                         &mut private_baseline_sequence,
-                        &mut private_events,
                         &mut active_subscriptions,
                     )
                     .await?;
                 }
             }
         }
+    }
+
+    async fn reconcile_active_sessions_or_defer(
+        &self,
+        active_subscriptions: &mut BTreeSet<(MarketId, CandleInterval)>,
+    ) -> Result<(), LabError> {
+        handle_reconcile_outcome(self.reconcile_active_sessions(active_subscriptions).await)
     }
 
     async fn reconcile_active_sessions(
@@ -239,7 +274,6 @@ impl JobService {
         event: PrivateAccountEvent,
         readiness: &crate::upbit::realtime::PrivateReadinessFence,
         baseline_sequence: &mut Option<(u64, u64)>,
-        private_events: &mut Option<tokio::sync::mpsc::Receiver<PrivateAccountEvent>>,
         active_subscriptions: &mut BTreeSet<(MarketId, CandleInterval)>,
     ) -> Result<(), LabError> {
         let generation = private_event_generation(&event);
@@ -250,21 +284,22 @@ impl JobService {
             Ok(Some(sequence)) => *baseline_sequence = Some((generation, sequence)),
             Ok(None) => {}
             Err(error) => {
-                invalidate_private_generation(readiness, generation)?;
+                let recovery_generation = invalidate_private_generation(readiness, generation)?;
                 *baseline_sequence = None;
                 if private_recovery_error_is_transient(&error) {
-                    tracing::warn!(
-                        event = "private_stream_consumer_recovery_required",
-                        error = %error,
-                        readiness = "CLOSED_UNTIL_NEW_GENERATION_BASELINE"
-                    );
-                } else {
+                    if recovery_generation.is_some() {
+                        tracing::warn!(
+                            event = "private_stream_consumer_recovery_required",
+                            error = %error,
+                            readiness = "CLOSED_UNTIL_NEW_GENERATION_BASELINE"
+                        );
+                    }
+                } else if let Some(recovery_generation) = recovery_generation {
                     disable_private_lane(
                         readiness,
-                        readiness.snapshot().generation,
+                        recovery_generation,
                         crate::upbit::realtime::PrivateRealtimeFailure::Reconciliation,
                         baseline_sequence,
-                        private_events,
                     );
                 }
                 super::realtime_runtime::publish_status_if_changed(self);
@@ -288,27 +323,29 @@ impl JobService {
                 )
                 .await
         {
-            invalidate_private_generation(readiness, *generation)?;
+            let recovery_generation = invalidate_private_generation(readiness, *generation)?;
             *baseline_sequence = None;
             if private_recovery_error_is_transient(&error) {
-                tracing::warn!(
-                    event = "private_bootstrap_recovery_required",
-                    error = %error,
-                    readiness = "CLOSED_UNTIL_NEW_GENERATION_BASELINE"
-                );
-            } else {
+                if recovery_generation.is_some() {
+                    tracing::warn!(
+                        event = "private_bootstrap_recovery_required",
+                        error = %error,
+                        readiness = "CLOSED_UNTIL_NEW_GENERATION_BASELINE"
+                    );
+                }
+            } else if let Some(recovery_generation) = recovery_generation {
                 disable_private_lane(
                     readiness,
-                    readiness.snapshot().generation,
+                    recovery_generation,
                     crate::upbit::realtime::PrivateRealtimeFailure::Reconciliation,
                     baseline_sequence,
-                    private_events,
                 );
             }
             super::realtime_runtime::publish_status_if_changed(self);
             return Ok(());
         }
-        self.reconcile_active_sessions(active_subscriptions).await?;
+        self.reconcile_active_sessions_or_defer(active_subscriptions)
+            .await?;
         super::realtime_runtime::publish_status_if_changed(self);
         Ok(())
     }
@@ -348,7 +385,7 @@ impl JobService {
         )
         .await?;
         if !readiness.mark_ready(generation) || !readiness.record_reconciled(generation) {
-            invalidate_private_generation(readiness, generation)?;
+            let _ = invalidate_private_generation(readiness, generation)?;
             *baseline_sequence = None;
         }
         Ok(())
@@ -467,6 +504,14 @@ impl JobService {
         match self.advance_suite(record, now).await {
             Ok(admitted) => Ok(admitted),
             Err(error) => {
+                if is_transient_storage_backpressure(&error) {
+                    tracing::warn!(
+                        event = "coordinator_suite_advance_deferred",
+                        suite_id = %id,
+                        error = %error
+                    );
+                    return Ok(false);
+                }
                 let key = id.clone();
                 let current = self
                     .inner
@@ -525,6 +570,14 @@ impl JobService {
         match self.advance_schedule(record, now).await {
             Ok(admitted) => Ok(admitted),
             Err(error) => {
+                if is_transient_storage_backpressure(&error) {
+                    tracing::warn!(
+                        event = "coordinator_schedule_advance_deferred",
+                        schedule_id = %id,
+                        error = %error
+                    );
+                    return Ok(false);
+                }
                 let key = id.clone();
                 let current = self
                     .inner
@@ -752,6 +805,7 @@ impl JobService {
                     request_id,
                     plan_id: plan.id,
                     input_digest: plan.input_digest,
+                    split_at_utc: None,
                 },
             },
         };
@@ -908,3 +962,316 @@ impl JobService {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod backpressure_tests {
+    use super::{handle_reconcile_outcome, is_transient_storage_backpressure};
+    use crate::contracts::{
+        AssetQuantity, BasisPoints, CandleInterval, CausalExecutionPolicy,
+        CollectionScheduleRequest, CollectionScheduleStatus, CostPolicy, CostSweep, DatasetId,
+        EvidenceUnavailablePolicy, ExecutionPolicy, LabError, MarketId, MarketRuleSnapshot,
+        PitPolicy, PriceKrw, QuoteAmount, ReportClock, RequestId, ResearchDesign,
+        ResearchSuiteRequest, RuleProvenance, RuleSnapshotId, ScheduleRetryPolicy, SuiteStatus,
+        TerminalPolicy, TickBand, UtcRange, UtcTimestamp, Weight,
+    };
+    use crate::database::DatabaseOwner;
+    use crate::jobs::JobRuntime;
+    use crate::market_data::UpbitClient;
+    use rust_decimal::Decimal;
+
+    #[test]
+    fn transient_storage_backpressure_matches_only_queue_full_resource_limit() {
+        assert!(is_transient_storage_backpressure(&LabError::ResourceLimit(
+            "storage command queue is full".into(),
+        )));
+        assert!(!is_transient_storage_backpressure(
+            &LabError::ResourceLimit("job runner admission closed".into(),)
+        ));
+        assert!(!is_transient_storage_backpressure(
+            &LabError::CapacityExceeded("queued job limit is 8".into(),)
+        ));
+        assert!(!is_transient_storage_backpressure(
+            &LabError::OutcomeUnknown("lost reply".into(),)
+        ));
+    }
+
+    #[test]
+    fn storage_pressure_defers_non_fatally_while_fatal_errors_propagate() {
+        assert!(
+            handle_reconcile_outcome(Err(LabError::StoragePressure(
+                "DB_STORAGE_PRESSURE utilization=97%".into(),
+            )))
+            .is_ok()
+        );
+        assert!(
+            handle_reconcile_outcome(Err(LabError::StoragePressure(
+                "WAL_STORAGE_PRESSURE checkpoint required".into(),
+            )))
+            .is_ok()
+        );
+        assert!(
+            handle_reconcile_outcome(Err(LabError::ResourceLimit(
+                "storage command queue is full".into(),
+            )))
+            .is_ok()
+        );
+        assert!(matches!(
+            handle_reconcile_outcome(Err(LabError::DataCorrupt("corrupt ledger".into()))),
+            Err(LabError::DataCorrupt(_))
+        ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one isolated test saturates the 32-slot storage queue and proves coordinator, suite, and schedule survive without blocking"
+    )]
+    async fn storage_queue_backpressure_defers_without_stopping_coordinator_or_blocking_producers()
+    -> Result<(), Box<dyn std::error::Error>> {
+        static TEMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "sky-backcraft-coord-backpressure-{}-{}",
+            std::process::id(),
+            TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&root)?;
+        let result: Result<(), Box<dyn std::error::Error>> = async {
+            let owner = DatabaseOwner::open(root.clone())?;
+            let database = owner.handle();
+
+            let created_at = UtcTimestamp::now();
+            let future_at = UtcTimestamp(created_at.0 + chrono::Duration::seconds(600));
+            let schedule_request = CollectionScheduleRequest {
+                request_id: RequestId::new("bp-schedule")?,
+                markets: vec![MarketId::parse_upbit("KRW-BTC")?],
+                interval: CandleInterval::H1,
+                lookback_bars: 2,
+                cadence_seconds: 3_600,
+                freshness_policy: None,
+                retry: ScheduleRetryPolicy {
+                    max_retries: 1,
+                    backoff_seconds: 60,
+                },
+            };
+            let frozen_schedule = crate::scheduling::create_schedule(schedule_request, created_at)?;
+            let schedule_id = frozen_schedule.id.clone();
+
+            let zero = BasisPoints::new(Decimal::ZERO)?;
+            let range = UtcRange::new(
+                UtcTimestamp::parse_rfc3339("2024-01-01T02:00:00Z")?,
+                UtcTimestamp::parse_rfc3339("2024-01-01T08:00:00Z")?,
+            )?;
+            let policy = database
+                .call("bp_builtin_policy", |store| {
+                    store
+                        .list_policies(None, 100)?
+                        .items
+                        .into_iter()
+                        .find(|policy| policy.policy_id.as_str() == "builtin-buy-and-hold")
+                        .map(|policy| policy.head)
+                        .ok_or_else(|| LabError::DataCorrupt("built-in policy missing".into()))
+                })
+                .await?;
+            let policy_for_freeze = policy.clone();
+            let policy_snapshot = database
+                .call("bp_load_policy_snapshot", move |store| {
+                    store
+                        .load_policy_revision(&policy_for_freeze)?
+                        .map(|policy| policy.snapshot)
+                        .ok_or_else(|| LabError::DataCorrupt("policy snapshot missing".into()))
+                })
+                .await?;
+            let suite_request = ResearchSuiteRequest {
+                request_id: RequestId::new("bp-suite")?,
+                template: crate::contracts::ExperimentSpec {
+                    schema_version: "3.0".into(),
+                    dataset_ids: vec![DatasetId::new("bp-dataset")?],
+                    markets: vec![MarketId::parse_upbit("KRW-BTC")?],
+                    range,
+                    strategies: Vec::new(),
+                    policy_selections: vec![policy],
+                    causal_execution: Some(CausalExecutionPolicy::DeclaredPolicyWarmup),
+                    capital_mode: None,
+                    decision_interval: CandleInterval::H1,
+                    execution_resolution: CandleInterval::H1,
+                    latency_ms: 0,
+                    initial_cash: QuoteAmount::new(Decimal::from(1_000_000))?,
+                    costs: CostPolicy {
+                        buy_fee_bps: zero,
+                        sell_fee_bps: zero,
+                        maker_fee_bps: zero,
+                        half_spread_bps: zero,
+                        slippage_bps: zero,
+                        impact_bps: zero,
+                        assumption_label: "zero synthetic costs".into(),
+                        dynamic: None,
+                    },
+                    execution: ExecutionPolicy::NextBarOpen {
+                        participation_cap: Weight::new(Decimal::ONE)?,
+                    },
+                    market_rules: MarketRuleSnapshot {
+                        id: RuleSnapshotId::new("bp-rules")?,
+                        provenance: RuleProvenance::ExplicitScenario,
+                        valid_range: range,
+                        observed_at: range.start(),
+                        source_refs: vec!["synthetic".into()],
+                        assumption_label: "synthetic".into(),
+                        min_notional: QuoteAmount::new(Decimal::ONE)?,
+                        quantity_step: AssetQuantity::new(Decimal::new(1, 4))?,
+                        ticks: vec![TickBand {
+                            lower_bound: QuoteAmount::new(Decimal::ZERO)?,
+                            tick: PriceKrw::new(Decimal::ONE)?,
+                        }],
+                        fee_schedule: None,
+                        trading_state: None,
+                        maintenance_windows: Vec::new(),
+                    },
+                    market_rules_history: Vec::new(),
+                    terminal_policy: TerminalPolicy::MarkToMarket,
+                    evidence_snapshot_id: None,
+                    pit_policy: PitPolicy::StrictPit,
+                    evidence_unavailable: EvidenceUnavailablePolicy::CashWithMatchedControl,
+                    report_clock: ReportClock {
+                        timezone: "UTC".into(),
+                        min_annualization_days: 1,
+                        risk_free_annual: 0.0,
+                    },
+                    seed: 1,
+                },
+                design: ResearchDesign::WalkForward {
+                    selection_bars: 2,
+                    evaluation_bars: 2,
+                    step_bars: 2,
+                    embargo_bars: 0,
+                },
+                cost_sweep: CostSweep {
+                    fee_bps: vec![zero],
+                    slippage_bps: vec![zero],
+                },
+            };
+            let frozen_suite = crate::research::freeze(suite_request, vec![policy_snapshot])?;
+            let suite_cases = crate::research::initial_cases(&frozen_suite)?;
+            let suite_id = frozen_suite.id.clone();
+
+            let sched_id_for_defer = schedule_id.clone();
+            let suite_id_for_defer = suite_id.clone();
+            let (schedule_record, suite_record) = database
+                .call("bp_seed_producers", move |store| {
+                    let schedule = store.create_collection_schedule(&frozen_schedule)?;
+                    let suite =
+                        store.create_research_suite(&frozen_suite, &suite_cases, created_at)?;
+                    store.defer_collection_schedule(&sched_id_for_defer, future_at)?;
+                    store.defer_research_suite(&suite_id_for_defer, future_at)?;
+                    Ok((schedule, suite))
+                })
+                .await?;
+
+            let runtime = JobRuntime::start(
+                database.clone(),
+                UpbitClient::synthetic_local("http://127.0.0.1:1")?,
+                root.clone(),
+                None,
+            )
+            .await?;
+            let service = runtime.service();
+
+            // Block the single storage owner thread and fill the 32-slot channel.
+            let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel::<()>(1);
+            let (release_tx, release_rx) = std::sync::mpsc::sync_channel::<()>(1);
+            let db_hold = database.clone();
+            let hold_task = tokio::spawn(async move {
+                db_hold
+                    .call("bp_hold_storage_owner", move |_store| {
+                        let _sent = entered_tx.send(());
+                        let _received = release_rx.recv();
+                        Ok(())
+                    })
+                    .await
+            });
+            tokio::task::spawn_blocking(move || entered_rx.recv()).await??;
+
+            let queue_full = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let full_notify = std::sync::Arc::new(tokio::sync::Notify::new());
+            let mut filler_tasks = Vec::with_capacity(40);
+            for _ in 0..40 {
+                let db = database.clone();
+                let queue_full = queue_full.clone();
+                let full_notify = full_notify.clone();
+                filler_tasks.push(tokio::spawn(async move {
+                    let result = db.call("bp_fill_slot", |_store| Ok(())).await;
+                    if let Err(ref error) = result
+                        && is_transient_storage_backpressure(error)
+                    {
+                        queue_full.store(true, std::sync::atomic::Ordering::Release);
+                        full_notify.notify_waiters();
+                    }
+                    result
+                }));
+            }
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    let notified = full_notify.notified();
+                    if queue_full.load(std::sync::atomic::Ordering::Acquire) {
+                        break;
+                    }
+                    notified.await;
+                }
+            })
+            .await?;
+
+            // Trigger coordinator wake while queue is full, and invoke advance_*_checked.
+            service.inner.wake.notify_one();
+            assert!(
+                !service
+                    .advance_schedule_checked(schedule_record, future_at)
+                    .await
+                    .map_err(|err| format!("advance_schedule_checked failed: {err}"))?
+            );
+            assert!(
+                !service
+                    .advance_suite_checked(suite_record, future_at)
+                    .await
+                    .map_err(|err| format!("advance_suite_checked failed: {err}"))?
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+            // Release the storage owner and drain all queued slots.
+            let _sent = release_tx.send(());
+            hold_task.await??;
+            for task in filler_tasks {
+                match task.await? {
+                    Ok(()) => {}
+                    Err(err) if is_transient_storage_backpressure(&err) => {}
+                    Err(err) => return Err(err.into()),
+                }
+            }
+
+            // Both producers remain active/running with no failure recorded, and runtime stays alive.
+            let sched_check = schedule_id.clone();
+            let suite_check = suite_id.clone();
+            let (schedule_after, suite_after) = database
+                .call("bp_verify_producers_unblocked", move |store| {
+                    Ok((
+                        store
+                            .get_collection_schedule(&sched_check)?
+                            .ok_or_else(|| LabError::DataCorrupt("schedule disappeared".into()))?,
+                        store
+                            .get_research_suite(&suite_check)?
+                            .ok_or_else(|| LabError::DataCorrupt("suite disappeared".into()))?,
+                    ))
+                })
+                .await?;
+            assert_eq!(schedule_after.status, CollectionScheduleStatus::Active);
+            assert!(schedule_after.failure.is_none());
+            assert_eq!(suite_after.status, SuiteStatus::Running);
+            assert!(suite_after.failure.is_none());
+
+            runtime.shutdown().await?;
+            owner.shutdown()?;
+            Ok(())
+        }
+        .await;
+        let _ignored = std::fs::remove_dir_all(&root);
+        result
+    }
+}

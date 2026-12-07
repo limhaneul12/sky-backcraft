@@ -73,7 +73,7 @@ pub(crate) fn analyze(
             Ok(DecisionAnalysisResponse::Decision {
                 schema_version: DECISION_ANALYSIS_SCHEMA_VERSION.into(),
                 source_snapshot: snapshot.selected.source_snapshot,
-                decision,
+                decision: Box::new(decision),
                 measurement: empty_measurement(),
             })
         }

@@ -9,12 +9,29 @@
 
 use super::{Store, directory_size, json_error, sql_error, timestamp_ms, validate_relative_path};
 use crate::contracts::{
-    ContentHash, DELETE_PREVIEW_EXAMPLES, DELETE_PREVIEW_TTL_SECONDS, DeleteBlocker,
-    DeleteBlockerClass, DeleteCascadeGroup, DeleteEntryKind, DeleteOutcome, DeletePreview,
-    DeleteResource, DeleteRetainedGroup, HardDeleteRequest, JobStatus, LabError, UtcTimestamp,
+    CollectionScheduleStatus, ContentHash, DELETE_PREVIEW_EXAMPLES, DELETE_PREVIEW_TTL_SECONDS,
+    DatasetId, DeleteBlocker, DeleteBlockerClass, DeleteCascadeGroup, DeleteEntryKind,
+    DeleteOutcome, DeletePreview, DeleteResource, DeleteRetainedGroup, HardDeleteRequest,
+    JobStatus, LabError, PaperSessionId, PaperSessionState, PaperSessionWrite,
+    PolicyDeleteItemRequest, PolicyDeleteItemStatus, PolicyDeletePreviewEcho,
+    PolicyDeleteWriteRequest, PolicyId, RequestId, RunId, ScheduleId, UtcTimestamp,
 };
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static DIRECT_DELETE_REQUEST_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Result of a single-round-trip Desktop UI resource deletion (`POST /desktop/ui/resource-delete`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectResourceDeleteOutcome {
+    pub deleted: bool,
+    pub kind: String,
+    pub id: String,
+    pub reclaimed_bytes: Option<u64>,
+}
 
 /// Guard against unbounded closure expansion on corrupt cyclic state.
 const SCOPE_FIXPOINT_LIMIT: usize = 64;
@@ -151,6 +168,242 @@ impl Store {
         Ok(outcome)
     }
 
+    /// Execute one server-validated single-round-trip resource deletion for the Desktop UI.
+    ///
+    /// - `"schedule"`: pauses an active schedule first, verifies no blockers remain, then hard-deletes.
+    /// - `"paper_session"`: stops a non-stopped session first, verifies no blockers remain, then hard-deletes.
+    /// - `"policy"`: refuses built-in or referenced policies (`409 CONFLICT`) and deletes unreferenced
+    ///   USER policies through the policy-only deletion transaction.
+    /// - `"run"` / `"dataset"`: refuses active jobs and protected references (`409 CONFLICT`), and
+    ///   hard-deletes with cascade for ordinary live job/lineage links.
+    ///
+    /// # Errors
+    /// Returns [`LabError::InvalidConfig`] for unsupported kinds or unknown IDs, and
+    /// [`LabError::Conflict`] when protected references, active jobs, or built-in status block deletion.
+    pub fn direct_delete_resource(
+        &mut self,
+        kind: &str,
+        id: &str,
+        now: UtcTimestamp,
+    ) -> Result<DirectResourceDeleteOutcome, LabError> {
+        let kind = kind.trim();
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(LabError::InvalidConfig(
+                "resource id must be non-empty".into(),
+            ));
+        }
+        match kind {
+            "schedule" => {
+                let schedule_id = ScheduleId::new(id)?;
+                let schedule = self
+                    .get_collection_schedule(&schedule_id)?
+                    .ok_or_else(|| LabError::InvalidConfig(format!("unknown schedule: {id}")))?;
+                if schedule.status == CollectionScheduleStatus::Active {
+                    let _ = self.pause_collection_schedule(&schedule_id, now)?;
+                }
+                let preview =
+                    self.delete_preview(&DeleteResource::Schedule { schedule_id }, now)?;
+                if !preview.blockers.is_empty() {
+                    return Err(LabError::Conflict(format!(
+                        "schedule cannot be deleted: {}",
+                        format_delete_blockers(&preview.blockers)
+                    )));
+                }
+                let outcome = self.execute_hard_delete(
+                    &HardDeleteRequest {
+                        preview,
+                        cascade: true,
+                    },
+                    now,
+                )?;
+                Ok(DirectResourceDeleteOutcome {
+                    deleted: true,
+                    kind: kind.to_owned(),
+                    id: id.to_owned(),
+                    reclaimed_bytes: Some(outcome.deleted_file_bytes),
+                })
+            }
+            "paper_session" => {
+                let session_id = PaperSessionId::new(id)?;
+                let current = self.paper_get_session(&session_id, now)?;
+                if current.session.state != PaperSessionState::Stopped {
+                    let stop_request_id = next_direct_delete_request_id("desktop-paper-stop", now)?;
+                    let _ = self.paper_write(
+                        &PaperSessionWrite::Stop {
+                            request_id: stop_request_id,
+                            session_id: session_id.clone(),
+                            expected_sequence: current.session.sequence,
+                        },
+                        now,
+                    )?;
+                }
+                let preview =
+                    self.delete_preview(&DeleteResource::PaperSession { session_id }, now)?;
+                if !preview.blockers.is_empty() {
+                    return Err(LabError::Conflict(format!(
+                        "paper session cannot be deleted: {}",
+                        format_delete_blockers(&preview.blockers)
+                    )));
+                }
+                let outcome = self.execute_hard_delete(
+                    &HardDeleteRequest {
+                        preview,
+                        cascade: true,
+                    },
+                    now,
+                )?;
+                Ok(DirectResourceDeleteOutcome {
+                    deleted: true,
+                    kind: kind.to_owned(),
+                    id: id.to_owned(),
+                    reclaimed_bytes: Some(outcome.deleted_file_bytes),
+                })
+            }
+            "policy" => self.direct_delete_policy(id, now),
+            "run" => {
+                let run_id = RunId::new(id)?;
+                self.direct_hard_delete_with_cascade(kind, id, &DeleteResource::Run { run_id }, now)
+            }
+            "dataset" => {
+                let dataset_id = DatasetId::new(id)?;
+                self.direct_hard_delete_with_cascade(
+                    kind,
+                    id,
+                    &DeleteResource::Dataset { dataset_id },
+                    now,
+                )
+            }
+            _ => Err(LabError::InvalidConfig(format!(
+                "unsupported resource delete kind: {kind} (expected policy, run, dataset, schedule, or paper_session)"
+            ))),
+        }
+    }
+
+    fn direct_delete_policy(
+        &mut self,
+        id: &str,
+        now: UtcTimestamp,
+    ) -> Result<DirectResourceDeleteOutcome, LabError> {
+        let policy_id = PolicyId::new(id)?;
+        let preview = self.delete_preview(
+            &DeleteResource::Policy {
+                policy_id: policy_id.clone(),
+            },
+            now,
+        )?;
+        if !preview.blockers.is_empty() {
+            return Err(LabError::Conflict(format!(
+                "policy cannot be deleted: {}",
+                format_delete_blockers(&preview.blockers)
+            )));
+        }
+        let request_id = next_direct_delete_request_id("desktop-policy-del", now)?;
+        let write_request = PolicyDeleteWriteRequest {
+            request_id: request_id.clone(),
+            items: vec![PolicyDeleteItemRequest {
+                policy_id: policy_id.clone(),
+                preview: Some(PolicyDeletePreviewEcho {
+                    scope_digest: Some(preview.scope_digest.clone()),
+                    expires_at: Some(preview.expires_at),
+                    confirmation_token: Some(preview.confirmation_token.clone()),
+                }),
+            }],
+            confirmation_text: policy_id.as_str().to_owned(),
+        };
+        match self.begin_policy_delete_request(&write_request)? {
+            PolicyDeleteAdmission::Started => {
+                self.apply_policy_delete_item(&request_id, &policy_id)?;
+                let readback = self.policy_delete_readback(&request_id)?;
+                let item = readback
+                    .items
+                    .as_deref()
+                    .and_then(|items| items.first())
+                    .ok_or_else(|| {
+                        LabError::Internal("policy delete readback omitted item result".into())
+                    })?;
+                if item.status == PolicyDeleteItemStatus::Deleted {
+                    Ok(DirectResourceDeleteOutcome {
+                        deleted: true,
+                        kind: "policy".to_owned(),
+                        id: id.to_owned(),
+                        reclaimed_bytes: Some(0),
+                    })
+                } else {
+                    let reason = item
+                        .reason_code
+                        .map_or_else(|| format!("{:?}", item.status), |code| format!("{code:?}"));
+                    Err(LabError::Conflict(format!(
+                        "policy cannot be deleted: {reason}"
+                    )))
+                }
+            }
+            PolicyDeleteAdmission::Rejected(err) => Err(LabError::Conflict(format!(
+                "policy delete rejected: {:?}",
+                err.error.code
+            ))),
+            PolicyDeleteAdmission::Existing(readback) => {
+                let deleted = readback
+                    .items
+                    .as_deref()
+                    .and_then(|items| items.first())
+                    .is_some_and(|item| item.status == PolicyDeleteItemStatus::Deleted);
+                if deleted {
+                    Ok(DirectResourceDeleteOutcome {
+                        deleted: true,
+                        kind: "policy".to_owned(),
+                        id: id.to_owned(),
+                        reclaimed_bytes: Some(0),
+                    })
+                } else {
+                    Err(LabError::Conflict(
+                        "policy delete request already recorded without deletion".into(),
+                    ))
+                }
+            }
+        }
+    }
+
+    fn direct_hard_delete_with_cascade(
+        &mut self,
+        kind: &str,
+        id: &str,
+        resource: &DeleteResource,
+        now: UtcTimestamp,
+    ) -> Result<DirectResourceDeleteOutcome, LabError> {
+        let preview = self.delete_preview(resource, now)?;
+        let hard_blockers: Vec<DeleteBlocker> = preview
+            .blockers
+            .iter()
+            .filter(|blocker| {
+                matches!(
+                    blocker.class,
+                    DeleteBlockerClass::ActiveJob | DeleteBlockerClass::ProtectedReference
+                )
+            })
+            .cloned()
+            .collect();
+        if !hard_blockers.is_empty() {
+            return Err(LabError::Conflict(format!(
+                "{kind} cannot be deleted: {}",
+                format_delete_blockers(&hard_blockers)
+            )));
+        }
+        let outcome = self.execute_hard_delete(
+            &HardDeleteRequest {
+                preview,
+                cascade: true,
+            },
+            now,
+        )?;
+        Ok(DirectResourceDeleteOutcome {
+            deleted: true,
+            kind: kind.to_owned(),
+            id: id.to_owned(),
+            reclaimed_bytes: Some(outcome.deleted_file_bytes),
+        })
+    }
+
     /// Execute previewed resources with one final WAL fold, never a per-item VACUUM.
     /// # Errors
     /// Preserves each resource's preview, protection and journal checks.
@@ -230,6 +483,9 @@ impl Store {
         }
         let deleted_rows = self.delete_scope_rows(&scope, &scope_digest, &preview.resource, now)?;
         let (files, bytes) = remove_scope_files(&self.raw.root, &scope)?;
+        if !scope.raw_files.is_empty() {
+            self.raw.capacity.invalidate_raw_cache();
+        }
         // Deletion never runs a full VACUUM: repeated per-delete rewrites
         // amplify WAL and I/O on batch cleanups. A passive checkpoint folds
         // what it can cheaply; physical compaction is the explicit
@@ -262,6 +518,9 @@ impl Store {
                 .execute("DELETE FROM deletion_journal WHERE id=?1", [id])
                 .map_err(sql_error)?;
             recovered += 1;
+        }
+        if recovered > 0 {
+            self.raw.capacity.invalidate_raw_cache();
         }
         Ok(recovered)
     }
@@ -614,7 +873,7 @@ impl Store {
                 [],
             )
             .map_err(sql_error)?;
-        // Candidate observations: dataset members plus this request's page rows.
+        // Candidate observations: dataset members, request page rows, and deleted paper session bars.
         connection
             .execute(
                 "INSERT OR IGNORE INTO del_obs SELECT observation_id FROM dataset_members WHERE dataset_id IN (SELECT id FROM del_datasets)",
@@ -627,6 +886,71 @@ impl Store {
                 [],
             )
             .map_err(sql_error)?;
+        if !scope.paper_sessions.is_empty() {
+            connection
+                .execute_batch(
+                    "INSERT OR IGNORE INTO del_obs
+                     SELECT id FROM candle_observations WHERE id IN (
+                         SELECT json_extract(event_json, '$.candle.observation_id')
+                         FROM paper_session_events
+                         WHERE session_id IN (SELECT id FROM del_paper_sessions)
+                           AND kind = 'CANDLE_PROCESSED'
+                           AND json_extract(event_json, '$.candle.observation_id') IS NOT NULL
+                         UNION
+                         SELECT j.value
+                         FROM paper_session_events e,
+                              json_each(e.event_json, '$.signals') s,
+                              json_each(s.value, '$.source_bar_ids') j
+                         WHERE e.session_id IN (SELECT id FROM del_paper_sessions)
+                           AND e.kind = 'CANDLE_PROCESSED'
+                           AND j.value IS NOT NULL
+                         UNION
+                         SELECT json_extract(f.value, '$.source_bar_id')
+                         FROM paper_session_events e,
+                              json_each(e.event_json, '$.fills') f
+                         WHERE e.session_id IN (SELECT id FROM del_paper_sessions)
+                           AND e.kind = 'CANDLE_PROCESSED'
+                           AND json_extract(f.value, '$.source_bar_id') IS NOT NULL
+                         UNION
+                         SELECT json_extract(f.value, '$.liquidity_source_bar_id')
+                         FROM paper_session_events e,
+                              json_each(e.event_json, '$.fills') f
+                         WHERE e.session_id IN (SELECT id FROM del_paper_sessions)
+                           AND e.kind = 'CANDLE_PROCESSED'
+                           AND json_extract(f.value, '$.liquidity_source_bar_id') IS NOT NULL
+                         UNION
+                         SELECT json_extract(m.value, '$.source_bar_id')
+                         FROM paper_session_events e,
+                              json_each(e.event_json, '$.account_marks') m
+                         WHERE e.session_id IN (SELECT id FROM del_paper_sessions)
+                           AND json_extract(m.value, '$.source_bar_id') IS NOT NULL
+                         UNION
+                         SELECT json_extract(checkpoint_json, '$.initial_mark.source_bar_id')
+                         FROM paper_market_checkpoints
+                         WHERE session_id IN (SELECT id FROM del_paper_sessions)
+                           AND json_extract(checkpoint_json, '$.initial_mark.source_bar_id') IS NOT NULL
+                         UNION
+                         SELECT json_extract(checkpoint_json, '$.latest_mark.source_bar_id')
+                         FROM paper_market_checkpoints
+                         WHERE session_id IN (SELECT id FROM del_paper_sessions)
+                           AND json_extract(checkpoint_json, '$.latest_mark.source_bar_id') IS NOT NULL
+                         UNION
+                         SELECT json_extract(checkpoint_json, '$.prior_execution_bar.id')
+                         FROM paper_market_checkpoints
+                         WHERE session_id IN (SELECT id FROM del_paper_sessions)
+                           AND json_extract(checkpoint_json, '$.prior_execution_bar.id') IS NOT NULL
+                         UNION
+                         SELECT json_extract(checkpoint_json, '$.prior_passive_liquidity_bar.id')
+                         FROM paper_market_checkpoints
+                         WHERE session_id IN (SELECT id FROM del_paper_sessions)
+                           AND json_extract(checkpoint_json, '$.prior_passive_liquidity_bar.id') IS NOT NULL
+                     );
+                     INSERT OR IGNORE INTO del_obs
+                     SELECT constituent_id FROM observation_constituents
+                     WHERE observation_id IN (SELECT id FROM del_obs);",
+                )
+                .map_err(sql_error)?;
+        }
         let candidate_observations = connection
             .query_row("SELECT COUNT(*) FROM del_obs", [], |row| {
                 row.get::<_, i64>(0)
@@ -642,7 +966,11 @@ impl Store {
                      OR EXISTS (SELECT 1 FROM signal_source_bars s JOIN signals sg ON sg.signal_id=s.signal_id WHERE s.observation_id=del_obs.id AND sg.run_id NOT IN (SELECT id FROM del_runs))
                      OR EXISTS (SELECT 1 FROM fills f WHERE f.source_bar_id=del_obs.id AND f.run_id NOT IN (SELECT id FROM del_runs))
                      OR EXISTS (SELECT 1 FROM account_marks am WHERE am.source_bar_id=del_obs.id AND am.run_id NOT IN (SELECT id FROM del_runs))
-                     OR EXISTS (SELECT 1 FROM collection_page_members pm WHERE pm.observation_id=del_obs.id AND pm.request_id NOT IN (SELECT id FROM del_requests));",
+                     OR EXISTS (SELECT 1 FROM collection_page_members pm WHERE pm.observation_id=del_obs.id AND pm.request_id NOT IN (SELECT id FROM del_requests))
+                     OR EXISTS (SELECT 1 FROM automation_candles ac WHERE ac.observation_id=del_obs.id)
+                     OR EXISTS (SELECT 1 FROM provider_absence_pending_reads pap WHERE pap.pre_anchor_id=del_obs.id OR pap.post_anchor_id=del_obs.id OR pap.conflict_observation_id=del_obs.id)
+                     OR EXISTS (SELECT 1 FROM provider_absence_conflicts pac WHERE pac.observation_id=del_obs.id)
+                     OR EXISTS (SELECT 1 FROM candle_observations co JOIN paper_market_checkpoints pmc ON pmc.market=co.market WHERE co.id=del_obs.id AND pmc.session_id NOT IN (SELECT id FROM del_paper_sessions));",
                 )
                 .map_err(sql_error)?;
             let check_paper_sessions: i64 = connection
@@ -659,6 +987,7 @@ impl Store {
                              SELECT json_extract(event_json, '$.candle.observation_id')
                              FROM paper_session_events
                              WHERE session_id NOT IN (SELECT id FROM del_paper_sessions)
+                               AND kind = 'CANDLE_PROCESSED'
                                AND json_extract(event_json, '$.candle.observation_id') IS NOT NULL
                              UNION
                              SELECT j.value
@@ -666,18 +995,21 @@ impl Store {
                                   json_each(e.event_json, '$.signals') s,
                                   json_each(s.value, '$.source_bar_ids') j
                              WHERE e.session_id NOT IN (SELECT id FROM del_paper_sessions)
+                               AND e.kind = 'CANDLE_PROCESSED'
                                AND j.value IS NOT NULL
                              UNION
                              SELECT json_extract(f.value, '$.source_bar_id')
                              FROM paper_session_events e,
                                   json_each(e.event_json, '$.fills') f
                              WHERE e.session_id NOT IN (SELECT id FROM del_paper_sessions)
+                               AND e.kind = 'CANDLE_PROCESSED'
                                AND json_extract(f.value, '$.source_bar_id') IS NOT NULL
                              UNION
                              SELECT json_extract(f.value, '$.liquidity_source_bar_id')
                              FROM paper_session_events e,
                                   json_each(e.event_json, '$.fills') f
                              WHERE e.session_id NOT IN (SELECT id FROM del_paper_sessions)
+                               AND e.kind = 'CANDLE_PROCESSED'
                                AND json_extract(f.value, '$.liquidity_source_bar_id') IS NOT NULL
                              UNION
                              SELECT json_extract(m.value, '$.source_bar_id')
@@ -1753,6 +2085,23 @@ const SCOPE_EDGES: &[&str] = &[
     // evidence snapshot consumers
     "INSERT OR IGNORE INTO del_plans SELECT id FROM plans WHERE evidence_snapshot_id IN (SELECT id FROM del_snapshots)",
 ];
+
+fn next_direct_delete_request_id(prefix: &str, now: UtcTimestamp) -> Result<RequestId, LabError> {
+    let seq = DIRECT_DELETE_REQUEST_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = now
+        .0
+        .timestamp_nanos_opt()
+        .unwrap_or_else(|| timestamp_ms(now));
+    RequestId::new(format!("{prefix}-{nanos}-{seq}"))
+}
+
+fn format_delete_blockers(blockers: &[DeleteBlocker]) -> String {
+    blockers
+        .iter()
+        .map(|blocker| format!("{} ({})", blocker.reference, blocker.reason))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
 
 #[cfg(test)]
 mod automation_tests;

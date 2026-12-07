@@ -355,6 +355,91 @@ fn experiment(dataset_id: &str, policy_ref: &serde_json::Value) -> serde_json::V
     })
 }
 
+fn portfolio_create_action(
+    request_id: &str,
+    plan_id: &str,
+    input_digest: &str,
+    split_at_utc: Option<&str>,
+) -> serde_json::Value {
+    let mut request = serde_json::json!({
+        "request_id":request_id,
+        "plan_id":plan_id,
+        "input_digest":input_digest,
+        "portfolio":{
+            "initial_cash":"300000",
+            "assets":[{"market":"KRW-BTC", "max_weight":"0.45"}],
+            "risk":{"max_gross_exposure":"0.70", "min_cash_weight":"0.20", "drawdown_stop":"0.15"},
+            "arbitration":"PRIORITY"
+        },
+        "regime":{
+            "classifier":{
+                "revision":"closure-rule-v1", "sma_long":3100, "sma_mid":3, "sma_short":5,
+                "slope_lookback":2, "vol_lookback":4, "atr_lookback":4,
+                "high_vol_annualized":null, "low_vol_annualized":null
+            },
+            "rules":{
+                "trend_up":{"kind":"ENABLED"}, "trend_down":{"kind":"DISABLED"},
+                "chop":{"kind":"DISABLED"}, "unknown":{"kind":"DISABLED"}
+            }
+        }
+    });
+    if let Some(split_at_utc) = split_at_utc {
+        request["split_at_utc"] = serde_json::json!(split_at_utc);
+    }
+    serde_json::json!({"action":"create", "request":request})
+}
+
+async fn portfolio_admission_snapshot(
+    database: &crate::database::DatabaseHandle,
+    request_id: &str,
+) -> Result<(u32, u32, i64, i64), LabError> {
+    let request_id = request_id.to_owned();
+    database
+        .call("inspect_portfolio_admission", move |store| {
+            let queue = store.job_queue_status()?;
+            let (jobs, runs): (i64, i64) = store
+                .connection
+                .query_row(
+                    "SELECT (SELECT COUNT(*) FROM jobs WHERE request_id=?1), \
+                            (SELECT COUNT(*) FROM portfolio_runs WHERE request_id=?1)",
+                    [&request_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(|error| {
+                    LabError::Internal(format!("read portfolio admission fixture: {error}"))
+                })?;
+            Ok((queue.queued_attempts, queue.running_attempts, jobs, runs))
+        })
+        .await
+}
+
+fn normalize_portfolio_fact_occurrence_ids(
+    value: &serde_json::Value,
+) -> Result<serde_json::Value, LabError> {
+    let facts = value
+        .as_array()
+        .ok_or_else(|| LabError::DataCorrupt("portfolio facts response was not an array".into()))?;
+    let mut normalized = Vec::with_capacity(facts.len());
+    for fact in facts {
+        let mut fact = fact.clone();
+        let fields = fact.as_object_mut().ok_or_else(|| {
+            LabError::DataCorrupt("portfolio fact response contained a non-object".into())
+        })?;
+        if fields
+            .remove("event_seq")
+            .and_then(|event_seq| event_seq.as_u64())
+            .is_none()
+        {
+            return Err(LabError::DataCorrupt(
+                "portfolio fact omitted its occurrence ID".into(),
+            ));
+        }
+        // Keep fact order and every economic field while dropping the run-local occurrence key.
+        normalized.push(fact);
+    }
+    Ok(serde_json::Value::Array(normalized))
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[expect(
     clippy::too_many_lines,
@@ -512,29 +597,50 @@ async fn real_http_mcp_closes_research_runtime_contracts() -> Result<(), Box<dyn
     .await?;
     let plan_id = plan["id"].as_str().ok_or("plan omitted id")?;
     let input_digest = plan["input_digest"].as_str().ok_or("plan omitted digest")?;
-    let portfolio = call(&client, "portfolio_backtest", serde_json::json!({
-        "action":"create", "request":{
-            "request_id":"closure-shared-portfolio", "plan_id":plan_id,
-            "input_digest":input_digest,
-            "portfolio":{
-                "initial_cash":"300000",
-                "assets":[{"market":"KRW-BTC", "max_weight":"0.45"}],
-                "risk":{"max_gross_exposure":"0.70", "min_cash_weight":"0.20", "drawdown_stop":"0.15"},
-                "arbitration":"PRIORITY"
-            },
-            "regime":{
-                "classifier":{
-                    "revision":"closure-rule-v1", "sma_long":3100, "sma_mid":3, "sma_short":5,
-                    "slope_lookback":2, "vol_lookback":4, "atr_lookback":4,
-                    "high_vol_annualized":null, "low_vol_annualized":null
-                },
-                "rules":{
-                    "trend_up":{"kind":"ENABLED"}, "trend_down":{"kind":"DISABLED"},
-                    "chop":{"kind":"DISABLED"}, "unknown":{"kind":"DISABLED"}
-                }
-            }
-        }
-    })).await?;
+    let invalid_request_id = "closure-invalid-shared-portfolio-split";
+    let admission_before = portfolio_admission_snapshot(&database, invalid_request_id).await?;
+    assert_eq!(
+        admission_before.0, 0,
+        "unexpected queued portfolio work before the invalid submission"
+    );
+    assert_eq!(
+        admission_before.1, 0,
+        "unexpected running portfolio work before the invalid submission"
+    );
+    for boundary in ["2024-01-03T02:00:00Z", "2024-01-03T05:59:00Z"] {
+        let mut invalid_submission = CallToolRequestParams::default();
+        invalid_submission.name = "portfolio_backtest".to_owned().into();
+        invalid_submission.arguments = Some(object(portfolio_create_action(
+            invalid_request_id,
+            plan_id,
+            input_digest,
+            Some(boundary),
+        )));
+        let rejected = client.call_tool(invalid_submission).await?;
+        let rejected_is_error = rejected.is_error;
+        let rejected_text = result_text(rejected);
+        assert_eq!(
+            rejected_is_error,
+            Some(true),
+            "a split at {boundary} was accepted: {rejected_text}"
+        );
+        assert!(
+            rejected_text.to_ascii_lowercase().contains("split"),
+            "invalid split response omitted the boundary reason: {rejected_text}"
+        );
+    }
+    let admission_after = portfolio_admission_snapshot(&database, invalid_request_id).await?;
+    assert_eq!(
+        admission_after, admission_before,
+        "invalid split submission changed the durable job queue or persisted a job/run"
+    );
+
+    let portfolio = call(
+        &client,
+        "portfolio_backtest",
+        portfolio_create_action("closure-shared-portfolio", plan_id, input_digest, None),
+    )
+    .await?;
         let portfolio_job_id = portfolio["id"]
             .as_str()
             .ok_or("portfolio submission omitted job id")?
@@ -577,6 +683,118 @@ async fn real_http_mcp_closes_research_runtime_contracts() -> Result<(), Box<dyn
         assert_eq!(value["status"], "AVAILABLE");
         projections.push(value);
     }
+
+    let unbroken_marks = projections[1]["data"]["items"]
+        .as_array()
+        .ok_or("unbroken portfolio equity page")?;
+    assert!(unbroken_marks.len() >= 3, "split fixture needs an interior mark");
+    let split_cut = unbroken_marks[unbroken_marks.len() / 2]["timestamp"]
+        .as_str()
+        .ok_or("unbroken portfolio mark omitted timestamp")?;
+    let first_mark = unbroken_marks[0]["timestamp"]
+        .as_str()
+        .ok_or("first unbroken portfolio mark omitted timestamp")?;
+    let last_mark = unbroken_marks[unbroken_marks.len() - 1]["timestamp"]
+        .as_str()
+        .ok_or("last unbroken portfolio mark omitted timestamp")?;
+    assert_ne!(split_cut, first_mark);
+    assert_ne!(split_cut, last_mark);
+
+    let split_submission = call(
+        &client,
+        "portfolio_backtest",
+        portfolio_create_action(
+            "closure-shared-portfolio-split",
+            plan_id,
+            input_digest,
+            Some(split_cut),
+        ),
+    )
+    .await?;
+    let split_job_id = split_submission["id"]
+        .as_str()
+        .ok_or("split portfolio submission omitted job id")?
+        .to_owned();
+    let split_portfolio = match wait_job(
+        &client,
+        serde_json::json!({"job":split_submission}),
+        "split shared portfolio run",
+    )
+    .await
+    {
+        Ok(job) => job,
+        Err(public_error) => {
+            let job_id = crate::contracts::JobId::new(&split_job_id)?;
+            let internal = database
+                .call("inspect_failed_http_split_portfolio", move |store| {
+                    store.get_job(&job_id)?.ok_or_else(|| {
+                        LabError::DataCorrupt("failed split portfolio job disappeared".into())
+                    })
+                })
+                .await?;
+            return Err(format!(
+                "{public_error}; internal={}",
+                serde_json::to_string(&internal)?
+            )
+            .into());
+        }
+    };
+    assert_eq!(
+        latest_attempt(&split_portfolio)?["state"]["state"],
+        "COMPLETED",
+        "valid split portfolio job did not complete"
+    );
+    let split_run_id = output_id(&split_portfolio, "PORTFOLIO", "run_id")?.to_owned();
+    let split_metadata = call(
+        &client,
+        "portfolio_backtest",
+        serde_json::json!({"action":"get", "run_id":split_run_id.clone()}),
+    )
+    .await?;
+    assert_eq!(split_metadata["split_at_utc"], split_cut);
+    let unbroken_metadata = call(
+        &client,
+        "portfolio_backtest",
+        serde_json::json!({"action":"get", "run_id":run_id.clone()}),
+    )
+    .await?;
+    assert!(
+        unbroken_metadata.get("split_at_utc").is_none(),
+        "unsplit portfolio readback should omit split metadata"
+    );
+
+    for kind in ["intent", "fill", "rejection", "mark"] {
+        let unbroken_facts = call(
+            &client,
+            "portfolio_backtest",
+            serde_json::json!({
+                "action":"facts", "run_id":run_id.clone(), "kind":kind,
+                "offset":0, "limit":500
+            }),
+        )
+        .await?;
+        let split_facts = call(
+            &client,
+            "portfolio_backtest",
+            serde_json::json!({
+                "action":"facts", "run_id":split_run_id.clone(), "kind":kind,
+                "offset":0, "limit":500
+            }),
+        )
+        .await?;
+        assert_eq!(
+            normalize_portfolio_fact_occurrence_ids(&split_facts)?,
+            normalize_portfolio_fact_occurrence_ids(&unbroken_facts)?,
+            "split portfolio changed persisted {kind} facts after normalizing event IDs"
+        );
+        if kind == "fill" || kind == "mark" {
+            assert!(
+                split_facts.as_array().is_some_and(|facts| !facts.is_empty()),
+                "split fixture did not persist expected {kind} facts"
+            );
+        }
+    }
+
     let summary = &projections[0]["data"];
     let contributions = &projections[4]["data"];
     let pnl = Decimal::from_str(summary["portfolio_pnl"].as_str().ok_or("summary pnl")?)?;
@@ -627,6 +845,14 @@ async fn real_http_mcp_closes_research_runtime_contracts() -> Result<(), Box<dyn
         }),
     )
     .await?;
+    let split_timeline = call(
+        &client,
+        "result_query",
+        serde_json::json!({
+            "action":"regime_timeline", "run_id":split_run_id, "offset":0, "limit":500
+        }),
+    )
+    .await?;
     let regimes = call(
         &client,
         "result_query",
@@ -636,6 +862,11 @@ async fn real_http_mcp_closes_research_runtime_contracts() -> Result<(), Box<dyn
     )
     .await?;
     assert_eq!(timeline["status"], "AVAILABLE");
+    assert_eq!(split_timeline["status"], "AVAILABLE");
+    assert_eq!(
+        split_timeline["data"]["items"], timeline["data"]["items"],
+        "split portfolio changed persisted regime timeline"
+    );
     assert_eq!(regimes["status"], "AVAILABLE");
     let unknown_times = timeline["data"]["items"]
         .as_array()

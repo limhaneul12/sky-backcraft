@@ -484,6 +484,22 @@ pub enum DecisionAnalysisPeriodPlacement {
 pub struct DecisionAnalysisDecisionDetail {
     pub row: DecisionAnalysisDecisionRow,
     pub explanation: RecordedDecisionExplanation,
+    /// Additive summary derived only from the saved explanation, never by replay.
+    /// Older response payloads omit this field and continue to deserialize.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unified_rationale: Option<super::UnifiedDecisionRationale>,
+}
+
+impl DecisionAnalysisDecisionDetail {
+    /// Return a summary-only copy that omits the detailed `condition_trace` payload
+    /// while preserving the unified rationale, `condition_trace_capture`, action
+    /// outcomes, and reason codes.
+    #[must_use]
+    pub fn summary_only(&self) -> Self {
+        let mut cloned = self.clone();
+        cloned.explanation.condition_trace.clear();
+        cloned
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -578,7 +594,7 @@ pub enum DecisionAnalysisResponse {
     Decision {
         schema_version: String,
         source_snapshot: DecisionAnalysisSourceSnapshot,
-        decision: DecisionAnalysisDecisionDetail,
+        decision: Box<DecisionAnalysisDecisionDetail>,
         measurement: DecisionAnalysisMeasurement,
     },
     Compare {

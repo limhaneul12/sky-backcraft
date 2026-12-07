@@ -1154,3 +1154,896 @@ fn checked_decimal_sum(values: impl IntoIterator<Item = Decimal>) -> Option<Deci
         .into_iter()
         .try_fold(Decimal::ZERO, Decimal::checked_add)
 }
+
+// ===========================================================================
+// Requirement 1.2: Result Interpretation Context by Experiment Type
+// ===========================================================================
+
+/// Explicit execution mode classification preventing cross-mode misinterpretation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ExperimentExecutionMode {
+    BacktestSimulated,
+    IndependentPaperAccount,
+    SharedCapitalPortfolio,
+    LiveExecution,
+}
+
+impl ExperimentExecutionMode {
+    /// Whether this mode represents a shared pool suitable for portfolio returns.
+    #[must_use]
+    pub const fn can_aggregate_as_shared_portfolio_return(self) -> bool {
+        matches!(self, Self::SharedCapitalPortfolio)
+    }
+
+    /// Whether the mode represents simulated fills rather than venue fills.
+    #[must_use]
+    pub const fn uses_virtual_fills(self) -> bool {
+        !matches!(self, Self::LiveExecution)
+    }
+}
+
+/// Metadata accompanying evaluation results to prevent conflating independent accounts
+/// with shared-capital portfolios or virtual fills with real fills (Requirement 1.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ResultInterpretationContext {
+    pub execution_mode: ExperimentExecutionMode,
+    pub policy_ref: Option<crate::contracts::PolicyRevisionRef>,
+    pub initial_capital_krw: QuoteAmount,
+    pub total_trading_costs_krw: SignedAmount,
+    pub data_period_start: UtcTimestamp,
+    pub data_period_end: UtcTimestamp,
+}
+
+impl ResultInterpretationContext {
+    /// Construct a validated interpretation context enforcing capital-scope invariants.
+    ///
+    /// # Errors
+    /// Rejects zero initial capital or an empty/reversed evaluation period.
+    pub fn new(
+        execution_mode: ExperimentExecutionMode,
+        policy_ref: Option<crate::contracts::PolicyRevisionRef>,
+        initial_capital_krw: QuoteAmount,
+        total_trading_costs_krw: SignedAmount,
+        data_period_start: UtcTimestamp,
+        data_period_end: UtcTimestamp,
+    ) -> Result<Self, LabError> {
+        if initial_capital_krw.get() <= Decimal::ZERO {
+            return Err(LabError::InvalidConfig(
+                "result interpretation requires positive initial capital".into(),
+            ));
+        }
+        if data_period_start >= data_period_end {
+            return Err(LabError::InvalidConfig(
+                "result interpretation period must have start before end".into(),
+            ));
+        }
+        Ok(Self {
+            execution_mode,
+            policy_ref,
+            initial_capital_krw,
+            total_trading_costs_krw,
+            data_period_start,
+            data_period_end,
+        })
+    }
+
+    /// Whether aggregation into a shared-capital return is valid for this mode.
+    #[must_use]
+    pub const fn can_aggregate_as_shared_portfolio_return(&self) -> bool {
+        self.execution_mode
+            .can_aggregate_as_shared_portfolio_return()
+    }
+
+    /// Whether all fills in the result are simulated.
+    #[must_use]
+    pub const fn uses_virtual_fills(&self) -> bool {
+        self.execution_mode.uses_virtual_fills()
+    }
+}
+
+// ===========================================================================
+// Requirement 3.4: KST Daily Debriefing & Alexandria Storage Deduplication
+// ===========================================================================
+
+const KST_OFFSET_SECONDS: i64 = 9 * 3600;
+pub const KST_DAILY_DEBRIEF_SCHEMA_VERSION: &str = "spot-lab-kst-daily-debrief-v1";
+
+/// Convert a UTC timestamp to its `Asia/Seoul` (`UTC+9`) `YYYY-MM-DD` date string.
+///
+/// # Errors
+/// Rejects timestamps that cannot be shifted into the KST calendar range.
+pub fn utc_to_kst_date_string(timestamp: UtcTimestamp) -> Result<String, LabError> {
+    let shifted = timestamp
+        .0
+        .checked_add_signed(chrono::Duration::seconds(KST_OFFSET_SECONDS))
+        .ok_or_else(|| {
+            LabError::InvalidConfig("UTC timestamp exceeds KST calendar range".into())
+        })?;
+    Ok(shifted.format("%Y-%m-%d").to_string())
+}
+
+/// Compute the half-open UTC `[start, end)` interval corresponding to a `YYYY-MM-DD` KST date.
+///
+/// For example, `2026-11-10` KST starts at `2026-11-09T15:00:00Z` and ends at `2026-11-10T15:00:00Z`.
+///
+/// # Errors
+/// Rejects malformed `YYYY-MM-DD` date strings.
+pub fn kst_day_utc_bounds(kst_date: &str) -> Result<(UtcTimestamp, UtcTimestamp), LabError> {
+    let naive_date = chrono::NaiveDate::parse_from_str(kst_date, "%Y-%m-%d").map_err(|error| {
+        LabError::InvalidConfig(format!("kst_date '{kst_date}' must be YYYY-MM-DD: {error}"))
+    })?;
+    if naive_date.format("%Y-%m-%d").to_string() != kst_date {
+        return Err(LabError::InvalidConfig(
+            "kst_date must use canonical zero-padded YYYY-MM-DD".into(),
+        ));
+    }
+    let midnight_kst_naive = naive_date
+        .and_hms_opt(0, 0, 0)
+        .ok_or_else(|| LabError::InvalidConfig("invalid KST midnight".into()))?;
+    let start_utc = midnight_kst_naive
+        .and_utc()
+        .checked_sub_signed(chrono::Duration::seconds(KST_OFFSET_SECONDS))
+        .ok_or_else(|| LabError::InvalidConfig("KST day start exceeds UTC range".into()))?;
+    let end_utc = start_utc
+        .checked_add_signed(chrono::Duration::days(1))
+        .ok_or_else(|| LabError::InvalidConfig("KST day end exceeds UTC range".into()))?;
+    Ok((UtcTimestamp(start_utc), UtcTimestamp(end_utc)))
+}
+
+/// Build the canonical Alexandria logical note deduplication key for a KST daily debrief.
+///
+/// Format: `backcraft/daily-debrief/{account_id}/{kst_date}`
+///
+/// # Errors
+/// Rejects non-canonical path segments or malformed `kst_date`.
+pub fn alexandria_daily_debrief_key(account_id: &str, kst_date: &str) -> Result<String, LabError> {
+    let key = crate::contracts::alexandria_daily_debrief_logical_key(account_id, kst_date)?;
+    let _ = kst_day_utc_bounds(kst_date)?;
+    Ok(key)
+}
+
+/// Distinguishes zero trades, full trade capture, partial cutoff, and query failure (Requirement 3.4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "status",
+    rename_all = "SCREAMING_SNAKE_CASE",
+    deny_unknown_fields
+)]
+pub enum DebriefDataCompleteness {
+    NotCaptured {
+        reason: String,
+    },
+    CompleteWithTrades,
+    CompleteZeroTrades,
+    PartialCutoff {
+        observed_until_utc: UtcTimestamp,
+        missing_from_utc: UtcTimestamp,
+    },
+    QueryFailed {
+        reason: String,
+    },
+}
+
+/// Read-only Alexandria status vocabulary. Report construction performs no external writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AlexandriaStorageStage {
+    NotStored,
+    Stored,
+    Indexed,
+    Verified,
+}
+
+/// Deterministic KST daily debrief accounting report (Requirement 3.4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KstDailyDebriefReport {
+    pub schema_version: String,
+    pub account_id: String,
+    pub kst_date: String,
+    pub kst_day_start_utc: UtcTimestamp,
+    pub kst_day_end_utc: UtcTimestamp,
+    pub idempotency_key: String,
+    pub opening_equity_krw: Option<QuoteAmount>,
+    pub observed_closing_equity_krw: Option<QuoteAmount>,
+    pub expected_closing_equity_krw: Option<QuoteAmount>,
+    pub closing_equity_krw: Option<QuoteAmount>,
+    pub intraday_net_pnl_krw: Option<SignedAmount>,
+    pub balance_reconciliation_delta_krw: Option<SignedAmount>,
+    pub prior_cumulative_pnl_krw: Option<SignedAmount>,
+    pub cumulative_net_pnl_krw: Option<SignedAmount>,
+    pub intraday_fees_krw: Option<QuoteAmount>,
+    pub executed_fill_count: u64,
+    pub late_received_fill_count: u64,
+    pub balance_reconciled: Option<bool>,
+    pub completeness: DebriefDataCompleteness,
+    pub storage_stage: AlexandriaStorageStage,
+}
+
+/// Economic trade time and later receipt time for a saved fill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DebriefFillTimestamp {
+    pub trade_time_utc: UtcTimestamp,
+    pub received_at_utc: UtcTimestamp,
+}
+
+/// Exact offline inputs for one account's KST daily debrief.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KstDailyDebriefRequest {
+    pub schema_version: String,
+    pub account_id: String,
+    pub kst_date: String,
+    pub opening_equity_krw: Option<QuoteAmount>,
+    pub observed_closing_equity_krw: Option<QuoteAmount>,
+    pub intraday_gross_pnl_krw: Option<SignedAmount>,
+    pub intraday_fees_krw: Option<QuoteAmount>,
+    pub prior_cumulative_pnl_krw: Option<SignedAmount>,
+    pub fills: Vec<DebriefFillTimestamp>,
+    pub observed_cutoff_utc: Option<UtcTimestamp>,
+    pub query_error: Option<String>,
+    /// A supplied status observation; building the request never writes to Alexandria.
+    pub alexandria_storage_stage: AlexandriaStorageStage,
+}
+
+struct KstDailyAccountingFacts {
+    intraday_net_pnl_krw: Option<SignedAmount>,
+    expected_closing_equity_krw: Option<QuoteAmount>,
+    balance_reconciliation_delta_krw: Option<SignedAmount>,
+    cumulative_net_pnl_krw: Option<SignedAmount>,
+    balance_reconciled: Option<bool>,
+}
+
+fn kst_daily_accounting_facts(
+    request: &KstDailyDebriefRequest,
+) -> Result<KstDailyAccountingFacts, LabError> {
+    let intraday_net = match (request.intraday_gross_pnl_krw, request.intraday_fees_krw) {
+        (Some(gross), Some(fees)) => {
+            Some(gross.get().checked_sub(fees.get()).ok_or_else(|| {
+                LabError::AccountingInvariant("intraday net PnL underflow".into())
+            })?)
+        }
+        _ => None,
+    };
+    let expected_closing = match (request.opening_equity_krw, intraday_net) {
+        (Some(opening), Some(net)) => {
+            let closing = opening
+                .get()
+                .checked_add(net)
+                .ok_or_else(|| LabError::AccountingInvariant("closing equity overflow".into()))?;
+            if closing < Decimal::ZERO {
+                return Err(LabError::AccountingInvariant(
+                    "closing equity cannot be negative in spot account".into(),
+                ));
+            }
+            Some(closing)
+        }
+        _ => None,
+    };
+    let reconciliation_delta = match (request.observed_closing_equity_krw, expected_closing) {
+        (Some(observed), Some(expected)) => Some(SignedAmount::new(
+            observed
+                .get()
+                .checked_sub(expected)
+                .ok_or_else(|| LabError::AccountingInvariant("balance delta overflow".into()))?,
+        )?),
+        _ => None,
+    };
+    let cumulative = match (request.prior_cumulative_pnl_krw, intraday_net) {
+        (Some(prior), Some(net)) => Some(SignedAmount::new(
+            prior
+                .get()
+                .checked_add(net)
+                .ok_or_else(|| LabError::AccountingInvariant("cumulative PnL overflow".into()))?,
+        )?),
+        _ => None,
+    };
+    let balance_reconciled = reconciliation_delta.map(|delta| delta.get() == Decimal::ZERO);
+    Ok(KstDailyAccountingFacts {
+        intraday_net_pnl_krw: intraday_net.map(SignedAmount::new).transpose()?,
+        expected_closing_equity_krw: expected_closing.map(QuoteAmount::new).transpose()?,
+        balance_reconciliation_delta_krw: reconciliation_delta,
+        cumulative_net_pnl_krw: cumulative,
+        balance_reconciled,
+    })
+}
+
+fn debrief_fill_counts(
+    fills: &[DebriefFillTimestamp],
+    kst_day_start_utc: UtcTimestamp,
+    kst_day_end_utc: UtcTimestamp,
+) -> Result<(u64, u64), LabError> {
+    let mut executed = 0_u64;
+    let mut received_late = 0_u64;
+    for fill in fills {
+        if fill.trade_time_utc < kst_day_start_utc || fill.trade_time_utc >= kst_day_end_utc {
+            continue;
+        }
+        if fill.received_at_utc < fill.trade_time_utc {
+            return Err(LabError::AccountingInvariant(
+                "debrief fill receipt predates its trade time".into(),
+            ));
+        }
+        executed = executed
+            .checked_add(1)
+            .ok_or_else(|| LabError::ResourceLimit("debrief fill count overflow".into()))?;
+        if fill.received_at_utc >= kst_day_end_utc {
+            received_late = received_late.checked_add(1).ok_or_else(|| {
+                LabError::ResourceLimit("late debrief fill count overflow".into())
+            })?;
+        }
+    }
+    Ok((executed, received_late))
+}
+
+fn debrief_completeness(
+    request: &KstDailyDebriefRequest,
+    kst_day_start_utc: UtcTimestamp,
+    kst_day_end_utc: UtcTimestamp,
+    executed_fill_count: u64,
+) -> Result<DebriefDataCompleteness, LabError> {
+    if let Some(reason) = request.query_error.as_ref() {
+        if reason.trim().is_empty() {
+            return Err(LabError::InvalidConfig(
+                "query_error reason cannot be empty".into(),
+            ));
+        }
+        return Ok(DebriefDataCompleteness::QueryFailed {
+            reason: reason.clone(),
+        });
+    }
+    if let Some(cutoff) = request.observed_cutoff_utc
+        && cutoff < kst_day_end_utc
+    {
+        return Ok(DebriefDataCompleteness::PartialCutoff {
+            observed_until_utc: cutoff,
+            missing_from_utc: cutoff.max(kst_day_start_utc),
+        });
+    }
+
+    let mut missing = Vec::new();
+    if request.opening_equity_krw.is_none() {
+        missing.push("opening_equity_krw");
+    }
+    if request.observed_closing_equity_krw.is_none() {
+        missing.push("observed_closing_equity_krw");
+    }
+    if request.intraday_gross_pnl_krw.is_none() {
+        missing.push("intraday_gross_pnl_krw");
+    }
+    if request.intraday_fees_krw.is_none() {
+        missing.push("intraday_fees_krw");
+    }
+    if request.prior_cumulative_pnl_krw.is_none() {
+        missing.push("prior_cumulative_pnl_krw");
+    }
+    if request.observed_cutoff_utc.is_none() {
+        missing.push("observed_cutoff_utc");
+    }
+    if !missing.is_empty() {
+        return Ok(DebriefDataCompleteness::NotCaptured {
+            reason: format!("missing KST accounting evidence: {}", missing.join(", ")),
+        });
+    }
+    Ok(if executed_fill_count == 0 {
+        DebriefDataCompleteness::CompleteZeroTrades
+    } else {
+        DebriefDataCompleteness::CompleteWithTrades
+    })
+}
+
+impl KstDailyDebriefReport {
+    /// Deterministically compute and reconcile a KST daily debrief report from exact inputs.
+    ///
+    /// # Errors
+    /// Rejects unsupported schema versions, invalid account/date input, empty query errors,
+    /// receipts before trade time, or accounting/resource overflow.
+    pub fn build(request: &KstDailyDebriefRequest) -> Result<Self, LabError> {
+        if request.schema_version != KST_DAILY_DEBRIEF_SCHEMA_VERSION {
+            return Err(LabError::InvalidConfig(format!(
+                "daily debrief schema_version must be {KST_DAILY_DEBRIEF_SCHEMA_VERSION}"
+            )));
+        }
+        let (kst_day_start_utc, kst_day_end_utc) = kst_day_utc_bounds(&request.kst_date)?;
+        let idempotency_key = alexandria_daily_debrief_key(&request.account_id, &request.kst_date)?;
+        let accounting = kst_daily_accounting_facts(request)?;
+        let (executed_fill_count, late_received_fill_count) =
+            debrief_fill_counts(&request.fills, kst_day_start_utc, kst_day_end_utc)?;
+        let completeness = debrief_completeness(
+            request,
+            kst_day_start_utc,
+            kst_day_end_utc,
+            executed_fill_count,
+        )?;
+
+        Ok(Self {
+            schema_version: KST_DAILY_DEBRIEF_SCHEMA_VERSION.into(),
+            account_id: request.account_id.clone(),
+            kst_date: request.kst_date.clone(),
+            kst_day_start_utc,
+            kst_day_end_utc,
+            idempotency_key,
+            opening_equity_krw: request.opening_equity_krw,
+            observed_closing_equity_krw: request.observed_closing_equity_krw,
+            expected_closing_equity_krw: accounting.expected_closing_equity_krw,
+            closing_equity_krw: request.observed_closing_equity_krw,
+            intraday_net_pnl_krw: accounting.intraday_net_pnl_krw,
+            balance_reconciliation_delta_krw: accounting.balance_reconciliation_delta_krw,
+            prior_cumulative_pnl_krw: request.prior_cumulative_pnl_krw,
+            cumulative_net_pnl_krw: accounting.cumulative_net_pnl_krw,
+            intraday_fees_krw: request.intraday_fees_krw,
+            executed_fill_count,
+            late_received_fill_count,
+            balance_reconciled: accounting.balance_reconciled,
+            completeness,
+            storage_stage: request.alexandria_storage_stage,
+        })
+    }
+}
+
+/// Observed mark endpoints within one KST day; these are not midnight boundary balances.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KstObservedDailySlice {
+    pub kst_date: String,
+    pub kst_day_start_utc: UtcTimestamp,
+    pub kst_day_end_utc: UtcTimestamp,
+    pub first_mark_at_utc: UtcTimestamp,
+    pub last_mark_at_utc: UtcTimestamp,
+    pub first_mark_cash: QuoteAmount,
+    pub last_mark_cash: QuoteAmount,
+    pub first_mark_qty: crate::contracts::AssetQuantity,
+    pub last_mark_qty: crate::contracts::AssetQuantity,
+    pub first_mark_equity: QuoteAmount,
+    pub last_mark_equity: QuoteAmount,
+    pub observed_equity_change: SignedAmount,
+    pub first_mark_cumulative_fees: QuoteAmount,
+    pub last_mark_cumulative_fees: QuoteAmount,
+    pub fees_between_observed_marks: QuoteAmount,
+}
+
+/// Partition a `ModelLedger`'s observed account marks by KST calendar dates.
+/// The legacy exported UTC `DailySlice` projection remains unchanged.
+///
+/// # Errors
+/// Returns an accounting error if mark order is invalid or cumulative fees decrease.
+pub fn build_kst_daily_slices(model: &ModelLedger) -> Result<Vec<KstObservedDailySlice>, LabError> {
+    let mut groups: BTreeMap<String, Vec<&crate::contracts::AccountMark>> = BTreeMap::new();
+    for mark in &model.account_marks {
+        let kst_date = utc_to_kst_date_string(mark.context.accounting_event_time)?;
+        groups.entry(kst_date).or_default().push(mark);
+    }
+    groups
+        .into_iter()
+        .map(|(kst_date, mut marks)| {
+            marks.sort_by_key(|mark| (mark.context.accounting_event_time, mark.context.event_seq));
+            if marks.windows(2).any(|pair| {
+                pair[1].state.cumulative_fees.get() < pair[0].state.cumulative_fees.get()
+            }) {
+                return Err(LabError::AccountingInvariant(
+                    "cumulative fees decreased within a KST day".into(),
+                ));
+            }
+            let first = marks
+                .first()
+                .copied()
+                .ok_or_else(|| LabError::Internal("empty KST mark group".into()))?;
+            let last = marks
+                .last()
+                .copied()
+                .ok_or_else(|| LabError::Internal("empty KST mark group".into()))?;
+            let (kst_day_start_utc, kst_day_end_utc) = kst_day_utc_bounds(&kst_date)?;
+            let equity_change = last
+                .equity
+                .get()
+                .checked_sub(first.equity.get())
+                .ok_or_else(|| {
+                    LabError::AccountingInvariant("daily equity change overflow".into())
+                })?;
+            let fees_delta = last
+                .state
+                .cumulative_fees
+                .get()
+                .checked_sub(first.state.cumulative_fees.get())
+                .ok_or_else(|| LabError::AccountingInvariant("daily fee delta overflow".into()))?;
+            Ok(KstObservedDailySlice {
+                kst_date,
+                kst_day_start_utc,
+                kst_day_end_utc,
+                first_mark_at_utc: first.context.accounting_event_time,
+                last_mark_at_utc: last.context.accounting_event_time,
+                first_mark_cash: first.state.cash_total,
+                last_mark_cash: last.state.cash_total,
+                first_mark_qty: first.state.qty,
+                last_mark_qty: last.state.qty,
+                first_mark_equity: first.equity,
+                last_mark_equity: last.equity,
+                observed_equity_change: SignedAmount::new(equity_change)?,
+                first_mark_cumulative_fees: first.state.cumulative_fees,
+                last_mark_cumulative_fees: last.state.cumulative_fees,
+                fees_between_observed_marks: QuoteAmount::new(fees_delta)?,
+            })
+        })
+        .collect()
+}
+
+// ===========================================================================
+// Requirement 3.5: Risk-Centric Performance Evaluation
+// ===========================================================================
+
+/// Comprehensive risk-centric performance summary prioritizing win/loss magnitudes,
+/// payoff ratio, expected value per trade, drawdown recovery duration, repeated re-entry
+/// loss, top-win concentration, and MFE/MAE divergence over raw win rate (Requirement 3.5).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RiskCentricPerformanceSummary {
+    pub total_closed_trades: u64,
+    pub winning_trades: u64,
+    pub losing_trades: u64,
+    pub winning_net_pnl_krw: QuoteAmount,
+    pub losing_net_pnl_abs_krw: QuoteAmount,
+    pub average_win_krw: Option<QuoteAmount>,
+    pub max_win_krw: Option<QuoteAmount>,
+    pub average_loss_krw: Option<QuoteAmount>,
+    pub max_loss_krw: Option<QuoteAmount>,
+    pub payoff_ratio: MetricValue,
+    pub expected_value_per_trade_krw: Option<SignedAmount>,
+    pub planned_risk_budget_krw: Option<QuoteAmount>,
+    pub net_pnl_vs_risk_budget_ratio: MetricValue,
+    pub max_drawdown_recovery_duration_seconds: Option<u64>,
+    pub recovered_drawdown_count: u64,
+    pub unrecovered_drawdown_count: u64,
+    pub repeated_reentry_cumulative_loss_krw: QuoteAmount,
+    pub top_win_profit_contribution: MetricValue,
+    pub mfe_mae_divergence: MetricValue,
+    pub total_trading_costs_krw: SignedAmount,
+    /// Invariant: Holding cash during a market decline is never reported as realized profit.
+    pub cash_hold_loss_avoidance_counted_as_profit: bool,
+}
+
+struct TradePnlMetrics {
+    winning_trades: u64,
+    losing_trades: u64,
+    winning_net_pnl_krw: QuoteAmount,
+    losing_net_pnl_abs_krw: QuoteAmount,
+    average_win_krw: Option<QuoteAmount>,
+    max_win_krw: Option<QuoteAmount>,
+    average_loss_krw: Option<QuoteAmount>,
+    max_loss_krw: Option<QuoteAmount>,
+    payoff_ratio: MetricValue,
+    expected_value_per_trade_krw: Option<SignedAmount>,
+    planned_risk_budget_krw: Option<QuoteAmount>,
+    net_pnl_vs_risk_budget_ratio: MetricValue,
+    top_win_profit_contribution: MetricValue,
+}
+
+fn trade_pnl_metrics(
+    episode_net_pnls: &[Decimal],
+    planned_risk_budget_krw: Option<QuoteAmount>,
+) -> Result<TradePnlMetrics, LabError> {
+    let wins: Vec<Decimal> = episode_net_pnls
+        .iter()
+        .copied()
+        .filter(|pnl| *pnl > Decimal::ZERO)
+        .collect();
+    let losses: Vec<Decimal> = episode_net_pnls
+        .iter()
+        .copied()
+        .filter(|pnl| *pnl < Decimal::ZERO)
+        .map(|pnl| pnl.abs())
+        .collect();
+    let winning_total = checked_decimal_sum(wins.iter().copied())
+        .ok_or_else(|| LabError::AccountingInvariant("winning PnL sum overflow".into()))?;
+    let losing_total = checked_decimal_sum(losses.iter().copied())
+        .ok_or_else(|| LabError::AccountingInvariant("losing PnL sum overflow".into()))?;
+    let average_winner = average_decimal(winning_total, wins.len(), "average win")?;
+    let average_loser = average_decimal(losing_total, losses.len(), "average loss")?;
+    let max_winner = wins.iter().copied().max();
+    let max_loser = losses.iter().copied().max();
+    let payoff_ratio = match (average_winner, average_loser) {
+        (Some(winner), Some(loser)) if loser > Decimal::ZERO => ratio_decimal(winner, loser),
+        (Some(_), Some(_)) => MetricValue::null(NullReason::ZeroDenominator),
+        (None, Some(_)) => MetricValue::null(NullReason::NoPositiveProfit),
+        (Some(_), None) => MetricValue::null(NullReason::NoLosingEpisodes),
+        (None, None) => MetricValue::null(NullReason::NoClosedEpisodes),
+    };
+    let net_pnl = winning_total
+        .checked_sub(losing_total)
+        .ok_or_else(|| LabError::AccountingInvariant("net PnL overflow".into()))?;
+    let expected_value = if episode_net_pnls.is_empty() {
+        None
+    } else {
+        Some(SignedAmount::new(
+            net_pnl
+                .checked_div(Decimal::from(episode_net_pnls.len()))
+                .ok_or_else(|| LabError::AccountingInvariant("expected value overflow".into()))?,
+        )?)
+    };
+    let risk_budget_ratio = match planned_risk_budget_krw {
+        Some(budget) if budget.get() > Decimal::ZERO => ratio_decimal(net_pnl, budget.get()),
+        Some(_) => MetricValue::null(NullReason::ZeroDenominator),
+        None => MetricValue::null(NullReason::DataNotCaptured),
+    };
+    let top_winner_contribution = match max_winner {
+        Some(winner) if winning_total > Decimal::ZERO => ratio_decimal(winner, winning_total),
+        _ => MetricValue::null(NullReason::NoPositiveProfit),
+    };
+    Ok(TradePnlMetrics {
+        winning_trades: usize_u64(wins.len()),
+        losing_trades: usize_u64(losses.len()),
+        winning_net_pnl_krw: QuoteAmount::new(winning_total)?,
+        losing_net_pnl_abs_krw: QuoteAmount::new(losing_total)?,
+        average_win_krw: average_winner.map(QuoteAmount::new).transpose()?,
+        max_win_krw: max_winner.map(QuoteAmount::new).transpose()?,
+        average_loss_krw: average_loser.map(QuoteAmount::new).transpose()?,
+        max_loss_krw: max_loser.map(QuoteAmount::new).transpose()?,
+        payoff_ratio,
+        expected_value_per_trade_krw: expected_value,
+        planned_risk_budget_krw,
+        net_pnl_vs_risk_budget_ratio: risk_budget_ratio,
+        top_win_profit_contribution: top_winner_contribution,
+    })
+}
+
+fn average_decimal(total: Decimal, count: usize, label: &str) -> Result<Option<Decimal>, LabError> {
+    if count == 0 {
+        return Ok(None);
+    }
+    total
+        .checked_div(Decimal::from(count))
+        .map(Some)
+        .ok_or_else(|| LabError::AccountingInvariant(format!("{label} overflow")))
+}
+
+struct DrawdownRecoveryMetrics {
+    maximum_duration_seconds: Option<u64>,
+    recovered_count: u64,
+    unrecovered_count: u64,
+}
+
+fn drawdown_recovery_metrics(
+    drawdown_windows: &[(UtcTimestamp, Option<UtcTimestamp>)],
+) -> Result<DrawdownRecoveryMetrics, LabError> {
+    let mut maximum_duration_seconds = None;
+    let mut recovered_count = 0_u64;
+    let mut unrecovered_count = 0_u64;
+    for (peak_at, recovered_at) in drawdown_windows {
+        let Some(recovered_at) = recovered_at else {
+            unrecovered_count = unrecovered_count
+                .checked_add(1)
+                .ok_or_else(|| LabError::ResourceLimit("drawdown count overflow".into()))?;
+            continue;
+        };
+        let duration = recovered_at
+            .0
+            .signed_duration_since(peak_at.0)
+            .num_seconds();
+        let duration = u64::try_from(duration).map_err(|_| {
+            LabError::AccountingInvariant("drawdown recovered before its peak".into())
+        })?;
+        recovered_count = recovered_count
+            .checked_add(1)
+            .ok_or_else(|| LabError::ResourceLimit("drawdown count overflow".into()))?;
+        maximum_duration_seconds =
+            Some(maximum_duration_seconds.map_or(duration, |current: u64| current.max(duration)));
+    }
+    Ok(DrawdownRecoveryMetrics {
+        maximum_duration_seconds,
+        recovered_count,
+        unrecovered_count,
+    })
+}
+
+fn repeated_reentry_loss(episode_net_pnls: &[Decimal]) -> Result<QuoteAmount, LabError> {
+    let mut cumulative_loss = Decimal::ZERO;
+    let mut consecutive_losses = 0_usize;
+    for pnl in episode_net_pnls {
+        if *pnl < Decimal::ZERO {
+            consecutive_losses += 1;
+            if consecutive_losses >= 2 {
+                cumulative_loss = cumulative_loss.checked_add(pnl.abs()).ok_or_else(|| {
+                    LabError::AccountingInvariant("repeated re-entry loss overflow".into())
+                })?;
+            }
+        } else {
+            consecutive_losses = 0;
+        }
+    }
+    QuoteAmount::new(cumulative_loss)
+}
+
+fn mfe_mae_divergence(
+    favorable_excursions: &[Decimal],
+    adverse_excursions: &[Decimal],
+) -> Result<MetricValue, LabError> {
+    if favorable_excursions.is_empty() {
+        return Ok(MetricValue::null(NullReason::NoClosedEpisodes));
+    }
+    let differences = favorable_excursions
+        .iter()
+        .zip(adverse_excursions)
+        .map(|(favorable, adverse)| {
+            favorable
+                .checked_add(*adverse)
+                .ok_or_else(|| LabError::AccountingInvariant("MFE/MAE divergence overflow".into()))
+                .and_then(|value| {
+                    decimal_f64(value).ok_or_else(|| {
+                        LabError::AccountingInvariant("MFE/MAE divergence is not finite".into())
+                    })
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(mean(&differences, NullReason::NoClosedEpisodes))
+}
+
+/// Compute risk-centric metrics from closed episodes in chronological order, MFE/MAE fractions,
+/// drawdown timestamps, costs, and optional planned risk budget. Re-entry loss means the losses
+/// after the first episode in each consecutive losing sequence.
+///
+/// # Errors
+/// Returns an accounting error when excursion counts mismatch, arithmetic overflows, or a
+/// recovered drawdown predates its peak; returns a resource error if drawdown counts overflow.
+pub fn compute_risk_centric_from_episodes(
+    episode_net_pnls: &[Decimal],
+    favorable_excursions: &[Decimal],
+    adverse_excursions: &[Decimal],
+    drawdown_windows: &[(UtcTimestamp, Option<UtcTimestamp>)],
+    total_trading_costs_krw: SignedAmount,
+    planned_risk_budget_krw: Option<QuoteAmount>,
+) -> Result<RiskCentricPerformanceSummary, LabError> {
+    if favorable_excursions.len() != episode_net_pnls.len()
+        || adverse_excursions.len() != episode_net_pnls.len()
+    {
+        return Err(LabError::AccountingInvariant(
+            "MFE/MAE samples must match closed episode count".into(),
+        ));
+    }
+    let trade_pnl = trade_pnl_metrics(episode_net_pnls, planned_risk_budget_krw)?;
+    let drawdowns = drawdown_recovery_metrics(drawdown_windows)?;
+    Ok(RiskCentricPerformanceSummary {
+        total_closed_trades: usize_u64(episode_net_pnls.len()),
+        winning_trades: trade_pnl.winning_trades,
+        losing_trades: trade_pnl.losing_trades,
+        winning_net_pnl_krw: trade_pnl.winning_net_pnl_krw,
+        losing_net_pnl_abs_krw: trade_pnl.losing_net_pnl_abs_krw,
+        average_win_krw: trade_pnl.average_win_krw,
+        max_win_krw: trade_pnl.max_win_krw,
+        average_loss_krw: trade_pnl.average_loss_krw,
+        max_loss_krw: trade_pnl.max_loss_krw,
+        payoff_ratio: trade_pnl.payoff_ratio,
+        expected_value_per_trade_krw: trade_pnl.expected_value_per_trade_krw,
+        planned_risk_budget_krw: trade_pnl.planned_risk_budget_krw,
+        net_pnl_vs_risk_budget_ratio: trade_pnl.net_pnl_vs_risk_budget_ratio,
+        max_drawdown_recovery_duration_seconds: drawdowns.maximum_duration_seconds,
+        recovered_drawdown_count: drawdowns.recovered_count,
+        unrecovered_drawdown_count: drawdowns.unrecovered_count,
+        repeated_reentry_cumulative_loss_krw: repeated_reentry_loss(episode_net_pnls)?,
+        top_win_profit_contribution: trade_pnl.top_win_profit_contribution,
+        mfe_mae_divergence: mfe_mae_divergence(favorable_excursions, adverse_excursions)?,
+        total_trading_costs_krw,
+        cash_hold_loss_avoidance_counted_as_profit: false,
+    })
+}
+
+/// Compute risk-centric performance metrics directly from a `ModelLedger`.
+///
+/// # Errors
+/// Returns an accounting error when exact cost aggregation or metric arithmetic overflows, or a
+/// resource error if recovered drawdown counts overflow.
+pub fn compute_risk_centric_metrics(
+    model: &ModelLedger,
+    planned_risk_budget_krw: Option<QuoteAmount>,
+) -> Result<RiskCentricPerformanceSummary, LabError> {
+    let mut closed: Vec<&EpisodeRecord> = model
+        .episodes
+        .iter()
+        .filter(|ep| ep.status == EpisodeStatus::Closed)
+        .collect();
+    closed.sort_by(|left, right| {
+        left.opened_at
+            .cmp(&right.opened_at)
+            .then_with(|| left.closed_at.cmp(&right.closed_at))
+    });
+    let pnls: Vec<Decimal> = closed.iter().map(|ep| ep.net_realized.get()).collect();
+    let favorable: Vec<Decimal> = closed
+        .iter()
+        .map(|ep| ep.mfe_pct_of_start_equity.get())
+        .collect();
+    let adverse: Vec<Decimal> = closed
+        .iter()
+        .map(|ep| ep.mae_pct_of_start_equity.get())
+        .collect();
+    let dd_periods = drawdown_periods(model);
+    let dd_windows: Vec<(UtcTimestamp, Option<UtcTimestamp>)> = dd_periods
+        .iter()
+        .map(|dd| (dd.peak_at, dd.recovered_at))
+        .collect();
+    let costs = cost_metrics(model)?;
+    let total_trading_costs = costs
+        .cumulative_fees
+        .get()
+        .checked_add(costs.embedded_price_cost_attribution.get())
+        .ok_or_else(|| LabError::AccountingInvariant("total trading cost overflow".into()))?;
+    compute_risk_centric_from_episodes(
+        &pnls,
+        &favorable,
+        &adverse,
+        &dd_windows,
+        SignedAmount::new(total_trading_costs)?,
+        planned_risk_budget_krw,
+    )
+}
+
+const METRICS_REVIEW_SCHEMA_VERSION: &str = "spot-lab-metrics-review-v1";
+
+/// Versioned M2 metrics projection that leaves existing review exports and their hashes intact.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MetricsReviewProjection {
+    pub schema_version: String,
+    pub run_id: RunId,
+    pub input_digest: ContentHash,
+    pub semantic_digest: ContentHash,
+    pub models: Vec<ModelMetricsProjection>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelMetricsProjection {
+    pub model_id: ModelId,
+    pub market: crate::contracts::MarketId,
+    pub interpretation: ResultInterpretationContext,
+    pub risk: RiskCentricPerformanceSummary,
+    pub kst_daily_slices: Vec<KstObservedDailySlice>,
+}
+
+/// Build deterministic KST and risk metrics from the saved run ledger.
+///
+/// The result has its own schema identity so existing `ReviewPayload` exports and their
+/// deterministic readback hashes remain byte-compatible.
+///
+/// # Errors
+/// Returns an accounting/configuration error when exact ledger arithmetic or metadata
+/// invariants fail.
+pub fn build_metrics_review_projection(
+    bundle: &RunBundle,
+) -> Result<MetricsReviewProjection, LabError> {
+    if matches!(
+        bundle.plan.spec.capital_mode,
+        Some(crate::contracts::CapitalMode::SharedPortfolio)
+    ) {
+        return Err(LabError::InvalidConfig(
+            "shared-capital results require a PortfolioLedger metrics projection".into(),
+        ));
+    }
+    let execution_mode = ExperimentExecutionMode::BacktestSimulated;
+    let models =
+        crate::policy_engine::ordered_parallel_try_map(&bundle.models, &|| false, |model| {
+            let risk = compute_risk_centric_metrics(model, None)?;
+            let interpretation = ResultInterpretationContext::new(
+                execution_mode,
+                model.strategy.policy_ref().cloned(),
+                bundle.plan.spec.initial_cash,
+                risk.total_trading_costs_krw,
+                bundle.plan.spec.range.start(),
+                bundle.plan.spec.range.end(),
+            )?;
+            Ok(ModelMetricsProjection {
+                model_id: model.model_id.clone(),
+                market: model.market.clone(),
+                interpretation,
+                risk,
+                kst_daily_slices: build_kst_daily_slices(model)?,
+            })
+        })?;
+    Ok(MetricsReviewProjection {
+        schema_version: METRICS_REVIEW_SCHEMA_VERSION.into(),
+        run_id: bundle.manifest.run_id.clone(),
+        input_digest: bundle.plan.input_digest.clone(),
+        semantic_digest: bundle.semantic_digest.clone(),
+        models,
+    })
+}

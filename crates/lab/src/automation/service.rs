@@ -8,17 +8,16 @@ use crate::automation::{
     AutomationAccountPosition, AutomationCancelPreparation, AutomationCheckpoint,
     AutomationOrderAdmission, AutomationOrderDispatch, AutomationPendingCancelRequest,
     AutomationPendingIntent, AutomationPendingOrder, AutomationRuntimeRecord, VenueAdapter,
-    VerifiedMarketRules, hard_stop_loss_breached, validate_submit_ack_identity,
-    verify_market_rules,
+    VerifiedMarketRules, validate_submit_ack_identity, verify_market_rules,
 };
 use crate::contracts::{
     AssetQuantity, AutomationCommandOutcome, AutomationIntentId, AutomationOrderIdentifier,
     AutomationOrderKind, AutomationOrderRequest, AutomationOrderState,
     AutomationRequestReadbackState, AutomationSessionCommandResponse, AutomationSessionMode,
-    AutomationSessionRequestReadback, AutomationSessionState, AutomationSessionWrite,
-    AutomationSide, CandleInterval, CandleObservation, ContentHash, LabError, PriceKrw,
-    PrivateStreamObservation, PrivateStreamObservationKind, QuoteAmount, RawWebSocketTransport,
-    RequestId, UtcTimestamp, Weight,
+    AutomationSessionRequestReadback, AutomationSessionState, AutomationSessionStopReport,
+    AutomationSessionWrite, AutomationSide, CandleInterval, CandleObservation, ContentHash,
+    LabError, PriceKrw, PrivateStreamObservation, PrivateStreamObservationKind, QuoteAmount,
+    RawWebSocketTransport, RequestId, UtcTimestamp, Weight,
 };
 use crate::strategy::StrategyEvaluation;
 use crate::upbit::client::{ClientError, UpbitOrderDetail};
@@ -42,6 +41,27 @@ const PRIVATE_CLOSED_ORDER_MAX_WINDOW_DAYS: i64 = 7;
 const AUTOMATION_RECONCILIATION_REASON: &str =
     "PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK";
 const AUTOMATION_LIVE_DISABLED_REASON: &str = "LIVE_TRADING_DISABLED";
+
+fn auto_rollover_request_id(account_identity: &str, day_utc: &str) -> Result<RequestId, LabError> {
+    let account_segment = account_identity
+        .strip_prefix("live:upbit:")
+        .filter(|rest| {
+            !rest.is_empty()
+                && rest.len() <= 64
+                && rest
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        })
+        .map_or_else(
+            || {
+                ContentHash::of_bytes(account_identity.as_bytes())
+                    .as_str()
+                    .to_owned()
+            },
+            str::to_owned,
+        );
+    RequestId::new(format!("auto-rollover-{account_segment}-{day_utc}"))
+}
 
 fn private_closed_order_windows(
     covered_from: UtcTimestamp,
@@ -85,7 +105,10 @@ fn automation_mode_enabled(
     live_execution_policy: crate::upbit::execution::LiveExecutionPolicy,
 ) -> bool {
     match mode {
+        #[cfg(test)]
         AutomationSessionMode::Mock => true,
+        #[cfg(not(test))]
+        AutomationSessionMode::Mock => false,
         AutomationSessionMode::Live => live_execution_policy.is_enabled(),
     }
 }
@@ -269,6 +292,7 @@ impl JobService {
                 })?;
             cursor.clone_from(&next_cursor);
         }
+        let mut rollover_attempted_accounts = BTreeSet::new();
         for mut record in page.sessions {
             if self.inner.stop.is_cancelled() {
                 return Ok(());
@@ -277,6 +301,23 @@ impl JobService {
                 // The disabled LIVE gate is checked before selecting or calling
                 // any private adapter read method.
                 continue;
+            }
+            if record.view.mode == AutomationSessionMode::Live
+                && record.view.state == AutomationSessionState::Running
+                && rollover_attempted_accounts.insert(record.account_identity.clone())
+                && let Err(error) = self
+                    .try_auto_rollover_live_day_baseline(&mut record, now)
+                    .await
+            {
+                if matches!(error, LabError::Cancelled(_)) && self.inner.stop.is_cancelled() {
+                    return Ok(());
+                }
+                tracing::warn!(
+                    event = "automation_live_day_baseline_auto_rollover_blocked",
+                    session_id = %record.view.session_id,
+                    error = %error,
+                    disposition = "FAIL_CLOSED_NO_SILENT_ADJUSTMENT"
+                );
             }
             if let Err(error) = self.process_automation_record(&mut record).await {
                 if matches!(error, LabError::Cancelled(_)) && self.inner.stop.is_cancelled() {
@@ -296,6 +337,116 @@ impl JobService {
             }
         }
         Ok(())
+    }
+
+    /// Idempotent UTC `00:00:00Z` LIVE day baseline rollover watchdog.
+    ///
+    /// When the current UTC day has no persisted baseline and the prior UTC day
+    /// has a `VERIFIED` LIVE baseline, fetches live venue balances and verifies
+    /// exact ledger continuity (`prior_baseline + fills - fees == snapshot`) plus
+    /// finalized `00:00:00Z` candle marks before persisting a
+    /// `PRIOR_DAY_VERIFIED_LEDGER_ROLLOVER` baseline under a deterministic
+    /// `RequestId`. Fails closed without silent adjustment on any missing or
+    /// mismatched precondition.
+    async fn try_auto_rollover_live_day_baseline(
+        &self,
+        record: &mut AutomationRuntimeRecord,
+        now: UtcTimestamp,
+    ) -> Result<bool, LabError> {
+        if record.view.mode != AutomationSessionMode::Live
+            || record.view.state != AutomationSessionState::Running
+        {
+            return Ok(false);
+        }
+        let venue = self.automation_venue(AutomationSessionMode::Live);
+        if verify_venue_mode(venue, AutomationSessionMode::Live).is_err() {
+            return Ok(false);
+        }
+        let expected_identity = venue.account_identity();
+        if record.account_identity != expected_identity
+            || record.view.account_identity != expected_identity
+        {
+            return Ok(false);
+        }
+        let account_identity = record.account_identity.clone();
+        let eligible = self
+            .inner
+            .database
+            .call("automation_live_day_rollover_eligible", move |store| {
+                store.automation_live_day_rollover_eligible(&account_identity, now)
+            })
+            .await?;
+        if !eligible {
+            return Ok(false);
+        }
+        let balances = venue.account_balances().await.map_err(client_error)?;
+        let account_identity = record.account_identity.clone();
+        let session_id = record.view.session_id.clone();
+        let live_execution_policy = self.live_execution_policy();
+        let applied = self
+            .inner
+            .database
+            .call("automation_live_day_baseline_auto_rollover", move |store| {
+                let Some(baseline_input) = store.automation_prepare_live_day_rollover_input(
+                    &account_identity,
+                    &balances,
+                    now,
+                )?
+                else {
+                    return Ok(None);
+                };
+                let request_id =
+                    auto_rollover_request_id(&account_identity, &baseline_input.day_utc)?;
+                store.automation_record_account_snapshot_with_policy(
+                    &account_identity,
+                    AutomationSessionMode::Live,
+                    now,
+                    now,
+                    &balances,
+                    live_execution_policy,
+                )?;
+                let current = store.automation_get_session_with_policy(
+                    &session_id,
+                    now,
+                    live_execution_policy,
+                )?;
+                let write = AutomationSessionWrite::RecordBaseline {
+                    request_id,
+                    session_id,
+                    expected_sequence: current.sequence,
+                    baseline: baseline_input,
+                };
+                let response = store.automation_write_with_policy(
+                    &write,
+                    None,
+                    None,
+                    now,
+                    live_execution_policy,
+                )?;
+                Ok(Some(response))
+            })
+            .await?;
+        if let Some(response) = applied {
+            let day_utc = response
+                .baseline
+                .as_ref()
+                .map(|view| view.day_utc.as_str())
+                .unwrap_or_default();
+            let verified = response
+                .baseline
+                .as_ref()
+                .is_some_and(|view| view.sufficient_for_risk_admission);
+            tracing::info!(
+                event = "automation_live_day_baseline_auto_rollover",
+                session_id = %response.session.session_id,
+                day_utc,
+                verified,
+                "automatic UTC midnight live day baseline rollover applied"
+            );
+            record.view = response.session;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     pub(super) async fn consume_private_stream_event(
@@ -1008,7 +1159,7 @@ impl JobService {
             Err(error @ LabError::OutcomeUnknown(_)) => {
                 let readback = self.read_automation_request(&request_id).await?;
                 if let Some(response) = response_from_readback(readback.clone())? {
-                    return Ok(replayed_automation_response(response));
+                    return self.replay_automation_write(&write, response).await;
                 }
                 if readback.state == AutomationRequestReadbackState::NotRecorded {
                     return Err(error);
@@ -1018,7 +1169,7 @@ impl JobService {
             Err(error) => return Err(error),
         };
         if let Some(response) = response_from_readback(begin.clone())? {
-            return Ok(replayed_automation_response(response));
+            return self.replay_automation_write(&write, response).await;
         }
         if begin.state == AutomationRequestReadbackState::NotRecorded {
             return Err(LabError::OutcomeUnknown(
@@ -1088,11 +1239,16 @@ impl JobService {
             })
             .await;
         match result {
-            Ok(response) => Ok(response),
+            Ok(mut response) => {
+                if matches!(&write, AutomationSessionWrite::Stop { .. }) {
+                    response = self.enrich_session_stop_report(response, true).await?;
+                }
+                Ok(response)
+            }
             Err(error @ LabError::OutcomeUnknown(_)) => {
                 let readback = self.read_automation_request(&request_id).await?;
                 if let Some(response) = response_from_readback(readback.clone())? {
-                    return Ok(replayed_automation_response(response));
+                    return self.replay_automation_write(&write, response).await;
                 }
                 if readback.state == AutomationRequestReadbackState::Pending {
                     // Lifecycle writes have no venue effect. Replay the exact
@@ -1135,7 +1291,12 @@ impl JobService {
                         })
                         .await;
                     return match replay {
-                        Ok(response) => Ok(response),
+                        Ok(mut response) => {
+                            if matches!(&write, AutomationSessionWrite::Stop { .. }) {
+                                response = self.enrich_session_stop_report(response, true).await?;
+                            }
+                            Ok(response)
+                        }
                         Err(error @ LabError::OutcomeUnknown(_)) => Err(error),
                         Err(error) => {
                             self.reject_pending_lifecycle_request(&write, &error)
@@ -1152,6 +1313,161 @@ impl JobService {
                 Err(error)
             }
         }
+    }
+
+    async fn replay_automation_write(
+        &self,
+        write: &AutomationSessionWrite,
+        response: AutomationSessionCommandResponse,
+    ) -> Result<AutomationSessionCommandResponse, LabError> {
+        let response = replayed_automation_response(response);
+        if matches!(write, AutomationSessionWrite::Stop { .. }) {
+            self.enrich_session_stop_report(response, false).await
+        } else {
+            Ok(response)
+        }
+    }
+
+    async fn enrich_session_stop_report(
+        &self,
+        mut response: AutomationSessionCommandResponse,
+        cancel_mock_orders: bool,
+    ) -> Result<AutomationSessionCommandResponse, LabError> {
+        let session_id = response.session.session_id.clone();
+        let read_facts = || async {
+            let sid = session_id.clone();
+            self.inner
+                .database
+                .call("automation_session_stop_facts", move |store| {
+                    store.automation_session_stop_facts(&sid)
+                })
+                .await
+                .map_err(|error| {
+                    LabError::OutcomeUnknown(format!(
+                        "session stop applied but remaining orders could not be read: {error}"
+                    ))
+                })
+        };
+        #[cfg(test)]
+        let (orders, strat_qty, user_qty, cancelled_count) = {
+            let (mut orders, mut strat_qty, mut user_qty) = read_facts().await?;
+            let mut cancelled_count = 0_u32;
+            if cancel_mock_orders
+                && response.session.mode == AutomationSessionMode::Mock
+                && let Some((cancelled, reconciled_fill)) =
+                    self.cancel_resting_mock_orders(&response, &orders).await
+            {
+                cancelled_count = cancelled;
+                let prior_strat_qty = strat_qty;
+                (orders, strat_qty, user_qty) = read_facts().await?;
+                if reconciled_fill || prior_strat_qty != strat_qty {
+                    // Ambiguous orders may have fills the owner cannot yet
+                    // attribute to strategy or user inventory.
+                    if orders.is_empty()
+                        && self
+                            .refresh_account(
+                                AutomationSessionMode::Mock,
+                                &response.session.account_identity,
+                            )
+                            .await
+                            .is_ok()
+                    {
+                        (orders, strat_qty, user_qty) = read_facts().await?;
+                    } else {
+                        strat_qty = None;
+                        user_qty = None;
+                    }
+                }
+            }
+            (orders, strat_qty, user_qty, cancelled_count)
+        };
+        #[cfg(not(test))]
+        let (orders, strat_qty, user_qty, cancelled_count) = {
+            let _ = cancel_mock_orders;
+            let (orders, strat_qty, user_qty) = read_facts().await?;
+            (orders, strat_qty, user_qty, 0_u32)
+        };
+        let (remaining_open, unresolved): (Vec<_>, Vec<_>) =
+            orders.into_iter().partition(|order| {
+                matches!(
+                    order.state,
+                    AutomationOrderState::Open | AutomationOrderState::PartiallyFilled
+                )
+            });
+        let unconfirmed: Vec<_> = unresolved
+            .into_iter()
+            .map(|order| order.client_identifier)
+            .collect();
+
+        let remaining_strat = strat_qty.and_then(|q| AssetQuantity::new(q).ok());
+        let remaining_user = user_qty.and_then(|q| AssetQuantity::new(q).ok());
+
+        let summary = format!(
+            "Session stopped. Cancelled {} resting orders. Remaining open: {}, unconfirmed: {}. Strategy position: {:?}. User-held position: {:?}.",
+            cancelled_count,
+            remaining_open.len(),
+            unconfirmed.len(),
+            remaining_strat.map(crate::contracts::AssetQuantity::get),
+            remaining_user.map(crate::contracts::AssetQuantity::get)
+        );
+
+        let stop_report = AutomationSessionStopReport {
+            cancelled_order_count: cancelled_count,
+            remaining_open_orders: remaining_open,
+            unconfirmed_orders: unconfirmed,
+            remaining_strategy_position: remaining_strat,
+            user_held_position: remaining_user,
+            summary: summary.clone(),
+        };
+
+        response.receipt.reason = Some(summary);
+        response.stop_report = Some(stop_report);
+        Ok(response)
+    }
+
+    #[cfg(test)]
+    async fn cancel_resting_mock_orders(
+        &self,
+        response: &AutomationSessionCommandResponse,
+        orders: &[crate::contracts::AutomationOrderView],
+    ) -> Option<(u32, bool)> {
+        let mut attempted = false;
+        let mut cancelled = 0_u32;
+        let mut reconciled_fill = false;
+        let mut sequence = response.session.sequence;
+        for order in orders.iter().filter(|order| {
+            matches!(
+                order.state,
+                AutomationOrderState::Open | AutomationOrderState::PartiallyFilled
+            )
+        }) {
+            attempted = true;
+            let write = AutomationSessionWrite::CancelOrder {
+                request_id: RequestId::from_seed(&format!(
+                    "stop-cancel:{}:{}",
+                    response.receipt.request_id, order.client_identifier,
+                )),
+                session_id: response.session.session_id.clone(),
+                expected_sequence: sequence,
+                client_identifier: order.client_identifier.clone(),
+            };
+            match self.write_automation_session(write).await {
+                Ok(receipt) => {
+                    sequence = receipt.session.sequence;
+                    if let Some(updated) = receipt.order {
+                        cancelled += u32::from(updated.state == AutomationOrderState::Cancelled);
+                        reconciled_fill |=
+                            updated.executed_volume.get() > order.executed_volume.get();
+                    }
+                }
+                Err(error) => tracing::warn!(
+                    event = "session_stop_cancel_order_failed",
+                    identifier = %order.client_identifier,
+                    %error
+                ),
+            }
+        }
+        attempted.then_some((cancelled, reconciled_fill))
     }
 
     async fn reject_pending_lifecycle_request(
@@ -1788,25 +2104,27 @@ impl JobService {
                         "strategy evaluation time differs from its finalized source candle".into(),
                     ));
                 }
-                if position.actual_qty.get() > Decimal::ZERO
-                    && let (Some(stop_bps), Some(entry_price)) = (
-                        record.view.risk.hard_stop_loss_bps,
-                        position.average_entry_price_krw,
-                    )
-                    && hard_stop_loss_breached(
-                        entry_price,
+                let breached_protection = position.protection.filter(|protection| {
+                    crate::automation::protection::evaluate_protection_breached(
+                        protection,
                         observation.candle.low,
                         observation.candle.close,
-                        stop_bps,
-                    )?
-                {
-                    evaluation.constrained_target_weight = Weight::new(Decimal::ZERO)?;
-                    evaluation.state_after = crate::contracts::PositionState::Cash;
+                    )
+                });
+                if breached_protection.is_some() {
+                    apply_protection_breach(&mut evaluation, &mut checkpoint)?;
                 }
                 let action =
                     action_for_target(evaluation.constrained_target_weight, position.actual_weight);
-                let evaluation_json =
+                let mut evaluation_json =
                     evaluation_to_value(&evaluation, Some(position.actual_weight));
+                if let Some(protection) = breached_protection.as_ref() {
+                    record_protection_breach_in_evaluation_json(
+                        &mut evaluation_json,
+                        protection,
+                        &observation.candle,
+                    );
+                }
                 let intent_id = AutomationIntentId::from_seed(&format!(
                     "{}:{}",
                     record.view.session_id.as_str(),
@@ -3697,6 +4015,42 @@ fn evaluation_to_value(evaluation: &StrategyEvaluation, actual_weight: Option<We
     value
 }
 
+fn apply_protection_breach(
+    evaluation: &mut StrategyEvaluation,
+    checkpoint: &mut AutomationCheckpoint,
+) -> Result<(), LabError> {
+    evaluation.constrained_target_weight = Weight::new(Decimal::ZERO)?;
+    evaluation.state_after = crate::contracts::PositionState::Cash;
+    checkpoint.episode_opened_at = None;
+    checkpoint.held_decision_bars = 0;
+    Ok(())
+}
+
+fn record_protection_breach_in_evaluation_json(
+    evaluation_json: &mut Value,
+    protection: &crate::contracts::PositionProtectionState,
+    candle: &crate::contracts::CandleRecord,
+) {
+    if let Some(reasons) = evaluation_json
+        .get_mut("reasons")
+        .and_then(Value::as_array_mut)
+    {
+        let code = Value::String("HARD_STOP_LOSS_BREACHED".into());
+        if !reasons.contains(&code) {
+            reasons.push(code);
+        }
+    } else {
+        evaluation_json["reasons"] = serde_json::json!(["HARD_STOP_LOSS_BREACHED"]);
+    }
+    evaluation_json["hard_stop_loss_breached"] = serde_json::json!({
+        "reason": "HARD_STOP_LOSS_BREACHED",
+        "strategy_reference_price": protection.strategy_reference_price,
+        "stop_loss_trigger_price": protection.stop_loss_trigger_price,
+        "candle_low": candle.low,
+        "candle_close": candle.close,
+    });
+}
+
 fn restore_checkpoint(record: &AutomationRuntimeRecord) -> Result<AutomationCheckpoint, LabError> {
     if record.checkpoint_json.trim().is_empty() || record.checkpoint_json.trim() == "{}" {
         return AutomationCheckpoint::compile(
@@ -4179,3 +4533,208 @@ fn bounded_reason(reason: &str) -> String {
 #[cfg(test)]
 #[path = "service/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod breach_tests {
+    use super::{
+        AutomationAccountPosition, AutomationCheckpoint, StrategyEvaluation,
+        advance_position_checkpoint, apply_protection_breach, evaluation_to_value,
+        record_protection_breach_in_evaluation_json,
+    };
+    use crate::contracts::{
+        AssetQuantity, AutomationDecisionRecord, AutomationIntentId, AutomationReviewAction,
+        AutomationSessionId, CandleInterval, CandleObservation, CandleRecord, ContentHash,
+        IndicatorSnapshot, LabError, MarketId, ObservationId, PolicyDefinition, PolicyId,
+        PolicyProgram, PolicyRevisionId, PolicyRevisionRef, PositionState, PriceKrw, QuoteAmount,
+        ReasonCode, RecordedDecisionAction, StrategySpec, UtcTimestamp, Weight, observation_digest,
+    };
+    use rust_decimal::Decimal;
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one unit test verifies breach JSON recording, explanation projection, and next-bar checkpoint recovery"
+    )]
+    fn protection_breach_records_reason_compatible_with_explanation_and_resets_checkpoint()
+    -> Result<(), LabError> {
+        let market = MarketId::parse_upbit("KRW-BTC")?;
+        let definition = PolicyDefinition {
+            schema_version: "1.0".into(),
+            name: "breach-test".into(),
+            description: "SYNTHETIC_TEST_ONLY".into(),
+            program: PolicyProgram::Builtin {
+                strategy: StrategySpec::BuyAndHold,
+            },
+        };
+        let policy_ref = PolicyRevisionRef {
+            policy_id: PolicyId::new("breach-policy")?,
+            revision_id: PolicyRevisionId::new("breach-rev")?,
+            definition_digest: ContentHash::of_value(&definition)?,
+        };
+        let frozen = crate::contracts::FrozenPolicyRevision {
+            reference: policy_ref.clone(),
+            revision_number: 1,
+            parent_revision_id: None,
+            family: crate::contracts::StrategyKind::BuyAndHold,
+            origin: crate::contracts::PolicyOrigin::User,
+            definition,
+        };
+        let mut checkpoint =
+            AutomationCheckpoint::compile(&frozen, market.clone(), CandleInterval::M1)?;
+        let opened_at = UtcTimestamp::parse_rfc3339("2026-01-01T00:00:30Z")?;
+        let bar1_open = UtcTimestamp::parse_rfc3339("2026-01-01T00:00:00Z")?;
+        let bar1_close = UtcTimestamp::parse_rfc3339("2026-01-01T00:01:00Z")?;
+        let bar2_close = UtcTimestamp::parse_rfc3339("2026-01-01T00:02:00Z")?;
+
+        let entry_price = PriceKrw::new(Decimal::from(100_000))?;
+        let protection = crate::automation::protection::compute_position_protection(
+            AssetQuantity::new(Decimal::ONE)?,
+            Some(entry_price),
+            Some(entry_price),
+            Some(300),
+            None,
+        );
+        let position = AutomationAccountPosition {
+            actual_qty: AssetQuantity::new(Decimal::ONE)?,
+            actual_weight: Weight::new(Decimal::ONE)?,
+            equity_krw: QuoteAmount::new(Decimal::from(100_000))?,
+            episode_opened_at: Some(opened_at),
+            account_observed_at: bar1_close,
+            execution: None,
+            accounting: None,
+            protection: Some(protection),
+        };
+        let _pos_view = advance_position_checkpoint(
+            &mut checkpoint,
+            &position,
+            bar1_close,
+            CandleInterval::M1,
+        )?;
+        assert_eq!(checkpoint.episode_opened_at, Some(opened_at));
+        assert_eq!(checkpoint.held_decision_bars, 1);
+
+        let candle = CandleRecord {
+            market: market.code(),
+            interval: CandleInterval::M1,
+            open_time_utc: bar1_open,
+            close_time_utc: bar1_close,
+            open: entry_price,
+            high: entry_price,
+            low: PriceKrw::new(Decimal::from(96_000))?,
+            close: PriceKrw::new(Decimal::from(98_000))?,
+            volume: AssetQuantity::new(Decimal::ONE)?,
+            quote_turnover: QuoteAmount::new(Decimal::from(98_000))?,
+            completed: true,
+        };
+        assert!(crate::automation::protection::evaluate_protection_breached(
+            &protection,
+            candle.low,
+            candle.close,
+        ));
+        let mut evaluation = StrategyEvaluation {
+            decision_time: bar1_close,
+            state_before: PositionState::Long,
+            state_after: PositionState::Long,
+            raw_target_weight: Weight::new(Decimal::ONE)?,
+            constrained_target_weight: Weight::new(Decimal::ONE)?,
+            reasons: vec![ReasonCode::HoldState, ReasonCode::NoAction],
+            indicators: IndicatorSnapshot {
+                version: "test".into(),
+                ema: None,
+                bar_sigma: None,
+                annual_vol: None,
+                rsi: None,
+                entry_high: None,
+                exit_low: None,
+                completed_bars_seen: 1,
+                policy_values: Vec::new(),
+            },
+            evidence_effect: None,
+            policy_ref: Some(policy_ref.clone()),
+            policy_trace: None,
+            decision_trace: None,
+            base_state_before: None,
+            base_state_after: None,
+        };
+        apply_protection_breach(&mut evaluation, &mut checkpoint)?;
+        assert_eq!(evaluation.constrained_target_weight.get(), Decimal::ZERO);
+        assert_eq!(evaluation.state_after, PositionState::Cash);
+        assert_eq!(checkpoint.episode_opened_at, None);
+        assert_eq!(checkpoint.held_decision_bars, 0);
+
+        let mut evaluation_json = evaluation_to_value(&evaluation, Some(position.actual_weight));
+        record_protection_breach_in_evaluation_json(&mut evaluation_json, &protection, &candle);
+
+        let digest = observation_digest(&candle)?;
+        let observation = CandleObservation {
+            id: ObservationId::from_seed(digest.as_str()),
+            candle,
+            content_digest: digest,
+            raw_object_ids: Vec::new(),
+            constituent_ids: Vec::new(),
+        };
+        let decision = AutomationDecisionRecord {
+            session_id: AutomationSessionId::new("breach-session")?,
+            intent_id: AutomationIntentId::new("breach-intent")?,
+            observation_id: observation.id.clone(),
+            decision_time_utc: bar1_close,
+            recorded_at_utc: bar1_close,
+            action: AutomationReviewAction::Sell,
+            state: "PENDING".into(),
+            candle: observation,
+            evaluation_digest: ContentHash::of_value(&evaluation_json)?,
+            evaluation: evaluation_json,
+        };
+        let explanation = crate::reporting::decision_explanation::automation_recorded_decision(
+            &policy_ref,
+            &decision,
+            &[],
+            &[],
+            &[],
+        )?;
+        assert_eq!(explanation.constrained_action, RecordedDecisionAction::Sell);
+        assert_eq!(
+            explanation.constrained_target_weight,
+            Some(Weight::new(Decimal::ZERO)?)
+        );
+        assert!(
+            explanation
+                .reasons
+                .iter()
+                .any(|reason| reason.code == "HARD_STOP_LOSS_BREACHED")
+        );
+
+        // Next bar when still holding (e.g., exit unfilled): advance_position_checkpoint recomputes 2 held bars.
+        let mut unfilled_cp = checkpoint.clone();
+        let next_pos_view = advance_position_checkpoint(
+            &mut unfilled_cp,
+            &position,
+            bar2_close,
+            CandleInterval::M1,
+        )?;
+        assert_eq!(next_pos_view.held_decision_bars, Some(2));
+        assert_eq!(unfilled_cp.held_decision_bars, 2);
+
+        // Next bar when filled (flat cash): advance_position_checkpoint stays reset.
+        let flat_position = AutomationAccountPosition {
+            actual_qty: AssetQuantity::new(Decimal::ZERO)?,
+            actual_weight: Weight::new(Decimal::ZERO)?,
+            equity_krw: QuoteAmount::new(Decimal::from(98_000))?,
+            episode_opened_at: None,
+            account_observed_at: bar2_close,
+            execution: None,
+            accounting: None,
+            protection: None,
+        };
+        let flat_view = advance_position_checkpoint(
+            &mut checkpoint,
+            &flat_position,
+            bar2_close,
+            CandleInterval::M1,
+        )?;
+        assert_eq!(flat_view.held_decision_bars, None);
+        assert_eq!(checkpoint.episode_opened_at, None);
+        assert_eq!(checkpoint.held_decision_bars, 0);
+        Ok(())
+    }
+}

@@ -1042,8 +1042,23 @@ async fn local_websocket_reconnects_pongs_and_joins_on_shutdown() -> Result<(), 
             .ok_or_else(|| io::Error::other("reconnect subscription missing"))?,
     )?;
     assert_eq!(second[0]["ticket"], "spot-lab-public-2");
-    assert!(feed.health().last_provider_at_utc.is_some());
-    assert!(feed.health().last_data_lag_millis.is_some());
+    wait_for(|| !feed.health().status.recent_reconnects.is_empty()).await?;
+    let health = feed.health();
+    assert!(health.last_provider_at_utc.is_some());
+    assert!(health.last_data_lag_millis.is_some());
+    assert_eq!(health.status.received_event_count, 1);
+    assert_eq!(health.status.events_last_60s, 1);
+    assert_eq!(health.status.disconnect_count, 1);
+    assert!(health.status.last_disconnected_at_utc.is_some());
+    assert_eq!(health.status.recent_reconnects.len(), 1);
+    assert_eq!(
+        health.status.last_reconnect_duration_ms,
+        Some(health.status.recent_reconnects[0].duration_ms)
+    );
+    assert_eq!(
+        health.status.total_downtime_ms,
+        health.status.recent_reconnects[0].duration_ms
+    );
     runtime.shutdown().await?;
     tokio::time::timeout(Duration::from_secs(2), closed_rx).await??;
     server.await??;

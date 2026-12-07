@@ -1804,11 +1804,163 @@ fn run_mtf_layout(
 #[test]
 #[expect(
     clippy::too_many_lines,
+    reason = "one frozen policy fixture proves a pending exit and open episode survive the split"
+)]
+fn continuous_split_carries_pending_exit_and_open_episode_across_boundary() {
+    let (mut plan, mut dataset, mut admission, run_id, _) = buy_and_hold_fixture();
+    let range = UtcRange::new(time("2025-01-02T00:00:00Z"), time("2025-01-02T04:00:00Z"))
+        .expect("extended fixture range");
+    plan.spec.range = range;
+    plan.spec.market_rules.valid_range = range;
+    plan.spec.latency_ms = 3_600_000;
+    dataset.manifest.request.range = range;
+    dataset.manifest.coverage = UtcRange::new(time("2025-01-01T23:00:00Z"), range.end())
+        .expect("extended dataset coverage");
+    dataset.observations = vec![
+        observation("prior", "2025-01-01T23:00:00Z", "100", "100"),
+        observation("entry-decision", "2025-01-02T00:00:00Z", "100", "110"),
+        observation("exit-decision", "2025-01-02T01:00:00Z", "100", "100"),
+        observation("split-bar", "2025-01-02T02:00:00Z", "100", "100"),
+        observation("terminal-bar", "2025-01-02T03:00:00Z", "100", "100"),
+    ];
+    refresh_dataset_identity(&mut dataset, b"split-pending-open-episode");
+    plan.dataset_digests[0].1 = dataset.manifest.semantic_digest.clone();
+
+    let definition = PolicyDefinition {
+        schema_version: "1.0".into(),
+        name: "split_long_then_exit".into(),
+        description: "SYNTHETIC_TEST_ONLY".into(),
+        program: PolicyProgram::Rules {
+            program: RulesProgram {
+                condition_roles: Vec::new(),
+                indicators: vec![PolicyIndicator {
+                    id: "close".into(),
+                    indicator: PolicyIndicatorKind::Close,
+                    source_interval: None,
+                }],
+                states: Vec::new(),
+                rules: vec![PolicyRule {
+                    id: "above_entry_threshold".into(),
+                    condition: BoolExpr::Compare {
+                        comparison: CompareOp::Gt,
+                        left: NumericExpr::Indicator { id: "close".into() },
+                        right: NumericExpr::Constant { value: 105.0 },
+                    },
+                    target: PolicyTarget::Weight {
+                        value: NumericExpr::Constant { value: 1.0 },
+                    },
+                }],
+                fallback: PolicyTarget::Weight {
+                    value: NumericExpr::Constant { value: 0.0 },
+                },
+                signal_expiry: PolicySignalExpiry::DecisionBars { bars: 3 },
+            },
+        },
+    };
+    let reference = PolicyRevisionRef {
+        policy_id: crate::contracts::PolicyId::new("policy-split-pending").expect("policy id"),
+        revision_id: crate::contracts::PolicyRevisionId::new("policy-revision-split-pending")
+            .expect("policy revision id"),
+        definition_digest: ContentHash::of_value(&definition).expect("definition digest"),
+    };
+    plan.spec.schema_version = "2.0".into();
+    plan.spec.strategies.clear();
+    plan.spec.policy_selections = vec![reference.clone()];
+    plan.policy_revisions = vec![FrozenPolicyRevision {
+        reference: reference.clone(),
+        revision_number: 1,
+        parent_revision_id: None,
+        family: StrategyKind::Other,
+        origin: PolicyOrigin::User,
+        definition,
+    }];
+    admission.strategy = StrategyKind::Other;
+    admission.policy_ref = Some(reference);
+    plan.admissions = vec![admission.clone()];
+
+    let split_at = time("2025-01-02T03:00:00Z");
+    let whole = run_model(
+        &plan,
+        std::slice::from_ref(&dataset),
+        None,
+        &run_id,
+        &admission,
+        2400,
+        &|| false,
+    )
+    .expect("whole replay executes");
+    let (checkpoint, split) = super::run_model_split_continuous(
+        &plan,
+        &[dataset],
+        None,
+        &run_id,
+        &admission,
+        2400,
+        split_at,
+        &|| false,
+    )
+    .expect("split replay resumes after the pending-order boundary");
+
+    assert_eq!(checkpoint.at, split_at);
+    let pending_exit = checkpoint
+        .pending_order
+        .as_ref()
+        .expect("exit order remains pending at the split");
+    assert_eq!(pending_exit.side, Side::Sell);
+    assert!(checkpoint.account.qty.get() > Decimal::ZERO);
+    assert_eq!(
+        split.fills.len(),
+        2,
+        "entry and post-split exit both execute"
+    );
+    assert_eq!(split.episodes.len(), 1);
+    let episode = &split.episodes[0];
+    assert_eq!(episode.status, crate::contracts::EpisodeStatus::Closed);
+    assert!(episode.opened_at < split_at);
+    assert!(
+        episode
+            .closed_at
+            .is_some_and(|closed_at| closed_at >= split_at)
+    );
+    assert_eq!(
+        split
+            .account_marks
+            .iter()
+            .filter(|mark| mark.kind == MarkKind::Terminal)
+            .count(),
+        1,
+        "terminalization happens once after the second interval"
+    );
+    assert_eq!(
+        serde_json::to_vec(&split).expect("split ledger serializes"),
+        serde_json::to_vec(&whole).expect("whole ledger serializes"),
+        "detached split replay preserves exact ledger bytes"
+    );
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
     reason = "one planner/runner fixture compares native and derived causal feeds, declaration ordering and rejected constituents"
 )]
 fn h1_m15_m5_policy_runs_on_m1_for_derived_and_native_layouts() {
     let (derived_plan, derived_datasets, derived) =
         run_mtf_layout(false, false).expect("derived M1 layout runs");
+    let (_, split) = super::run_model_split_continuous(
+        &derived_plan,
+        &derived_datasets,
+        None,
+        &RunId::from_seed("run-mtf-derived"),
+        &derived_plan.admissions[0],
+        100,
+        time("2025-01-03T02:30:00Z"),
+        &|| false,
+    )
+    .expect("checkpoint preserves multi-timeframe policy state");
+    assert_eq!(
+        serde_json::to_vec(&split).expect("split ledger serializes"),
+        serde_json::to_vec(&derived).expect("continuous ledger serializes"),
+    );
     let (native_plan, native_datasets, native) =
         run_mtf_layout(true, false).expect("native interval layout runs");
     let (_, _, reordered) =

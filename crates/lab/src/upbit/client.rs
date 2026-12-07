@@ -27,6 +27,9 @@ use tokio::time::Instant;
 
 /// Maximum response body allowed for private API calls (1 MiB).
 const MAX_BODY_BYTES: usize = 1_048_576;
+/// Maximum UTF-8 byte length preserved in `ClientError::Api { body }`.
+const MAX_API_ERROR_BODY_BYTES: usize = 1_024;
+const API_ERROR_TRUNCATION_SUFFIX: &str = "...[truncated]";
 const MAX_OPEN_ORDER_BASELINE_PAGES: u32 = 100;
 const OPEN_ORDER_PAGE_SIZE: u32 = 100;
 pub(crate) const MAX_PRIVATE_BASELINE_BYTES: usize = 4 * 1_048_576;
@@ -424,8 +427,7 @@ impl UpbitPrivateClient {
 
                 let (status, bytes) = self.private_response(res).await?;
                 if status != 200 {
-                    let body = String::from_utf8_lossy(&bytes).to_string();
-                    return Err(ClientError::Api { status, body });
+                    return Err(api_error(status, &bytes));
                 }
 
                 let response_bytes = bytes.len();
@@ -487,8 +489,7 @@ impl UpbitPrivateClient {
 
                 let (status, bytes) = self.private_response(res).await?;
                 if status != 200 {
-                    let body = String::from_utf8_lossy(&bytes).to_string();
-                    return Err(ClientError::Api { status, body });
+                    return Err(api_error(status, &bytes));
                 }
 
                 let mut chance: UpbitOrderChance = serde_json::from_slice(&bytes)?;
@@ -545,10 +546,7 @@ impl UpbitPrivateClient {
             .map_err(|error| ClientError::Network(error.to_string()))?;
         let (status, bytes) = self.private_response(response).await?;
         if status != 200 {
-            return Err(ClientError::Api {
-                status,
-                body: String::from_utf8_lossy(&bytes).into_owned(),
-            });
+            return Err(api_error(status, &bytes));
         }
         let value: serde_json::Value = serde_json::from_slice(&bytes)?;
         let entries = value
@@ -647,8 +645,7 @@ impl UpbitPrivateClient {
 
                 let (status, bytes) = self.private_response(res).await?;
                 if status != 200 {
-                    let body = String::from_utf8_lossy(&bytes).to_string();
-                    return Err(ClientError::Api { status, body });
+                    return Err(api_error(status, &bytes));
                 }
 
                 let detail: UpbitOrderDetail = serde_json::from_slice(&bytes)?;
@@ -750,10 +747,7 @@ impl UpbitPrivateClient {
             }
         }
         if status != 200 {
-            return Err(ClientError::Api {
-                status,
-                body: String::from_utf8_lossy(&body).into_owned(),
-            });
+            return Err(api_error(status, &body));
         }
         let detail: UpbitOrderDetail = serde_json::from_slice(&body)?;
         if detail.identifier.as_deref() != Some(identifier.as_str()) {
@@ -881,10 +875,7 @@ impl UpbitPrivateClient {
             200
         };
         if status != expected {
-            return Err(ClientError::Api {
-                status,
-                body: String::from_utf8_lossy(&bytes).into_owned(),
-            });
+            return Err(api_error(status, &bytes));
         }
         serde_json::from_slice(&bytes).map_err(ClientError::from)
     }
@@ -1062,8 +1053,7 @@ impl UpbitPrivateClient {
 
                 let (status, bytes) = self.private_response(res).await?;
                 if status != 200 {
-                    let body = String::from_utf8_lossy(&bytes).to_string();
-                    return Err(ClientError::Api { status, body });
+                    return Err(api_error(status, &bytes));
                 }
 
                 let response_bytes = bytes.len();
@@ -1145,8 +1135,7 @@ impl UpbitPrivateClient {
 
                 let (status, bytes) = self.private_response(res).await?;
                 if status != 200 && status != 201 {
-                    let body = String::from_utf8_lossy(&bytes).to_string();
-                    return Err(ClientError::Api { status, body });
+                    return Err(api_error(status, &bytes));
                 }
 
                 let raw_val: serde_json::Value = serde_json::from_slice(&bytes)?;
@@ -1323,6 +1312,26 @@ fn parse_order_time(value: &str) -> Result<i64, ClientError> {
         })
 }
 
+fn truncate_api_error_body(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    if text.len() <= MAX_API_ERROR_BODY_BYTES {
+        return text.into_owned();
+    }
+    let max_prefix = MAX_API_ERROR_BODY_BYTES.saturating_sub(API_ERROR_TRUNCATION_SUFFIX.len());
+    let mut end = max_prefix.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{API_ERROR_TRUNCATION_SUFFIX}", &text[..end])
+}
+
+fn api_error(status: u16, bytes: &[u8]) -> ClientError {
+    ClientError::Api {
+        status,
+        body: truncate_api_error_body(bytes),
+    }
+}
+
 async fn process_response(mut res: reqwest::Response) -> Result<(u16, Vec<u8>), ClientError> {
     let status = res.status().as_u16();
     let limit = u64::try_from(MAX_BODY_BYTES)
@@ -1444,5 +1453,23 @@ mod response_tests {
         assert_eq!(observed, body);
         server.await?;
         Ok(())
+    }
+
+    #[test]
+    fn api_error_body_truncates_safely_at_utf8_boundaries() {
+        let short = truncate_api_error_body(b"short error");
+        assert_eq!(short, "short error");
+
+        let ascii_long = vec![b'a'; 2_048];
+        let truncated_ascii = truncate_api_error_body(&ascii_long);
+        assert!(truncated_ascii.len() <= MAX_API_ERROR_BODY_BYTES);
+        assert!(truncated_ascii.ends_with(API_ERROR_TRUNCATION_SUFFIX));
+
+        // 3-byte UTF-8 characters ("가") stress boundary alignment around 1,010 bytes.
+        let korean_long = "가".repeat(500);
+        let truncated_korean = truncate_api_error_body(korean_long.as_bytes());
+        assert!(truncated_korean.len() <= MAX_API_ERROR_BODY_BYTES);
+        assert!(truncated_korean.ends_with(API_ERROR_TRUNCATION_SUFFIX));
+        assert!(truncated_korean.is_char_boundary(truncated_korean.len()));
     }
 }

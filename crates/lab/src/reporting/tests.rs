@@ -340,6 +340,122 @@ fn semantic_digest_excludes_occurrence_metadata_but_retains_economic_timing() {
 }
 
 #[test]
+fn reproduction_package_is_derived_from_verified_facts_and_masks_free_form_metadata() {
+    let mut bundle = policy_fixture();
+    let private = "test-private-metadata-canary";
+    bundle.manifest.assumptions.push(private.to_owned());
+    bundle.manifest.code_revision = Some(private.to_owned());
+    refresh_bundle_hashes(&mut bundle);
+    let root = unique_temp_root();
+    let export = export_run(&bundle, &root, None).expect("export");
+    let package =
+        super::export::reproduction::reproduction_package(&export.directory).expect("evidence");
+    let json = serde_json::to_value(package).expect("serialize evidence");
+    assert!(!json.to_string().contains(private));
+    assert_eq!(json["evidence"]["free_form_metadata"], "[REDACTED]");
+    assert_eq!(
+        json["evidence"]["schema"],
+        "spot-lab-reproduction-evidence-v2"
+    );
+    assert_eq!(
+        json["evidence"]["replay_inputs"]
+            .as_array()
+            .expect("dependencies")
+            .len(),
+        2
+    );
+    assert_eq!(
+        json["evidence"]["models"][0]["policy_revision_identity_sha256"],
+        json["evidence"]["policy_revisions"][0]["revision_identity_sha256"],
+    );
+    assert_eq!(
+        json["evidence"]["models"][0]["fills"][0]["fee"],
+        serde_json::to_value(bundle.models[0].fills[0].fee).expect("exact fee")
+    );
+    let order = &json["evidence"]["models"][0]["order_events"][0];
+    assert_eq!(
+        order["decision_sha256"],
+        json["evidence"]["models"][0]["decisions"][0]["decision_sha256"]
+    );
+    let mut review = OpenOptions::new()
+        .append(true)
+        .open(export.directory.join("review.json"))
+        .expect("open review");
+    review.write_all(b"\n").expect("tamper review");
+    assert!(super::export::reproduction::reproduction_package(&export.directory).is_err());
+    fs::remove_dir_all(root).expect("remove temp export");
+}
+
+#[test]
+fn shadow_comparison_uses_the_same_cutoffs_with_independent_frozen_policies() {
+    let mut bundle = policy_fixture();
+    let mut candidate = bundle.plan.policy_revisions[0].clone();
+    candidate.reference.policy_id = PolicyId::from_seed("shadow-cash");
+    candidate.reference.revision_id = PolicyRevisionId::from_seed("shadow-cash-v1");
+    candidate.definition.program = PolicyProgram::Rules {
+        program: RulesProgram {
+            indicators: Vec::new(),
+            states: Vec::new(),
+            rules: Vec::new(),
+            fallback: PolicyTarget::Weight {
+                value: NumericExpr::Constant { value: 0.0 },
+            },
+            signal_expiry: PolicySignalExpiry::EndOfRange,
+            condition_roles: Vec::new(),
+        },
+    };
+    candidate.reference.definition_digest =
+        ContentHash::of_value(&candidate.definition).expect("candidate hash");
+    bundle
+        .plan
+        .spec
+        .policy_selections
+        .push(candidate.reference.clone());
+    bundle.plan.policy_revisions.push(candidate);
+    bundle.plan = crate::planning::resolve_with_policies(
+        &bundle.plan.spec,
+        &bundle.datasets,
+        None,
+        &bundle.plan.policy_revisions,
+    )
+    .expect("resolve common frozen input");
+    let mut seq = 1;
+    bundle.models = bundle
+        .plan
+        .admissions
+        .iter()
+        .map(|admission| {
+            let ledger = crate::engine::run_model(
+                &bundle.plan,
+                &bundle.datasets,
+                None,
+                &bundle.manifest.run_id,
+                admission,
+                seq,
+                &|| false,
+            )
+            .expect("simulate policy");
+            seq = ledger.last_event_seq + 1;
+            ledger
+        })
+        .collect();
+    let baseline = bundle.models[0].model_id.clone();
+    let shadow = bundle.models[1].model_id.clone();
+    let comparison = super::comparison::compare_shadow_models(&bundle, &baseline, &shadow)
+        .expect("paired shadow");
+    assert!(comparison.paired_decisions > 0);
+    assert!(comparison.target_disagreements > 0);
+    assert_eq!(comparison.real_orders_emitted, 0);
+    assert!(comparison.baseline.costs.cumulative_fees.get() > Decimal::ZERO);
+    assert_eq!(comparison.shadow.costs.cumulative_fees.get(), Decimal::ZERO);
+    bundle.models[1].signals[0].source_bar_ids.clear();
+    assert!(matches!(
+        super::comparison::compare_shadow_models(&bundle, &baseline, &shadow),
+        Err(LabError::InputHashMismatch(_))
+    ));
+}
+
+#[test]
 fn review_separates_closed_open_and_emits_only_finite_or_typed_null_metrics() {
     let bundle = fixture();
     let review = build_review(&bundle).expect("review");
@@ -862,6 +978,291 @@ fn export_is_deterministic_bounded_and_rejects_trailing_gzip_bytes() {
     assert!(staging_only.exists());
     fs::remove_dir_all(&staging_only_root).expect("remove staging-only root");
     fs::remove_dir_all(&root).expect("remove test root");
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one KST accounting fixture covers the midnight cut, late receipts and reconciliation"
+)]
+fn kst_daily_debrief_reconciles_observed_balance_and_uses_trade_time_for_late_fills() {
+    use super::metrics::{
+        AlexandriaStorageStage, DebriefDataCompleteness, DebriefFillTimestamp,
+        KST_DAILY_DEBRIEF_SCHEMA_VERSION, KstDailyDebriefReport, KstDailyDebriefRequest,
+        alexandria_daily_debrief_key, kst_day_utc_bounds,
+    };
+
+    let (start, end) = kst_day_utc_bounds("2026-11-10").expect("valid KST date");
+    assert_eq!(start, ts("2026-11-09T15:00:00Z"));
+    assert_eq!(end, ts("2026-11-10T15:00:00Z"));
+    assert_eq!(
+        alexandria_daily_debrief_key("account-7", "2026-11-10").expect("stable key"),
+        "backcraft/daily-debrief/account-7/2026-11-10"
+    );
+    assert!(alexandria_daily_debrief_key("account/7", "2026-11-10").is_err());
+    assert!(alexandria_daily_debrief_key(" account-7", "2026-11-10").is_err());
+
+    let fills = [
+        DebriefFillTimestamp {
+            trade_time_utc: ts("2026-11-10T14:59:59Z"),
+            received_at_utc: end,
+        },
+        DebriefFillTimestamp {
+            trade_time_utc: end,
+            received_at_utc: ts("2026-11-10T15:00:01Z"),
+        },
+    ];
+    let request = KstDailyDebriefRequest {
+        schema_version: KST_DAILY_DEBRIEF_SCHEMA_VERSION.into(),
+        account_id: "account-7".into(),
+        kst_date: "2026-11-10".into(),
+        opening_equity_krw: Some(quote("1000")),
+        observed_closing_equity_krw: Some(quote("1020")),
+        intraday_gross_pnl_krw: Some(signed("25")),
+        intraday_fees_krw: Some(quote("5")),
+        prior_cumulative_pnl_krw: Some(signed("50")),
+        fills: fills.to_vec(),
+        observed_cutoff_utc: Some(end),
+        query_error: None,
+        alexandria_storage_stage: AlexandriaStorageStage::NotStored,
+    };
+    let report = KstDailyDebriefReport::build(&request).expect("reconciled KST report");
+    assert_eq!(
+        report.intraday_net_pnl_krw.expect("intraday net").get(),
+        dec("20")
+    );
+    assert_eq!(
+        report
+            .expected_closing_equity_krw
+            .expect("expected close")
+            .get(),
+        dec("1020")
+    );
+    assert_eq!(
+        report
+            .observed_closing_equity_krw
+            .expect("observed close")
+            .get(),
+        dec("1020")
+    );
+    assert_eq!(
+        report
+            .balance_reconciliation_delta_krw
+            .expect("delta")
+            .get(),
+        Decimal::ZERO
+    );
+    assert_eq!(report.balance_reconciled, Some(true));
+    assert_eq!(
+        report
+            .prior_cumulative_pnl_krw
+            .expect("prior cumulative")
+            .get(),
+        dec("50")
+    );
+    assert_eq!(
+        report.cumulative_net_pnl_krw.expect("cumulative").get(),
+        dec("70")
+    );
+    assert_eq!(report.executed_fill_count, 1);
+    assert_eq!(report.late_received_fill_count, 1);
+    assert_eq!(
+        report.completeness,
+        DebriefDataCompleteness::CompleteWithTrades
+    );
+    assert_eq!(report.storage_stage, AlexandriaStorageStage::NotStored);
+
+    let mut mismatched_request = request.clone();
+    mismatched_request.observed_closing_equity_krw = Some(quote("1019"));
+    let mismatched = KstDailyDebriefReport::build(&mismatched_request)
+        .expect("report retains reconciliation residual");
+    assert_eq!(mismatched.balance_reconciled, Some(false));
+    assert_eq!(
+        mismatched
+            .balance_reconciliation_delta_krw
+            .expect("delta")
+            .get(),
+        dec("-1")
+    );
+
+    let unknown = KstDailyDebriefReport::build(&KstDailyDebriefRequest {
+        schema_version: KST_DAILY_DEBRIEF_SCHEMA_VERSION.into(),
+        account_id: "account-7".into(),
+        kst_date: "2026-11-10".into(),
+        opening_equity_krw: None,
+        observed_closing_equity_krw: None,
+        intraday_gross_pnl_krw: None,
+        intraday_fees_krw: None,
+        prior_cumulative_pnl_krw: None,
+        fills: Vec::new(),
+        observed_cutoff_utc: None,
+        query_error: None,
+        alexandria_storage_stage: AlexandriaStorageStage::NotStored,
+    })
+    .expect("unknown cutoff remains explicit");
+    let DebriefDataCompleteness::NotCaptured { reason } = unknown.completeness else {
+        panic!("missing KST evidence must stay explicit");
+    };
+    assert!(reason.contains("opening_equity_krw"));
+    assert!(reason.contains("observed_cutoff_utc"));
+}
+
+#[test]
+fn risk_centric_metrics_are_exact_and_distinguish_recovery_and_independent_paper() {
+    use super::metrics::{
+        ExperimentExecutionMode, ResultInterpretationContext, compute_risk_centric_from_episodes,
+    };
+
+    let pnls = [
+        dec("100"),
+        dec("-50"),
+        dec("-25"),
+        Decimal::ZERO,
+        dec("150"),
+    ];
+    let mfe = [
+        dec("0.10"),
+        dec("0.20"),
+        dec("0.05"),
+        Decimal::ZERO,
+        dec("0.30"),
+    ];
+    let mae = [
+        dec("-0.02"),
+        dec("-0.10"),
+        dec("-0.02"),
+        Decimal::ZERO,
+        dec("-0.15"),
+    ];
+    let drawdowns = [
+        (ts("2024-01-01T00:00:00Z"), Some(ts("2024-01-01T01:00:00Z"))),
+        (ts("2024-01-02T00:00:00Z"), None),
+    ];
+    let summary = compute_risk_centric_from_episodes(
+        &pnls,
+        &mfe,
+        &mae,
+        &drawdowns,
+        signed("10"),
+        Some(quote("100")),
+    )
+    .expect("exact risk metrics");
+    assert_eq!(summary.total_closed_trades, 5);
+    assert_eq!(summary.winning_trades, 2);
+    assert_eq!(summary.losing_trades, 2);
+    assert_eq!(summary.winning_net_pnl_krw.get(), dec("250"));
+    assert_eq!(summary.losing_net_pnl_abs_krw.get(), dec("75"));
+    assert_eq!(summary.average_win_krw.expect("wins").get(), dec("125"));
+    assert_eq!(summary.max_win_krw.expect("wins").get(), dec("150"));
+    assert_eq!(summary.average_loss_krw.expect("losses").get(), dec("37.5"));
+    assert_eq!(summary.max_loss_krw.expect("losses").get(), dec("50"));
+    assert_eq!(
+        summary.expected_value_per_trade_krw.expect("trades").get(),
+        dec("35")
+    );
+    assert_eq!(
+        summary.repeated_reentry_cumulative_loss_krw.get(),
+        dec("25")
+    );
+    assert_eq!(summary.max_drawdown_recovery_duration_seconds, Some(3600));
+    assert_eq!(summary.recovered_drawdown_count, 1);
+    assert_eq!(summary.unrecovered_drawdown_count, 1);
+    assert_eq!(summary.total_trading_costs_krw.get(), dec("10"));
+    assert!(!summary.cash_hold_loss_avoidance_counted_as_profit);
+    assert!((summary.payoff_ratio.value.expect("payoff") - (10.0 / 3.0)).abs() < 1e-12);
+    assert!(
+        (summary
+            .net_pnl_vs_risk_budget_ratio
+            .value
+            .expect("risk ratio")
+            - 1.75)
+            .abs()
+            < 1e-12
+    );
+    assert!((summary.top_win_profit_contribution.value.expect("top win") - 0.6).abs() < 1e-12);
+    assert!((summary.mfe_mae_divergence.value.expect("MFE/MAE") - 0.072).abs() < 1e-12);
+    assert!(
+        compute_risk_centric_from_episodes(&pnls, &mfe[..4], &mae, &drawdowns, signed("10"), None,)
+            .is_err()
+    );
+
+    let independent_paper = ResultInterpretationContext::new(
+        ExperimentExecutionMode::IndependentPaperAccount,
+        None,
+        quote("1000"),
+        signed("0"),
+        ts("2024-01-01T00:00:00Z"),
+        ts("2024-01-02T00:00:00Z"),
+    )
+    .expect("valid paper interpretation");
+    assert!(!independent_paper.can_aggregate_as_shared_portfolio_return());
+    assert!(independent_paper.uses_virtual_fills());
+    let shared = ResultInterpretationContext::new(
+        ExperimentExecutionMode::SharedCapitalPortfolio,
+        None,
+        quote("1000"),
+        signed("0"),
+        ts("2024-01-01T00:00:00Z"),
+        ts("2024-01-02T00:00:00Z"),
+    )
+    .expect("valid shared interpretation");
+    assert!(shared.can_aggregate_as_shared_portfolio_return());
+    assert!(shared.uses_virtual_fills());
+}
+
+#[test]
+fn versioned_kst_metrics_projection_preserves_legacy_utc_review_payload() {
+    use super::metrics::{ExperimentExecutionMode, build_metrics_review_projection};
+
+    let mut bundle = passive_fixture();
+    let times = [
+        "2024-01-01T14:00:00Z",
+        "2024-01-01T15:00:00Z",
+        "2024-01-01T15:30:00Z",
+        "2024-01-01T16:00:00Z",
+        "2024-01-02T14:59:00Z",
+        "2024-01-02T15:00:00Z",
+        "2024-01-02T15:01:00Z",
+    ];
+    for (mark, time) in bundle.models[0].account_marks.iter_mut().zip(times) {
+        mark.context.accounting_event_time = ts(time);
+    }
+
+    let legacy = build_review(&bundle).expect("legacy review remains available");
+    assert_eq!(legacy.schema_version, "spot-lab-review-v2");
+    assert_eq!(
+        legacy.models[0]
+            .daily_slices
+            .iter()
+            .map(|slice| slice.utc_date.as_str())
+            .collect::<Vec<_>>(),
+        vec!["2024-01-01", "2024-01-02"]
+    );
+
+    let metrics = build_metrics_review_projection(&bundle).expect("versioned KST review");
+    assert_eq!(metrics.schema_version, "spot-lab-metrics-review-v1");
+    assert_eq!(
+        metrics.models[0]
+            .kst_daily_slices
+            .iter()
+            .map(|slice| slice.kst_date.as_str())
+            .collect::<Vec<_>>(),
+        vec!["2024-01-01", "2024-01-02", "2024-01-03"]
+    );
+    assert_eq!(
+        metrics.models[0].interpretation.execution_mode,
+        ExperimentExecutionMode::BacktestSimulated
+    );
+    assert!(
+        !metrics.models[0]
+            .interpretation
+            .can_aggregate_as_shared_portfolio_return()
+    );
+
+    let mut shared_capital_run = bundle;
+    shared_capital_run.plan.spec.capital_mode =
+        Some(crate::contracts::CapitalMode::SharedPortfolio);
+    assert!(build_metrics_review_projection(&shared_capital_run).is_err());
 }
 
 fn assert_failed_with(bundle: &RunBundle, expected: &str) {

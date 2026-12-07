@@ -7,7 +7,7 @@ use super::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const POLICY_SCHEMA_VERSION: &str = "1.0";
 const MAX_DEFINITION_BYTES: usize = 64 * 1024;
@@ -351,6 +351,8 @@ pub enum PolicyConditionRole {
     /// No explicit role metadata was supplied for this AST node.
     Unspecified,
     Entry,
+    /// A declared exclusive entry-count ceiling evaluated as `used < limit`.
+    EntryQuota,
     Filter,
     Exit,
     Classification,
@@ -426,6 +428,39 @@ pub enum PolicyConditionOutcome {
     False,
     Unknown(PolicyConditionReason),
     NotEvaluated(PolicyConditionReason),
+    NotCaptured(PolicyConditionReason),
+}
+
+impl PolicyConditionOutcome {
+    /// Returns true only when the condition was evaluated and satisfied.
+    #[must_use]
+    pub const fn is_true(&self) -> bool {
+        matches!(self, Self::True)
+    }
+
+    /// Returns true only when the condition was evaluated and failed.
+    #[must_use]
+    pub const fn is_false(&self) -> bool {
+        matches!(self, Self::False)
+    }
+
+    /// Returns true when the condition outcome is unknown (e.g. missing cross history).
+    #[must_use]
+    pub const fn is_unknown(&self) -> bool {
+        matches!(self, Self::Unknown(_))
+    }
+
+    /// Returns true when short-circuited or skipped by prior rule match.
+    #[must_use]
+    pub const fn is_not_evaluated(&self) -> bool {
+        matches!(self, Self::NotEvaluated(_))
+    }
+
+    /// Returns true when the condition trace was not captured at decision time.
+    #[must_use]
+    pub const fn is_not_captured(&self) -> bool {
+        matches!(self, Self::NotCaptured(_))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -437,6 +472,8 @@ pub enum PolicyConditionReason {
     IfBranchNotSelected,
     PriorRuleMatched,
     RuleNotMatched,
+    TraceNotCaptured,
+    RiskLimitBlocked,
 }
 
 /// Rules AST or builtin strategy context in which an evaluator guard ran.
@@ -541,13 +578,71 @@ pub struct PolicyConditionTrace {
     pub role: PolicyConditionRole,
     pub outcome: PolicyConditionOutcome,
     /// Exact boolean returned by the legacy evaluator for evaluated nodes.
-    /// `UNKNOWN` retains its legacy boolean here; skipped nodes have no result.
+    /// `UNKNOWN` retains its legacy boolean here; skipped or uncaptured nodes have no result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine_result: Option<bool>,
     /// Evidence read from the actual evaluated primitive guard. Definitions
-    /// remain in the frozen policy and skipped expressions carry no evidence.
+    /// remain in the frozen policy; skipped or uncaptured expressions carry no evidence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence: Option<PolicyConditionEvidence>,
+}
+
+impl PolicyConditionTrace {
+    pub(crate) fn captured_entry_quota(&self) -> Option<(u32, u32)> {
+        if self.role != PolicyConditionRole::EntryQuota {
+            return None;
+        }
+        let PolicyConditionEvidence::Comparison {
+            left,
+            comparison: CompareOp::Lt,
+            right,
+        } = self.evidence.as_ref()?
+        else {
+            return None;
+        };
+        let used = exact_entry_count(left.get())?;
+        let limit = exact_entry_count(right.get())?;
+        (limit > 0
+            && ((used < limit && self.outcome.is_true())
+                || (used >= limit && self.outcome.is_false())))
+        .then_some((used, limit))
+    }
+}
+
+fn exact_entry_count(value: f64) -> Option<u32> {
+    use rust_decimal::prelude::ToPrimitive;
+    let integer = value.to_u32()?;
+    (f64::from(integer).to_bits() == value.to_bits()).then_some(integer)
+}
+
+/// Classify whether a saved condition trace is complete, partial, or absent.
+///
+/// A trace containing an explicit `NOT_CAPTURED` condition retains partial path
+/// information, but must not be reported as a complete condition evaluation.
+pub(crate) fn condition_trace_capture_status(
+    trace: Option<&[PolicyConditionTrace]>,
+) -> Result<super::SavedFactCaptureStatus, LabError> {
+    let Some(entries) = trace else {
+        return Ok(super::SavedFactCaptureStatus::NotCaptured);
+    };
+    for entry in entries {
+        if let PolicyConditionOutcome::NotCaptured(reason) = &entry.outcome
+            && (*reason != PolicyConditionReason::TraceNotCaptured
+                || entry.engine_result.is_some()
+                || entry.evidence.is_some())
+        {
+            return Err(LabError::DataCorrupt(
+                "not-captured policy condition contains a result or evidence".into(),
+            ));
+        }
+    }
+    Ok(
+        if entries.iter().any(|entry| entry.outcome.is_not_captured()) {
+            super::SavedFactCaptureStatus::PartialCapture
+        } else {
+            super::SavedFactCaptureStatus::Captured
+        },
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -842,7 +937,7 @@ fn validate_condition_roles(program: &RulesProgram) -> Result<(), LabError> {
         ));
     }
 
-    let mut valid_paths = BTreeSet::new();
+    let mut valid_paths = BTreeMap::new();
     for rule in &program.rules {
         collect_condition_paths(
             &rule.condition,
@@ -869,18 +964,28 @@ fn validate_condition_roles(program: &RulesProgram) -> Result<(), LabError> {
                 declaration.ast_path
             )));
         }
-        if !valid_paths.contains(declaration.ast_path.as_str()) {
+        let Some(valid_quota) = valid_paths.get(declaration.ast_path.as_str()) else {
             return Err(LabError::InvalidConfig(format!(
                 "policy condition role path does not identify a rule condition: {}",
                 declaration.ast_path
             )));
+        };
+        if declaration.role == PolicyConditionRole::EntryQuota && !*valid_quota {
+            return Err(LabError::InvalidConfig(
+                "ENTRY_QUOTA must identify a state count strictly below a positive integer constant".into(),
+            ));
         }
     }
     Ok(())
 }
 
-fn collect_condition_paths(expr: &BoolExpr, path: &str, output: &mut BTreeSet<String>) {
-    output.insert(path.to_owned());
+fn collect_condition_paths(expr: &BoolExpr, path: &str, output: &mut BTreeMap<String, bool>) {
+    let entry_quota = matches!(expr, BoolExpr::Compare {
+        comparison: CompareOp::Lt,
+        left: NumericExpr::State { .. },
+        right: NumericExpr::Constant { value },
+    } if exact_entry_count(*value).is_some_and(|limit| limit > 0));
+    output.insert(path.to_owned(), entry_quota);
     match expr {
         BoolExpr::Compare { left, right, .. }
         | BoolExpr::CrossesAbove { left, right }
@@ -905,7 +1010,11 @@ fn collect_condition_paths(expr: &BoolExpr, path: &str, output: &mut BTreeSet<St
     }
 }
 
-fn collect_numeric_condition_paths(expr: &NumericExpr, path: &str, output: &mut BTreeSet<String>) {
+fn collect_numeric_condition_paths(
+    expr: &NumericExpr,
+    path: &str,
+    output: &mut BTreeMap<String, bool>,
+) {
     match expr {
         NumericExpr::Add { left, right }
         | NumericExpr::Sub { left, right }
@@ -1502,6 +1611,26 @@ mod tests {
             signal_expiry: PolicySignalExpiry::DecisionBars { bars: 1 },
             condition_roles: Vec::new(),
         }
+    }
+
+    #[test]
+    fn quota_role_requires_an_integer_state_limit() {
+        let mut program = valid_program();
+        program
+            .condition_roles
+            .push(PolicyConditionRoleDeclaration {
+                ast_path: "rule:enter:when".into(),
+                role: PolicyConditionRole::EntryQuota,
+            });
+        assert!(definition(program.clone()).validate().is_err());
+        program.rules[0].condition = BoolExpr::Compare {
+            comparison: CompareOp::Lt,
+            left: NumericExpr::State {
+                id: "memory".into(),
+            },
+            right: constant(12.0),
+        };
+        assert!(definition(program).validate().is_ok());
     }
 
     #[test]

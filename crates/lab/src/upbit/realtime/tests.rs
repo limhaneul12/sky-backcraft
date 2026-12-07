@@ -157,6 +157,67 @@ fn private_readiness_requires_the_current_generation_bootstrap_ack() {
 }
 
 #[test]
+fn private_readiness_tracks_event_counts_disconnects_and_bounded_reconnect_samples() {
+    let readiness = PrivateReadinessFence::new();
+    let mut generation = readiness.begin_initial().unwrap();
+    readiness.mark_recovering(generation).unwrap();
+    assert!(readiness.mark_ready(generation));
+
+    let now = UtcTimestamp::now();
+    let order_event = decode_event(my_order_trade_frame(), generation, now).unwrap();
+    let asset_event = decode_event(my_asset_frame(), generation, now).unwrap();
+    readiness.record_message(&order_event).unwrap();
+    readiness.record_message(&asset_event).unwrap();
+
+    // Exercise 10 disconnect -> recovery -> ready cycles to prove 8-entry bounded ring buffer.
+    let failures = [
+        PrivateRealtimeFailure::Connect,
+        PrivateRealtimeFailure::PongTimeout,
+        PrivateRealtimeFailure::Protocol,
+        PrivateRealtimeFailure::Reconciliation,
+        PrivateRealtimeFailure::Baseline,
+        PrivateRealtimeFailure::Subscription,
+        PrivateRealtimeFailure::OutputBackpressure,
+        PrivateRealtimeFailure::Connect,
+        PrivateRealtimeFailure::PongTimeout,
+        PrivateRealtimeFailure::Reconciliation,
+    ];
+    for (index, failure) in failures.into_iter().enumerate() {
+        generation = readiness
+            .begin_recovery(generation, failure, false)
+            .unwrap();
+        readiness.mark_recovering(generation).unwrap();
+        if index == 9 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(readiness.mark_ready(generation));
+    }
+
+    let health = readiness.snapshot();
+    assert_eq!(health.received_event_count, 2);
+    assert_eq!(health.events_last_60s, 2);
+    assert_eq!(health.disconnect_count, 10);
+    assert_eq!(health.reconnect_count, 10);
+    assert!(health.last_disconnected_at_utc.is_some());
+    assert!(
+        health
+            .last_reconnect_duration_ms
+            .is_some_and(|duration| duration >= 5)
+    );
+    assert_eq!(health.recent_reconnects.len(), 8);
+    assert_eq!(health.recent_reconnects[0].reason, "PROTOCOL");
+    assert_eq!(health.recent_reconnects[7].reason, "RECONCILIATION");
+    let recent_sum: u64 = health
+        .recent_reconnects
+        .iter()
+        .map(|sample| sample.duration_ms)
+        .sum();
+    assert!(health.total_downtime_ms >= recent_sum);
+    assert!(health.total_downtime_ms >= 5);
+    assert_eq!(PRIVATE_SEND_TIMEOUT, Duration::from_secs(5));
+}
+
+#[test]
 fn supervised_failure_closes_the_exact_generation_and_marks_health_error() {
     let readiness = PrivateReadinessFence::new();
     let generation = readiness.begin_initial().unwrap();
@@ -171,11 +232,57 @@ fn supervised_failure_closes_the_exact_generation_and_marks_health_error() {
     assert!(!failed.ready_for_decisions);
     assert!(!readiness.is_ready());
 
-    let next_generation = readiness.begin_initial().unwrap();
+    let next_generation = readiness.prepare_manual_restart().unwrap();
     assert!(next_generation > generation);
     assert!(!readiness.mark_owner_failure(generation, PrivateRealtimeFailure::InternalState));
     assert_eq!(readiness.snapshot().generation, next_generation);
     assert!(!readiness.is_ready());
+}
+
+#[test]
+fn manual_restart_advances_and_closes_the_generation_without_counting_a_reconnect() {
+    let readiness = PrivateReadinessFence::new();
+    let failed_generation = readiness.begin_initial().unwrap();
+    assert!(
+        readiness.mark_owner_failure(failed_generation, PrivateRealtimeFailure::Authentication)
+    );
+    assert_eq!(
+        readiness.begin_initial(),
+        Err(PrivateRealtimeError::OwnerDisabled)
+    );
+    assert_eq!(
+        readiness.begin_recovery(failed_generation, PrivateRealtimeFailure::Connect, false),
+        Err(PrivateRealtimeError::OwnerDisabled)
+    );
+    assert_eq!(
+        readiness.mark_connecting(failed_generation),
+        Err(PrivateRealtimeError::OwnerDisabled)
+    );
+    assert_eq!(
+        readiness.mark_connected(failed_generation),
+        Err(PrivateRealtimeError::OwnerDisabled)
+    );
+    assert_eq!(
+        readiness.mark_subscribed(failed_generation),
+        Err(PrivateRealtimeError::OwnerDisabled)
+    );
+    let reconnect_count = readiness.snapshot().reconnect_count;
+
+    let restart_generation = readiness.prepare_manual_restart().unwrap();
+    let health = readiness.snapshot();
+    assert!(restart_generation > failed_generation);
+    assert_eq!(health.generation, restart_generation);
+    assert_eq!(health.state, PrivateRealtimeState::Connecting);
+    assert!(!health.ready_for_decisions);
+    assert_eq!(health.reconnect_count, reconnect_count);
+    assert!(readiness.is_manual_restart_generation(restart_generation));
+
+    readiness.mark_stopped(failed_generation);
+    assert_eq!(
+        readiness.snapshot().state,
+        PrivateRealtimeState::Connecting,
+        "an older stream generation must not close its replacement"
+    );
 }
 
 #[test]
@@ -522,6 +629,183 @@ async fn local_private_stream_buffers_orders_reconnects_and_does_not_wait_for_my
     assert!(
         connection_times[1].duration_since(connection_times[0]) >= PRIVATE_MIN_CONNECTION_SPACING
     );
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the local provider fixture exercises terminal auth failure, fresh generation bootstrap, and joined restart"
+)]
+#[expect(
+    clippy::result_large_err,
+    reason = "tungstenite requires the concrete HTTP error response in the handshake callback"
+)]
+async fn manual_restart_recovers_a_terminal_private_authentication_error() {
+    let rest_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let rest_address = rest_listener.local_addr().unwrap();
+    let websocket_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let websocket_address = websocket_listener.local_addr().unwrap();
+    let credentials = UpbitCredentials::generated_for_test().unwrap();
+    let access_key = credentials.access_key().to_owned();
+    let secret_key = credentials.secret_key_bytes().to_vec();
+    let client = UpbitPrivateClient::loopback_fixture_with_credentials(
+        &format!("http://{rest_address}"),
+        LiveExecutionPolicy::Disabled,
+        credentials,
+    )
+    .unwrap();
+    let readiness = client.private_readiness_fence();
+    let endpoint = format!("ws://{websocket_address}/websocket/v1/private");
+    let (producer, mut consumer) = private_account_realtime_channels(&client);
+
+    let websocket = tokio::spawn(async move {
+        let (stream, _) = timeout(Duration::from_secs(3), websocket_listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let unauthorized: ErrorResponse = ServerResponse::builder()
+            .status(401)
+            .body(Some("unauthorized".to_owned()))
+            .unwrap();
+        assert!(
+            accept_hdr_async(stream, move |_: &ServerRequest, _: ServerResponse| Err(
+                unauthorized
+            ),)
+            .await
+            .is_err()
+        );
+
+        let (stream, _) = timeout(Duration::from_secs(3), websocket_listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let expected_access_key = access_key.clone();
+        let expected_secret_key = secret_key.clone();
+        let mut socket = accept_hdr_async(
+            stream,
+            move |request: &ServerRequest, response: ServerResponse| {
+                let authorized = request
+                    .headers()
+                    .get(reqwest::header::AUTHORIZATION)
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(|value| {
+                        valid_jwt(value, &expected_access_key, &expected_secret_key)
+                    });
+                if authorized {
+                    Ok(response)
+                } else {
+                    Err(ServerResponse::builder()
+                        .status(401)
+                        .body(Some("unauthorized".to_owned()))
+                        .unwrap())
+                }
+            },
+        )
+        .await
+        .unwrap();
+        let Message::Text(subscription) = timeout(Duration::from_secs(3), socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+        else {
+            panic!("expected the replacement private subscription");
+        };
+        let subscription: serde_json::Value = serde_json::from_str(subscription.as_str()).unwrap();
+        assert_eq!(subscription[1]["type"], "myOrder");
+        assert_eq!(subscription[2]["type"], "myAsset");
+        wait_for_peer_close(&mut socket).await;
+    });
+
+    let first = tokio::spawn(run_private_account_stream_for_test(
+        client.clone(),
+        CancellationToken::new(),
+        producer.clone(),
+        endpoint.clone(),
+        SessionTiming::test(),
+    ));
+    assert_eq!(
+        timeout(Duration::from_secs(3), first)
+            .await
+            .unwrap()
+            .unwrap(),
+        Err(PrivateRealtimeError::Authentication)
+    );
+    assert_eq!(readiness.snapshot().state, PrivateRealtimeState::Error);
+    assert!(!consumer.events.is_closed());
+
+    let rest = tokio::spawn(serve_manual_restart_baseline(rest_listener));
+    let generation = readiness.prepare_manual_restart().unwrap();
+    assert_eq!(readiness.snapshot().state, PrivateRealtimeState::Connecting);
+    let cancellation = CancellationToken::new();
+    let replacement = tokio::spawn(run_private_account_stream_for_generation_test(
+        client,
+        cancellation.clone(),
+        producer.clone(),
+        endpoint.clone(),
+        SessionTiming::test(),
+        generation,
+    ));
+
+    let PrivateAccountEvent::Baseline { baseline, .. } = receive_event(&mut consumer.events).await
+    else {
+        panic!("expected a fresh REST baseline after manual restart");
+    };
+    assert_eq!(baseline.generation, generation);
+    assert!(baseline.open_orders_complete);
+    let PrivateAccountEvent::BootstrapComplete {
+        generation: bootstrapped_generation,
+        ..
+    } = receive_event(&mut consumer.events).await
+    else {
+        panic!("expected a fresh bootstrap completion after manual restart");
+    };
+    assert_eq!(bootstrapped_generation, generation);
+    assert_eq!(consumer.health.borrow().connection_count, 1);
+    assert_eq!(consumer.health.borrow().subscription_count, 2);
+    assert!(readiness.mark_ready(generation));
+    assert!(readiness.is_ready());
+
+    cancellation.cancel();
+    timeout(Duration::from_secs(2), replacement)
+        .await
+        .expect("replacement private stream should join after cancellation")
+        .unwrap()
+        .unwrap();
+    timeout(Duration::from_secs(2), websocket)
+        .await
+        .expect("WebSocket fixture should observe replacement shutdown")
+        .unwrap();
+    timeout(Duration::from_secs(2), rest)
+        .await
+        .expect("REST fixture should finish one replacement baseline")
+        .unwrap();
+    assert_eq!(
+        consumer.health.borrow().state,
+        PrivateRealtimeState::Stopped
+    );
+    assert!(!consumer.events.is_closed());
+    drop(producer);
+    assert!(consumer.events.is_closed());
+}
+
+async fn serve_manual_restart_baseline(listener: TcpListener) {
+    for _ in 0..2 {
+        let (mut stream, _) = timeout(Duration::from_secs(3), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let request = read_request_headers(&mut stream).await;
+        let first_line = request.lines().next().unwrap_or_default();
+        let body: &[u8] = if first_line.contains("/v1/accounts") {
+            br#"[{"currency":"KRW","balance":"1000.123456789123456789","locked":"0","avg_buy_price":"0","avg_buy_price_modified":false,"unit_currency":"KRW"}]"#
+        } else if first_line.contains("/v1/orders/open") {
+            b"[]"
+        } else {
+            panic!("unexpected manual-restart baseline path");
+        };
+        write_json_response(&mut stream, body).await;
+    }
 }
 
 #[tokio::test]

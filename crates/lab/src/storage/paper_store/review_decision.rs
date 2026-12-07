@@ -86,7 +86,7 @@ impl Store {
             page.configuration.decision_interval,
             event.source_event_at,
         )?;
-        let quality = decision_quality(selected, completed);
+        let quality = decision_quality(selected, completed)?;
         let recorded_decision = if let Some(preparation) = &event.preparation {
             crate::reporting::decision_explanation::paper_preparation_explanation(
                 &page.configuration.policy_ref,
@@ -698,9 +698,11 @@ fn sql_sequence(value: i64) -> Result<u64, LabError> {
 fn decision_quality(
     selected: Option<&SignalRecord>,
     completed: Option<bool>,
-) -> PaperDecisionDataQuality {
+) -> Result<PaperDecisionDataQuality, LabError> {
     let trace = selected.and_then(|signal| signal.policy_trace.as_ref());
-    let conditions = trace.and_then(|trace| trace.condition_trace.as_ref());
+    let conditions = trace
+        .and_then(|trace| trace.condition_trace.as_deref())
+        .or_else(|| selected.and_then(|signal| signal.decision_trace.as_deref()));
     let lineage = trace.and_then(|trace| trace.source_provenance.as_ref());
     let capture = |present| {
         if selected.is_none() {
@@ -710,6 +712,11 @@ fn decision_quality(
         } else {
             SavedFactCaptureStatus::NotCaptured
         }
+    };
+    let condition_trace_capture = if selected.is_none() {
+        SavedFactCaptureStatus::NotDecisionEvent
+    } else {
+        crate::contracts::policy::condition_trace_capture_status(conditions)?
     };
     let mut reasons = vec![
         PaperReviewUnavailableReason::ProviderFirstSeenNotReported,
@@ -730,13 +737,13 @@ fn decision_quality(
     } else {
         capture(lineage.is_some())
     };
-    PaperDecisionDataQuality {
-        condition_trace: capture(conditions.is_some()),
+    Ok(PaperDecisionDataQuality {
+        condition_trace: condition_trace_capture,
         source_provenance: source_capture,
         decision_bar_completed_at_logical_time: completed,
         realtime_tradable: None,
         unavailable_reasons: reasons,
-    }
+    })
 }
 
 fn non_entry_observations(

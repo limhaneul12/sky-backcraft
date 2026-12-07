@@ -349,7 +349,7 @@ fn decision_deferred_migration_preserves_schema_25_history_across_restart_and_ba
     let snapshot = create_schema_25_with_legacy_events(&database_path);
 
     let upgraded = Store::open(&root.0).expect("upgrade schema 25 database");
-    assert_eq!(maximum_migration_version(&upgraded.connection), Some(26));
+    assert_eq!(maximum_migration_version(&upgraded.connection), Some(27));
     assert_legacy_event_history(&upgraded.connection, &snapshot, &snapshot.rows);
     let migration_checksum: String = upgraded
         .connection
@@ -392,7 +392,7 @@ fn decision_deferred_migration_preserves_schema_25_history_across_restart_and_ba
     drop(upgraded);
 
     let restarted = Store::open(&root.0).expect("restart after schema upgrade");
-    assert_eq!(maximum_migration_version(&restarted.connection), Some(26));
+    assert_eq!(maximum_migration_version(&restarted.connection), Some(27));
     assert_legacy_event_history(&restarted.connection, &snapshot, &expected_rows);
     let backup_path = root.0.join("backup");
     restarted
@@ -402,14 +402,14 @@ fn decision_deferred_migration_preserves_schema_25_history_across_restart_and_ba
 
     let restored_root = root.0.join("restored");
     let restored = Store::restore(&backup_path, &restored_root).expect("restore upgraded backup");
-    assert_eq!(maximum_migration_version(&restored.connection), Some(26));
+    assert_eq!(maximum_migration_version(&restored.connection), Some(27));
     assert_legacy_event_history(&restored.connection, &snapshot, &expected_rows);
     drop(restored);
 
     let reopened_restore = Store::open(&restored_root).expect("reopen restored database");
     assert_eq!(
         maximum_migration_version(&reopened_restore.connection),
-        Some(26)
+        Some(27)
     );
     assert_legacy_event_history(&reopened_restore.connection, &snapshot, &expected_rows);
 }

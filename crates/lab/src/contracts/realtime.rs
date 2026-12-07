@@ -153,6 +153,31 @@ const fn is_zero_u64(value: &u64) -> bool {
     *value == 0
 }
 
+/// Maximum number of recent reconnect duration samples retained per feed.
+pub const MAX_RECENT_RECONNECT_SAMPLES: usize = 8;
+
+/// Maximum number of 10-second throughput history samples retained per feed.
+pub const MAX_THROUGHPUT_HISTORY_SAMPLES: usize = 30;
+
+/// One bounded disconnect-to-reconnect duration sample for feed health telemetry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RealtimeReconnectSample {
+    pub disconnected_at_utc: UtcTimestamp,
+    pub reconnected_at_utc: UtcTimestamp,
+    pub duration_ms: u64,
+    pub reason: String,
+}
+
+/// One bounded 10-second throughput history sample for feed health telemetry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RealtimeThroughputSample {
+    pub at_utc: UtcTimestamp,
+    pub events_per_min: u64,
+    pub disconnected: bool,
+}
+
 /// Bounded aggregate health. This contains no prices, account identifiers or secrets.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -165,6 +190,22 @@ pub struct RealtimeFeedStatus {
     pub reconnect_count: u64,
     pub dropped_messages: u64,
     pub ready_for_decisions: bool,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub received_event_count: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub events_last_60s: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub disconnect_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_disconnected_at_utc: Option<UtcTimestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_reconnect_duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub total_downtime_ms: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_reconnects: Vec<RealtimeReconnectSample>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub throughput_history: Vec<RealtimeThroughputSample>,
     /// Empty for absent/private feeds. The public list is bounded by the active
     /// feed union limit and may be coalesced in SSE latest-state snapshots.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -186,6 +227,14 @@ impl RealtimeFeedStatus {
             reconnect_count: 0,
             dropped_messages: 0,
             ready_for_decisions: false,
+            received_event_count: 0,
+            events_last_60s: 0,
+            disconnect_count: 0,
+            last_disconnected_at_utc: None,
+            last_reconnect_duration_ms: None,
+            total_downtime_ms: 0,
+            recent_reconnects: Vec::new(),
+            throughput_history: Vec::new(),
             readiness_blockers: Vec::new(),
             subscription_readiness: Vec::new(),
         }
@@ -199,6 +248,58 @@ pub struct RealtimeStatus {
     pub observed_at_utc: UtcTimestamp,
     pub market: RealtimeFeedStatus,
     pub private: RealtimeFeedStatus,
+}
+
+/// Session-scoped operations readback. Feed and financial timestamps remain
+/// separate because connection health cannot establish valuation freshness.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationOperationalDashboard {
+    pub session: super::AutomationSessionView,
+    pub observed_at_utc: UtcTimestamp,
+    pub feed_observed_at_utc: UtcTimestamp,
+    pub market_readiness: Option<RealtimeSubscriptionReadiness>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub market_regime: Option<AutomationMarketRegime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_readiness: Option<super::TradableReadinessBreakdown>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_debrief: Option<super::AutomationDailyDebrief>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_alexandria_receipt: Option<super::AlexandriaDebriefReceipt>,
+    pub review: Option<AutomationOperationalReview>,
+    pub review_limit_reached: bool,
+}
+
+/// Observation of the finalized market stream for the session's market and interval.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationMarketRegime {
+    pub status: AutomationMarketRegimeStatus,
+    pub source_cutoff_utc: Option<UtcTimestamp>,
+    pub observation: Option<super::RegimeObservation>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AutomationMarketRegimeStatus {
+    Ready,
+    Stale,
+    InsufficientHistory,
+    DataGap,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationOperationalReview {
+    pub snapshot_digest: super::ContentHash,
+    pub snapshot_at_utc: UtcTimestamp,
+    pub mark_at_utc: Option<UtcTimestamp>,
+    pub strategy_quantity: Option<super::AssetQuantity>,
+    pub strategy_cost_krw: Option<super::QuoteAmount>,
+    pub cumulative_net_pnl_krw: super::AutomationReviewMetric,
+    pub max_drawdown_ratio: super::AutomationReviewMetric,
 }
 
 /// Audit observations do not themselves settle balances, orders or fills.
