@@ -1,0 +1,241 @@
+@import "tailwindcss";
+
+:root,
+:root[data-theme="dark"] {
+  --background: #141517;
+  --sidebar: #181a1e;
+  --content: #1a1c20;
+  --card: #1f2227;
+  --elevated: #252930;
+  --border: #2c313a;
+  --border-strong: #3c424f;
+  --foreground: #ebedf0;
+  --muted-foreground: #969da8;
+  --subtle-foreground: #6e7684;
+  --primary: #4f8ff7;
+  --primary-foreground: #0c121d;
+  --success: #4cc38a;
+  --warning: #e5a93c;
+  --error: #ef6b6b;
+  --chart-1: #4f8ff7;
+  --chart-2: #a87ffb;
+  --chart-3: #4cc38a;
+  --chart-4: #e5a93c;
+  --chart-5: #ef6b6b;
+  --authority-live-bg: #92400e;
+  --authority-live-edge: #fbbf24;
+  --authority-estop-bg: #b32417;
+  --authority-foreground: #ffffff;
+  --pnl-pos: #7ad9a3;
+  --pnl-neg: #ffaba1;
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  --background: #f5f6f8;
+  --sidebar: #eceef2;
+  --content: #f8f9fb;
+  --card: #ffffff;
+  --elevated: #f1f3f6;
+  --border: #d8dce3;
+  --border-strong: #bcc3cf;
+  --foreground: #17191d;
+  --muted-foreground: #4f5664;
+  --subtle-foreground: #747d8c;
+  --primary: #2563eb;
+  --primary-foreground: #ffffff;
+  --success: #146e42;
+  --warning: #a16207;
+  --error: #b32417;
+  --chart-1: #2563eb;
+  --chart-2: #7c3aed;
+  --chart-3: #146e42;
+  --chart-4: #b45309;
+  --chart-5: #b32417;
+  --pnl-pos: #146e42;
+  --pnl-neg: #b32417;
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Pretendard", "Apple SD Gothic Neo", "Segoe UI", sans-serif;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  background: var(--background);
+  color: var(--foreground);
+}
+
+::selection {
+  background: color-mix(in srgb, var(--primary) 28%, transparent);
+  color: var(--foreground);
+}
+
+input,
+textarea,
+select {
+  caret-color: var(--primary);
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+  font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.scroll-thin::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.scroll-thin::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.scroll-thin::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muted-foreground) 28%, transparent);
+  border-radius: 3px;
+}
+
+.scroll-thin::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--muted-foreground) 48%, transparent);
+}
+
+.nav-btn[data-active="true"] {
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.nav-btn[data-active="true"] svg {
+  color: var(--primary);
+}
+
+.tab-btn[data-active="true"] {
+  color: var(--foreground);
+  border-bottom-color: var(--primary);
+  font-weight: 600;
+}
+
+.row-selectable[data-selected="true"],
+.session-card[data-selected="true"] {
+  background: color-mix(in srgb, var(--primary) 11%, transparent);
+  border-color: var(--primary);
+}
+
+.badge-ok {
+  background: color-mix(in srgb, var(--success) 15%, transparent);
+  color: var(--success);
+  border: 1px solid color-mix(in srgb, var(--success) 35%, transparent);
+}
+
+.badge-warn {
+  background: color-mix(in srgb, var(--warning) 16%, transparent);
+  color: var(--warning);
+  border: 1px solid color-mix(in srgb, var(--warning) 38%, transparent);
+}
+
+.badge-err {
+  background: color-mix(in srgb, var(--error) 15%, transparent);
+  color: var(--error);
+  border: 1px solid color-mix(in srgb, var(--error) 35%, transparent);
+}
+
+.badge-info {
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  color: var(--primary);
+  border: 1px solid color-mix(in srgb, var(--primary) 32%, transparent);
+}
+
+.badge-muted {
+  background: color-mix(in srgb, var(--muted-foreground) 12%, transparent);
+  color: var(--muted-foreground);
+  border: 1px solid color-mix(in srgb, var(--muted-foreground) 25%, transparent);
+}
+
+.diff-add {
+  background: color-mix(in srgb, var(--success) 12%, transparent);
+}
+
+.diff-del {
+  background: color-mix(in srgb, var(--error) 12%, transparent);
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+a:focus-visible,
+summary:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -1px;
+}
+
+/* Solid authority fills are reserved for the global strip, its matching chip and the
+   emergency-stop button. Each strip also differs by shape, not only by hue. */
+.authority-chip-live {
+  background: var(--authority-live-bg);
+  color: var(--authority-foreground);
+  border: 1px dashed var(--authority-live-edge);
+}
+
+.authority-chip-estop {
+  background: var(--authority-estop-bg);
+  color: var(--authority-foreground);
+  border: 3px double var(--authority-foreground);
+}
+
+.authority-fill-estop {
+  background: var(--authority-estop-bg);
+  color: var(--authority-foreground);
+}
+
+.authority-chip-live:focus-visible,
+.authority-chip-estop:focus-visible,
+.authority-fill-estop:focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: 1px;
+}
+
+.authority-strip-live {
+  background: var(--authority-live-bg);
+  color: var(--authority-foreground);
+  border-left: 4px solid var(--authority-live-edge);
+  border-bottom: 2px dashed var(--authority-live-edge);
+}
+
+.authority-strip-estop {
+  background: var(--authority-estop-bg);
+  color: var(--authority-foreground);
+  border-bottom: 3px double var(--authority-foreground);
+}
+
+.authority-strip-stale {
+  background: var(--card);
+  color: var(--foreground);
+  border-bottom: 1px solid var(--warning);
+}
+
+.authority-strip-auth {
+  background: var(--card);
+  color: var(--foreground);
+  border-bottom: 2px solid var(--error);
+}
+
+.row-marked {
+  box-shadow: inset 2px 0 0 0 var(--primary);
+}
+
+.row-marked-tint {
+  background: color-mix(in srgb, var(--primary) 11%, transparent);
+  box-shadow: inset 2px 0 0 0 var(--primary);
+}

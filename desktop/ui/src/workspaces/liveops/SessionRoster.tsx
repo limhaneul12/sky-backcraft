@@ -1,0 +1,172 @@
+import type React from 'react';
+import { useRef, useState } from 'react';
+import { rosterDensity, type RosterRowModel } from '@/lib/liveops/roster';
+import { StatusGlyph } from '@/components/ui/StatusGlyph';
+import { intervalLabel, ModeBadge, SessionStateLabel } from './SessionHeader';
+
+export interface SessionRosterProps {
+  /** Already filtered to LIVE and ordered anomaly-first by backend. */
+  rows: RosterRowModel[];
+  selectedSessionId: string | null;
+  onSelect: (sessionId: string) => void;
+  /** Evidence panel open: 48px ticker column. */
+  collapsed: boolean;
+  /** Optional filter controls, hidden when collapsed. */
+  toolbar?: React.ReactNode;
+  loading?: boolean;
+  failed?: boolean;
+}
+
+const ticker = (market: string) => market.split('-')[1] ?? market;
+
+export function SessionRoster({
+  rows,
+  selectedSessionId,
+  onSelect,
+  collapsed,
+  toolbar,
+  loading = false,
+  failed = false,
+}: SessionRosterProps) {
+  const density = rosterDensity(rows.length);
+  const buttons = useRef<Array<HTMLButtonElement | null>>([]);
+  const [focusIndex, setFocusIndex] = useState<number | null>(null);
+  const selectedIndex = rows.findIndex((row) => row.session.session_id === selectedSessionId);
+  const tabStop =
+    focusIndex !== null && focusIndex < rows.length ? focusIndex : Math.max(0, selectedIndex);
+
+  const handleKeyDown = (event: React.KeyboardEvent, index: number) => {
+    const next =
+      event.key === 'ArrowDown'
+        ? Math.min(rows.length - 1, index + 1)
+        : event.key === 'ArrowUp'
+          ? Math.max(0, index - 1)
+          : event.key === 'Home'
+            ? 0
+            : event.key === 'End'
+              ? rows.length - 1
+              : null;
+    if (next === null) return;
+    event.preventDefault();
+    buttons.current[next]?.focus();
+  };
+
+  return (
+    <nav
+      aria-label="실투자 세션"
+      className={`${collapsed ? 'w-12' : 'w-60'} shrink-0 flex flex-col min-h-0 border-r border-[var(--border)] bg-[var(--content)]`}
+    >
+      <div className="h-11 shrink-0 flex items-center justify-between gap-1 px-2 border-b border-[var(--border)]">
+        {collapsed ? (
+          <span className="w-full text-center text-[10px] font-semibold num text-[var(--muted-foreground)]">
+            LIVE
+          </span>
+        ) : (
+          <span className="text-[13px] font-semibold truncate">
+            실투자 세션{' '}
+            <span className="num font-normal text-[var(--muted-foreground)]">{rows.length}</span>
+          </span>
+        )}
+      </div>
+
+      {!collapsed && toolbar ? <div className="shrink-0 px-2 py-1 border-b border-[var(--border)]">{toolbar}</div> : null}
+      {!collapsed && density.lines === 1 ? (
+        <div className="shrink-0 px-2 py-0.5 text-right text-[11px] text-[var(--muted-foreground)] border-b border-[var(--border)]">
+          체결 · 미확정
+        </div>
+      ) : null}
+
+      {rows.length === 0 ? (
+        collapsed ? null : (
+          <p className="p-3 text-[13px] text-[var(--muted-foreground)] leading-relaxed">
+            {failed
+              ? '실투자 세션 목록을 불러오지 못했습니다. 15초마다 다시 조회합니다.'
+              : loading
+                ? '실투자 세션 목록 조회 중'
+                : '등록된 실투자(LIVE) 세션이 없습니다.'}
+          </p>
+        )
+      ) : (
+        <>
+          {failed && !collapsed ? (
+            <p className="shrink-0 px-2 py-1 text-[11px] text-[var(--warning)]">
+              목록 갱신 실패 · 마지막으로 받은 값입니다
+            </p>
+          ) : null}
+          <ul className="flex-1 min-h-0 overflow-y-auto scroll-thin">
+            {rows.map((row, index) => {
+              const { session, statusView } = row;
+              const selected = session.session_id === selectedSessionId;
+              const metrics = `체결 ${session.fill_count}건, 미확정 ${session.unresolved_order_count}건`;
+              const name = `${session.market} ${intervalLabel(session.decision_interval)} · ${statusView.combinedLabel} · ${metrics}`;
+              return (
+                <li key={session.session_id} className="border-b border-[var(--border)]">
+                  <button
+                    ref={(node) => {
+                      buttons.current[index] = node;
+                    }}
+                    type="button"
+                    tabIndex={index === tabStop ? 0 : -1}
+                    aria-current={selected ? 'true' : undefined}
+                    aria-label={name}
+                    title={name}
+                    data-density={density.density}
+                    onFocus={() => setFocusIndex(index)}
+                    onKeyDown={(event) => handleKeyDown(event, index)}
+                    onClick={() => onSelect(session.session_id)}
+                    style={{ height: collapsed ? 32 : density.rowHeightPx }}
+                    className={`w-full text-left text-[13px] ${selected ? 'row-marked-tint' : 'hover:bg-[var(--card)]'} ${
+                      collapsed ? 'px-0 flex items-center justify-center gap-0.5' : 'px-2 flex flex-col justify-center'
+                    }`}
+                  >
+                    {collapsed ? (
+                      <>
+                        {statusView.glyph ? (
+                          <StatusGlyph
+                            kind={statusView.glyph}
+                            label={<span className="sr-only">{statusView.stateLabel}</span>}
+                            className="!gap-0 text-[9px]"
+                          />
+                        ) : null}
+                        <span className="num text-[11px] font-semibold">{ticker(session.market)}</span>
+                      </>
+                    ) : density.lines === 1 ? (
+                      <span className="w-full flex items-center gap-1.5 min-w-0">
+                        <span className="num font-semibold shrink-0">{ticker(session.market)}</span>
+                        <ModeBadge status={statusView} />
+                        <span className="min-w-0 truncate text-[11px]">
+                          <SessionStateLabel status={statusView} />
+                        </span>
+                        <span className="num ml-auto shrink-0 text-[11px]">
+                          {session.fill_count} · {session.unresolved_order_count}
+                        </span>
+                      </span>
+                    ) : (
+                      <>
+                        <span className="w-full flex items-baseline justify-between gap-1">
+                          <span className="truncate">
+                            <span className="num font-semibold">{ticker(session.market)}</span>{' '}
+                            <span className="text-[11px] text-[var(--muted-foreground)]">
+                              {intervalLabel(session.decision_interval)}
+                            </span>
+                          </span>
+                          <span className="num shrink-0 text-[11px] text-[var(--muted-foreground)]">
+                            체결 {session.fill_count} · 미확정 {session.unresolved_order_count}
+                          </span>
+                        </span>
+                        <span className="w-full flex items-center gap-1.5 min-w-0 text-[11px]">
+                          <ModeBadge status={statusView} />
+                          <SessionStateLabel status={statusView} />
+                        </span>
+                      </>
+                    )}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
+    </nav>
+  );
+}

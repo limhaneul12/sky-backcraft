@@ -1,0 +1,821 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { RefreshCw, ShieldCheck } from 'lucide-react';
+import type {
+  AutomationOrderView,
+  LiveOpsBundleResponse,
+  UpbitOrderRecord,
+} from '@/lib/contracts';
+import { makeRequestId } from '@/lib/decimal';
+import { classifyControl } from '@/lib/liveops/controlFreshness';
+import {
+  labelOfDecisionAction,
+  labelOfExecutionState,
+  labelOfOrderSide,
+  labelOfOrderState,
+  labelOfSessionMode,
+} from '@/lib/liveops/labels';
+import {
+  LIVE_OPS_BUNDLE_QUERY_PREFIX,
+  LIVE_ORDER_CONTROL_STATUS_QUERY_PREFIX,
+  SESSION_LIST_QUERY_PREFIX,
+  TRADING_CONTROL_STATUS_QUERY_PREFIX,
+  liveOpsBundleQuery,
+} from '@/lib/liveops/queries';
+import { adaptGateModel } from '@/lib/liveops/readiness';
+import { adaptRoster } from '@/lib/liveops/roster';
+import { adaptResolvedConditions } from '@/lib/liveops/trace';
+import { useWorkbench, type EvidenceDecisionData } from '@/state/workbench';
+import {
+  ErrorBanner,
+  OfflineGuardBanner,
+  StatusBadge,
+} from '@/components/ui/Primitives';
+import { useNow } from '@/components/ui/RelativeTime';
+import { AccountReconcileTab } from './liveops/AccountReconcileTab';
+import { BlotterTabs, type BlotterTabId } from './liveops/BlotterTabs';
+import { DailyReviewTab } from './liveops/DailyReviewTab';
+import { DecisionDetail, type DecisionFlow } from './liveops/DecisionDetail';
+import { DecisionsTab, decisionKey } from './liveops/DecisionsTab';
+import { OrdersTab } from './liveops/OrdersTab';
+import { ReadinessGate } from './liveops/ReadinessGate';
+import { SessionHeader } from './liveops/SessionHeader';
+import { SessionRoster } from './liveops/SessionRoster';
+
+const LIFECYCLE_ACTION_KO: Record<'pause' | 'resume' | 'stop', string> = {
+  pause: '일시정지',
+  resume: '재개',
+  stop: '종료',
+};
+
+function isLiveOpsBundle(data: unknown): data is LiveOpsBundleResponse {
+  return (
+    Boolean(data) &&
+    typeof data === 'object' &&
+    Array.isArray((data as LiveOpsBundleResponse).roster) &&
+    typeof (data as LiveOpsBundleResponse).server_kst_date === 'string'
+  );
+}
+
+export function LiveOpsWorkspace() {
+  const {
+    client,
+    realtimeStatus,
+    authExpired,
+    balanceMasked,
+    inspectorOpen,
+    focusedSessionId,
+    setFocusedSessionId,
+    inspectEvidence,
+    pushToast,
+  } = useWorkbench();
+  const queryClient = useQueryClient();
+  const nowMs = useNow();
+
+  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(focusedSessionId);
+  const [activeTab, setActiveTab] = useState<BlotterTabId>('decisions');
+  const [selectedIntentId, setSelectedIntentId] = useState<string | null>(null);
+  // Server-authoritative KST date by default; only populated when operator overrides the picker.
+  const [kstDateOverride, setKstDateOverride] = useState<string | null>(null);
+
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [unknownRequestId, setUnknownRequestId] = useState<string | null>(null);
+
+  // Read-only exchange reconcile state
+  const [reconcileUuid, setReconcileUuid] = useState('');
+  const [reconciling, setReconciling] = useState(false);
+  const [reconcileNotice, setReconcileNotice] = useState<string | null>(null);
+
+  // Track window-focus revalidation so classifyControl never promotes to 미갱신 during focus refetch
+  const [windowFocusRevalidating, setWindowFocusRevalidating] = useState(false);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const onFocus = () => {
+      setWindowFocusRevalidating(true);
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => setWindowFocusRevalidating(false), 1500);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      if (timer) clearTimeout(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (focusedSessionId) {
+      setSelectedSessionId(focusedSessionId);
+      setFocusedSessionId(null);
+    }
+  }, [focusedSessionId, setFocusedSessionId]);
+
+  // Single 1-trip LiveOps bundle query (replaces the previous 10-query client waterfall)
+  const bundleQuery = useQuery({
+    ...liveOpsBundleQuery(client, {
+      selectedSessionId,
+      kstDate: kstDateOverride,
+      selectedIntentId,
+    }),
+    placeholderData: (previousData, previousQuery) =>
+      previousQuery?.queryKey[1] === (client?.getBaseUrl() ?? null) &&
+      previousQuery?.queryKey[2] === selectedSessionId
+        ? previousData
+        : undefined,
+  });
+
+  const bundle = isLiveOpsBundle(bundleQuery.data) ? bundleQuery.data : null;
+
+  const controlFreshness = useMemo(() => {
+    const hasData = bundle !== null;
+    const observedAtMs = bundleQuery.dataUpdatedAt > 0 ? bundleQuery.dataUpdatedAt : null;
+    return classifyControl({
+      isLoading: bundleQuery.isLoading,
+      isError: bundleQuery.isError,
+      isFetching: bundleQuery.isFetching,
+      hasData,
+      observedAtMs,
+      nowMs: observedAtMs !== null ? Math.max(nowMs, observedAtMs) : nowMs,
+      isWindowFocusRevalidating: windowFocusRevalidating && bundleQuery.isFetching,
+    });
+  }, [
+    bundle,
+    bundleQuery.dataUpdatedAt,
+    bundleQuery.isError,
+    bundleQuery.isFetching,
+    bundleQuery.isLoading,
+    nowMs,
+    windowFocusRevalidating,
+  ]);
+
+  const effectiveKstDate = kstDateOverride ?? bundle?.server_kst_date ?? '';
+  const liveSendEnabled = bundle ? bundle.live_send_enabled : null;
+  const emergencyLatched = bundle ? bundle.emergency_latched : false;
+
+  const rosterRows = useMemo(() => adaptRoster(bundle?.roster), [bundle?.roster]);
+  const activeSession = bundle?.active_session ?? null;
+
+  const activeRosterRow = useMemo(() => {
+    if (activeSession) {
+      const hit = rosterRows.find((r) => r.session.session_id === activeSession.session_id);
+      if (hit) return hit;
+    }
+    return rosterRows[0] ?? null;
+  }, [activeSession, rosterRows]);
+
+  const activeStatusView = activeRosterRow?.statusView ?? null;
+
+  // Reset decision selection when switching to a different active session
+  const prevSessionIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    const nextId = activeSession?.session_id ?? null;
+    if (prevSessionIdRef.current !== nextId) {
+      prevSessionIdRef.current = nextId;
+      setSelectedIntentId(null);
+    }
+  }, [activeSession?.session_id]);
+
+  // Lazy baseline read ONLY when '일일 복기' tab is active AND backend omitted baseline in the bundle
+  const baselineQuery = useQuery({
+    queryKey: [
+      'automation-baseline',
+      client?.getBaseUrl(),
+      activeSession?.session_id,
+      bundle?.server_utc_date ?? null,
+    ],
+    queryFn: ({ signal }) =>
+      client!.automationSessionBaseline(
+        activeSession!.session_id,
+        bundle!.server_utc_date,
+        signal,
+      ),
+    enabled:
+      Boolean(client) &&
+      Boolean(activeSession) &&
+      Boolean(bundle) &&
+      bundle?.baseline === null &&
+      activeTab === 'review',
+    retry: false,
+  });
+
+  // On-demand ONLY Upbit account read queries (no background polling, no automatic mount read)
+  const balancesQuery = useQuery({
+    queryKey: ['upbit-account-balances', client?.getBaseUrl()],
+    queryFn: ({ signal }) => client!.upbitAccountBalances(signal),
+    enabled: false,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+
+  const openOrdersQuery = useQuery({
+    queryKey: ['upbit-orders-open', client?.getBaseUrl()],
+    queryFn: ({ signal }) => client!.upbitOrdersOpen({ limit: 50 }, signal),
+    enabled: false,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+
+  const closedOrdersQuery = useQuery({
+    queryKey: ['upbit-orders-closed', client?.getBaseUrl()],
+    queryFn: ({ signal }) => client!.upbitOrdersClosed({ limit: 50 }, signal),
+    enabled: false,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+
+  const dashboard = bundle?.dashboard ?? null;
+  const decisionRows = bundle?.decisions ?? [];
+  const selectedDecisionBundle = bundle?.selected_decision ?? null;
+  const decisionDetail = selectedDecisionBundle?.detail ?? null;
+  const selectedDecisionPolicyRevision = selectedDecisionBundle?.policy_revision ?? null;
+  const effectiveIntentId = selectedDecisionBundle
+    ? decisionKey(selectedDecisionBundle.row)
+    : selectedIntentId;
+
+  const conditionRows = useMemo(
+    () => adaptResolvedConditions(selectedDecisionBundle?.resolved_conditions),
+    [selectedDecisionBundle?.resolved_conditions],
+  );
+
+  // Build structured 5-section EvidenceDecisionData for EvidenceInspector from backend-resolved rows
+  const decisionEvidenceData = useMemo<EvidenceDecisionData | undefined>(() => {
+    if (!decisionDetail) return undefined;
+    const intentId = decisionKey(decisionDetail.row);
+    const policyRef =
+      decisionDetail.explanation.policy_ref ??
+      decisionDetail.row.policy_ref ??
+      activeSession?.policy_ref ??
+      null;
+    return {
+      conditionMappings: conditionRows.map((row) => ({
+        displayName: row.displayName,
+        role: row.role,
+        roleLabel: row.roleLabel,
+        tier: row.tier,
+        expression: row.expression,
+        astPath: row.astPath,
+        scope: row.rawTrace.scope,
+      })),
+      rawOutcomes: {
+        strategy_action: decisionDetail.explanation.strategy_action,
+        constrained_action: decisionDetail.explanation.constrained_action,
+        execution_state: decisionDetail.explanation.execution_state,
+        matched_rule_id: decisionDetail.explanation.matched_rule_id,
+        condition_trace_capture: decisionDetail.explanation.condition_trace_capture,
+        conditions: decisionDetail.explanation.condition_trace.map((trace) => ({
+          astPath: trace.ast_path,
+          outcome: trace.outcome,
+          engineResult: trace.engine_result ?? null,
+        })),
+      },
+      rawEvidences: {
+        conditions: decisionDetail.explanation.condition_trace.map((trace) => ({
+          astPath: trace.ast_path,
+          evidence: trace.evidence ?? null,
+        })),
+        reasons: decisionDetail.explanation.reasons,
+      },
+      policyRevision: {
+        reference: policyRef,
+        revision: selectedDecisionPolicyRevision,
+      },
+      identification: {
+        intent_id: intentId,
+        snapshot_digest: null,
+        saved_fact_digest: decisionDetail.row.saved_fact_digest,
+        session_id: activeSession?.session_id ?? null,
+        market: decisionDetail.row.market,
+        decision_time: decisionDetail.explanation.decision_time,
+      },
+    };
+  }, [
+    activeSession?.policy_ref,
+    activeSession?.session_id,
+    conditionRows,
+    decisionDetail,
+    selectedDecisionPolicyRevision,
+  ]);
+
+  // Keep EvidenceInspector populated with the selected decision's 5 raw sections
+  const lastPushedDecisionKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!decisionDetail || !decisionEvidenceData) return;
+    const syncKey = [
+      decisionEvidenceData.identification.session_id ?? '',
+      decisionEvidenceData.identification.intent_id,
+      selectedDecisionPolicyRevision?.snapshot?.reference?.revision_id ?? 'no-policy',
+    ].join('::');
+    if (lastPushedDecisionKeyRef.current === syncKey) return;
+    lastPushedDecisionKeyRef.current = syncKey;
+
+    const actionLabel = labelOfDecisionAction(decisionDetail.explanation.constrained_action);
+    const execLabel = labelOfExecutionState(decisionDetail.explanation.execution_state);
+    inspectEvidence(
+      {
+        kind: '판단 근거',
+        title: `${decisionDetail.row.market} · ${actionLabel} (${execLabel})`,
+        decision: decisionEvidenceData,
+        rawJson: decisionDetail,
+      },
+      false,
+    );
+  }, [decisionDetail, decisionEvidenceData, inspectEvidence, selectedDecisionPolicyRevision]);
+
+  const handleSelectSession = useCallback((sessionId: string) => {
+    lastPushedDecisionKeyRef.current = null;
+    setSelectedSessionId(sessionId);
+    setSelectedIntentId(null);
+  }, []);
+
+  const handleSelectDecision = useCallback((intentId: string) => {
+    lastPushedDecisionKeyRef.current = null;
+    setSelectedIntentId(intentId);
+  }, []);
+
+  const gateModel = useMemo(
+    () =>
+      adaptGateModel(bundle?.gate_model, {
+        balanceMasked,
+        authExpired,
+        controlFreshness,
+      }),
+    [authExpired, balanceMasked, bundle?.gate_model, controlFreshness],
+  );
+
+  if (!client) {
+    return <OfflineGuardBanner workspaceTitle="실투자 (Upbit 실계좌 LIVE)" />;
+  }
+
+  const ownedOrders: AutomationOrderView[] = bundle?.orders ?? [];
+  const capabilities = activeSession?.account_risk?.capabilities ?? null;
+  const debrief = dashboard?.daily_debrief ?? null;
+  const alexReceipt = debrief?.alexandria_receipt ?? dashboard?.latest_alexandria_receipt ?? null;
+  const activeStrategyName =
+    bundle?.active_strategy_name ??
+    activeRosterRow?.strategyName ??
+    selectedDecisionPolicyRevision?.snapshot?.definition?.name ??
+    null;
+
+  const allowedLifecycle = activeSession
+    ? capabilities
+      ? {
+          pause: capabilities.can_pause,
+          resume: capabilities.can_resume,
+          stop: capabilities.can_stop,
+        }
+      : {
+          pause: activeSession.state === 'RUNNING',
+          resume: activeSession.state === 'PAUSED',
+          stop: activeSession.state !== 'STOPPED',
+        }
+    : { pause: false, resume: false, stop: false };
+
+  const recentFlow: DecisionFlow | null = bundle?.decision_totals
+    ? {
+        decisions: bundle.decision_totals.decisions,
+        orders: bundle.decision_totals.orders,
+        fills: bundle.decision_totals.fills,
+      }
+    : null;
+
+  const effectiveBaseline = bundle?.baseline ?? baselineQuery.data ?? null;
+
+  const handleLifecycle = async (action: 'pause' | 'resume' | 'stop') => {
+    if (!activeSession) return;
+    const actionKo = LIFECYCLE_ACTION_KO[action];
+    const reqId = makeRequestId(`auto-${action}`);
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await client.automationSessionWrite({
+        action,
+        request_id: reqId,
+        session_id: activeSession.session_id,
+        expected_sequence: activeSession.sequence,
+      });
+      setUnknownRequestId(null);
+      await queryClient.invalidateQueries({ queryKey: LIVE_OPS_BUNDLE_QUERY_PREFIX });
+      await queryClient.invalidateQueries({ queryKey: SESSION_LIST_QUERY_PREFIX });
+      await queryClient.invalidateQueries({ queryKey: TRADING_CONTROL_STATUS_QUERY_PREFIX });
+      await queryClient.invalidateQueries({ queryKey: LIVE_ORDER_CONTROL_STATUS_QUERY_PREFIX });
+      inspectEvidence({
+        kind: `세션 ${actionKo}`,
+        title: `${activeSession.market} 세션 ${actionKo}`,
+        immutableIds: [
+          { label: 'request_id', value: reqId },
+          { label: 'session_id', value: activeSession.session_id },
+        ],
+        decision: decisionEvidenceData,
+        rawJson: res,
+      });
+      pushToast(`${activeSession.market} 실투자 세션 ${actionKo} 요청이 반영되었습니다.`, 'ok');
+    } catch (err) {
+      setErrorMsg(
+        `세션 ${actionKo} 요청 결과를 확인하지 못했습니다. 영수증을 재조회해 서버 반영 여부를 확인하세요.`,
+      );
+      setUnknownRequestId(reqId);
+      inspectEvidence({
+        kind: `세션 ${actionKo} 실패`,
+        title: `${activeSession.market} 세션 ${actionKo} 확인 필요`,
+        immutableIds: [{ label: 'request_id', value: reqId }],
+        rawJson: { message: err instanceof Error ? err.message : String(err) },
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCancelOwnedOrder = async (clientIdentifier: string) => {
+    // Product invariant: order cancellation is strictly gated ONLY by capabilities.can_cancel_order
+    if (!activeSession || capabilities?.can_cancel_order !== true) return;
+    const reqId = makeRequestId('auto-cancel-ord');
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await client.automationSessionWrite({
+        action: 'cancel_order',
+        request_id: reqId,
+        session_id: activeSession.session_id,
+        expected_sequence: activeSession.sequence,
+        client_identifier: clientIdentifier,
+      });
+      setUnknownRequestId(null);
+      await queryClient.invalidateQueries({ queryKey: LIVE_OPS_BUNDLE_QUERY_PREFIX });
+      inspectEvidence(
+        {
+          kind: '주문 취소',
+          title: `${activeSession.market} 소유 주문 취소`,
+          immutableIds: [
+            { label: 'request_id', value: reqId },
+            { label: 'client_identifier', value: clientIdentifier },
+          ],
+          rawJson: res,
+        },
+        true,
+      );
+      pushToast('소유 미체결 주문 취소 요청이 반영되었습니다.', 'ok');
+    } catch (err) {
+      setErrorMsg('소유 주문 취소 요청 결과를 확인하지 못했습니다. 영수증을 재조회하세요.');
+      setUnknownRequestId(reqId);
+      inspectEvidence({
+        kind: '주문 취소 실패',
+        title: '소유 주문 취소 확인 필요',
+        immutableIds: [
+          { label: 'request_id', value: reqId },
+          { label: 'client_identifier', value: clientIdentifier },
+        ],
+        rawJson: { message: err instanceof Error ? err.message : String(err) },
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReadbackRecovery = async () => {
+    if (!unknownRequestId) return;
+    setBusy(true);
+    try {
+      const res = await client.automationSessionRequestReadback(unknownRequestId);
+      inspectEvidence(
+        {
+          kind: '요청 영수증 재조회',
+          title: '실투자 요청 영수증 확인',
+          immutableIds: [{ label: 'request_id', value: unknownRequestId }],
+          rawJson: res,
+        },
+        true,
+      );
+      setUnknownRequestId(null);
+      setErrorMsg(null);
+      await queryClient.invalidateQueries({ queryKey: LIVE_OPS_BUNDLE_QUERY_PREFIX });
+      await queryClient.invalidateQueries({ queryKey: SESSION_LIST_QUERY_PREFIX });
+      pushToast('서버에서 요청 영수증을 확인했습니다.', 'ok');
+    } catch (err) {
+      setErrorMsg('요청 영수증을 재조회하지 못했습니다. 잠시 후 다시 시도하세요.');
+      inspectEvidence({
+        kind: '영수증 재조회 실패',
+        title: '요청 영수증 조회 오류',
+        immutableIds: [{ label: 'request_id', value: unknownRequestId }],
+        rawJson: { message: err instanceof Error ? err.message : String(err) },
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleQueryLiveAccount = async () => {
+    setReconcileNotice(null);
+    await Promise.all([
+      balancesQuery.refetch(),
+      openOrdersQuery.refetch(),
+      closedOrdersQuery.refetch(),
+    ]);
+  };
+
+  const handleReconcileOrder = async () => {
+    const uuid = reconcileUuid.trim();
+    if (!uuid) return;
+    setReconciling(true);
+    setReconcileNotice(null);
+    setErrorMsg(null);
+    try {
+      const res = await client.upbitOrderReconcile({ uuid });
+      setReconcileNotice('주문 대조를 완료했습니다. 원문 결과는 근거 패널에서 확인하세요.');
+      inspectEvidence(
+        {
+          kind: '거래소 주문 대조',
+          title: '업비트 주문 정산 대조 결과',
+          immutableIds: [{ label: 'uuid', value: uuid }],
+          rawJson: res,
+        },
+        true,
+      );
+    } catch (err) {
+      setReconcileNotice('주문 대조에 실패했습니다. 주문 식별자와 연결 상태를 확인하세요.');
+      inspectEvidence({
+        kind: '주문 대조 실패',
+        title: '업비트 주문 대조 오류',
+        immutableIds: [{ label: 'uuid', value: uuid }],
+        rawJson: { message: err instanceof Error ? err.message : String(err) },
+      });
+    } finally {
+      setReconciling(false);
+    }
+  };
+
+  const handleInspectSession = () => {
+    if (!activeSession) return;
+    inspectEvidence(
+      {
+        kind: '실투자 세션',
+        title: `${activeSession.market} · ${labelOfSessionMode(activeSession.mode, liveSendEnabled)}`,
+        immutableIds: [
+          { label: 'session_id', value: activeSession.session_id },
+          { label: 'policy_id', value: activeSession.policy_ref.policy_id },
+          { label: 'revision_id', value: activeSession.policy_ref.revision_id },
+        ],
+        digests: [
+          { label: 'definition_digest', value: activeSession.policy_ref.definition_digest },
+          ...(debrief ? [{ label: 'debrief_digest', value: debrief.source_digest }] : []),
+        ],
+        decision: decisionEvidenceData,
+        rawJson: { session: activeSession, dashboard },
+      },
+      true,
+    );
+  };
+
+  const handleInspectOwnedOrder = (order: AutomationOrderView) => {
+    inspectEvidence(
+      {
+        kind: '세션 주문',
+        title: `${order.market} · ${labelOfOrderSide(order.side)} (${labelOfOrderState(order.state)})`,
+        immutableIds: [
+          { label: 'client_identifier', value: order.client_identifier },
+          { label: 'intent_id', value: order.intent_id },
+          ...(order.venue_order_uuid
+            ? [{ label: 'venue_order_uuid', value: order.venue_order_uuid }]
+            : []),
+        ],
+        rawJson: order,
+      },
+      true,
+    );
+  };
+
+  const handleInspectUpbitOrder = (record: UpbitOrderRecord) => {
+    inspectEvidence(
+      {
+        kind: '거래소 주문 조회',
+        title: `${record.market} · ${labelOfOrderSide(record.side)} (${labelOfOrderState(record.state)})`,
+        immutableIds: [
+          { label: 'uuid', value: record.uuid },
+          ...(record.identifier ? [{ label: 'identifier', value: record.identifier }] : []),
+        ],
+        rawJson: record,
+      },
+      true,
+    );
+  };
+
+  const handleRefreshLiveState = () => {
+    void bundleQuery.refetch();
+    pushToast('실투자(LIVE) 세션 및 제어 상태를 새로고침했습니다.', 'info');
+  };
+
+  const liveAccountQuerying =
+    balancesQuery.isFetching || openOrdersQuery.isFetching || closedOrdersQuery.isFetching;
+  const liveAccountFailed =
+    balancesQuery.isError || openOrdersQuery.isError || closedOrdersQuery.isError;
+
+  const decisionLoading = bundleQuery.isLoading || (bundleQuery.isFetching && !decisionDetail);
+  const decisionFailed = bundleQuery.isError;
+  const policyUnavailable =
+    Boolean(decisionDetail?.explanation.policy_ref ?? selectedDecisionBundle?.row.policy_ref) &&
+    !selectedDecisionPolicyRevision;
+
+  return (
+    <section className="flex-1 flex min-h-0 min-w-0 overflow-hidden text-[13px]">
+      <SessionRoster
+        rows={rosterRows}
+        selectedSessionId={activeSession?.session_id ?? null}
+        onSelect={handleSelectSession}
+        collapsed={inspectorOpen}
+        loading={bundleQuery.isLoading}
+        failed={bundleQuery.isError}
+      />
+
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+        {/* Workspace Identity Header: Strictly LIVE Real-Investment & Upbit Account */}
+        <div className="shrink-0 h-10 px-3 bg-[var(--content)] border-b border-[var(--border)] flex items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <ShieldCheck className="w-4 h-4 text-[var(--primary)] shrink-0" />
+            <h1 className="text-[13px] font-semibold truncate">실투자 (Upbit 실계좌 LIVE)</h1>
+            <StatusBadge
+              tone={emergencyLatched ? 'err' : liveSendEnabled ? 'warn' : 'muted'}
+              mono={false}
+            >
+              {emergencyLatched
+                ? '긴급 정지 발동'
+                : liveSendEnabled
+                  ? 'LIVE · 실주문 전송 ON'
+                  : 'LIVE · 실주문 전송 OFF'}
+            </StatusBadge>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {activeSession && activeTab !== 'account' ? (
+              <button
+                type="button"
+                onClick={() => setActiveTab('account')}
+                className="h-6 px-2 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] text-[11px]"
+              >
+                Upbit 실계좌 조회
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={handleRefreshLiveState}
+              className="h-6 px-2 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] inline-flex items-center gap-1 text-[11px]"
+              title="실투자 세션 새로고침"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>새로고침</span>
+            </button>
+          </div>
+        </div>
+
+        {unknownRequestId ? (
+          <div className="shrink-0 px-3 py-1.5 border-b border-[var(--border)] badge-warn flex items-center justify-between gap-2 text-xs">
+            <span>직전 요청의 서버 반영 여부를 아직 확인하지 못했습니다. 원문 식별자는 근거 패널에 기록되었습니다.</span>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleReadbackRecovery()}
+              className="h-6 px-2.5 rounded border border-[var(--border-strong)] bg-[var(--card)] text-[var(--foreground)] shrink-0"
+            >
+              영수증 재조회
+            </button>
+          </div>
+        ) : null}
+
+        {errorMsg ? (
+          <div className="shrink-0 px-3 py-1.5 border-b border-[var(--border)]">
+            <ErrorBanner message={errorMsg} />
+          </div>
+        ) : null}
+
+        {!activeSession || !activeStatusView ? (
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+            <div className="shrink-0 px-4 py-3 border-b border-[var(--border)] bg-[var(--card)] space-y-1 text-xs">
+              <div className="font-semibold text-[var(--foreground)]">
+                활성 실투자(LIVE) 전략 세션이 없습니다
+              </div>
+              <p className="text-[var(--muted-foreground)] leading-relaxed">
+                AI 에이전트(MCP)에게 실투자 세션을 등록하도록 요청하면 이 화면에서 판단 근거·위험 한도·주문 상태를 실시간으로 관제하고 일시정지·재개·종료 및 상단 실주문 전송 스위치와 긴급 정지(E-STOP)를 제어할 수 있습니다.
+              </p>
+            </div>
+
+            <section
+              aria-label="Upbit 실계좌 잔고 및 주문 조회"
+              className="flex-1 min-h-0 flex flex-col overflow-hidden"
+            >
+              <div className="shrink-0 px-3 py-2 bg-[var(--content)] border-b border-[var(--border)] flex items-center justify-between gap-2">
+                <h2 className="text-[13px] font-semibold">Upbit 실계좌 조회·대조</h2>
+                <span className="text-[11px] text-[var(--muted-foreground)]">
+                  잔고·평균 매수가·미체결/종결 주문 (금액 숨김 설정 반영)
+                </span>
+              </div>
+              <div className="flex-1 min-h-0 overflow-auto scroll-thin">
+                <AccountReconcileTab
+                  onQuery={() => void handleQueryLiveAccount()}
+                  querying={liveAccountQuerying}
+                  failed={liveAccountFailed}
+                  balances={balancesQuery.data ?? null}
+                  openOrders={openOrdersQuery.data ?? null}
+                  closedOrders={closedOrdersQuery.data ?? null}
+                  onInspectOrder={handleInspectUpbitOrder}
+                  reconcileUuid={reconcileUuid}
+                  onReconcileUuidChange={setReconcileUuid}
+                  onReconcile={() => void handleReconcileOrder()}
+                  reconciling={reconciling}
+                  reconcileNotice={reconcileNotice}
+                />
+              </div>
+            </section>
+          </div>
+        ) : (
+          <>
+            <SessionHeader
+              market={activeSession.market}
+              interval={activeSession.decision_interval}
+              strategyName={activeStrategyName}
+              status={activeStatusView}
+              allowed={allowedLifecycle}
+              busy={busy}
+              onPause={() => void handleLifecycle('pause')}
+              onResume={() => void handleLifecycle('resume')}
+              onStop={() => void handleLifecycle('stop')}
+              onInspect={handleInspectSession}
+            />
+
+            <ReadinessGate model={gateModel} />
+
+            <div
+              className="shrink-0 overflow-hidden"
+              style={{ height: 'clamp(180px, 24vh, 220px)' }}
+            >
+              <DecisionDetail
+                detail={decisionDetail}
+                rows={conditionRows}
+                loading={decisionLoading}
+                failed={decisionFailed}
+                policyLoading={bundleQuery.isLoading}
+                policyUnavailable={policyUnavailable}
+                recentFlow={recentFlow}
+              />
+            </div>
+
+            <BlotterTabs activeTab={activeTab} onTabChange={setActiveTab}>
+              {activeTab === 'decisions' ? (
+                <DecisionsTab
+                  rows={decisionRows}
+                  selectedIntentId={effectiveIntentId}
+                  onSelect={handleSelectDecision}
+                  recentFlow={recentFlow}
+                  loading={bundleQuery.isLoading}
+                  failed={bundleQuery.isError}
+                />
+              ) : null}
+
+              {activeTab === 'orders' ? (
+                <OrdersTab
+                  mode={activeSession.mode}
+                  orders={ownedOrders}
+                  capabilities={capabilities}
+                  realtimeStatus={realtimeStatus}
+                  onCancel={(clientIdentifier) => void handleCancelOwnedOrder(clientIdentifier)}
+                  onInspect={handleInspectOwnedOrder}
+                  busy={busy}
+                  loading={bundleQuery.isLoading}
+                  failed={bundleQuery.isError}
+                />
+              ) : null}
+
+              {activeTab === 'review' ? (
+                <DailyReviewTab
+                  mode={activeSession.mode}
+                  kstDate={effectiveKstDate}
+                  onKstDateChange={(next) => setKstDateOverride(next || null)}
+                  baseline={effectiveBaseline}
+                  baselineLoading={baselineQuery.isLoading}
+                  baselineFailed={baselineQuery.isError}
+                  debrief={debrief}
+                  receipt={alexReceipt}
+                  regime={dashboard?.market_regime}
+                />
+              ) : null}
+
+              {activeTab === 'account' ? (
+                <AccountReconcileTab
+                  onQuery={() => void handleQueryLiveAccount()}
+                  querying={liveAccountQuerying}
+                  failed={liveAccountFailed}
+                  balances={balancesQuery.data ?? null}
+                  openOrders={openOrdersQuery.data ?? null}
+                  closedOrders={closedOrdersQuery.data ?? null}
+                  onInspectOrder={handleInspectUpbitOrder}
+                  reconcileUuid={reconcileUuid}
+                  onReconcileUuidChange={setReconcileUuid}
+                  onReconcile={() => void handleReconcileOrder()}
+                  reconciling={reconciling}
+                  reconcileNotice={reconcileNotice}
+                />
+              ) : null}
+            </BlotterTabs>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}

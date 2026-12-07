@@ -1,0 +1,862 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type React from 'react';
+import { useState } from 'react';
+import { describe, expect, it, vi } from 'vitest';
+import { McpDesktopClient } from '@/lib/api';
+import type {
+  AutomationCapabilities,
+  AutomationOrderView,
+  AutomationSessionView,
+  DecisionAnalysisDecisionDetail,
+  LiveOpsBundleResponse,
+  PolicyConditionTraceRow,
+  PolicyRevision,
+  ResolvedConditionRowDto,
+} from '@/lib/contracts';
+import { adaptResolvedConditions } from '@/lib/liveops/trace';
+import { WorkbenchProvider } from '@/state/workbench';
+import { LiveOpsWorkspace } from '../LiveOpsWorkspace';
+import { AccountReconcileTab } from './AccountReconcileTab';
+import { BlotterTabs, type BlotterTabId } from './BlotterTabs';
+import { DecisionDetail } from './DecisionDetail';
+import { OrdersTab } from './OrdersTab';
+
+function renderInShell(node: React.ReactNode) {
+  return render(
+    <QueryClientProvider client={new QueryClient()}>
+      <WorkbenchProvider disableAutoBootstrap>{node}</WorkbenchProvider>
+    </QueryClientProvider>,
+  );
+}
+
+/** Representative wire literals that must never reach the operator-facing body. */
+const RAW_LITERALS =
+  /ENTRY|EXIT|HOLD|NO_ORDER|COMPARISON|NOT_EVALUATED|SHORT_CIRCUIT|PARTIALLY_FILLED|NEEDS_RECONCILIATION|ast_path|rule:|builtin:|intent-/;
+
+const TRACES: PolicyConditionTraceRow[] = [
+  {
+    scope: { kind: 'RULE_CONDITION', rule_id: 'r1' },
+    ast_path: 'rule:r1:when:and:0',
+    role: 'ENTRY',
+    outcome: { status: 'FALSE' },
+    evidence: { kind: 'COMPARISON', left: 71.2, comparison: 'LT', right: 68 },
+  },
+  {
+    scope: { kind: 'RULE_CONDITION', rule_id: 'r1' },
+    ast_path: 'rule:r1:when:and:1',
+    role: 'FILTER',
+    outcome: { status: 'NOT_EVALUATED', reason: 'AND_SHORT_CIRCUIT' },
+    evidence: null,
+  },
+];
+
+const TIER1_RESOLVED_DTOS: ResolvedConditionRowDto[] = [
+  {
+    ast_path: 'rule:r1:when:and:0',
+    tier: 1,
+    role: 'ENTRY',
+    role_label: '진입',
+    display_name: 'RSI(14) < 68',
+    expression: 'RSI(14) < 68',
+    outcome: {
+      status: 'FALSE',
+      reason: null,
+      label: '미충족',
+      detail_label: '미충족',
+      tone: 'err',
+      is_short_circuited: false,
+    },
+    evidence: {
+      text: '71.2 ≮ 68.0',
+      sr_text: '71.2, 68.0 미만 아님',
+      kind_label: '값 비교',
+    },
+    raw_trace: TRACES[0]!,
+  },
+  {
+    ast_path: 'rule:r1:when:and:1',
+    tier: 1,
+    role: 'FILTER',
+    role_label: '필터',
+    display_name: '보유 상태 = 현금',
+    expression: '보유 상태 = 현금',
+    outcome: {
+      status: 'NOT_EVALUATED',
+      reason: 'AND_SHORT_CIRCUIT',
+      label: '평가 안 함',
+      detail_label: '평가 안 함 (앞 조건에서 결정)',
+      tone: 'muted',
+      is_short_circuited: true,
+    },
+    evidence: null,
+    raw_trace: TRACES[1]!,
+  },
+];
+
+const TIER2_RESOLVED_DTOS: ResolvedConditionRowDto[] = [
+  {
+    ...TIER1_RESOLVED_DTOS[0]!,
+    tier: 2,
+    display_name: '진입 1 · 값 비교',
+    expression: '',
+  },
+  {
+    ...TIER1_RESOLVED_DTOS[1]!,
+    tier: 2,
+    display_name: '필터 1',
+    expression: '',
+  },
+];
+
+function detail(trace: PolicyConditionTraceRow[]): DecisionAnalysisDecisionDetail {
+  return {
+    row: {
+      decision_id: { family: 'automation', intent_id: 'intent-1' },
+      market: 'KRW-BTC',
+      decision_time: '2026-12-08T00:00:00Z',
+      period_placement: 'in_period',
+      policy_ref: {
+        policy_id: 'pol-1',
+        revision_id: 'rev-1',
+        definition_digest: 'a'.repeat(64),
+      },
+      saved_fact_digest: 'f'.repeat(64),
+      strategy_action: 'HOLD',
+      constrained_action: 'HOLD',
+      execution_state: 'NO_ORDER',
+      reasons: [{ stage: 'STRATEGY', code: 'RULE_NOT_MATCHED', label_ko: '진입 조건이 충족되지 않았습니다.' }],
+    },
+    explanation: {
+      schema_version: '1.0',
+      policy_ref: {
+        policy_id: 'pol-1',
+        revision_id: 'rev-1',
+        definition_digest: 'a'.repeat(64),
+      },
+      decision_time: '2026-12-08T00:00:00Z',
+      strategy_action: 'HOLD',
+      constrained_action: 'HOLD',
+      execution_state: 'NO_ORDER',
+      matched_rule_id: null,
+      condition_trace_capture: 'CAPTURED',
+      condition_trace: trace,
+      reasons: [{ stage: 'STRATEGY', code: 'RULE_NOT_MATCHED', label_ko: '진입 조건이 충족되지 않았습니다.' }],
+      orders: [],
+      fills: [],
+    },
+  };
+}
+
+describe('DecisionDetail fallback tiers (from backend ResolvedConditionRowDto)', () => {
+  it('tier 1 renders backend-resolved condition rows and marks the deciding row', () => {
+    const { container } = render(
+      <DecisionDetail detail={detail(TRACES)} rows={adaptResolvedConditions(TIER1_RESOLVED_DTOS)} />,
+    );
+    const decisive = container.querySelector('tr[data-decisive]') as HTMLElement;
+    expect(decisive).toHaveTextContent('RSI(14) < 68');
+    expect(decisive).toHaveTextContent('· 결정 조건');
+    expect(within(decisive).getByText('71.2 ≮ 68.0')).toHaveAttribute('aria-hidden', 'true');
+    expect(within(decisive).getByText('71.2, 68.0 미만 아님')).toHaveClass('sr-only');
+    expect(screen.getByText('평가 안 함 (앞 조건에서 결정)')).toBeInTheDocument();
+    expect(container.textContent).not.toMatch(RAW_LITERALS);
+  });
+
+  it('tier 2 displays backend role-order fallback with an explanation when policy is unavailable', () => {
+    const { container } = render(
+      <DecisionDetail
+        detail={detail(TRACES)}
+        rows={adaptResolvedConditions(TIER2_RESOLVED_DTOS)}
+        policyUnavailable
+      />,
+    );
+    expect(screen.getByRole('cell', { name: /진입 1 · 값 비교/ })).toBeInTheDocument();
+    expect(screen.getByText('정책 정의를 불러오지 못해 조건 이름 없이 표시합니다')).toBeInTheDocument();
+    expect(container.textContent).not.toMatch(RAW_LITERALS);
+  });
+
+  it('tier 3 shows stored reasons and the 48h flow when no condition record exists', () => {
+    const { container } = render(
+      <DecisionDetail detail={detail([])} rows={[]} recentFlow={{ decisions: 12, orders: 3, fills: 2 }} />,
+    );
+    expect(screen.getAllByText(/진입 조건이 충족되지 않았습니다/).length).toBeGreaterThan(0);
+    expect(screen.getByText('최근 48시간: 판단 12 → 주문 3 → 체결 2')).toBeInTheDocument();
+    expect(screen.getByText('위 문장은 저장된 사유이며 조건별 수치는 없습니다')).toBeInTheDocument();
+    expect(container.textContent).not.toMatch(RAW_LITERALS);
+  });
+});
+
+const order = (state: AutomationOrderView['state'], id: string): AutomationOrderView =>
+  ({
+    client_identifier: id,
+    intent_id: 'intent-1',
+    side: 'BID',
+    state,
+    executed_volume: '0.001',
+    created_at_utc: '2026-12-07T00:00:00Z',
+  }) as AutomationOrderView;
+
+const capabilities = (canCancel: boolean) => ({ can_cancel_order: canCancel }) as AutomationCapabilities;
+
+describe('OrdersTab cancel column', () => {
+  it('never offers a LIVE cancel button and says where to cancel', () => {
+    const { container } = renderInShell(
+      <OrdersTab
+        mode="LIVE"
+        orders={[order('OPEN', 'live-1')]}
+        capabilities={capabilities(false)}
+        realtimeStatus={null}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: '주문 취소' })).not.toBeInTheDocument();
+    expect(screen.getByText('앱에서 취소 불가')).toBeInTheDocument();
+    expect(container.textContent).toContain('업비트 앱에서 확인 (연결 복구 시 자동 반영)');
+    expect(container.textContent).not.toMatch(RAW_LITERALS);
+  });
+
+  it('offers cancel button only on open rows and only while the server capability is true', () => {
+    const onCancel = vi.fn();
+    const orders = [order('PARTIALLY_FILLED', 'ord-open'), order('FILLED', 'ord-done')];
+    const view = renderInShell(
+      <OrdersTab mode="LIVE" orders={orders} capabilities={capabilities(true)} realtimeStatus={null} onCancel={onCancel} />,
+    );
+    const buttons = screen.getAllByRole('button', { name: '주문 취소' });
+    expect(buttons).toHaveLength(1);
+    fireEvent.click(buttons[0]!);
+    expect(onCancel).toHaveBeenCalledWith('ord-open');
+    view.unmount();
+
+    renderInShell(
+      <OrdersTab mode="LIVE" orders={orders} capabilities={capabilities(false)} realtimeStatus={null} onCancel={onCancel} />,
+    );
+    expect(screen.queryByRole('button', { name: '주문 취소' })).not.toBeInTheDocument();
+  });
+});
+
+describe('account tab', () => {
+  it('needs explicit activation and reads only on [지금 조회]', () => {
+    const onQuery = vi.fn();
+    function Harness() {
+      const [tab, setTab] = useState<BlotterTabId>('review');
+      return (
+        <BlotterTabs activeTab={tab} onTabChange={setTab}>
+          {tab === 'account' ? (
+            <AccountReconcileTab
+              onQuery={onQuery}
+              querying={false}
+              failed={false}
+              balances={null}
+              openOrders={null}
+              closedOrders={null}
+              onInspectOrder={vi.fn()}
+              reconcileUuid=""
+              onReconcileUuidChange={vi.fn()}
+              onReconcile={vi.fn()}
+              reconciling={false}
+            />
+          ) : null}
+        </BlotterTabs>
+      );
+    }
+    renderInShell(<Harness />);
+    const review = screen.getByRole('tab', { name: '일일 복기' });
+    review.focus();
+    fireEvent.keyDown(review, { key: 'ArrowRight' });
+    const account = screen.getByRole('tab', { name: '실계좌 조회·대조' });
+    expect(account).toHaveFocus();
+    expect(account).toHaveAttribute('aria-selected', 'false');
+
+    fireEvent.click(account);
+    expect(screen.getByText('버튼을 누를 때만 업비트 계좌를 조회합니다.')).toBeInTheDocument();
+    expect(onQuery).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '지금 조회' }));
+    expect(onQuery).toHaveBeenCalledTimes(1);
+  });
+});
+
+function makeMockClient(
+  bundleHandler: (body: Record<string, unknown>) => LiveOpsBundleResponse,
+  toolHandlers: Record<string, (args: Record<string, unknown>) => unknown> = {},
+): McpDesktopClient {
+  const fetchFn: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+    if (url.endsWith('/desktop/ui/live-ops-bundle')) {
+      return new Response(JSON.stringify(bundleHandler(body)), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (body.method === 'initialize') {
+      return new Response(
+        JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26' } }),
+        { status: 200, headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': 'test-sess' } },
+      );
+    }
+    if (body.method === 'notifications/initialized') {
+      return new Response('', { status: 202 });
+    }
+    const params = (body.params ?? {}) as { name?: string; arguments?: Record<string, unknown> };
+    const toolName = String(params.name ?? '');
+    const toolArgs = params.arguments ?? {};
+    const handler = toolHandlers[toolName];
+    const payload = handler ? handler(toolArgs) : {};
+    return new Response(
+      JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { structuredContent: payload } }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  };
+  return new McpDesktopClient({
+    baseUrl: 'http://127.0.0.1:49999',
+    token: 'a'.repeat(64),
+    fetchFn,
+  });
+}
+
+function makeAutomationSession(overrides: Partial<AutomationSessionView> = {}): AutomationSessionView {
+  const now = '2026-12-08T00:00:00Z';
+  return {
+    session_id: 'sess-live-1',
+    account_identity: 'acct-upbit-1',
+    mode: 'LIVE',
+    state: 'RUNNING',
+    sequence: 5,
+    policy_ref: {
+      policy_id: 'pol-1',
+      revision_id: 'rev-1',
+      definition_digest: 'a'.repeat(64),
+    },
+    market: 'KRW-BTC',
+    decision_interval: 'h1',
+    risk: {
+      max_order_notional_krw: '100000',
+      max_daily_notional_krw: '500000',
+      max_asset_exposure_krw: '300000',
+      max_daily_loss_krw: '50000',
+      max_open_orders: 2,
+      max_orders_per_interval: 1,
+      max_balance_age_seconds: 60,
+      max_feed_age_seconds: 120,
+    },
+    created_at_utc: now,
+    updated_at_utc: now,
+    last_finalized_candle_at: now,
+    last_balance_observed_at: now,
+    unresolved_order_count: 0,
+    fill_count: 2,
+    recovery_reason: null,
+    account_risk: {
+      balance: {
+        source: 'UPBIT_LIVE_READ',
+        observed_at_utc: now,
+        received_at_utc: now,
+        freshness: 'FRESH',
+        quote_currency: 'KRW',
+        quote_total: '4820450',
+        quote_free: '4820450',
+        quote_exchange_locked: '0',
+        quote_local_reserved: '0',
+        base_currency: 'BTC',
+        base_total: '0',
+        base_free: '0',
+        base_exchange_locked: '0',
+        base_local_reserved: '0',
+      },
+      risk: {
+        daily_notional_used_krw: '100000',
+        daily_notional_limit_krw: '500000',
+        daily_loss_used_krw: '5000',
+        daily_loss_limit_krw: '50000',
+        asset_exposure_krw: '0',
+        asset_exposure_limit_krw: '300000',
+        open_order_count: 0,
+        open_order_limit: 2,
+        orders_in_interval: 0,
+        orders_per_interval_limit: 1,
+        emergency_latched: false,
+        live_grant_active: false,
+      },
+      effective_loss: {
+        basis: 'UTC_DAY_BASELINE',
+        limit_krw: '50000',
+        used_krw: '5000',
+        admission_blocked: false,
+        block_reasons: [],
+      },
+      feed: {
+        source: 'UPBIT_PUBLIC_FEED',
+        observation_close_at_utc: now,
+        received_at_utc: now,
+        freshness: 'FRESH',
+      },
+      capabilities: {
+        can_pause: true,
+        can_resume: false,
+        can_stop: true,
+        can_cancel_order: false,
+        can_submit_orders: false,
+        live_effects_enabled: false,
+        explicit_approval_required: false,
+      },
+      mock_assumptions: null,
+      admission_block_reasons: ['LIVE_TRADING_DISABLED'],
+    },
+    ...overrides,
+  };
+}
+
+describe('LiveOpsWorkspace — 1-trip /desktop/ui/live-ops-bundle binding & lazy Upbit real account', () => {
+  it('renders empty state + lazy Upbit real account panel when backend returns 0 LIVE roster rows', async () => {
+    let bundleCalls = 0;
+    let balanceCalls = 0;
+    const now = '2026-12-08T00:00:00Z';
+
+    const client = makeMockClient(
+      () => {
+        bundleCalls += 1;
+        return {
+          server_kst_date: '2026-12-08',
+          server_utc_date: '2026-12-08',
+          live_send_enabled: false,
+          emergency_latched: false,
+          trading_control: null,
+          live_order_control: null,
+          roster: [],
+          active_session: null,
+          active_strategy_name: null,
+          dashboard: null,
+          gate_model: null,
+          orders: [],
+          fills: [],
+          baseline: null,
+          decision_totals: null,
+          decisions: [],
+          selected_decision: null,
+        };
+      },
+      {
+        upbit_account_balances: () => {
+          balanceCalls += 1;
+          return {
+            venue: 'upbit',
+            mode: 'LIVE_HTTP_READ',
+            observed_at_utc: now,
+            accounts_count: 1,
+            balances: [{ currency: 'KRW', balance: '1250000', locked: '0', avg_buy_price: '0' }],
+          };
+        },
+        upbit_orders_open: () => ({
+          venue: 'upbit',
+          exchange_read_mode: 'LIVE_READ',
+          order_scope: 'OPEN',
+          observed_at_utc: now,
+          page: 1,
+          limit: 50,
+          returned_count: 0,
+          records: [],
+          next_page: null,
+        }),
+        upbit_orders_closed: () => ({
+          venue: 'upbit',
+          exchange_read_mode: 'LIVE_READ',
+          order_scope: 'CLOSED',
+          observed_at_utc: now,
+          page: 1,
+          limit: 50,
+          returned_count: 0,
+          records: [],
+          next_page: null,
+        }),
+      },
+    );
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <WorkbenchProvider
+          initialClient={client}
+          initialTransportMode="TAURI_CONNECTED"
+          initialWorkspace="live"
+          disableAutoBootstrap
+        >
+          <LiveOpsWorkspace />
+        </WorkbenchProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByText('실투자 (Upbit 실계좌 LIVE)')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByText('활성 실투자(LIVE) 전략 세션이 없습니다')).toBeInTheDocument(),
+    );
+    expect(bundleCalls).toBe(1);
+
+    // No MOCK filter or session creation UI exists
+    expect(screen.queryByRole('button', { name: /MOCK/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /새 세션|새 자동화 세션/ })).not.toBeInTheDocument();
+
+    // Upbit real account panel stays strictly lazy until [지금 조회] is clicked
+    expect(balanceCalls).toBe(0);
+    fireEvent.click(screen.getByRole('button', { name: '지금 조회' }));
+    await waitFor(() => expect(balanceCalls).toBe(1));
+    await waitFor(() => expect(screen.getByText('KRW')).toBeInTheDocument());
+  });
+
+  it('renders active LIVE session, 6-cell gate_model, resolved_conditions, server KST date, and lazy Upbit tab from 1 bundle request', async () => {
+    const bundleRequests: Array<Record<string, unknown>> = [];
+    let balanceCalls = 0;
+    const now = '2026-12-08T00:00:00Z';
+    const session = makeAutomationSession();
+    const policyRevision = {
+      snapshot: {
+        reference: session.policy_ref,
+        revision_number: 5,
+        parent_revision_id: null,
+        family: 'S3',
+        origin: 'BUILTIN',
+        definition: {
+          schema_version: '1.0',
+          name: 'S3 RSI 눌림목',
+          description: '',
+          program: { kind: 'BUILTIN', strategy: { kind: 'S3' } },
+        },
+      },
+      request_id: 'req-pol-01',
+      created_at: now,
+    } as unknown as PolicyRevision;
+
+    const decisionRow = {
+      decision_id: { family: 'automation' as const, intent_id: 'intent-btc-01' },
+      market: 'KRW-BTC',
+      decision_time: now,
+      period_placement: 'in_period' as const,
+      policy_ref: session.policy_ref,
+      saved_fact_digest: 'f'.repeat(64),
+      strategy_action: 'HOLD',
+      constrained_action: 'HOLD',
+      execution_state: 'NO_ORDER',
+      reasons: [{ stage: 'STRATEGY', code: 'UNMET', label_ko: 'RSI 진입 기준 미달' }],
+    };
+
+    const decisionDetailObj: DecisionAnalysisDecisionDetail = {
+      row: decisionRow,
+      explanation: {
+        schema_version: '1.0',
+        policy_ref: session.policy_ref,
+        decision_time: now,
+        strategy_action: 'HOLD',
+        constrained_action: 'HOLD',
+        execution_state: 'NO_ORDER',
+        matched_rule_id: null,
+        condition_trace_capture: 'CAPTURED',
+        condition_trace: [
+          {
+            scope: { kind: 'BUILTIN_STRATEGY', strategy: 'S3' },
+            ast_path: 'builtin:entry:rsi_lt_entry_threshold',
+            role: 'ENTRY',
+            outcome: { status: 'FALSE' },
+            engine_result: false,
+            evidence: { kind: 'COMPARISON', left: 71.2, comparison: 'LT', right: 68 },
+          },
+        ],
+        reasons: [{ stage: 'STRATEGY', code: 'UNMET', label_ko: 'RSI 진입 기준 미달' }],
+        orders: [],
+        fills: [],
+      },
+    };
+
+    const client = makeMockClient(
+      (req) => {
+        bundleRequests.push(req);
+        return {
+          server_kst_date: '2026-12-08',
+          server_utc_date: '2026-12-07',
+          live_send_enabled: false,
+          emergency_latched: false,
+          trading_control: null,
+          live_order_control: null,
+          roster: [
+            {
+              session,
+              strategy_name: 'S3 RSI 눌림목',
+              sort_rank: 2,
+              status_view: {
+                glyph: 'ok',
+                state_label: '실행 중',
+                mode_glyph: null,
+                mode_label: 'LIVE · 전송 OFF',
+                combined_label: 'LIVE · 전송 OFF · 실행 중',
+                stop_only: false,
+                has_row_warning: false,
+                has_error: false,
+              },
+            },
+          ],
+          active_session: session,
+          active_strategy_name: 'S3 RSI 눌림목',
+          dashboard: {
+            session,
+            observed_at_utc: now,
+            feed_observed_at_utc: now,
+            market_readiness: null,
+            market_regime: {
+              status: 'READY',
+              source_cutoff_utc: now,
+              observation: { label: 'TREND_UP', classifier_revision: 'regime-v2' },
+            },
+            entry_readiness: null,
+            daily_debrief: null,
+            review: null,
+            review_limit_reached: false,
+          },
+          gate_model: {
+            headline: {
+              glyph: 'off',
+              text: '신규 진입 보류 · 사유 1건 — 실주문 전송 꺼짐',
+              text_with_glyph: '○ 신규 진입 보류 · 사유 1건 — 실주문 전송 꺼짐',
+              reason_count: 1,
+              reasons: ['실주문 전송 꺼짐'],
+              raw_reasons: ['TRANSMISSION_BLOCKED'],
+              can_enter: false,
+            },
+            cells: [
+              {
+                id: 'control_transmission',
+                title: '제어·전송',
+                glyph: 'off',
+                headline: 'LIVE · 전송 OFF',
+                detail: '실주문 전송 꺼짐 · 확인됨',
+                masked_sensitive: false,
+                raw_value_krw: null,
+                raw_limit_krw: null,
+                ratio_pct: null,
+              },
+              {
+                id: 'realtime_market',
+                title: '실시간 시세',
+                glyph: 'ok',
+                headline: '시세 정상',
+                detail: '확정 봉 최신',
+                masked_sensitive: false,
+                raw_value_krw: null,
+                raw_limit_krw: null,
+                ratio_pct: null,
+              },
+              {
+                id: 'order_reconciliation',
+                title: '주문·대조',
+                glyph: 'off',
+                headline: '주문 보류',
+                detail: '주문 제출 비활성',
+                masked_sensitive: false,
+                raw_value_krw: null,
+                raw_limit_krw: null,
+                ratio_pct: null,
+              },
+              {
+                id: 'daily_loss',
+                title: '일일 손실',
+                glyph: 'ok',
+                headline: '₩5,000 / ₩50,000',
+                detail: 'UTC 일자 기준선',
+                masked_sensitive: true,
+                raw_value_krw: '5000',
+                raw_limit_krw: '50000',
+                ratio_pct: 10,
+              },
+              {
+                id: 'daily_notional_open_orders',
+                title: '일일 주문·미체결',
+                glyph: 'ok',
+                headline: '₩100,000 / ₩500,000',
+                detail: '미체결 0 / 2건',
+                masked_sensitive: true,
+                raw_value_krw: '100000',
+                raw_limit_krw: '500000',
+                ratio_pct: 20,
+              },
+              {
+                id: 'entry_quota',
+                title: '진입 한도',
+                glyph: 'ok',
+                headline: '2 / 3회',
+                detail: '추가 진입 가능',
+                masked_sensitive: false,
+                raw_value_krw: null,
+                raw_limit_krw: null,
+                ratio_pct: 66.7,
+              },
+            ],
+            raw_reasons: ['TRANSMISSION_BLOCKED'],
+          },
+          orders: [],
+          fills: [],
+          baseline: {
+            session_id: session.session_id,
+            account_identity: session.account_identity,
+            mode: 'LIVE',
+            day_utc: '2026-12-07',
+            admission_blocked: false,
+            block_reasons: [],
+            baseline: {
+              baseline_id: 'base-01',
+              account_identity: session.account_identity,
+              mode: 'LIVE',
+              day_utc: '2026-12-07',
+              reference_time_utc: now,
+              recorded_at_utc: now,
+              source: 'EXCHANGE_OBSERVED_DAY_START',
+              verification_state: 'VERIFIED',
+              sufficient_for_risk_admission: true,
+              total_equity_krw: '9950000',
+              assets: [],
+              exchange_evidence: null,
+              block_reasons: [],
+              baseline_digest: 'e'.repeat(64),
+              request_id: null,
+              operator_note: null,
+            },
+          },
+          decision_totals: {
+            decisions: 4,
+            decisions_with_time: 4,
+            unplaced_decisions: 0,
+            strategy: { buy: 0, sell: 0, hold: 4, not_evaluated: 0, not_captured: 0 },
+            constrained: { buy: 0, sell: 0, hold: 4, not_evaluated: 0, not_captured: 0 },
+            execution: {
+              not_evaluated: 0,
+              no_order: 4,
+              rejected: 0,
+              pending: 0,
+              filled: 0,
+              partially_filled: 0,
+              cancelled: 0,
+              expired: 0,
+              not_captured: 0,
+            },
+            orders: 1,
+            fills: 2,
+            reasons: [],
+          },
+          decisions: [decisionRow],
+          selected_decision: {
+            row: decisionRow,
+            detail: decisionDetailObj,
+            policy_revision: policyRevision,
+            resolved_conditions: [
+              {
+                ast_path: 'builtin:entry:rsi_lt_entry_threshold',
+                tier: 1,
+                role: 'ENTRY',
+                role_label: '진입',
+                display_name: 'RSI 눌림목 진입 (RSI(14) < 68)',
+                expression: 'RSI(14) < 68',
+                outcome: {
+                  status: 'FALSE',
+                  reason: null,
+                  label: '미충족',
+                  detail_label: '미충족',
+                  tone: 'err',
+                  is_short_circuited: false,
+                },
+                evidence: {
+                  text: '71.2 ≮ 68.0',
+                  sr_text: '71.2, 68.0 미만 아님',
+                  kind_label: '값 비교',
+                },
+                raw_trace: decisionDetailObj.explanation.condition_trace[0]!,
+              },
+            ],
+          },
+        };
+      },
+      {
+        upbit_account_balances: () => {
+          balanceCalls += 1;
+          return {
+            venue: 'upbit',
+            mode: 'LIVE_HTTP_READ',
+            observed_at_utc: now,
+            accounts_count: 1,
+            balances: [{ currency: 'KRW', balance: '4820450', locked: '0', avg_buy_price: '0' }],
+          };
+        },
+        upbit_orders_open: () => ({
+          venue: 'upbit',
+          exchange_read_mode: 'LIVE_READ',
+          order_scope: 'OPEN',
+          observed_at_utc: now,
+          page: 1,
+          limit: 50,
+          returned_count: 0,
+          records: [],
+          next_page: null,
+        }),
+        upbit_orders_closed: () => ({
+          venue: 'upbit',
+          exchange_read_mode: 'LIVE_READ',
+          order_scope: 'CLOSED',
+          observed_at_utc: now,
+          page: 1,
+          limit: 50,
+          returned_count: 0,
+          records: [],
+          next_page: null,
+        }),
+      },
+    );
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <WorkbenchProvider
+          initialClient={client}
+          initialTransportMode="TAURI_CONNECTED"
+          initialWorkspace="live"
+          disableAutoBootstrap
+        >
+          <LiveOpsWorkspace />
+        </WorkbenchProvider>
+      </QueryClientProvider>,
+    );
+
+    // 1. 1-trip bundle request sent with kst_date: null (no client clock override)
+    await waitFor(() => expect(screen.getByText('2 / 3회')).toBeInTheDocument());
+    expect(bundleRequests).toHaveLength(1);
+    expect(bundleRequests[0]).toEqual({
+      selected_session_id: null,
+      kst_date: null,
+      selected_intent_id: null,
+    });
+
+    // 2. Session header strategy name + GateModelDto with default privacy mask
+    expect(screen.getByText(/S3 RSI 눌림목/)).toBeInTheDocument();
+    const gateSection = screen.getByLabelText('신규 진입 준비도');
+    expect(
+      within(gateSection).getByText('신규 진입 보류 · 사유 1건 — 실주문 전송 꺼짐'),
+    ).toBeInTheDocument();
+    expect(within(gateSection).queryByText('₩5,000')).not.toBeInTheDocument();
+    expect(within(gateSection).getAllByText('••••••').length).toBeGreaterThanOrEqual(2);
+
+    // 3. DecisionDetail directly renders backend resolved_conditions without raw ast_path
+    const decisionSection = screen.getByLabelText('판단 상세');
+    expect(
+      within(decisionSection).getAllByText(/RSI 눌림목 진입 \(RSI\(14\) < 68\)/).length,
+    ).toBeGreaterThan(0);
+    expect(within(decisionSection).getByText('71.2 ≮ 68.0')).toBeInTheDocument();
+    expect(within(decisionSection).queryByText('builtin:entry:rsi_lt_entry_threshold')).not.toBeInTheDocument();
+
+    // 4. Daily review tab initializes date picker from bundle.server_kst_date
+    const blotterSection = screen.getByLabelText('블로터');
+    fireEvent.click(within(blotterSection).getByText('일일 복기'));
+    const dateInput = within(blotterSection).getByLabelText('복기 일자 (KST)') as HTMLInputElement;
+    expect(dateInput.value).toBe('2026-12-08');
+    expect(within(blotterSection).getByText('거래소 개시 시점 관측')).toBeInTheDocument();
+
+    // 5. Upbit real-account tab stays strictly lazy until [지금 조회] is pressed
+    fireEvent.click(within(blotterSection).getByText('실계좌 조회·대조'));
+    expect(balanceCalls).toBe(0);
+    fireEvent.click(within(blotterSection).getByRole('button', { name: '지금 조회' }));
+    await waitFor(() => expect(balanceCalls).toBe(1));
+  });
+});

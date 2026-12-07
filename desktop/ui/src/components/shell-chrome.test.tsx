@@ -1,0 +1,244 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type React from 'react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import App from '@/App';
+import type { McpDesktopClient } from '@/lib/api';
+import {
+  liveOrderControlStatusQueryKey,
+  tradingControlStatusQueryKey,
+} from '@/lib/liveops/queries';
+import { WorkbenchProvider, type WorkbenchContextValue } from '@/state/workbench';
+import { EmergencyStopModal } from './EmergencyStopModal';
+import { EvidenceInspector } from './EvidenceInspector';
+import { GlobalAuthorityBanner } from './GlobalAuthorityBanner';
+import { LeftActivityBar } from './LeftActivityBar';
+import { TopAuthorityRail } from './TopAuthorityRail';
+
+const overrides = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
+
+vi.mock('@/state/workbench', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/state/workbench')>();
+  return { ...actual, useWorkbench: () => ({ ...actual.useWorkbench(), ...overrides.current }) };
+});
+
+type Reply = () => Promise<unknown>;
+const never: Reply = () => new Promise(() => {});
+const failing: Reply = () => Promise.reject(new Error('offline'));
+const replying =
+  (value: unknown): Reply =>
+  () =>
+    Promise.resolve(value);
+
+const control = (liveEnabled: boolean, latched = false) => ({
+  live_trading_enabled: liveEnabled,
+  emergency_latched: latched,
+  state: latched ? 'EMERGENCY_STOP_ACTIVE' : 'STANDBY',
+  sequence: 3,
+  boot_epoch: 'epoch-1',
+  live_order_control_available: true,
+  order_admission_blocked: latched,
+  observed_at_utc: new Date().toISOString(),
+});
+
+function fakeClient(live: Reply, trading: Reply = live): McpDesktopClient {
+  return {
+    getBaseUrl: () => 'http://127.0.0.1:1',
+    liveOrderControl: live,
+    tradingControl: trading,
+  } as unknown as McpDesktopClient;
+}
+
+function renderShell(
+  node: React.ReactNode,
+  context: Partial<WorkbenchContextValue>,
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+) {
+  overrides.current = context;
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <WorkbenchProvider disableAutoBootstrap>{node}</WorkbenchProvider>
+    </QueryClientProvider>,
+  );
+}
+
+/** Client whose control reads were last successful `ageMs` ago. */
+function seeded(client: McpDesktopClient, value: unknown, ageMs: number) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const updatedAt = Date.now() - ageMs;
+  queryClient.setQueryData(liveOrderControlStatusQueryKey(client), value as never, { updatedAt });
+  queryClient.setQueryData(tradingControlStatusQueryKey(client), value as never, { updatedAt });
+  return queryClient;
+}
+
+beforeEach(() => {
+  overrides.current = {};
+});
+
+describe('transmission chip', () => {
+  const chip = () => screen.getByTestId('transmission-chip');
+
+  it('never reads as off while loading or after a failed read', async () => {
+    const loading = renderShell(<TopAuthorityRail />, { client: fakeClient(never) });
+    expect(chip()).toHaveTextContent('전송 상태 확인 중');
+    expect(chip()).not.toHaveTextContent('꺼짐');
+    loading.unmount();
+
+    renderShell(<TopAuthorityRail />, { client: fakeClient(failing) });
+    await waitFor(() => expect(chip()).toHaveTextContent('제어 조회 실패'));
+    expect(chip()).not.toHaveTextContent('꺼짐');
+  });
+
+  it.each([
+    [control(false), '○실주문 전송 꺼짐'],
+    [control(true), '▶실주문 전송 켜짐'],
+    [control(true, true), '■긴급 정지 걸림'],
+  ])('reports the confirmed state', async (value, text) => {
+    renderShell(<TopAuthorityRail />, { client: fakeClient(replying(value)) });
+    await waitFor(() => expect(chip()).toHaveTextContent(text));
+  });
+
+  it('locks the emergency stop and the chip when authentication has expired', () => {
+    renderShell(<TopAuthorityRail />, { client: fakeClient(never), authExpired: true });
+    expect(screen.getByRole('button', { name: '긴급 정지 · 잠김' })).toBeDisabled();
+    expect(chip()).toBeDisabled();
+  });
+});
+
+describe('global strip priority', () => {
+  const strip = (container: HTMLElement) => container.querySelector('[data-strip]');
+
+  it('shows auth expiry over emergency stop over live sending, and nothing when sending is off', async () => {
+    const latched = fakeClient(replying(control(true, true)));
+    const expired = renderShell(<GlobalAuthorityBanner />, { client: latched, authExpired: true });
+    expect(screen.getByRole('alert')).toHaveTextContent('백엔드 인증 만료');
+    expired.unmount();
+
+    const stopped = renderShell(<GlobalAuthorityBanner />, { client: latched });
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('긴급 정지 걸림'));
+    expect(strip(stopped.container)).toHaveTextContent('미체결 취소·보유 자산 청산 없음');
+    stopped.unmount();
+
+    const sending = renderShell(<GlobalAuthorityBanner />, { client: fakeClient(replying(control(true))) });
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('실주문 전송 켜짐'));
+    sending.unmount();
+
+    const off = fakeClient(replying(control(false)));
+    const quiet = renderShell(<GlobalAuthorityBanner />, { client: off });
+    await waitFor(() => expect(strip(quiet.container)).toBeNull());
+  });
+
+  it('raises the stale strip only when revalidation has stopped without success', async () => {
+    const pending = fakeClient(never);
+    const revalidating = renderShell(<GlobalAuthorityBanner />, { client: pending }, seeded(pending, control(false), 60_000));
+    expect(strip(revalidating.container)).toBeNull();
+    revalidating.unmount();
+
+    const broken = fakeClient(failing);
+    renderShell(<GlobalAuthorityBanner />, { client: broken }, seeded(broken, control(false), 60_000));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('제어 상태 미갱신'));
+    expect(screen.getByRole('button', { name: '지금 재조회' })).toBeInTheDocument();
+  });
+});
+
+describe('emergency stop dialog and shortcuts', () => {
+  it('opens with an unchecked, focused acknowledgement and a re-read of the server state', async () => {
+    const trading = vi.fn(replying(control(false)));
+    renderShell(<EmergencyStopModal />, {
+      client: fakeClient(never, trading),
+      estopModalOpen: true,
+    });
+    const checkbox = screen.getByRole('checkbox');
+    expect(checkbox).toHaveFocus();
+    expect(checkbox).not.toBeChecked();
+    expect(trading).toHaveBeenCalled();
+    const run = screen.getByRole('button', { name: '긴급 정지 실행' });
+    await waitFor(() => expect(screen.getByText(/유효 \d+초 남음/)).toBeInTheDocument());
+    expect(run).toBeDisabled();
+    fireEvent.click(checkbox);
+    expect(run).toBeEnabled();
+  });
+
+  it('opens on ⇧⌘. even from a text field, and ignores key repeat', () => {
+    overrides.current = {};
+    render(<App queryClient={new QueryClient()} workbenchProps={{ disableAutoBootstrap: true }} />);
+    const input = document.body.appendChild(document.createElement('input'));
+    input.focus();
+    const shortcut = { key: '>', code: 'Period', metaKey: true, shiftKey: true };
+
+    fireEvent.keyDown(input, { ...shortcut, repeat: true });
+    expect(screen.queryByRole('dialog', { name: '긴급 정지' })).not.toBeInTheDocument();
+    fireEvent.keyDown(input, shortcut);
+    expect(screen.getByRole('dialog', { name: '긴급 정지' })).toBeInTheDocument();
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: '긴급 정지' })).not.toBeInTheDocument();
+    expect(input).toHaveFocus();
+    input.remove();
+  });
+});
+
+describe('4-tab observer shell & inspector defaults', () => {
+  it('defaults inspectorOpen to false even on wide viewports and toggles via Cmd+I', () => {
+    const prevWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1920 });
+    try {
+      overrides.current = {};
+      render(
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <WorkbenchProvider disableAutoBootstrap>
+            <EvidenceInspector />
+          </WorkbenchProvider>
+        </QueryClientProvider>,
+      );
+      expect(screen.queryByRole('complementary', { name: '상세 원문 보기' })).not.toBeInTheDocument();
+
+      fireEvent.keyDown(window, { key: 'i', metaKey: true });
+      expect(screen.getByRole('complementary', { name: '상세 원문 보기' })).toBeInTheDocument();
+      expect(screen.getByText('상세 원문 보기 (⌘I)')).toBeInTheDocument();
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevWidth });
+    }
+  });
+
+  it('renders 4 clean observer tabs and counts LIVE-only sessions in LeftActivityBar', async () => {
+    const client = {
+      getBaseUrl: () => 'http://127.0.0.1:1',
+      automationSessionList: () =>
+        Promise.resolve({
+          items: [
+            { session_id: 'live-1', mode: 'LIVE', state: 'RUNNING' },
+            { session_id: 'mock-1', mode: 'MOCK', state: 'RUNNING' },
+          ],
+          returned_count: 2,
+          total_count: 2,
+        }),
+      paperSessionQuery: () =>
+        Promise.resolve({
+          items: [
+            { session_id: 'paper-1', state: 'RUNNING' },
+            { session_id: 'paper-2', state: 'RUNNING' },
+          ],
+          total_count: 2,
+        }),
+      storageMaintenanceUsage: () =>
+        Promise.resolve({
+          sqlite: { effective_db_bytes: 1024, limit_bytes: 8 * 1024 * 1024 * 1024 },
+        }),
+    } as unknown as McpDesktopClient;
+
+    renderShell(<LeftActivityBar />, { client, railMode: 'expanded' });
+
+    const nav = screen.getByRole('navigation', { name: '워크스페이스 탐색' });
+    const navButtons = nav.querySelectorAll('button');
+    expect(navButtons).toHaveLength(4);
+    expect(screen.getByText('전략 · 백테스트')).toBeInTheDocument();
+    expect(screen.getAllByText('모의투자').length).toBeGreaterThan(0);
+    expect(screen.getByText('실투자')).toBeInTheDocument();
+    expect(screen.getByText('서버 · 시스템')).toBeInTheDocument();
+
+    await waitFor(() => expect(screen.getByText('1 활성')).toBeInTheDocument());
+    expect(screen.getByText('2 활성')).toBeInTheDocument();
+    expect(screen.getByText('실투자 (LIVE)')).toBeInTheDocument();
+    expect(screen.queryByText('모의 자동화')).not.toBeInTheDocument();
+  });
+});

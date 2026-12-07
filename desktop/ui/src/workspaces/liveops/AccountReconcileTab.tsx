@@ -1,0 +1,191 @@
+import type { UpbitAccountBalancesResponse, UpbitOrderRecord, UpbitOrdersPage } from '@/lib/contracts';
+import { formatUtcShort } from '@/lib/decimal';
+import { labelOfOrderSide, labelOfOrderState, labelOfUpbitReadMode } from '@/lib/liveops/labels';
+import { MoneyValue, QtyValue } from '@/components/ui/Primitives';
+import { BLOTTER_HEAD, BLOTTER_ROW, BLOTTER_TABLE, BlotterEmpty } from './BlotterTabs';
+
+function OrderRecords({
+  title,
+  page,
+  onInspect,
+}: {
+  title: string;
+  page: UpbitOrdersPage | null;
+  onInspect: (record: UpbitOrderRecord) => void;
+}) {
+  if (!page) return null;
+  return (
+    <section aria-label={title}>
+      <h3 className="px-3 pt-2 text-[13px] font-semibold">{title}</h3>
+      {page.records.length === 0 ? (
+        <BlotterEmpty>조회 결과 0건</BlotterEmpty>
+      ) : (
+        <table className={BLOTTER_TABLE}>
+          <thead className={BLOTTER_HEAD}>
+            <tr className="h-7">
+              <th className="px-3 font-medium">마켓</th>
+              <th className="px-2 font-medium">방향</th>
+              <th className="px-2 font-medium">상태</th>
+              <th className="px-2 font-medium text-right">가격</th>
+              <th className="px-3 font-medium text-right">체결량</th>
+            </tr>
+          </thead>
+          <tbody>
+            {page.records.map((record) => (
+              <tr key={record.uuid} className={BLOTTER_ROW}>
+                <td className="px-3 whitespace-nowrap">
+                  <button type="button" onClick={() => onInspect(record)} className="num font-semibold hover:underline">
+                    {record.market}
+                  </button>
+                </td>
+                <td className="px-2">{labelOfOrderSide(record.side)}</td>
+                <td className="px-2">{labelOfOrderState(record.state)}</td>
+                <td className="px-2 text-right whitespace-nowrap">
+                  <MoneyValue value={record.price} />
+                </td>
+                <td className="px-3 text-right whitespace-nowrap">
+                  <QtyValue value={record.executed_volume} />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
+  );
+}
+
+export interface AccountReconcileTabProps {
+  /** Nothing is read until the operator presses [지금 조회]. */
+  onQuery: () => void;
+  querying: boolean;
+  failed: boolean;
+  balances: UpbitAccountBalancesResponse | null;
+  openOrders: UpbitOrdersPage | null;
+  closedOrders: UpbitOrdersPage | null;
+  onInspectOrder: (record: UpbitOrderRecord) => void;
+  reconcileUuid: string;
+  onReconcileUuidChange: (value: string) => void;
+  onReconcile: () => void;
+  reconciling: boolean;
+  /** Result of the last reconcile, already in operator Korean. Raw JSON goes to the evidence panel. */
+  reconcileNotice?: string | null;
+}
+
+export function AccountReconcileTab({
+  onQuery,
+  querying,
+  failed,
+  balances,
+  openOrders,
+  closedOrders,
+  onInspectOrder,
+  reconcileUuid,
+  onReconcileUuidChange,
+  onReconcile,
+  reconciling,
+  reconcileNotice = null,
+}: AccountReconcileTabProps) {
+  return (
+    <div className="text-[13px]">
+      <div className="px-3 py-1.5 flex flex-wrap items-center gap-2 border-b border-[var(--border)]">
+        <button
+          type="button"
+          onClick={onQuery}
+          disabled={querying}
+          className="h-7 px-3 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold disabled:opacity-40"
+        >
+          {querying ? '조회 중' : '지금 조회'}
+        </button>
+        <span className="text-[var(--muted-foreground)]">
+          {balances
+            ? `${labelOfUpbitReadMode(balances.mode)} · ${formatUtcShort(balances.observed_at_utc)} 기준`
+            : '버튼을 누를 때만 업비트 계좌를 조회합니다.'}
+        </span>
+        <form
+          className="ml-auto flex gap-1.5"
+          onSubmit={(event) => {
+            event.preventDefault();
+            onReconcile();
+          }}
+        >
+          <input
+            type="text"
+            value={reconcileUuid}
+            onChange={(event) => onReconcileUuidChange(event.target.value)}
+            aria-label="대조할 업비트 주문 UUID"
+            placeholder="업비트 주문 UUID"
+            className="h-7 w-64 px-2 rounded border border-[var(--border)] bg-[var(--background)] num"
+          />
+          <button
+            type="submit"
+            disabled={reconciling || !reconcileUuid.trim()}
+            className="h-7 px-3 rounded border border-[var(--border-strong)] hover:border-[var(--primary)] disabled:opacity-40"
+          >
+            주문 대조
+          </button>
+        </form>
+      </div>
+
+      {failed ? (
+        <p role="alert" className="px-3 py-1 text-[var(--error)]">
+          업비트 계좌 조회에 실패했습니다. 주문이나 잔고는 바뀌지 않았고, 아래 값이 있다면 이전 조회분입니다. 연결을 확인한 뒤 [지금 조회]를 다시 누르세요.
+        </p>
+      ) : null}
+      {reconcileNotice ? <p role="status" className="px-3 py-1">{reconcileNotice}</p> : null}
+
+      {balances ? (
+        <div className="px-3 py-1.5 bg-[var(--content)] border-b border-[var(--border)] flex flex-wrap items-center gap-4 text-[11px] text-[var(--muted-foreground)] num">
+          <span>
+            보유 자산 <strong className="text-[var(--foreground)]">{balances.balances.length}</strong>종
+          </span>
+          {openOrders ? (
+            <span>
+              거래소 미체결 <strong className="text-[var(--foreground)]">{openOrders.records.length}</strong>건
+            </span>
+          ) : null}
+          {closedOrders ? (
+            <span>
+              최근 종결 <strong className="text-[var(--foreground)]">{closedOrders.records.length}</strong>건
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+
+      {balances ? (
+        balances.balances.length === 0 ? (
+          <BlotterEmpty>보유 자산 0건</BlotterEmpty>
+        ) : (
+          <table className={BLOTTER_TABLE}>
+            <thead className={BLOTTER_HEAD}>
+              <tr className="h-7">
+                <th className="px-3 font-medium">자산</th>
+                <th className="px-2 font-medium text-right">가용</th>
+                <th className="px-2 font-medium text-right">잠금</th>
+                <th className="px-3 font-medium text-right">평균 매수가</th>
+              </tr>
+            </thead>
+            <tbody>
+              {balances.balances.map((item) => (
+                <tr key={item.currency} className={BLOTTER_ROW}>
+                  <td className="px-3 font-semibold">{item.currency}</td>
+                  <td className="px-2 text-right whitespace-nowrap">
+                    {item.currency === 'KRW' ? <MoneyValue value={item.balance} /> : <QtyValue value={item.balance} />}
+                  </td>
+                  <td className="px-2 text-right whitespace-nowrap">
+                    <QtyValue value={item.locked} />
+                  </td>
+                  <td className="px-3 text-right whitespace-nowrap">
+                    {item.currency === 'KRW' ? '—' : <MoneyValue value={item.avg_buy_price} />}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )
+      ) : null}
+      <OrderRecords title="거래소 미체결 주문" page={openOrders} onInspect={onInspectOrder} />
+      <OrderRecords title="거래소 종결 주문" page={closedOrders} onInspect={onInspectOrder} />
+    </div>
+  );
+}
