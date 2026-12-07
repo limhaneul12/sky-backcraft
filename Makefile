@@ -47,12 +47,7 @@ verify-install:
 	python3 scripts/python/dist_outputs.py "$(CURDIR)/dist" --verify-installed "$$HOME/Applications/Sky Backcraft.app" --launch-app "/Applications/Sky Backcraft.app"
 
 native-check:
-	./scripts/shell/test-native-lifecycle.sh
-	./scripts/shell/test-native-runtime-integration.sh
-	./scripts/shell/test-native-realtime.sh
-	./scripts/shell/test-native-automation.sh
-	./scripts/shell/test-native-read-projections.sh
-	./scripts/shell/test-native-decision-analysis.sh
+	./scripts/shell/test-desktop-check.sh
 
 # Verify a built helper without installing or restarting the operating app.
 verify-helper:

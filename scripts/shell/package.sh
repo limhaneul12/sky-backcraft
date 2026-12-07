@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the Rust backend and assemble the native macOS menu bar app.
+# Build the Rust backend and assemble the Tauri v2 + TypeScript macOS app.
 set -eu
 
 REPOSITORY_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -28,8 +28,25 @@ python3 "$REPOSITORY_ROOT/scripts/python/dist_outputs.py" "$OUTPUT_DIRECTORY" --
 VERSION=$(cd "$REPOSITORY_ROOT" && cargo metadata --locked --no-deps --format-version 1 \
   | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "spot-lab"))')
 
+if command -v bun >/dev/null 2>&1; then
+  BUN_BIN=$(command -v bun)
+elif [ -x "$HOME/.bun/bin/bun" ]; then
+  BUN_BIN="$HOME/.bun/bin/bun"
+else
+  echo "bun is required to build desktop/ui" >&2
+  exit 1
+fi
+
 mkdir -p "$OUTPUT_DIRECTORY"
 CARGO_TARGET_DIR="$TARGET_DIRECTORY" cargo build --locked --manifest-path "$REPOSITORY_ROOT/Cargo.toml" --release --bin spot-lab
+verify_build_volume
+(
+  cd "$REPOSITORY_ROOT/desktop/ui"
+  "$BUN_BIN" install --frozen-lockfile
+  "$BUN_BIN" run sync-schemas
+  "$BUN_BIN" run build
+)
+CARGO_TARGET_DIR="$TARGET_DIRECTORY/desktop" cargo build --locked --manifest-path "$REPOSITORY_ROOT/desktop/src-tauri/Cargo.toml" --release --features custom-protocol --bin SkyBackcraft
 verify_build_volume
 
 # FileProvider can asynchronously reapply quarantine inside the repository.
@@ -39,13 +56,14 @@ STAGING_PATH="$STAGING_DIRECTORY/Sky Backcraft.app"
 CONTENTS="$STAGING_PATH/Contents"
 trap 'rm -rf "$STAGING_DIRECTORY"' EXIT HUP INT TERM
 mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources"
-cp "$REPOSITORY_ROOT/macos/Info.plist" "$CONTENTS/Info.plist"
+cp "$REPOSITORY_ROOT/desktop/Info.plist" "$CONTENTS/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$CONTENTS/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$CONTENTS/Info.plist"
+if [ -f "$REPOSITORY_ROOT/desktop/src-tauri/icons/icon.icns" ]; then
+  cp "$REPOSITORY_ROOT/desktop/src-tauri/icons/icon.icns" "$CONTENTS/Resources/icon.icns"
+fi
 
-xcrun swiftc -parse-as-library -swift-version 5 -warnings-as-errors \
-  -target "$(uname -m)-apple-macos12.0" -framework AppKit -framework Security -lsqlite3 \
-  "$REPOSITORY_ROOT"/macos/*.swift -o "$CONTENTS/MacOS/SkyBackcraft"
+cp "$TARGET_DIRECTORY/desktop/release/SkyBackcraft" "$CONTENTS/MacOS/SkyBackcraft"
 cp "$TARGET_DIRECTORY/release/spot-lab" "$CONTENTS/MacOS/spot-lab"
 chmod 755 "$CONTENTS/MacOS/SkyBackcraft" "$CONTENTS/MacOS/spot-lab"
 printf 'APPL????' > "$CONTENTS/PkgInfo"

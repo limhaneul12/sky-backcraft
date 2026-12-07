@@ -48,3 +48,8 @@ __pycache__/
 # Machine-local installation provenance and private delivery bundle
 /.codex/provenance.json
 /plugin-marketplace/
+
+# Desktop UI & Tauri local build outputs
+/desktop/ui/node_modules/
+/desktop/ui/dist/
+/desktop/src-tauri/target/

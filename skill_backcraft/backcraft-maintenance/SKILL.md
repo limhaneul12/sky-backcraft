@@ -13,8 +13,10 @@ description: Sky Backcraft의 DB·WAL·파일 용량을 점검하고 요청된 �
 ## 접속과 저장 상태 확인
 
 - 실제 MCP action/schema를 확인하고 `lab_status`와 `storage_maintenance(action="usage")`를 읽는다. 도구 요약에 오래된 설명이 있어도 현재 typed action이 기준이다. `sqlite`에는
-  `allocated/live/reusable/wal/limit_bytes`가 구분되어 있다.
+  `allocated/live/reusable/wal/limit_bytes`(기본 SQLite 한도 `8 GiB`, 전체 data root `16 GiB`)가 구분되어 있다.
 - `reusable_bytes`는 다음 쓰기에 재사용되지만 admission 용량에서 사라지는 것은 아니다. usage의 `main_db_utilization`, `effective_db_bytes=allocated_bytes+wal_bytes`, `effective_utilization`과 raw/sealed ledger/exports/backup/전체 data root 한도를 함께 본다. `live_bytes`만 작다고 쓰기를 허용할 수 있다고 판단하지 않는다.
+- 증감 추세가 필요하면 `storage_maintenance({action:"growth", earlier?})`를 사용한다. 서버에 샘플을 저장하거나 SQLite/WAL 상태를 바꾸지 않고 현재 정확한 정수 바이트(`sample`: `observed_at_utc`, `database_scope_digest`, `usage`)를 반환한다. 호출자가 보관한 같은 `database_scope_digest`의 이전 `sample`을 `earlier`로 넣으면 `comparison`(`elapsed_nanoseconds`, 부호 있는 `delta_bytes`(음수는 축소), `bytes_per_second`)을 반환하며, `comparison` 부재는 최초 관측이지 0바이트 변화와 다르다.
+- 비파괴 물리 진단이 필요하면 `storage_maintenance({action:"health_diagnostics"})`를 사용한다. checkpoint·VACUUM·truncate·스키마 변경 없이 `page_size`/`total_pages`/`freelist_pages`, 테이블·인덱스별 할당량(`tables`), `PRAGMA wal_checkpoint(NOOP)` 기반 `wal_health`(`wal_bytes`/`total_frames`/`checkpointed_frames`/`uncheckpointed_frame_lag`/`busy`), sealed 원장 회수 여력(`ledger_health`: `runs_detail_count`/`runs_sealed_count`/`runs_compacted_count`/`uncompacted_sealed_runs`/`reclaimable_detail_rows`/`reclaimable_estimated_bytes`)을 읽는다. `growth`와 `health_diagnostics`는 서버가 루트를 소유하지 않을 때 CLI `spot-lab storage-maintenance`로도 조회할 수 있다.
 - 같은 데이터 루트를 실행 중인 서버가 소유하면 MCP를 사용한다. 별도 CLI로 루트를 열거나 SQLite/raw 파일을 직접 수정·삭제하지 않는다.
 - 어느 경로든 `RESOURCE_LIMIT` 실패가 오면 응답에 limit 이름·허용량·사용량·단계·
   조치(remedy)가 포함되어 있다(RESOURCE_LIMIT와 INVALID_CONFIG는 원문이 전달된다).
@@ -77,7 +79,8 @@ rows/files/bytes는 복원·추정하지 않는다. 상태 확인만 요청받�
 - 삭제 후 DB 공간은 freelist로 돌아가 다음 쓰기에 재사용된다. 기존 `vacuumed` 필드는 checkpoint 의미이므로 physical VACUUM이나 실제 파일 축소 완료로 보고하지 않는다. 축소 증거는 명시적 compact 결과에서 읽는다.
 - 삭제한 builtin 정책(S1~S5 등)은 재시작해도 자동 복원되지 않는다. 복원은
   운영자의 `spot-lab reseed-policies` 실행이 필요하다고 사용자에게 알린다.
-- 정책 전용 인벤토리·삭제 미리보기·감사 이력과 승인 삭제는 `policy_delete_query`(`inventory`/`preview`/`audit`) 및 `policy_delete_write`(`delete`) 계약을 사용할 수 있으며, 활성 세션이 참조 중인 정책(ACTIVE_REFERENCED)은 차단되고 과거 실행 참조 정책(HISTORICAL_ONLY)은 명시적 확인 문구·cascade 승인 후에만 삭제한다.
+- 정책 전용 인벤토리·삭제 미리보기·감사 이력과 승인 삭제는 `policy_delete_query`(`inventory`/`preview`/`audit`) 및 `policy_delete_write`(`delete`) 계약을 사용할 수 있으며, 활성 실시간 모의투자(`paper_session_write`) 또는 `LIVE` 자동매매(`automation_session_write`, `LIVE` 전용 — `MOCK` 생성은 퇴역했으므로 절대로 시작하지 않는다) 세션이 참조 중인 정책(`ACTIVE_REFERENCED`)은 차단되고 과거 실행 참조 정책(`HISTORICAL_ONLY`)은 명시적 확인 문구·cascade 승인 후에만 삭제한다.
+- MCP를 통한 외부 Evidence 등록 기능은 퇴역해 제공되지 않는다(기존 저장된 evidence 행은 활성 작업 입력 보호 대상으로 유지된다).
 - preview 만료(600초) 후에는 같은 대상이라도 재발급해서 실행한다. 만료된 토큰으로
   재시도하지 않는다.
 - 승인된 bounded batch는 지원한다. 자동 정기 삭제나 TTL 정책을 임의로 만들지 않는다.

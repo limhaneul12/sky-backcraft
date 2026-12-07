@@ -168,7 +168,7 @@ GUI의 전송 ON/OFF는 즉시 적용되어 별도 설정 저장이 필요 없�
 
 도구 이름이 목록에 있는 것과 호출 권한/실거래 실행 가능성은 다르다.
 일반 MCP 연구 경로와 네이티브 앱의 private Upbit 경로를 구분한다.
-MOCK/모의 응답을 실제 계좌·주문으로 보고하지 않는다. 운영자의 `--trading-mcp --live-order-control` 설정과 공유 전송 게이트가
+MCP를 통한 외부 Evidence 등록 기능은 퇴역해 제공되지 않는다. 모의(`paper_session_write`) 또는 과거 종료 `MOCK` 이력 응답을 실제 계좌·주문으로 보고하지 않는다. 운영자의 `--trading-mcp --live-order-control` 설정과 공유 전송 게이트가
 연결된 서버는 Codex·ChatGPT 모두 새 OAuth 소유자 승인 한 번으로
 `mcp trading:read trading:control`과 실주문 전송 허용을 함께 적용한다. 클라이언트가
 `mcp`만 요청해도 승인 화면과 실제 발급 토큰에는 전체 거래 권한이 명시된다.
@@ -186,10 +186,10 @@ disable도 현재 identity/sequence를 사용하고 typed receipt 후 새 status
 재실행하지 않는다. unknown·timeout·실패를 OFF 또는 ON 성공으로 보고하지 않는다.
 ON은 세션 시작·재개나 긴급 정지 해제가 아니다. OFF는 실거래의 미전송 판단·대기 요청을 현지 거부하고
 해당 예약을 풀지만, 이미 보낸 주문의 취소·보유 자산 청산을 하지 않는다.
-운영 검증은 읽기만 하고, ON/OFF와 체결 검증은 명시된 격리 MOCK에서 수행한다.
+운영 검증은 읽기만 하고, 실시간 모의 검증은 `paper_session_write`(Upbit WebSocket + 단절 시 REST 자동 보충)에서 수행한다. **`automation_session_write`에서는 절대로 `MOCK` 모드를 시작하지 않는다** (`MOCK` 자동매매 모드는 퇴역했으며 `automation_session_write`는 실계좌 `LIVE` 전용이다).
 
-전략 시작 요청은 정확한 policy_ref(정책/리비전/digest), market, decision_interval,
-명시적 MOCK/LIVE mode와 risk 전체(`hard_stop_loss_bps` 선택적 포지션 하드 스톱 포함)를 넣는다. 주문당·하루 주문액·최대 자산 노출·
+실투자 전략 시작 요청은 `automation_session_write`에 정확한 policy_ref(정책/리비전/digest), market, decision_interval,
+명시적 `LIVE` mode와 risk 전체(`hard_stop_loss_bps` 선택적 포지션 하드 스톱 포함)를 넣는다. 주문당·하루 주문액·최대 자산 노출·
 손실 한도 및 주문 수·신선도 한도를 사용자 의도에 맞게 정하고, 숫자를 임의 추천하거나
 누락 기본값으로 채우지 않는다. get 응답의 동결 정책과 risk를 대조한다.
 세션 시작·재개·전송 ON 및 주문 제어는 단일 액션별 명시적 확인을 원칙으로 하며,
@@ -205,10 +205,9 @@ ON은 세션 시작·재개나 긴급 정지 해제가 아니다. OFF는 실거�
 불명확하면 `automation_session_query`로 durable readback한다. 원시 주문
 execute/test/cancel 및 수동 기준 변경은 OAuth 제어 권한에 포함되지 않는다.
 
-네이티브 앱의 전략 자동화 화면에서도 MOCK/LIVE를 명시적으로 선택하고 같은
-전략 시작·일시중단·재개·정지를 사용할 수 있다. 새 세션의 기본 모드는 MOCK이다.
-LIVE 시작·재개는 선택한 동결 전략과 위험 한도를 확인한 뒤 제출하며 전송 스위치를
-자동으로 바꾸지 않는다. 버튼 활성 여부는 최신 서버 capabilities를 따른다.
+데스크톱 앱(Tauri v2 + React 19)은 4개 탭(`전략 · 백테스트`, `모의투자`, `실투자`, `서버 · 시스템`)의 읽기 우선 관제·안전 스위치보드다.
+전략 작성·백테스트 실행·모의/실투자 세션 시작은 AI 에이전트(MCP)가 담당하며, 데스크톱 앱은 관제, 일시정지/재개/정지, 소유 미체결 주문 취소, `LIVE SEND`(기본 OFF) 및 `E-STOP`을 제공한다.
+`LIVE` 시작·재개는 선택한 동결 전략과 위험 한도를 확인한 뒤 제출하며 전송 스위치를 자동으로 바꾸지 않는다. 버튼 활성 여부는 최신 서버 capabilities를 따른다.
 
 실제 기록은 `upbit_orders_closed`, `upbit_order_get` 및 세션별 원장의
 출처·모드를 확인한다. 손실 한도는 `effective_loss`의 기준을 확인하며,
@@ -246,7 +245,7 @@ reconciliation을 일으킬 수 있으므로 순수 조회의 fallback으로 사
 상태를 읽는다. 도구가 노출되지 않으면 플러그인 도구 목록 갱신 여부를 확인하고
 미제공 상태를 명시한다. `lab_status`의 transport/capabilities와 구분한다.
 
-활성 지속 모의·퀀트 MOCK/LIVE는 Rust 공개 WebSocket 하나를 공유하고, private
+활성 실시간 모의투자(`paper_session_write`)와 `LIVE` 실투자 자동매매(`automation_session_write`)는 Rust 공개 WebSocket 하나를 공유하고, private
 연결 하나에서 myOrder/myAsset을 함께 구독한다. 활성 시장 구독이 없으면 공개
 연결 IDLE/0은 정상이다. private READY는 REST 초기 대조와 스트림 복구 준비를
 뜻하며 실주문 ON이나 전략 RUNNING을 뜻하지 않는다.

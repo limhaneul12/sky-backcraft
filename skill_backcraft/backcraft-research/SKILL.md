@@ -18,6 +18,7 @@ description: Sky Backcraft의 정책 스윕을 생성 전 preflight하고 워크
   `policy_selections: [정확한 참조들]`, `pit_policy:"STRICT_PIT"`,
   `causal_execution:"DECLARED_POLICY_WARMUP"`)만 받는다.
   금액·비중·bps는 decimal 문자열로 넣는다.
+- 단일 `ExperimentSpec`의 모델/run 이벤트 규모와 한도를 계획 전에 먼저 확인하려면 `preflight_backtest`(또는 CLI `spot-lab preflight --request <spec>`)를 사용한다(순수 계산으로 DB·계획·작업을 읽거나 쓰지 않고 `within_limits`, `exceeded_limits`, `segment_mode_guidance`를 반환한다).
 
 ## 1. 파라미터 스윕 — 생성 전 preflight
 
@@ -56,7 +57,7 @@ tuples의 wire 형식은 `{"kind":"tuples","tuples":[{"entry_length":{"integer":
    `candidates/markets/folds/cost_scenarios/planned_runs/comparison_cells/
    estimated_run_events/estimated_storage/admission/suggestions`가 나온다.
    실행 한도: runs 64, comparison cells 256, folds 12, scenarios 4,
-   aggregate run events 100,000.
+   aggregate run events 400,000.
 2. `admission: rejected`면 숫자로 초과 이유를 사용자에게 보여주고
    `suggestions`를 따라 분할을 제안한다. **마켓 분할은 선택 의미가
    보존**되지만, candidate 분할·시나리오 축소는 selection 집계가 바뀌므로
@@ -81,6 +82,7 @@ tuples의 wire 형식은 `{"kind":"tuples","tuples":[{"entry_length":{"integer":
    - `portfolio`: `initial_cash`, `assets[].market/max_weight`, 
      `risk{max_gross_exposure, min_cash_weight, drawdown_stop}`,
      `arbitration`(기본 PRIORITY, PRO_RATA/SCORE_RANKED 선택)
+   - 선택 `split_at_utc`: 공유 `decision_interval` 격자의 **interior close**(`range.start() < split_at_utc < range.end() - decision_interval`, `decision_interval`·`execution_resolution` 모두 정렬)여야 한다. 첫 구간이 경계 판단을 평가하고 두 번째 구간이 미체결 의도를 정산하며 공유 현금·전략·regime 상태를 이어 실행한다. 요약에 `split_at_utc`가 기록되며 내부 분할이 단일 run 이벤트 한도를 높이지는 않는다(독립 `BACKTEST`의 `execution_resolution` interior open과 구분).
    - 제약: gross + reserve ≤ 1, `latency_ms` 0, 수동(passive) 체결 정책 미지원
 3. 선택으로 `regime` 게이트를 넣는다: `classifier`(revision 문자열,
    sma_long/sma_mid/sma_short, slope/vol/atr lookback, 선택적
@@ -110,6 +112,8 @@ tuples의 wire 형식은 `{"kind":"tuples","tuples":[{"entry_length":{"integer":
 ## 5. 안전 수칙
 
 - 실제 주문·계좌 접근·private API 요구는 하지 않는다.
+- MCP를 통한 외부 Evidence 등록 기능은 퇴역해 제공되지 않으므로 호출을 시도하지 않는다.
+- 연구 전략을 실시간 시장으로 검증할 때는 `paper_session_write`(Upbit WebSocket 실시간 + 단절·재시작 시 REST 자동 보충)를 사용한다. **`automation_session_write`에서는 절대로 `MOCK` 모드를 시작하지 않는다** (`automation_session_write`는 실계좌 `LIVE` 전용이며 `MOCK` 생성은 퇴역했다).
 - 같은 데이터 루트의 실행 중 서버가 있으면 별도 CLI로 루트를 열거나 SQLite를
   직접 수정하지 않는다.
 - 사용자가 이미 지정한 기간·시장·파라미터는 재확인하지 않는다. 누락된 필수

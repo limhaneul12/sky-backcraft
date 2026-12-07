@@ -26,7 +26,7 @@ COMMANDS = {
     "critical_smoke": f"cargo test -p spot-lab --lib {SMOKE}",
 }
 SCHEMAS = {
-    "decision_analysis_query": "decision-analysis-query",
+    "decision_analysis_query": "decision-analysis-tool-input",
     "paper_review_query": "paper-review-tool-input",
     "policy_write": "policy-write",
     "research_suite": "research-suite-action",
@@ -42,7 +42,7 @@ OUTPUT_SCHEMAS = {
     "portfolio-rebalances", "portfolio-contributions",
     "portfolio-regime-timeline", "portfolio-regime-summary",
 }
-DOMAIN_INPUT_SCHEMAS = {"paper-review-query"}
+DOMAIN_INPUT_SCHEMAS = {"paper-review-query", "decision-analysis-query"}
 
 
 def run(arguments, log, environment):
@@ -66,7 +66,7 @@ def normalized(schema):
         return schema
     result = {
         ("$defs" if key == "definitions" else key): normalized(value)
-        for key, value in schema.items() if key not in {"$schema", "title"}
+        for key, value in schema.items() if key not in {"$schema", "title", "examples"}
     }
     if isinstance(result.get("$ref"), str):
         result["$ref"] = result["$ref"].replace("#/definitions/", "#/$defs/")

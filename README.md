@@ -6,12 +6,18 @@ portable independent verification. Markets are Upbit KRW-quoted spot, long/cash
 only; collection admission validates symbols against the exchange catalog.
 
 Research and paper executions are simulated and do not place exchange orders.
-Private account reads and explicitly authorized LIVE strategy automation use
-separate authenticated surfaces. Managed order sending defaults OFF on every
-process start and requires an explicit GUI or private MCP enable action; see
-[trading control, strategy limits and review](docs/live-trading-mcp.md).
-Persistent paper and MOCK/LIVE strategies share managed market WebSocket inputs;
-private order/asset changes trigger reconciliation. See the
+Private account reads and explicitly authorized `LIVE` strategy automation use
+separate authenticated surfaces. Managed order sending (`LIVE SEND`) defaults OFF
+on every process start and requires an explicit GUI or private MCP enable action;
+see [trading control, strategy limits and review](docs/live-trading-mcp.md).
+Real-time paper trading (`paper_session_write`) and `LIVE`-only strategy automation
+(`automation_session_write`) share managed market WebSocket inputs; on disconnect
+or restart, paper sessions automatically backfill the exact missed candle span via
+the Upbit REST API in causal order before seamlessly resuming live WebSocket
+streaming, while private `myOrder`/`myAsset` changes trigger live reconciliation.
+Redundant `MOCK` automation mode creation and `evidence_register` are retired from
+the MCP tool surface (existing historical SQLite rows remain readable for
+roll-forward compatibility). See the
 [realtime feed and recovery contract](REALTIME.md).
 For external JSON review of saved facts, see the
 [read-only review contract and examples](docs/json-review.md).
@@ -66,28 +72,71 @@ for versioning, controls, budgets and execution semantics. Its fresh acceptance
 receipts must match the current source fingerprint; historical receipts above do
 not validate it.
 
+## v3 Architecture & Division of Responsibility
+
+Sky Backcraft v3 cleanly separates **AI-agent authoring/execution** from **human
+observation and safety control**:
+
+- **AI Agent (MCP)**: Owns Upbit candle collection and schedules (`collect_data`,
+  `collection_schedule`), strategy (`Policy`) authoring and revision (`policy_write`),
+  historical backtests, shared-portfolio and walk-forward suites (`preflight_backtest`,
+  `plan_backtest`, `run_backtests`, `portfolio_backtest`, `research_suite`), and
+  starting paper or live sessions (`paper_session_write`, `automation_session_write`).
+- **Human Desktop Workstation (`Tauri v2 + React 19 / TypeScript`)**: Pure read-first
+  observer and fail-closed safety switchboard. It contains zero manual policy
+  authoring, candle collection, experiment/session launcher, or 2-step delete-token
+  forms, and keeps the raw JSON/hash inspector collapsed by default (`⌘I` on demand).
+
+### 3-Stage Strategy Pipeline
+
+1. **AI Strategy Authoring**: The AI agent registers or revises immutable `Policy`
+   definitions (`BUILTIN` parameters or finite `RULES` JSON DSL with multi-timeframe
+   `source_interval` and `ENTRY_QUOTA` labels).
+2. **Stage 2-A — Historical Backtest**: Causal replay against frozen Upbit candle
+   datasets with exact Decimal accounting, independent ledger verification, and
+   multi-pane candle/equity charts.
+3. **Stage 2-B — Real-Time Paper Trading (`paper_session_write`)**: Unified virtual
+   forward testing over Upbit's public WebSocket live feed (`VIRTUAL / SIMULATED`).
+   On disconnect or restart, the Rust runtime automatically backfills the exact missed
+   candle span via the Upbit REST API in causal order and seamlessly resumes live
+   WebSocket streaming.
+4. **Stage 3 — Live Trading (`automation_session_write`, `LIVE` only)**: Real Upbit
+   account execution gated behind frozen revisions, explicit risk limits, verified
+   UTC `00:00:00Z` day-baseline rollover, global `LIVE SEND` (default OFF), and
+   `E-STOP`. Redundant `MOCK` automation mode creation is retired.
+
 ## Architecture
 
 ```text
-CLI / stateless RMCP
+AI Agent (MCP) / Human Desktop Workstation (Tauri v2 + React 19/TS)
+        |                     |
+        | (public/OAuth MCP)  | (isolated loopback --desktop-port: /desktop/mcp, /desktop/ui/*, SSE)
+        v                     v
+CLI / stateless RMCP + Desktop Observer API
         |
         v
-durable job + collection orchestration
+durable job + collection + realtime WS/REST orchestration
         |
-        +--> public Upbit client
+        +--> Upbit public WS + REST backfill & private myOrder/myAsset
         +--> immutable policy registry + finite rules evaluator
-        +--> pure strategy / evidence / engine
+        +--> pure strategy / engine (backtest, paper, LIVE automation)
         +--> reporting / independent verifier / replay
         |
         v
-bounded DatabaseOwner thread
+2-tier priority DatabaseOwner thread (PRAGMA synchronous = FULL)
         |
-        +--> SQLite catalogs and facts
+        +--> SQLite catalogs and facts (8 GiB quota)
         +--> content-addressed gzip raw objects and exports
 ```
 
-- SQLite has one process owner and a bounded command queue. Startup and final join
-  stay outside Tokio worker threads.
+- SQLite has one process owner with a 2-tier bounded command queue (high-priority
+  lane for safety controls and OAuth revokes drained ahead of normal traffic,
+  `PRAGMA synchronous = FULL`, `busy_timeout = 5s`). Startup and final join stay
+  outside Tokio worker threads.
+- Desktop observer endpoints on the isolated loopback listener (`/desktop/ui/*`)
+  provide 1-trip reads and safe 1-click operations (`policies-overview`,
+  `run-chart-bundle`, `resource-delete`, `storage-prune`, `datasets-catalog`,
+  `oauth-grants`, `oauth-revoke`).
 - Raw HTTP bytes are published before database references. Dataset, plan, job,
   attempt, run and artifact identities remain typed and immutable.
 - Economic arithmetic uses checked decimal values. Floating point is confined to
@@ -128,17 +177,39 @@ whose bundled helper, native executable, or bundle metadata differs from the
 installed app. Archive obsolete launchable copies outside those paths first;
 never lower the database schema to run an older app. A Git revision or displayed
 app version alone does not establish bundle identity.
-The app bundles the Rust server and uses AppKit controls;
-its settings are the public domain, local port, and OAuth or no authentication.
-No project folder is required. The initial settings are `skybackcraft.store` and
-port `8130`.
+The desktop app bundles the Rust server with a Tauri v2 host (`desktop/src-tauri`)
+and React 19 / TypeScript workstation (`desktop/ui`), communicating over an isolated
+loopback `--desktop-port` listener; it is a pure read-first observer and safety
+switchboard with **4 focused tabs**:
 
-The native app is the sole settings/launcher path. The old browser setup server
-and `sky-backcraft-setup` binary have been retired; `setup-gui` reports this
-migration instead of starting another configuration server. Historical
-`data-gui` and old configuration files are preserved separately and are not
-imported into native settings. The legacy `--auth-token` CLI option remains
-available for existing Bearer clients.
+1. **`전략 · 백테스트` (`strategy`)**: AI strategy cards (plain-Korean indicator/rule
+   summaries) + historical backtest KPIs, synchronized multi-pane candle/equity charts,
+   fills/orders/episodes/signals ledger, exact-Decimal CSV export, and 1-click delete &
+   unreferenced cleanup.
+2. **`모의투자` (`paper`)**: Unified real-time WebSocket + REST gap-recovery paper
+   trading monitor, virtual positions/PnL, plain-Korean WS↔REST continuity status &
+   reconnect catch-up log, and pause/resume/stop/1-click delete controls.
+3. **`실투자` (`live`)**: Real Upbit account balances and open/closed orders (masked by
+   default) + `LIVE`-only strategy sessions, KST daily debrief, risk/entry-quota gauges,
+   plain-Korean decision reasons, owned open-order cancel, and global `LIVE SEND`
+   (default OFF) & `E-STOP` controls.
+4. **`서버 · 시스템` (`system`)**: Local MCP server & Cloudflare tunnel lifecycle,
+   OAuth owner login code & 1-click client purge, WebSocket health telemetry, collected
+   dataset/schedule cleanup, and SQLite `8 GiB` quota gauge & 1-click SQLite prune +
+   `VACUUM`.
+
+The desktop UI intentionally omits manual policy authoring, candle collection,
+backtest/session launcher, and 2-step delete-token forms, and keeps the raw JSON/hash
+inspector collapsed by default (`⌘I`). Its settings are the public domain, local port,
+authentication mode, financial MCP exposure, and balance privacy masking. No project
+folder is required. The initial settings are `skybackcraft.store` and port `8130`.
+
+The desktop app is the sole settings/launcher path. Legacy browser setup (`setup-gui`),
+`--allow-live-orders`, raw MCP order execution (`upbit_order_execute` /
+`upbit_order_cancel`), MCP `evidence_register`, and `MOCK` mode creation in
+`automation_session_write` have been retired. Historical `data-gui` and old configuration
+files are preserved separately and are not imported into desktop settings. The
+`--auth-token` CLI option remains available for local script and Bearer clients.
 
 Settings, logs, and research data live in
 `~/Library/Application Support/Sky Backcraft`, outside the application bundle.
@@ -156,8 +227,13 @@ Cloudflare certificate must be active before ChatGPT can connect.
 OAuth uses MCP discovery, dynamic client registration, authorization codes and
 S256 PKCE. Copy the OAuth login code from the app menu and enter it only on the
 server's consent page. The code is generated for the running server and is never
-saved in settings. Restarting the server invalidates its sessions, so reconnect
-ChatGPT afterward. No-auth mode uses a separate isolated public research root.
+saved in settings. On process restart, persisted `trading:control` refresh grants
+are automatically downgraded to `mcp trading:read` so research/read continuity
+survives while live trading control requires a fresh owner-approved PKCE login;
+active OAuth grants can also be inspected and revoked immediately from the desktop
+`서버 · 시스템` tab. No-auth mode uses a separate isolated public research root;
+when OAuth or Bearer authentication is active, `/public/mcp` and `/public/realtime/events`
+are not mounted.
 
 With OAuth and financial MCP exposure configured, Settings and
 `live_order_control` share the server-owned send switch through the explicit
@@ -180,11 +256,9 @@ python3 scripts/python/mcp_desktop_smoke.py --url https://skybackcraft.store/mcp
 These checks prove MCP initialization, the tool catalog, `lab_status`, and Host
 rejection. They do not substitute for a tool invocation from ChatGPT itself.
 
-`make native-check` exercises lifecycle transitions and real owned child
-processes in isolated fixtures, including late tunnel output during Stop and
-overlapping Restart/Quit. Packaging compiles the native app with warnings as
-errors; its executable also supports `--self-test` for persisted configuration
-and log bounds.
+`make native-check` validates the TypeScript UI (`sync-schemas`, `typecheck`,
+Vitest suite, production bundle) and the Tauri v2 host (`cargo fmt --check`,
+`clippy -D warnings`, unit/lifecycle tests, and `SkyBackcraft --self-test`).
 
 ## Quick start
 
@@ -224,6 +298,40 @@ local `job` submissions and retries retain the process until their current attem
 reaches a terminal state. MCP submissions return durable IDs and are polled with
 the typed job-control tool.
 
+Use `preflight_backtest` over MCP or `spot-lab preflight --request spec.json` to
+size a proposed run assuming every selected model is eligible. For an independent
+`BACKTEST` job, optional `request.split_at_utc` must be an interior execution-grid
+open. The job keeps one ledger and one terminal accounting step across the split.
+For `PORTFOLIO_BACKTEST` jobs or `portfolio_backtest` create calls, optional
+`request.split_at_utc` must be an interior close on the shared decision grid.
+The first segment evaluates the boundary decisions. The second settles their
+pending intents and continues with the shared cash, strategy, and regime state.
+The run summary reports the requested split time for segmented runs.
+For exact replay, retain the original `replay-export` package. The redacted
+reproduction projection identifies its original artifacts by SHA-256.
+PAPER session list and detail responses identify the capital mode as
+`INDEPENDENT_MODELS`. Each market keeps its own starting capital and fees.
+
+The automation dashboard classifies the selected market on its latest 33
+contiguous finalized decision bars. Its observed regime, captured entry
+conditions, order admission, and transmission gate have independent meanings.
+A rule can label a saved `used < limit` predicate `ENTRY_QUOTA` to expose
+evaluated integer quota operands. Missing or stale observations stay explicit.
+
+The `shadow` action of `paper_review_query` accepts a PAPER session, market,
+expected sequence, exact baseline and candidate policy revisions, and the
+saved finalized cutoff. It compares the persisted PAPER decisions with a
+separate virtual replay using the same cutoff and configuration.
+
+The KST dashboard keeps session-attributed profit and total account equity
+movement separate. It only accepts an opening observation at the exact KST day
+boundary. The dashboard action accepts an optional `kst_date` for prior-day
+review, including fills received after that day's closing boundary. The local receipt importer binds Alexandria readback to the account,
+KST date, and dashboard report's `source_digest`. The separate
+`note_content_hash` identifies the remote document bytes. The dashboard shows
+source, index, and verification evidence independently and dates the latest
+imported receipt.
+
 ## CLI surface
 
 | Command | Input | Behavior |
@@ -231,15 +339,22 @@ the typed job-control tool.
 | `probe` | market, interval, completed count | One bounded public Upbit probe; saves raw evidence unless `--no-save` |
 | `collect` | `CollectRequest` JSON/TOML | Collects and freezes a dataset, with checkpoints and quality findings |
 | `derive-dataset` | source dataset ID and `h1`, `h4` or `d1` | Persists a provenance-linked deterministic resampling |
+| `preflight` | `ExperimentSpec` JSON/TOML | Estimates per-model and aggregate events before opening the database |
+| `daily-debrief` | `KstDailyDebriefRequest` JSON/TOML | Reconciles supplied KST boundary balances and trade timestamps and emits a stable Alexandria note key |
+| `daily-debrief-receipt` | `AlexandriaDebriefReceipt` JSON/TOML and local data root | Imports exact Alexandria readback evidence for one account, KST day and report digest |
 | `plan` | `PlanRequest` JSON/TOML | Validates explicit assumptions and freezes input/config digests |
 | `job` | `JobSubmission` JSON/TOML | Runs a durable collect/backtest/export/verify attempt and waits for terminal state |
 | `job-control` | `JobControl` JSON/TOML | Gets, cancels or retries a durable job; retry waits for its new terminal attempt |
-| `evidence-register` | `EvidenceImport` JSON/TOML | Validates and stores explicitly acknowledged public, non-sensitive Evidence |
+| `evidence-register` | `EvidenceImport` JSON/TOML | Local CLI compatibility for explicit public Evidence snapshots (`evidence_register` is retired from MCP) |
 | `policy-write` | tagged `PolicyWrite` JSON/TOML | Creates an immutable custom policy or appends a CAS-checked revision |
 | `policy-query` | tagged `PolicyQuery` JSON/TOML | Lists policy heads, reads an exact revision, or pages revision/run history |
 | `history-query` | tagged `HistoryQuery` JSON/TOML | Pages immutable run or durable job history |
 | `verify-export` | local export directory | Reads the bounded package and performs independent fact verification |
 | `replay-export` | local export directory | Replays a qualified package and compares reconstructed results |
+| `metrics-review` | local export directory | Shows risk metrics and KST slices from verified saved facts |
+| `reproduction-package` | local export directory | Emits verified economic facts and hashes as redacted JSON |
+| `shadow-compare` | local export directory and two model IDs | Compares same-market independent simulations at matching decision cutoffs |
+| `storage-maintenance` | tagged `StorageMaintenanceAction` JSON/TOML and local data root | Inspects storage usage, health and growth and runs explicitly requested maintenance |
 | `backup` | new destination directory | Creates an online SQLite/raw/artifact backup with a manifest |
 | `restore` | backup and explicit new data root | Restores under an exclusive root lock and revalidates stored data and finalized runs |
 | `mcp-serve` | bind, port, data root | Starts the bounded stateless JSON RMCP service and durable runner |
@@ -265,9 +380,11 @@ contract requires it.
   select mutable policy heads at execution time.
 - Accounts are independent per market/strategy model. Execution, cost, terminal,
   Evidence, market-rule and report-clock policies are all request inputs.
-- Evidence is supplied by the operator. The system does not fetch or infer Evidence.
-  `STRICT_PIT` and `LATEST_VERSION_PROXY` are distinct policies; absent eligible
-  Evidence can produce `BLOCKED_EVIDENCE` or the explicit cash/control behavior.
+- Evidence is not exposed for registration over MCP (`evidence_register` is retired from
+  the MCP tool surface; existing SQLite evidence snapshots remain readable for
+  compatibility). The system does not fetch or infer Evidence. `STRICT_PIT` and
+  `LATEST_VERSION_PROXY` are distinct policies; absent eligible Evidence produces
+  `BLOCKED_EVIDENCE` or the explicit cash/control behavior.
 - Exports contain `manifest.json`, `review.json` and `ledger.json.gz`. The manifest
   hashes the artifacts and frozen dependencies; it does not hash itself.
 
@@ -305,11 +422,16 @@ The implementation defines these fixed ceilings:
   deadline and 30-second graceful-shutdown deadline;
 - 8 queued durable attempts, one compute job and 32 database commands;
 - at most 32 immutable attempts per job;
-- 30,000 dataset rows, 21 models/run, 20,000 fact events/model and 100,000/run;
-- 128 MiB compressed and 512 MiB decoded export ledger; 1 GiB data-root quota.
+- 200,000 dataset rows, 21 models/run, 100,000 fact events/model and 400,000/run;
+- 128 MiB compressed and 512 MiB decoded export ledger; 8 GiB SQLite quota (16 GiB data-root quota).
 
 These values describe the source contract. Saturation, shutdown, RSS and public E2E
 claims require executed evidence and remain pending until recorded separately.
+
+Use `storage_maintenance` with `{"action":"growth"}` to capture storage usage.
+Pass the returned sample as `earlier` in a later growth call against the same
+data root to get signed byte changes and rates in bytes per second. The caller
+keeps the sample. `health_diagnostics` reads WAL counters without checkpointing.
 
 ## Verification
 

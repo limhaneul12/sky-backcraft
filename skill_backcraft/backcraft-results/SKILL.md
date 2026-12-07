@@ -11,7 +11,7 @@ description: Sky Backcraft의 기존 독립 모델·공유 포트폴리오·regi
 ## 실행 찾기와 비교
 
 - 현재 MCP 도구/스키마를 확인한다. 주어진 `run_id`가 있으면 바로 조회한다. 없으면 `history_query(action="runs")`에서 찾고 후보가 여럿이면 날짜·시장·정책으로 좁힌다. 표시 이름이나 과거 예제 ID로 추정하지 않는다.
-- 먼저 실행의 capital_mode와 종류를 확인한다. 독립 모델 실행은 `result_query({action:"summary", run_id})`, 공유 portfolio run은 `portfolio_summary`와 `portfolio_backtest(get)`을 사용한다. 공유 실행이 일반 runs 이력에서 안 보이면 `portfolio_backtest(list)`로 찾는다. 조회 종류를 바꾸기 위해 새 run을 만들지 않는다.
+- 먼저 실행의 capital_mode와 종류를 확인한다. 독립 모델 실행은 `result_query({action:"summary", run_id})`, 공유 portfolio run은 `portfolio_summary`와 `portfolio_backtest(get)`을 사용한다. 실시간 모의투자(Upbit WebSocket + 단절 시 REST 자동 보충)를 조회하는 `paper_session_query`(`list`/`get`)는 `capital_mode: "INDEPENDENT_MODELS"`로 마켓별 독립 자본·수수료를 식별한다. 공유 실행이 일반 runs 이력에서 안 보이면 `portfolio_backtest(list)`로 찾는다. 조회 종류를 바꾸기 위해 새 run을 만들지 않는다.
 - 독립 summary의 `market`, `strategy`, `policy_ref`, `status`, `initial_cash`, `terminal_equity`, `total_return_ratio`, `total_fees`, `fill_count`, `closed_positions`, `open_positions`, `win_rate`, `payoff_ratio_r`, `breakeven_win_rate`, `max_consecutive_losses`, 사유를 사용한다. review의 `equity_metrics`에서는 수익률·MDD·Sharpe·Sortino와 함께 과적합/낙폭 깊이 지표인 `calmar`(연환산 수익률 ÷ 최대낙폭)와 `ulcer_index`(구간 전체 고점 대비 낙폭의 RMS)를 확인할 수 있다. family가 같아도 다른 revision/model은 별개다. 독립 모델의 기말자산을 합쳐 공유 포트폴리오 수익률로 보고하지 않는다. 공유 실행은 실제 한 cash pool의 결과를 읽는다.
 - `total_return_ratio`는 비율이다. 퍼센트 표시는 ×100하고 원본 JSON 값과 단위를 보존한다. `null`과 `financial_null_reason`은 0/무손실로 바꾸지 않는다. 반대로 실제 완료됐지만 매매가 없었던 모델의 0 수익률은 차단 모델과 구분한다.
 - 승률(Win rate) 해석 시 단독 수치로 우열을 단정하지 않고 손익비 `R`(평균 이익 ÷ 평균 손실 또는 목표/손절 비율)에 따른 **손익분기 승률 `1 / (1 + R)`**(예: `2R`이면 `33.3%`, `1.5R`이면 `40.0%`, `1R`이면 `50.0%`) 및 표본 수(`closed_positions`)와 함께 대조한다. 관측 승률이 손익분기 승률의 `±5%p` 이내면 `"손익분기 근처(동전 던지기에 가까움)"`로 명시한다. 어떤 종목·정책·신호도 `"매수 추천"`이나 `"승리 전략"`으로 포장하지 않고 항상 `"동결된 규칙/조건과 일치함"`으로 서술한다.
@@ -93,10 +93,11 @@ manifest의 정확한 ID·해시로 나머지 파일을 읽는다. 구버전 수
   그 현재 검증 결과를 해당 prefix에 연결한다. 다르면 검증 범위를 분리한다.
 - 기존 `list/get/events`는 polling/reconciliation으로 원장을 진행시킬 수 있다.
   순수 복기 요청에 대한 fallback으로 호출하지 않는다. 읽기 전용 전용 도구인
-  `paper_review_query`(`list`/`get`/`events`/`request`/`evaluations`/`decision`)가 제공되면
-  원장 부작용 없이 세션 목록·상세·이벤트·요청 영수증·조건별 평가(`evaluations`)를
+  `paper_review_query`(`list`/`get`/`events`/`request`/`evaluations`/`decision`/`shadow`)가 제공되면
+  원장 부작용 없이 세션 목록·상세·이벤트·요청 영수증·조건별 평가(`evaluations`)·가상 대조(`shadow`)를
   조회할 수 있다. `review_events`와 `paper_review_query`가 모두 없으면
   기존 Request·정책 조회의 확인 범위와 새 서버/스키마 배포 필요성을 보고한다.
+- `paper_review_query({action:"shadow", request:{session_id, market, expected_session_sequence, expected_baseline_policy_ref, candidate_policy_ref, cutoff}})`는 검증(`PASS`)된 실행 중 PAPER 세션의 0이 아닌 sequence와 확정 `cutoff`를 고정하고, 격리된 인메모리 가상 계좌에서 `candidate_policy_ref`를 같은 `cutoff`까지 재실행해 `baseline`/`candidate` 요약·차이 집계(`decision_disagreements`/`risk_disagreements`/`execution_disagreements`/수수료·가격비용·자산 차이)·최대 100건의 `decision_differences`를 반환한다. `real_orders_emitted: 0`, `promotion_applied: false`이며 정책 승격이나 주문 전송을 하지 않는다. 오프라인 동일 run 내 독립 모의 모델 비교는 CLI `spot-lab shadow-compare --directory <수신 디렉터리> --baseline <model-id> --shadow <model-id>`를 사용한다(동일 마켓·동일 decision cutoff/source bar 필수, `SHARED_PORTFOLIO` 불가, `real_orders_emitted: 0`).
 - 저장된 조건별 평가 trace가 없으면 UNKNOWN/NOT_CAPTURED이며 FALSE 또는
   NOT_EVALUATED라고 추정하지 않는다. 사후 값 비교는 저장 snapshot에서의 재구성으로
   표시한다. 회계/event/reference PASS를 전략·지표·공급자 최초 관측·수익성 검증으로
@@ -104,11 +105,19 @@ manifest의 정확한 ID·해시로 나머지 파일을 읽는다. 구버전 수
 
 관련 계약과 구분된 예제는 [읽기 전용 JSON 복기](../../docs/json-review.md)와 [확장 JSON 복기 계약](../../docs/json-review-extensions-2026-10-20.md)을 사용한다.
 
-연구 run과 자동매매 session_id를 구분한다. private `trading:read`가 있는 경우
-`automation_session_query`의 decisions/decision/performance로 저장된 당시
-캔들·지표·이유와 원장을 읽는다. LIVE/MOCK·동결 정책 버전·원가/평가 근거와
-null 사유를 보존한다. 현재 시세로 과거 판단을 재실행하거나 현금 흐름을 수익으로
-표시하지 않는다. export_manifest/export_read로 6개 CSV/JSON/Markdown 파일을
+연구 run과 실시간 모의투자(`paper_session_write`)·실투자 자동매매(`automation_session_write`, `LIVE` 전용) `session_id`를 구분한다.
+MCP를 통한 외부 Evidence 등록 기능은 퇴역해 제공되지 않으며, **`automation_session_write`에서는 절대로 `MOCK` 모드를 시작하지 않는다**(실시간 모의투자는 반드시 `paper_session_write`를 사용하고, `automation_session_write`는 실계좌 `LIVE` 전용이다).
+private `trading:read`가 있는 경우 `automation_session_query`의 `decisions`/`decision`/`performance`/`dashboard`로 저장된 당시 캔들·지표·이유와 원장을 읽는다. `LIVE`(및 SQLite에 남아 있는 과거 종료 `MOCK` 이력 조회 시 해당 모드)·동결 정책 버전·원가/평가 근거와 null 사유를 보존하며 과거 `MOCK` 이력을 실거래 성과로 혼동하지 않는다. 현재 시세로 과거 판단을 재실행하거나 현금 흐름을 수익으로 표시하지 않는다.
+
+- `automation_session_query({action:"dashboard", session_id, kst_date?})`는 다음을 분리해 반환한다:
+  - `market_regime`: 선택 마켓·주기의 **최신 33개 연속 확정 decision bar**로 운영 regime(`Ready`/`Stale`/`InsufficientHistory`/`DataGap`/`Unavailable`)을 판정한다.
+  - `entry_readiness`: 6개 독립 축(`execution_state`, `data_ready`, `trading_control_active`, `transmission_permitted`, `order_capable`, `active_holding_risk_krw`)과 `can_enter_new_position`·`entry_block_reasons`를 분리한다(`RUNNING`/`READY` 상태 뒤에 진입 차단이 숨지 않는다). 정책이 `used < limit` 조건식에 `ENTRY_QUOTA` 라벨을 선언했으면 정수 한도(`cumulative_entries_used`/`cumulative_entry_limit`)와 `POLICY_ENTRY_LIMIT_EXHAUSTED`를 `MARKET_CONDITION_UNMET` 및 risk/admission/reconciliation 차단과 구분한다.
+  - `session.protection`(`PositionProtectionState`) 및 `automation_session_write`: `LIVE` 전용 `start`의 선택적 `risk.hard_stop_loss_bps`(1~10,000 bps)로 하드 스톱을 지정할 수 있으며, `PositionProtectionState`는 `average_fill_price`·`strategy_reference_price`·`stop_loss_trigger_price`(`strategy_reference_price * (1 - hard_stop_loss_bps / 10,000)`)·`estimated_liquidation_price`를 분리하고 **`actual_qty > 0`, `hard_stop_loss_bps > 0`, `strategy_reference_price > 0`을 모두 충족할 때만** `protection_active: true`가 된다. `stop` 응답의 `stop_report`는 전략 보유(`StrategyAcquired`)와 자동매매가 건드리지 않는 사용자 기존 보유(`UserHeld`)를 구분한다.
+  - `daily_debrief`(선택적 `kst_date` `YYYY-MM-DD`로 과거 일자 복기 가능, 마감 이후 늦게 수신된 체결 `late_received_fill_count` 포함): 세션 귀속 손익(`intraday_realized_pnl_krw`/`intraday_net_pnl_krw`/`cumulative_session_net_pnl_krw`)과 전체 계좌 자산 변동(`opening_equity_krw`/`observed_equity_krw`/`account_equity_change_krw`/`balance_reconciliation_delta_krw`)을 분리하며, 기초 자산(`opening_equity_krw`)은 **정확한 KST 일자 경계(`00:00:00 KST` = 전일 `15:00:00Z`) 관측만** 허용한다.
+  - `alexandria_receipt` / `latest_alexandria_receipt`: 로컬 디브리프의 `mode`·`account_identity`·`kst_date`·`logical_key`(`backcraft/daily-debrief/{account_identity}/{kst_date}`)·`source_digest`에 바인딩하며, 원격 바이트 해시 `note_content_hash` 및 source/index/verification 독립 플래그(`null`은 미제공이지 `false` 아님)를 구분해 표시한다.
+- 오프라인 KST 일일 복기/영수증 CLI: `spot-lab daily-debrief --request <json-or-toml>`은 입력 KST 경계 잔고·체결시각을 정산하고 고정 `idempotency_key`를 산출하며(외부 쓰기 없음), `spot-lab daily-debrief-receipt --request <json-or-toml> [--data-root data]`는 계정·KST 일자·`source_digest`에 바인딩된 Alexandria readback 영수증을 로컬에 적재한다(실행 중인 서버가 소유한 데이터 루트는 CLI로 직접 열지 않는다).
+
+export_manifest/export_read로 6개 CSV/JSON/Markdown 파일을
 받아 snapshot·파일·청크 해시와 전체 길이를 검증한다. 연구 artifact_query에는
 이 private 파일이 없다. [거래·복기 계약](../../docs/live-trading-mcp.md)을 따른다.
 
@@ -119,6 +128,9 @@ null 사유를 보존한다. 현재 시세로 과거 판단을 재실행하거�
 
 - 독립 검산 요청은 `verify_run({request_id,artifact_id,replay:false})`로 제출하고 완료된 report의 status/findings를 확인한다. 재생 요청에만 `replay:true`를 사용한다. artifact ID는 해당 패키지에서 실제 반환된 것을 쓴다.
 - 로컬 파일은 `spot-lab verify-export --directory <수신 디렉터리>`로 검산한다. `replay-export`는 기록된 source/lock/toolchain/engine 조건을 충족해야 한다. 불일치를 숨기거나 버전 검사를 끄지 않는다. 원래 소스의 재생과 현재 소스의 독립 검산을 구분한다.
+- 검증된 로컬 export에서 추가 투영이 필요할 때는 읽기 전용 CLI를 사용한다:
+  - `spot-lab metrics-review --directory <수신 디렉터리>`: 독립 모델(`SHARED_PORTFOLIO` 제외)의 `ResultInterpretationContext`, 위험 중심 지표(`RiskCentricPerformanceSummary`: payoff ratio·trade 기대값·낙폭 회복 기간·반복 재진입 손실·최고 수익 편중·MFE/MAE 괴리·`cash_hold_loss_avoidance_counted_as_profit: false`), 관측 기준 KST 일별 구간(`kst_daily_slices` — 자정 경계 잔고가 아닌 관측 mark 양 끝점)을 산출한다.
+  - `spot-lab reproduction-package --directory <수신 디렉터리>`: 검증된 경제 사실과 `original_artifact_sha256`·`replay_inputs`·데이터셋/정책/판단 해시만 담은 redacted JSON(`spot-lab-reproduction-evidence-v2`)을 출력한다. 정확한 재생을 위해서는 원본 `replay-export` 패키지를 그대로 보관해야 한다.
 - 기존 파일·원장·run 해시는 보존한다. 구버전 숫자를 원본 파일에 덮어써 고치지 않는다. 비교 보고에는 단위·schema와 수정 전후 의미를 함께 적는다.
 - `cause=UNKNOWN`에 `OFFICIAL_COMPLETED_MAINTENANCE_MATCH`가 붙어도 실제 중단 시작이 확인된 것은 아니다. 근거와 불확실성을 함께 표시하고, 봉을 보간하거나 차단을 풀지 않는다.
 - `lab_status`의 구현 라벨, source-bound verification_receipt, CI 성공, 파일 해시 일치, 독립 검산, 재생 성공은 서로 다른 증거다. VERIFIED는 현재 응답의 code_revision/source/lock/schema/engine/toolchain에 묶인 빌드 검증이며 수익성이나 소비자 E2E 증거가 아니다. receipt 없는 IMPLEMENTED_UNVERIFIED와 기능 부재도 구분한다. 실제 확인한 단계만 성공으로 보고한다.
@@ -133,7 +145,7 @@ null 사유를 보존한다. 현재 시세로 과거 판단을 재실행하거�
 `source:{family:"paper"|"automation",session_id}`로 명시하고 UTC 반개구간
 `period:{start,end}` 및 필요한 저장 정책·종목을 지정한다. 반환된
 `source_snapshot.selection`을 그대로 유지해 `decisions`의 목록과 `decision`의
-원본 근거를 읽는다. 목록은 `page:{offset,limit}`과 선택적인 단계·원본 사유·
+원본 근거를 읽는다(`decision`은 선택적 `detail`로 전체 `condition_trace` 행을 포함하는 `"trace"`(기본값)와 원시 조건 행을 생략하고 `unified_rationale`·`condition_trace_capture`·action/사유만 유지하는 `"summary"`를 지원한다). 목록은 `page:{offset,limit}`과 선택적인 단계·원본 사유·
 전략/제약 후 action·execution 상태 필터를 사용한다. `compare`의
 `against:{kind:"previous"}`는 같은 세션·종목·근거 경계의 직전 실제 판단을
 비교하며, 필터에 남은 직전 행을 뜻하지 않는다. 선택 기간 이전 기록이면

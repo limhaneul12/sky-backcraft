@@ -1,69 +1,58 @@
-# Sky Backcraft desktop app
+# Sky Backcraft Desktop Workstation (v3)
 
 <!-- impeccable:product-schema 1 -->
 
 ## Platform
 
-Native macOS desktop and menu bar app built with AppKit.
+macOS desktop and menu bar workstation built with **Tauri v2** (`desktop/src-tauri`) and **React 19 / TypeScript** (`desktop/ui`), communicating over an isolated loopback `--desktop-port` listener with the bundled single-authority Rust `spot-lab` backend.
 
 ## Users
 
-The primary user is a local quant-research operator who needs to inspect immutable experiment results, understand which exact policy revision produced them, observe an Upbit account without exposing balances, and operate the local MCP service without a terminal.
+The primary user is a local quant-research operator who delegates data collection, strategy authoring, backtesting, and session launches to an AI agent over MCP, and uses the macOS desktop workstation as a read-first operational observer and fail-closed safety switchboard without needing a terminal.
 
-## Product Purpose
+## Product Purpose & v3 Division of Responsibility
 
-Sky Backcraft is a native research workspace for strategy-first analysis and evidence-backed operational observation. It keeps historical research, persistent paper capability, live account reads, and live-trading authority visibly separate so that a completed replay or connected exchange can never be mistaken for an active trading session.
+Sky Backcraft separates **agentic authoring/execution** from **human observation and risk control** so that historical backtests, real-time virtual paper sessions, live exchange reads, and real-money order authorization can never be confused:
 
-## Core Product Flows
+- **AI Agent (MCP)**: Owns Upbit candle data collection and schedules (`collect_data`, `collection_schedule`), immutable strategy (`Policy`) authoring and revision (`policy_write`), historical backtests, shared-portfolio and walk-forward suites (`preflight_backtest`, `plan_backtest`, `run_backtests`, `portfolio_backtest`, `research_suite`), and starting paper or live sessions (`paper_session_write`, `automation_session_write`).
+- **Human Desktop Workstation (`Tauri v2 + React 19 / TypeScript`)**: Pure read-first observer + safety switchboard. Exposes **zero** manual policy authoring, candle collection, experiment/session launcher, or 2-step delete-token forms, and keeps the raw JSON/hash inspector collapsed by default (`⌘I` on demand).
 
-1. **Compare one exact strategy.** Choose a registered policy by immutable policy ID, optionally filter by market, and review each run/model as an independent graph. Different markets, evaluation windows, capital modes, and cost assumptions are never averaged or joined into one synthetic curve.
-2. **Inspect one immutable result.** Open a run/model to see Decimal-backed return, drawdown, PnL, fees, fills, closed episodes, exact identities, F08 integrity state, equity/drawdown charts, zoom, confirmed fill markers, CSV export, and a read-only cost/ledger window.
-3. **Find historical evidence.** Search and filter the run catalogue, page through bounded results, inspect the selected run's policy/dataset provenance, export the filtered scope, and open it in the result view.
-4. **Understand a policy.** Search and filter the policy catalogue by origin, historical use, and referenced market. Inspect immutable definition JSON, revision history, and related ledger runs, then move directly to that strategy's performance or a selected run.
-5. **Operate persistent paper sessions & observe operations safely.** Create and start genuine stateful paper sessions with frozen policy revisions and independent per-market virtual accounts (`SIMULATED_SCENARIO`), pause/resume/stop sessions with `expected_sequence` CAS and unknown-outcome request readback, inspect paged session events and per-market freshness/warmup, distinguish zero active jobs from paused collection schedules, read masked live balances and open/closed orders, and keep live trading visibly OFF.
-6. **Preview policy impact.** Select user policies and request server-owned deletion-impact previews. Policies referenced by persistent paper sessions (`paper:<session_id>`) are protected against deletion. The desktop app does not expose a policy hard-delete action.
-7. **Operate the local service.** Use the menu bar and Settings window for the dashboard, balance privacy, fail-closed trading controls, MCP domain/port/authentication, logs, start/stop/restart, and URL or OAuth-code copy where available.
+## 3-Stage Strategy Pipeline
 
-## Implemented Capabilities
+1. **Stage 1 — AI Strategy Authoring**: The AI agent creates or revises immutable `Policy` definitions (`BUILTIN` parameters or finite `RULES` JSON DSL with multi-timeframe `source_interval` indicators and `ENTRY_QUOTA` condition labels) via `policy_write`. Every revision is content-addressed and immutable.
+2. **Stage 2-A — Historical Backtest**: The AI agent freezes experiment plans and runs causal historical simulations (`BACKTEST`, `PORTFOLIO_BACKTEST`, `RESEARCH_SUITE` walk-forward and cost sweeps) against immutable Upbit KRW spot datasets (up to `200,000` dataset rows, `100,000` events/model, `400,000` events/run) with exact Decimal accounting and independent fact-ledger verification.
+3. **Stage 2-B — Real-Time Paper Trading (`paper_session_write`)**: Unified virtual forward testing driven by a live Upbit public WebSocket feed (`VIRTUAL / SIMULATED`, independent per-market virtual accounts with SQLite checkpoint persistence). Whenever the WebSocket disconnects or the process restarts, the Rust runtime automatically backfills the exact missed candle span via the Upbit REST API in strict causal order (recording verified `ProviderAbsenceSpan` proofs without fabricating prices) and seamlessly resumes live WebSocket streaming.
+4. **Stage 3 — Live Trading (`automation_session_write`, `LIVE` only)**: Real Upbit account execution strictly gated behind frozen policy revisions, finalized candles, venue-shaped account sizing, account-wide risk reservations, UTC `00:00:00Z` verified day-baseline rollover, private WebSocket (`myOrder`/`myAsset`) + REST reconciliation, global `LIVE SEND` (default OFF on every boot), and `E-STOP`. Redundant `MOCK` automation mode creation is retired from MCP and the desktop UI; historical stopped `MOCK` rows in SQLite remain readable for roll-forward compatibility.
 
-- Seven-section native sidebar: `성과 분석`, `실행 이력`, `정책 카탈로그`, `지속 모의 · 작업`, `전략 자동화 · MOCK`, `실계좌 및 주문 조회`, `삭제 영향 미리보기`.
-- Strategy-first policy grouping with exact identity and duplicate-name disambiguation.
-- Independent run/model cards with their own market, period, cost assumption, capital mode, exact KPIs, equity or drawdown graph, and detail action.
-- Read-only ledger detail for fills, orders, order events, episodes, and signals, including exact cost diagnostics and paged records.
-- Exact-value CSV exports for strategy results, run details, and filtered history; display rounding is not reused as source data.
-- Native policy inventory with definition, revision history, historical usage, related runs, and cross-navigation to evidence.
-- Durable local history workspace state for exact filters, pinned runs, up to four selected runs, compact/detail mode, selected metric ordering, and the last opened run. Corrupt or unsupported workspace files fail closed and are not overwritten.
-- Genuine persistent paper-session runtime (`paper_session_query`, `paper_session_write`) and native `지속 모의 · 작업` workspace: causal completed-candle continuation, SQLite checkpoint persistence (`0015_paper_sessions.sql`), pre-start warmup without pre-start trades, pause/resume/stop lifecycle with `expected_sequence` CAS, durable request receipts and unknown-outcome readback, independent per-market virtual accounts, and prominent `VIRTUAL / SIMULATED` badges.
-- Read-only Upbit account and order monitoring with privacy masking, per-facet `ReadFreshness` (`LIVE`, `DELAYED`, `STALE`, `OFFLINE`), composite preflight+read cancellation, and visible-only automatic refresh under a rate budget.
-- Fail-closed live controls: Start, Resume, and Pause remain unavailable while trading is configured OFF. Emergency Stop requires a fresh authenticated server snapshot (expiring after 30s), matching acknowledgement, and state readback; its stated effect is new-order admission blocking only.
-- Settings and the private MCP `live_order_control` tool share a managed order-sending switch. It starts OFF after every process start, requires explicit enable confirmation and current boot epoch/sequence, and uses durable request readback after uncertain replies. ON does not start/resume a strategy or clear emergency stop. OFF closes new sends, drains admitted sends before acknowledgement, and locally rejects proven unsent reserved requests without canceling provider orders or liquidating assets.
-- Existing menu bar MCP lifecycle, configuration, OAuth/no-auth choices, log access, and owned backend/tunnel lifecycle remain part of the app.
+## 4-Tab Desktop Workstation
 
-- Strategy automation (`automation_session_query` / `automation_session_write`) uses frozen revisions, finalized candles, actual venue-shaped account sizing, account-wide risk reservations, durable order/fill identities and restart reconciliation. Its native workspace currently creates MOCK sessions only; production live sending remains disabled. Pause/stop blocks new admissions while preserving holdings and unresolved orders.
+1. **`전략 · 백테스트` (`strategy`)** — AI research observer:
+   - Left strategy roster backed by `GET /desktop/ui/policies-overview`: human strategy names, origin badges (`AI/사용자`, `기본 내장`), plain-Korean indicator/rule summaries (`indicators_summary`, `rules_summary`), reference status, backtest counts, and active paper/live session badges.
+   - Historical backtest detail backed by `POST /desktop/ui/run-chart-bundle`: exact Decimal KPI strip (cumulative return, MDD, net PnL, total fees, fills/episodes, win rate), synchronized multi-pane candle/overlay/equity/drawdown charts with confirmed fill markers, virtualized fills/orders/episodes/signals ledger, exact-Decimal CSV export, and 1-click delete (`POST /desktop/ui/resource-delete`) & unreferenced strategy/backtest cleanup (`POST /desktop/ui/storage-prune`).
+2. **`모의투자` (`paper`)** — Real-time WS + REST gap-recovery paper monitor:
+   - Top plain-Korean WebSocket ↔ REST continuity banner showing live reception cadence, active disconnect REST catch-up progress (`provider_recovery_progress`), and recent reconnect recovery log (`recent_reconnects`).
+   - Session roster keyed by human strategy names, per-market virtual account cards (`VIRTUAL / SIMULATED` badge, valuation, realized/unrealized PnL, holdings, drawdown, fill count, latest finalized bar & live tick timestamps), and session pause/resume/stop/1-click delete & batch cleanup controls.
+3. **`실투자` (`live`)** — Real Upbit account & `LIVE`-only operations:
+   - Read-only Upbit real account balances (KRW and coin holdings, masked by default with one-click reveal toggle) and open/closed orders alongside `LIVE`-only strategy sessions (`MOCK` retired).
+   - KST daily debrief (strictly separating session-attributed PnL/fees from total account equity movement, including late-received fills and Alexandria receipt verification status), 33-bar market regime & risk/`ENTRY_QUOTA` gauges, plain-Korean saved decision reasons (`decision_analysis_query`), owned open-order cancellation, session pause/resume/stop, and global `LIVE SEND` (default OFF) & `E-STOP` controls.
+4. **`서버 · 시스템` (`system`)** — Runtime, security, connectivity & storage control:
+   - Local MCP server and Cloudflare tunnel lifecycle (`start`/`stop`/`restart`, domain/port/auth/trading-MCP settings, bounded log viewer), in-memory OAuth owner login code copy, and active OAuth client inspection with 1-click revoke/purge (`/desktop/ui/oauth-grants`, `/desktop/ui/oauth-revoke`).
+   - Global WebSocket health telemetry drawer & metrics (`received_event_count`, `events_last_60s`, `disconnect_count`, `last_reconnect_duration_ms`, `total_downtime_ms`, `recent_reconnects`, subscription readiness, Private WS restart).
+   - Collected dataset & periodic collection schedule observer (with pause/resume/1-click delete & unreferenced cleanup) and SQLite `8 GiB` quota gauge (`16 GiB` data-root cap) with online backup, WAL checkpoint, and 1-click SQLite prune + `VACUUM` compaction.
 
 ## Product Truth and Safety Invariants
 
-- `run_id`, `model_id`, policy revision, dataset, window, market, capital mode, cost assumption, and ledger state travel together through every result view and export.
-- Economic values originate as Decimal strings or Decimal values. Unknown, invalid, or unavailable values are never silently converted to zero.
-- F08 PASS means ledger integrity, not investment quality. A completed zero-fill result remains a no-trade result. In persistent paper sessions, independent F08 verification is explicitly reported as `NOT_AVAILABLE (INDEPENDENT_PAPER_VERIFIER_NOT_IMPLEMENTED)` and never fabricated as `PASS` or `0`.
-- Historical replay, queued work, paused collection, persistent paper session (`VIRTUAL / SIMULATED`), exchange read connectivity, and live-trading authorization are separate states.
-- Account reads never grant trading authority. The GUI provides no real exchange order-submit, cancel, withdrawal, transfer, liquidation, schedule-resume, or policy hard-delete path.
-- Policy impact remains Preview-only. Builtin, historically referenced, and paper-session-referenced identities stay visible and protected.
-- Run research notes are intentionally outside the product scope at the user's request. Any pre-existing `run-notes.json` is preserved without being read, overwritten, migrated, or deleted.
-- Settings remain local and contain domain, port, authentication and financial MCP exposure configuration. Managed order-sending state is read from Rust and is never saved as an ON preference. There is no project-folder chooser.
-
-## Current Gaps
-
-- Persistent paper sessions use public completed-candle polling (`SIMULATED_SCENARIO` market rules and independent per-market virtual accounts); real-time WebSocket/SSE orderbook streaming, shared-capital paper portfolios, and an independent F08 paper verifier are not implemented and are explicitly labeled as such.
-- Requested 2048×1235 viewport height is clamped by the local macOS display manager to 2048×1195 content height.
-- Typed metric absence reasons are validated at the reader boundary but are not yet exposed in the history cell; the UI currently shows the broader `지표 미확인` state.
+- **Immutable Provenance & Exact Decimals**: `run_id`, `model_id`, policy revision, dataset, evaluation window, market, capital mode, cost assumption, and ledger state travel together through every view and CSV export. Economic values originate as Decimal strings; unknown or unavailable values are never silently converted to `0`, and results from different markets, windows, costs, or capital modes are never averaged into a synthetic curve.
+- **Explicit Authority Separation**: Historical backtest (`RESEARCH`), real-time paper (`VIRTUAL / SIMULATED`), live account observation (`LIVE READ`), and live order transmission (`LIVE SEND`) are distinct states. Connectivity green or ledger verification PASS never grants trading authority or implies investment quality.
+- **Fail-Closed Live Controls**: Managed order sending (`LIVE SEND`) always boots OFF and is never saved as an ON preference. Enabling requires explicit confirmation (`ENABLE_LIVE_ORDER_SENDING`) with current boot epoch/sequence or a fresh owner-approved trading OAuth PKCE login. Disabling drains admitted sends and locally rejects proven unsent requests without canceling exchange orders or liquidating assets. `E-STOP` requires a fresh authenticated 30s server snapshot and explicitly blocks new order admission only.
+- **No Ad-Hoc Manual Trading**: The desktop workstation provides no ad-hoc order submission, transfer, withdrawal, or asset liquidation path. Within `실투자`, only owned `LIVE` open-order cancellation and session/global safety stops are permitted.
+- **Fail-Closed 1-Click Cleanup**: Server-side 1-click deletion (`POST /desktop/ui/resource-delete`) validates references before deleting; builtin policies, run-referenced policies, active paper/live session references, and active-job inputs fail closed with `409 CONFLICT` and exact blockers.
+- **OAuth & Process Hardening**: On process restart, persisted `trading:control` OAuth refresh grants automatically downgrade to `mcp trading:read` so research continuity survives while live control requires fresh owner PKCE consent. `/public/mcp` and `/public/realtime/events` are never mounted under OAuth or Bearer modes. Upbit credential files require Unix `0600` permissions.
+- **MCP Surface Hygiene**: `evidence_register` and `automation_session_write(mode="MOCK")` are retired from the MCP tool surface (internal SQLite schemas/readers remain intact for historical roll-forward compatibility).
+- **Out-of-Scope Legacy Data**: Run research notes are outside product scope; any pre-existing `run-notes.json` is left untouched without reading, migrating, overwriting, or deleting it.
 
 ## Stack and Ownership
 
-Swift/AppKit owns the native UI. The existing Rust backend remains the authority for MCP tools, control receipts, immutable research data, policy preview, exchange reads, and ledger detail. SQLite production data is read-only from the desktop; destructive verification uses neither the production ledger nor live trading effects.
-
-## Verified history continuation
-
-The native history catalogue supports combined KST creation-day, status, market, exact policy/revision, frozen-cost and pinned-run filters; compact/detail columns; max4 selection with visible hidden-selection disclosure and explicit clearing; independent selected-run comparison using the existing strategy cards; and exact selected-model return/drawdown ordering. CSV stores scope separately from observed facts.
-
-The local history workspace persists filters, pins, selection, detail mode, metric sort, and last-opened run through an atomic bounded JSON write. Actual Mac restarts restored the H1 XRP policy/revision/cost/KST/pinned-only selection and metric sort. The current note-removal receipt and scoped independent review verify that these behaviors remain while the note button, controller, model, storage and tests are absent. The previous note evidence remains historical only. Current receipt: `.omx/evidence/p13/note-removal/note-removal-acceptance-receipt.json`; review: `.omx/evidence/p13/note-removal-independent-review.md`. The History module remains `PARTIAL` for complete 100+ native scroll/frame-time and keyboard/accessibility acceptance.
+- **Desktop Host (`desktop/src-tauri`)**: Standalone Tauri v2 Rust workspace (`SkyBackcraft` binary) owning `spot-lab` and `cloudflared` child-process lifecycles (`SIGTERM` graceful shutdown), ephemeral loopback `--desktop-port` bootstrap, memory-only 64-hex `SERVICE_DESKTOP_ACCESS_TOKEN` and `SPOT_LAB_OAUTH_OWNER_CODE`, `0600` `config.json`, 2 MiB rotating logs, menu-bar tray integration, and headless `--self-test` verification.
+- **Desktop Frontend (`desktop/ui`)**: React 19 + TypeScript + Vite + Tailwind CSS + `lightweight-charts` + `@tanstack/react-query` / `@tanstack/react-virtual` + `decimal.js` communicating over authenticated loopback `/desktop/mcp`, `/desktop/ui/*`, and `/desktop/realtime/events` SSE.
+- **Backend Authority (`crates/lab`)**: Rust `spot-lab` remains the single authority for MCP tools, SQLite storage (2-tier priority `DatabaseOwner`, `PRAGMA synchronous = FULL`), Upbit public/private WebSocket + REST clients, causal backtest/paper/live engines, control receipts, and independent verification.
