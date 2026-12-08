@@ -211,8 +211,39 @@ pub struct PaperPolicyOption {
     pub name: String,
     pub supported: bool,
     pub unavailable_reason: Option<String>,
+    /// Decision-stream bars required before the first evaluation, computed
+    /// against a `KRW-BTC` `H1` probe session. Indicators that read the probe's
+    /// own decision stream count toward it, so an indicator with an explicit
+    /// `source_market: KRW-BTC` at `H1` (or with no `source_interval`) counts
+    /// here even though a session on another market would treat it as an
+    /// external source and not count it.
     pub decision_warmup_bars: u32,
+    /// Intervals other than `H1` that indicators without a `source_market`
+    /// read, as computed against a `KRW-BTC` `H1` probe session. Indicators
+    /// with a `source_market`, including `KRW-BTC`, are never listed here.
+    /// This is a description of the policy, not a subscription rule: an
+    /// unmarketed `H1` indicator reads the probe's decision stream and is not
+    /// listed, yet it is a required source stream for a non-`H1` session; and
+    /// a listed interval equal to a session's decision interval is that
+    /// session's decision stream, not a source.
     pub source_intervals: Vec<CandleInterval>,
+    /// Feeds read by indicators with an explicit `source_market`, independent
+    /// of the session market. A session subscribes to `(market, interval or the
+    /// decision interval)` for each, except a feed that is the session's own
+    /// decision stream; one on the session market at another interval is an
+    /// ordinary same-market source stream.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_source_feeds: Vec<PaperExternalSourceFeed>,
+}
+
+/// One explicit `source_market` feed declared by a policy definition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PaperExternalSourceFeed {
+    pub market: MarketId,
+    /// Absent when the indicator reads the session decision interval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval: Option<CandleInterval>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

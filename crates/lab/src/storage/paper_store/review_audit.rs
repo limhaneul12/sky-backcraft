@@ -250,31 +250,46 @@ impl Store {
         if program.indicators.is_empty() {
             return Ok(None);
         }
-        let trace_by_id = source_trace_by_id(facts.signal)?;
-        let Some(groups) = build_source_groups(
-            program,
-            review.configuration.decision_interval,
-            &trace_by_id,
-            max_source_bars as usize,
-        )?
-        else {
-            return Ok(None);
-        };
-        let mut budget = SourceReadBudget {
-            remaining_bars: max_source_bars as usize,
-            remaining_bytes: MAX_SOURCE_BYTES,
-            observation_ids: BTreeSet::new(),
-        };
-        let Some(source_series) = self.load_source_series(
-            &facts.signal.context.market,
-            review.configuration.decision_interval,
-            facts.decision_source_id,
-            facts.cutoff,
-            &groups,
-            &mut budget,
-        )?
-        else {
-            return Ok(None);
+        let market = &facts.signal.context.market;
+        // Source groups are keyed by interval and read from the session market,
+        // so another market's bars are never loaded here. Such a policy goes to
+        // the audit with no series, where the cross-market guard reports it as
+        // unsupported instead of a missing or wrongly sourced result.
+        let source_series = if program.indicators.iter().any(|indicator| {
+            indicator
+                .source_market
+                .as_ref()
+                .is_some_and(|source| source != market)
+        }) {
+            Vec::new()
+        } else {
+            let trace_by_id = source_trace_by_id(facts.signal)?;
+            let Some(groups) = build_source_groups(
+                program,
+                review.configuration.decision_interval,
+                &trace_by_id,
+                max_source_bars as usize,
+            )?
+            else {
+                return Ok(None);
+            };
+            let mut budget = SourceReadBudget {
+                remaining_bars: max_source_bars as usize,
+                remaining_bytes: MAX_SOURCE_BYTES,
+                observation_ids: BTreeSet::new(),
+            };
+            let Some(source_series) = self.load_source_series(
+                market,
+                review.configuration.decision_interval,
+                facts.decision_source_id,
+                facts.cutoff,
+                &groups,
+                &mut budget,
+            )?
+            else {
+                return Ok(None);
+            };
+            source_series
         };
         Ok(Some(SourceIndicatorAuditInput {
             policy: review.policy.clone(),

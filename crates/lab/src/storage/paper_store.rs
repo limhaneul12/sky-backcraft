@@ -19,9 +19,9 @@ use crate::paper::{
     MAX_PAPER_SESSION_VERIFICATION_EVENT_BYTES, MAX_PAPER_SESSION_VERIFICATION_EVENTS,
     MAX_PAPER_SESSION_VERIFICATION_JSON_BYTES, MAX_PAPER_SESSION_VERIFICATION_OBSERVATION_BYTES,
     MAX_PAPER_SESSION_VERIFICATION_OBSERVATIONS, PAPER_CHECKPOINT_SCHEMA_VERSION,
-    PaperMarketCheckpoint, PaperStepOutcome, PreparedPaperSourceFrame, StoredCheckpointRow,
-    StoredEventRow, default_start_options, materialize_candle_event, policy_option_from_revision,
-    request_payload_digest, verify_paper_session,
+    PaperMarketCheckpoint, PaperSourceBars, PaperStepOutcome, PreparedPaperSourceFrame,
+    StoredCheckpointRow, StoredEventRow, default_start_options, materialize_candle_event,
+    policy_option_from_revision, request_payload_digest, verify_paper_session,
 };
 use rusqlite::{OptionalExtension, Transaction, params, params_from_iter};
 use std::collections::{BTreeMap, BTreeSet};
@@ -369,6 +369,14 @@ impl Store {
             .iter()
             .map(PaperMarketCheckpoint::checkpoint_digest)
             .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn paper_checkpoints_for_test(
+        &self,
+        session_id: &PaperSessionId,
+    ) -> Result<Vec<PaperMarketCheckpoint>, LabError> {
+        load_session_checkpoints(&self.connection, session_id)
     }
 
     #[cfg(test)]
@@ -902,16 +910,22 @@ impl Store {
                 warmup_limit,
             )?;
             let mut pre_start_source_bars = BTreeMap::new();
-            for &source_interval in checkpoint.source_cursors.keys() {
+            for stream in checkpoint.source_streams() {
                 let bars = load_completed_bars_up_to(
                     &self.connection,
-                    &market_start.market,
-                    source_interval,
+                    &stream.market,
+                    stream.interval,
                     None,
                     now,
-                    warmup_limit,
+                    warmup_limit.max(pre_start_source_requirement(
+                        &checkpoint,
+                        &stream.market,
+                        stream.interval,
+                        stream.required_bars,
+                        now,
+                    )?),
                 )?;
-                pre_start_source_bars.insert(source_interval, bars);
+                pre_start_source_bars.insert((stream.market, stream.interval), bars);
             }
             checkpoint.warm_up_pre_start(
                 &pre_start_decision_bars,
@@ -1368,14 +1382,7 @@ impl Store {
                     checkpoint.plan.spec.decision_interval,
                     checkpoint.last_finalized_candle_at,
                 );
-                for (&source_interval, cursor) in &checkpoint.source_cursors {
-                    merge_poll_cursor(
-                        &mut requirements,
-                        checkpoint.market.clone(),
-                        source_interval,
-                        cursor.last_bar_close_utc,
-                    );
-                }
+                merge_source_poll_cursors(&mut requirements, &checkpoint);
             }
         }
         requirements
@@ -1552,7 +1559,7 @@ impl Store {
         session_id: &PaperSessionId,
         market: &MarketId,
         decision_bars: &[CandleObservation],
-        source_bars: &BTreeMap<CandleInterval, Vec<CandleObservation>>,
+        source_bars: &PaperSourceBars,
         now: UtcTimestamp,
     ) -> Result<PaperSessionView, LabError> {
         self.enforce_storage_pressure()?;
@@ -1619,11 +1626,8 @@ impl Store {
         {
             let checkpoint = &mut checkpoints[cp_index];
             if !decision_bars.is_empty() {
-                let mut source_frame = PreparedPaperSourceFrame::new(
-                    &checkpoint.evaluator,
-                    &checkpoint.market,
-                    source_bars,
-                );
+                let mut source_frame =
+                    PreparedPaperSourceFrame::new(&checkpoint.evaluator, source_bars);
                 for bar in decision_bars {
                     let outcome = checkpoint.step_bar_with_prepared_sources(
                         bar,
@@ -1836,16 +1840,39 @@ impl Store {
                     warmup_limit,
                 )?;
                 let mut pre_sources = BTreeMap::new();
-                for &source_interval in checkpoint.source_cursors.keys() {
-                    let bars = load_completed_bars_up_to(
-                        &transaction,
-                        &checkpoint.market,
-                        source_interval,
-                        None,
+                for stream in checkpoint.source_streams() {
+                    let bars = match pre_start_source_requirement(
+                        checkpoint,
+                        &stream.market,
+                        stream.interval,
+                        stream.required_bars,
                         session_view.started_at,
-                        warmup_limit,
-                    )?;
-                    pre_sources.insert(source_interval, bars);
+                    ) {
+                        Ok(required) => load_completed_bars_up_to(
+                            &transaction,
+                            &stream.market,
+                            stream.interval,
+                            None,
+                            session_view.started_at,
+                            warmup_limit.max(required),
+                        )?,
+                        // Start rejects this; only an older binary could have
+                        // stored such a session. No load can warm the stream, so
+                        // load nothing: a cold stream with no rows defers, and
+                        // the pass continues for every other session.
+                        Err(LabError::ResourceLimit(reason)) => {
+                            tracing::warn!(
+                                session_id = session_view.session_id.as_str(),
+                                market = %stream.market.code(),
+                                interval = ?stream.interval,
+                                %reason,
+                                "paper session can never reach a first decision"
+                            );
+                            Vec::new()
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    pre_sources.insert((stream.market, stream.interval), bars);
                 }
                 let before = checkpoint.checkpoint_digest()?;
                 checkpoint.warm_up_pre_start(
@@ -1870,6 +1897,7 @@ impl Store {
                 && !checkpoint.pre_start_source_history_ready(session_view.started_at)?
             {
                 tracing::debug!(market = %checkpoint.market.code(), sources = ?checkpoint.source_cursors,
+                    external_sources = ?checkpoint.external_source_cursors,
                     "paper first decision waiting for causal source warmup");
                 checkpoint.refresh_freshness(now);
                 continue;
@@ -1891,26 +1919,12 @@ impl Store {
                 checkpoint.refresh_freshness(now);
                 continue;
             }
-            let mut source_bars = BTreeMap::new();
-            for (&source_interval, cursor) in &checkpoint.source_cursors {
-                let after_source = cursor.last_bar_close_utc.unwrap_or(session_view.started_at);
-                let bars = load_completed_bars_after(
-                    &transaction,
-                    &checkpoint.market,
-                    source_interval,
-                    after_source,
-                    now,
-                    MAX_PAPER_RECOVERY_BARS as usize * 4,
-                )?;
-                source_bars.insert(source_interval, bars);
-            }
+            let source_bars =
+                load_source_bars_after(&transaction, checkpoint, session_view.started_at, now)?;
 
-            let mut source_frame = PreparedPaperSourceFrame::new(
-                &checkpoint.evaluator,
-                &checkpoint.market,
-                &source_bars,
-            )
-            .with_provider_coverage(&coverage);
+            let mut source_frame =
+                PreparedPaperSourceFrame::new(&checkpoint.evaluator, &source_bars)
+                    .with_provider_coverage(&coverage);
             for bar in &decision_bars {
                 let outcome =
                     checkpoint.step_bar_with_prepared_sources(bar, &mut source_frame, None, now)?;
@@ -2035,6 +2049,100 @@ fn merge_poll_cursor(
         .or_insert(cursor);
 }
 
+/// Hard bound on pre-start rows loaded for one source stream. It exceeds the
+/// largest single-indicator warmup the policy contract admits (9,999 bars).
+const MAX_PRE_START_SOURCE_BARS: usize = 10_000;
+
+/// Pre-start rows one source stream needs, ending at `up_to`.
+///
+/// Pre-start warmup seeds a cold stream at its first feed, the first warmup
+/// decision close (`up_to` when the decision needs no warmup bars), from a
+/// contiguous suffix of `required_bars` rows ending at that close's source
+/// boundary. The loader returns the latest rows up to `up_to`, so the stream
+/// needs its own window plus every source bar after that boundary. Callers load
+/// the larger of this and the decision-stream limit, so a stream that fits that
+/// limit loads exactly it.
+///
+/// # Errors
+/// `ResourceLimit` when the requirement exceeds `MAX_PRE_START_SOURCE_BARS`:
+/// that stream can never warm, so the session could never reach a decision.
+fn pre_start_source_requirement(
+    checkpoint: &PaperMarketCheckpoint,
+    market: &MarketId,
+    interval: CandleInterval,
+    required_bars: usize,
+    up_to: UtcTimestamp,
+) -> Result<usize, LabError> {
+    let decision_interval = checkpoint.plan.spec.decision_interval;
+    let warmup_bars = checkpoint.warmup_required_bars.saturating_sub(1);
+    let first_feed = if warmup_bars == 0 {
+        up_to
+    } else {
+        let last_close = crate::scheduling::latest_completed_boundary(up_to, decision_interval)?;
+        i32::try_from(warmup_bars - 1)
+            .ok()
+            .and_then(|earlier_closes| decision_interval.duration().checked_mul(earlier_closes))
+            .and_then(|span| last_close.0.checked_sub_signed(span))
+            .map(UtcTimestamp)
+            .ok_or_else(|| LabError::DataCorrupt("paper warmup span overflows time".into()))?
+    };
+    let later_bars = (crate::scheduling::latest_completed_boundary(up_to, interval)?.0
+        - crate::scheduling::latest_completed_boundary(first_feed, interval)?.0)
+        .num_seconds()
+        / interval.duration().num_seconds();
+    let later_bars = usize::try_from(later_bars)
+        .map_err(|_| LabError::DataCorrupt("paper pre-start source span is negative".into()))?;
+    let bars = required_bars.saturating_add(later_bars);
+    if bars > MAX_PRE_START_SOURCE_BARS {
+        return Err(LabError::ResourceLimit(format!(
+            "paper source {market} {interval:?} needs {bars} completed pre-start bars, above the \
+             {MAX_PRE_START_SOURCE_BARS}-bar bound, so the session could never reach a decision"
+        )));
+    }
+    Ok(bars)
+}
+
+/// Merge every policy source stream of one checkpoint, keyed by its own market.
+fn merge_source_poll_cursors(
+    map: &mut BTreeMap<(MarketId, CandleInterval), Option<UtcTimestamp>>,
+    checkpoint: &PaperMarketCheckpoint,
+) {
+    for stream in checkpoint.source_streams() {
+        merge_poll_cursor(
+            map,
+            stream.market,
+            stream.interval,
+            stream.cursor.and_then(|cursor| cursor.last_bar_close_utc),
+        );
+    }
+}
+
+/// Load completed bars after each policy source stream's cursor from that stream's market.
+fn load_source_bars_after(
+    connection: &rusqlite::Connection,
+    checkpoint: &PaperMarketCheckpoint,
+    started_at: UtcTimestamp,
+    now: UtcTimestamp,
+) -> Result<PaperSourceBars, LabError> {
+    let mut source_bars = BTreeMap::new();
+    for stream in checkpoint.source_streams() {
+        let after_source = stream
+            .cursor
+            .and_then(|cursor| cursor.last_bar_close_utc)
+            .unwrap_or(started_at);
+        let bars = load_completed_bars_after(
+            connection,
+            &stream.market,
+            stream.interval,
+            after_source,
+            now,
+            MAX_PAPER_RECOVERY_BARS as usize * 4,
+        )?;
+        source_bars.insert((stream.market, stream.interval), bars);
+    }
+    Ok(source_bars)
+}
+
 fn recovery_poll_requirements(checkpoints: &[PaperMarketCheckpoint]) -> Vec<PaperPollRequirement> {
     let mut requirements = BTreeMap::new();
     for checkpoint in checkpoints {
@@ -2044,14 +2152,7 @@ fn recovery_poll_requirements(checkpoints: &[PaperMarketCheckpoint]) -> Vec<Pape
             checkpoint.plan.spec.decision_interval,
             checkpoint.last_finalized_candle_at,
         );
-        for (&interval, cursor) in &checkpoint.source_cursors {
-            merge_poll_cursor(
-                &mut requirements,
-                checkpoint.market.clone(),
-                interval,
-                cursor.last_bar_close_utc,
-            );
-        }
+        merge_source_poll_cursors(&mut requirements, checkpoint);
     }
     requirements
         .into_iter()
@@ -2082,19 +2183,8 @@ fn catch_up_checkpoint_from_store(
         now,
         MAX_PAPER_RECOVERY_BARS as usize,
     )?;
-    let mut source_bars = BTreeMap::new();
-    for (&source_interval, cursor) in &checkpoint.source_cursors {
-        let after_source = cursor.last_bar_close_utc.unwrap_or(session_view.started_at);
-        let bars = load_completed_bars_after(
-            transaction,
-            &checkpoint.market,
-            source_interval,
-            after_source,
-            now,
-            MAX_PAPER_RECOVERY_BARS as usize * 4,
-        )?;
-        source_bars.insert(source_interval, bars);
-    }
+    let source_bars =
+        load_source_bars_after(transaction, checkpoint, session_view.started_at, now)?;
     checkpoint.catch_up_paused_bars(&decision_bars, &source_bars, None, now)
 }
 

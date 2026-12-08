@@ -792,7 +792,8 @@ fn h1_provider_recovery_clips_to_loaded_m5_sources_then_completes_at_h1_boundary
             source_interval,
         ),
     )?;
-    let warm_sources = BTreeMap::from([(source_interval, initial_sources.clone())]);
+    let warm_sources =
+        BTreeMap::from([((market.clone(), source_interval), initial_sources.clone())]);
     store.step_paper_session_bars(
         &session_id,
         &market,
@@ -1782,6 +1783,372 @@ fn provider_proof_index_preserves_legacy_coverage_shapes_and_uses_bundled_plan()
         plan.iter()
             .any(|detail| detail.contains("paper_session_provider_proofs")),
         "bundled SQLite did not use the sparse proof index: {plan:?}"
+    );
+    Ok(())
+}
+
+fn five_minute_opens(first: UtcTimestamp, count: i64) -> Vec<UtcTimestamp> {
+    (0..count)
+        .map(|index| UtcTimestamp(first.0 + chrono::Duration::minutes(5 * index)))
+        .collect()
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one real Store journey proves a cross-market source gap, its source-market proof and lag-aware completion"
+)]
+fn source_market_gap_holds_external_session_until_proof_and_source_catch_up()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = RecoveryTestRoot::new()?;
+    let mut store = TestStore::open(&root.0)?;
+    let xrp = MarketId::parse_upbit("KRW-XRP")?;
+    let btc = MarketId::parse_upbit("KRW-BTC")?;
+    let decision_interval = CandleInterval::H1;
+    let source_interval = CandleInterval::M5;
+    let started_at = test_time("2025-01-01T10:00:30Z");
+
+    // KRW-XRP H1 decisions read KRW-BTC M5 closes.
+    let definition = crate::contracts::PolicyDefinition {
+        schema_version: "1.0".into(),
+        name: "synthetic_xrp_h1_btc_m5_reference".into(),
+        description: "SYNTHETIC_TEST_ONLY cross-market provider recovery".into(),
+        program: crate::contracts::PolicyProgram::Rules {
+            program: crate::contracts::RulesProgram {
+                condition_roles: Vec::new(),
+                indicators: vec![crate::contracts::PolicyIndicator {
+                    id: "btc_m5_close".into(),
+                    indicator: crate::contracts::PolicyIndicatorKind::Close,
+                    source_interval: Some(source_interval),
+                    source_market: Some(btc.clone()),
+                }],
+                states: Vec::new(),
+                rules: Vec::new(),
+                fallback: crate::contracts::PolicyTarget::Hold,
+                signal_expiry: crate::contracts::PolicySignalExpiry::EndOfRange,
+            },
+        },
+    };
+    let policy_ref = store
+        .write_policy(
+            &crate::contracts::PolicyWrite::Create {
+                request_id: RequestId::new("synthetic-xmarket-provider-policy")?,
+                definition,
+            },
+            started_at,
+        )?
+        .snapshot
+        .reference;
+    let pre_start = publish_page(
+        &mut store,
+        &btc,
+        source_interval,
+        &[test_time("2025-01-01T09:55:00Z")],
+        test_time("2025-01-01T10:00:01Z"),
+    )?;
+    store.reconcile_running_paper_sessions(&[pre_start], test_time("2025-01-01T10:00:01Z"))?;
+    let session_id = store
+        .paper_write(
+            &PaperSessionWrite::Start {
+                request_id: RequestId::new("synthetic-xmarket-provider-session")?,
+                policy_ref,
+                decision_interval,
+                execution_resolution: decision_interval,
+                latency_ms: 0,
+                execution: ExecutionPolicy::NextBarOpen {
+                    participation_cap: Weight::new(Decimal::ONE)?,
+                },
+                markets: vec![PaperMarketStart {
+                    market: xrp.clone(),
+                    initial_cash: QuoteAmount::new(Decimal::from(1_000_000))?,
+                    costs: zero_cost_policy(),
+                    market_rules: simple_market_rules(),
+                }],
+            },
+            started_at,
+        )?
+        .session
+        .session_id;
+    let external_close =
+        |store: &TestStore| -> Result<Option<UtcTimestamp>, Box<dyn std::error::Error>> {
+            Ok(
+                mtf_recovery_checkpoint(store, &session_id, &xrp)?.external_source_cursors[&btc]
+                    [&source_interval]
+                    .last_bar_close_utc,
+            )
+        };
+    assert_eq!(
+        external_close(&store)?,
+        Some(test_time("2025-01-01T10:00:00Z"))
+    );
+
+    // KRW-BTC has no 10:20 bar but does have later bars before the 11:00 decision.
+    let now = test_time("2025-01-01T12:00:05Z");
+    let xrp_rows = publish_page(
+        &mut store,
+        &xrp,
+        decision_interval,
+        &[
+            test_time("2025-01-01T10:00:00Z"),
+            test_time("2025-01-01T11:00:00Z"),
+        ],
+        test_time("2025-01-01T12:00:01Z"),
+    )?;
+    // The decision stream is complete through the 12:00 boundary from here on.
+    assert_eq!(
+        xrp_rows.1.last().map(|row| row.candle.close_time_utc),
+        Some(test_time("2025-01-01T12:00:00Z"))
+    );
+    let mut holed_opens = five_minute_opens(test_time("2025-01-01T10:00:00Z"), 12);
+    holed_opens.retain(|open| *open != test_time("2025-01-01T10:20:00Z"));
+    let holed = publish_page(
+        &mut store,
+        &btc,
+        source_interval,
+        &holed_opens,
+        test_time("2025-01-01T11:00:01Z"),
+    )?;
+    store.reconcile_running_paper_sessions(&[xrp_rows, holed], now)?;
+    let gapped = store.paper_get_session(&session_id, now)?.session;
+    assert_eq!(gapped.state, PaperSessionState::RecoveryRequired);
+    assert_eq!(gapped.recovery_cause, Some(PaperRecoveryCause::FeedGap));
+    assert!(
+        gapped
+            .recovery_detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("paper source gap for KRW-BTC M5")),
+        "{:?}",
+        gapped.recovery_detail
+    );
+    assert_eq!(gapped.markets[0].signal_count, 0);
+    assert_eq!(
+        external_close(&store)?,
+        Some(test_time("2025-01-01T10:00:00Z"))
+    );
+    let gapped_events = event_json_prefix(&store, &session_id)?;
+
+    // Two identical KRW-BTC pages prove the 10:20 bar was never produced.
+    let proof_opens = [
+        test_time("2025-01-01T10:15:00Z"),
+        test_time("2025-01-01T10:25:00Z"),
+    ];
+    let (first_raw, first_rows) = publish_page(
+        &mut store,
+        &btc,
+        source_interval,
+        &proof_opens,
+        test_time("2025-01-01T12:00:02Z"),
+    )?;
+    assert!(
+        store
+            .observe_provider_absence_snapshot(
+                &first_raw,
+                &btc,
+                source_interval,
+                &first_rows,
+                test_time("2025-01-01T12:00:02Z"),
+            )?
+            .pending_confirmation
+    );
+    let (second_raw, second_rows) = publish_page(
+        &mut store,
+        &btc,
+        source_interval,
+        &proof_opens,
+        test_time("2025-01-01T12:00:03Z"),
+    )?;
+    let confirmed = store.observe_provider_absence_snapshot(
+        &second_raw,
+        &btc,
+        source_interval,
+        &second_rows,
+        test_time("2025-01-01T12:00:03Z"),
+    )?;
+    assert_eq!(confirmed.confirmed_spans.len(), 1);
+    assert_eq!(confirmed.confirmed_spans[0].market, btc);
+    let proof_id = confirmed.confirmed_spans[0].proof_id.clone();
+
+    // External-only lag: every KRW-XRP decision row through 12:00 is stored
+    // without a gap, and only the KRW-BTC stream ends at 11:00. The
+    // proof recovers the session through its 11:00 decision; the 12:00
+    // decision is not admitted while its KRW-BTC horizon is missing, so the
+    // session is not reported current. Once a decision is admitted, the
+    // source feed requires every stream, external included, to reach that
+    // decision's boundary, so the decision cursor is what holds it here.
+    assert_eq!(store.reconcile_running_paper_sessions(&[], now)?, 1);
+    let progressed = store.paper_get_session(&session_id, now)?.session;
+    assert_eq!(progressed.state, PaperSessionState::RecoveryRequired);
+    assert_eq!(
+        progressed.recovery_cause,
+        Some(PaperRecoveryCause::ProviderGap)
+    );
+    assert_eq!(
+        progressed.markets[0].last_finalized_candle_at,
+        Some(test_time("2025-01-01T11:00:00Z"))
+    );
+    assert_eq!(
+        external_close(&store)?,
+        Some(test_time("2025-01-01T11:00:00Z"))
+    );
+    let progressed_events =
+        parsed_events(&event_json_prefix(&store, &session_id)?[gapped_events.len()..])?;
+    assert_eq!(
+        progressed_events
+            .last()
+            .and_then(|event| event.provider_recovery.as_ref())
+            .map(|recovery| recovery.phase),
+        Some(PaperProviderRecoveryPhase::Progress)
+    );
+
+    let suffix = publish_page(
+        &mut store,
+        &btc,
+        source_interval,
+        &five_minute_opens(test_time("2025-01-01T11:00:00Z"), 12),
+        test_time("2025-01-01T12:00:04Z"),
+    )?;
+    assert_eq!(store.reconcile_running_paper_sessions(&[suffix], now)?, 1);
+    let completed = store.paper_get_session(&session_id, now)?.session;
+    assert_eq!(completed.state, PaperSessionState::Running);
+    assert_eq!(completed.recovery_cause, None);
+    assert_eq!(
+        completed.markets[0].last_finalized_candle_at,
+        Some(test_time("2025-01-01T12:00:00Z"))
+    );
+    assert_eq!(
+        external_close(&store)?,
+        Some(test_time("2025-01-01T12:00:00Z"))
+    );
+    assert_eq!(
+        completed.markets[0].verification.status,
+        PaperVerificationStatus::Pass
+    );
+    let completed_json = event_json_prefix(&store, &session_id)?;
+    assert_eq!(
+        &completed_json[..gapped_events.len()],
+        gapped_events.as_slice()
+    );
+    let recovery_events = parsed_events(&completed_json[gapped_events.len()..])?;
+    assert_no_recovery_trades(&recovery_events);
+    assert!(recovery_events.iter().all(|event| {
+        event
+            .provider_recovery
+            .as_ref()
+            .is_some_and(|recovery| recovery.proof_ids.contains(&proof_id))
+    }));
+    assert_eq!(
+        recovery_events
+            .last()
+            .and_then(|event| event.provider_recovery.as_ref())
+            .map(|recovery| recovery.phase),
+        Some(PaperProviderRecoveryPhase::Completed)
+    );
+
+    // External-only lag after a live step: the 13:00 decision is finalized
+    // live while KRW-BTC has nothing after 12:00, then a later KRW-BTC proof
+    // pulls the session into recovery. The decision stream is current; only
+    // the external stream lags behind an unproven 12:00-12:15 hole, and the
+    // external branch of the currency check alone keeps the session out of
+    // RUNNING.
+    let next_decision = publish_page(
+        &mut store,
+        &xrp,
+        decision_interval,
+        &[test_time("2025-01-01T12:00:00Z")],
+        test_time("2025-01-01T13:00:01Z"),
+    )?;
+    store.reconcile_running_paper_sessions(&[next_decision], test_time("2025-01-01T13:00:02Z"))?;
+    let live = store
+        .paper_get_session(&session_id, test_time("2025-01-01T13:00:02Z"))?
+        .session;
+    assert_eq!(live.state, PaperSessionState::Running);
+    assert_eq!(
+        live.markets[0].last_finalized_candle_at,
+        Some(test_time("2025-01-01T13:00:00Z"))
+    );
+    assert_eq!(
+        external_close(&store)?,
+        Some(test_time("2025-01-01T12:00:00Z"))
+    );
+    let live_events = event_json_prefix(&store, &session_id)?;
+    let later_proof = [
+        test_time("2025-01-01T12:15:00Z"),
+        test_time("2025-01-01T12:25:00Z"),
+    ];
+    for fetched in ["2025-01-01T13:00:03Z", "2025-01-01T13:00:04Z"] {
+        let (raw, rows) = publish_page(
+            &mut store,
+            &btc,
+            source_interval,
+            &later_proof,
+            test_time(fetched),
+        )?;
+        store.observe_provider_absence_snapshot(
+            &raw,
+            &btc,
+            source_interval,
+            &rows,
+            test_time(fetched),
+        )?;
+    }
+    let later_now = test_time("2025-01-01T13:00:05Z");
+    assert_eq!(store.reconcile_running_paper_sessions(&[], later_now)?, 1);
+    let lagging = store.paper_get_session(&session_id, later_now)?.session;
+    assert_eq!(lagging.state, PaperSessionState::RecoveryRequired);
+    assert_eq!(
+        lagging.recovery_cause,
+        Some(PaperRecoveryCause::ProviderGap)
+    );
+    assert_eq!(
+        lagging.markets[0].last_finalized_candle_at,
+        Some(test_time("2025-01-01T13:00:00Z"))
+    );
+    assert_eq!(
+        external_close(&store)?,
+        Some(test_time("2025-01-01T12:00:00Z"))
+    );
+    assert_eq!(
+        parsed_events(&event_json_prefix(&store, &session_id)?[live_events.len()..])?
+            .iter()
+            .filter_map(|event| event.provider_recovery.as_ref())
+            .map(|recovery| recovery.phase)
+            .collect::<Vec<_>>(),
+        vec![
+            PaperProviderRecoveryPhase::Started,
+            PaperProviderRecoveryPhase::Progress
+        ]
+    );
+
+    let mut later_suffix = five_minute_opens(test_time("2025-01-01T12:00:00Z"), 12);
+    later_suffix.retain(|open| *open != test_time("2025-01-01T12:20:00Z"));
+    let later_suffix = publish_page(
+        &mut store,
+        &btc,
+        source_interval,
+        &later_suffix,
+        test_time("2025-01-01T13:00:06Z"),
+    )?;
+    let caught_up_at = test_time("2025-01-01T13:00:07Z");
+    assert_eq!(
+        store.reconcile_running_paper_sessions(&[later_suffix], caught_up_at)?,
+        1
+    );
+    let current = store.paper_get_session(&session_id, caught_up_at)?.session;
+    assert_eq!(current.state, PaperSessionState::Running);
+    assert_eq!(current.recovery_cause, None);
+    assert_eq!(
+        external_close(&store)?,
+        Some(test_time("2025-01-01T13:00:00Z"))
+    );
+    let later_events =
+        parsed_events(&event_json_prefix(&store, &session_id)?[live_events.len()..])?;
+    assert_no_recovery_trades(&later_events);
+    assert_eq!(
+        later_events
+            .last()
+            .and_then(|event| event.provider_recovery.as_ref())
+            .map(|recovery| recovery.phase),
+        Some(PaperProviderRecoveryPhase::Completed)
     );
     Ok(())
 }

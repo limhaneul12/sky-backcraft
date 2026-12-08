@@ -11,13 +11,14 @@ use crate::contracts::{
     FillRecord, FrozenPolicyRevision, LabError, MarkKind, MarketId, MarketRuleSnapshot,
     MarketTradingState, ModelAdmission, ModelId, ObservationId, OrderRecord, OrderStatus,
     PaperBenchmarkKind, PaperBenchmarkSnapshot, PaperCandleReference, PaperEventKind,
-    PaperFreshness, PaperMarketRuleScenario, PaperMarketSnapshot, PaperNullReason,
-    PaperPolicyOption, PaperRecoveryCause, PaperScenarioPreset, PaperSessionEvent, PaperSessionId,
-    PaperSessionLimits, PaperSessionStartOptions, PaperVerification, PaperVerificationStatus,
-    PitPolicy, PlanId, PolicyRevisionRef, PriceKrw, QuoteAmount, ReasonCode, ReportClock,
-    RequestId, ResolvedPlan, RuleProvenance, RuleSnapshotId, RunId, Side, SignalOutcome,
-    SignalRecord, SignedAmount, SimulatedOrderType, StrategyBinding, TerminalPolicy, TickBand,
-    UtcRange, UtcTimestamp, VerifiedProviderCoverage, Weight, checked, observation_digest,
+    PaperExternalSourceFeed, PaperFreshness, PaperMarketRuleScenario, PaperMarketSnapshot,
+    PaperNullReason, PaperPolicyOption, PaperRecoveryCause, PaperScenarioPreset, PaperSessionEvent,
+    PaperSessionId, PaperSessionLimits, PaperSessionStartOptions, PaperVerification,
+    PaperVerificationStatus, PitPolicy, PlanId, PolicyProgram, PolicyRevisionRef, PriceKrw,
+    QuoteAmount, ReasonCode, ReportClock, RequestId, ResolvedPlan, RuleProvenance, RuleSnapshotId,
+    RunId, Side, SignalOutcome, SignalRecord, SignedAmount, SimulatedOrderType, StrategyBinding,
+    TerminalPolicy, TickBand, UtcRange, UtcTimestamp, VerifiedProviderCoverage, Weight, checked,
+    observation_digest,
 };
 use crate::engine::{
     EngineState, PendingExecution,
@@ -63,12 +64,37 @@ pub struct PaperSourceCursor {
     pub completed_bars: u64,
 }
 
+impl PaperSourceCursor {
+    fn empty(interval: CandleInterval) -> Self {
+        Self {
+            interval,
+            last_bar_close_utc: None,
+            last_bar_digest: None,
+            completed_bars: 0,
+        }
+    }
+}
+
+/// Completed policy source bars keyed by their `(source market, source interval)` stream.
+pub type PaperSourceBars = BTreeMap<(MarketId, CandleInterval), Vec<CandleObservation>>;
+
+/// One non-decision source stream the compiled policy requires, with its
+/// persisted cursor. `market` is the effective source market: the checkpoint
+/// market for same-market streams, the explicit `source_market` otherwise.
+pub(crate) struct PaperSourceStream<'a> {
+    pub(crate) market: MarketId,
+    pub(crate) interval: CandleInterval,
+    pub(crate) required_bars: usize,
+    pub(crate) cursor: Option<&'a PaperSourceCursor>,
+}
+
 struct PlannedPaperSourceBar<'a> {
     bar: &'a CandleObservation,
     digest: ContentHash,
 }
 
 struct PlannedPaperSourceFeed<'a> {
+    market: MarketId,
     interval: CandleInterval,
     bars: Vec<PlannedPaperSourceBar<'a>>,
 }
@@ -88,29 +114,27 @@ struct PreparedPaperSourceStream<'a> {
 
 /// Per-operation view over one immutable source map; never persisted in a checkpoint.
 pub(crate) struct PreparedPaperSourceFrame<'a> {
-    market_code: String,
-    requirements: Vec<(CandleInterval, usize)>,
-    streams: BTreeMap<CandleInterval, PreparedPaperSourceStream<'a>>,
+    requirements: Vec<(MarketId, CandleInterval, usize)>,
+    streams: BTreeMap<(MarketId, CandleInterval), PreparedPaperSourceStream<'a>>,
     provider_coverage: VerifiedProviderCoverage,
 }
 
 impl<'a> PreparedPaperSourceFrame<'a> {
-    pub(crate) fn new(
-        evaluator: &PolicyEvaluator,
-        market: &MarketId,
-        source_bars: &'a BTreeMap<CandleInterval, Vec<CandleObservation>>,
-    ) -> Self {
-        let indicators = evaluator.source_indicators();
-        let requirements = evaluator.source_requirements();
+    pub(crate) fn new(evaluator: &PolicyEvaluator, source_bars: &'a PaperSourceBars) -> Self {
+        let indicators = evaluator.cross_source_indicators();
+        let requirements = evaluator.cross_source_requirements();
         let mut streams = BTreeMap::new();
-        for (interval, _) in &requirements {
+        for (market, interval, _) in &requirements {
             let indicator_ids = indicators
                 .iter()
-                .filter(|(_, source_interval, _)| source_interval == interval)
-                .map(|(indicator_id, _, _)| indicator_id.clone())
+                .filter(|(_, source_market, source_interval, _)| {
+                    source_market == market && source_interval == interval
+                })
+                .map(|(indicator_id, _, _, _)| indicator_id.clone())
                 .collect();
+            let stream_key = (market.clone(), *interval);
             let mut rows_by_close = source_bars
-                .get(interval)
+                .get(&stream_key)
                 .into_iter()
                 .flatten()
                 .enumerate()
@@ -129,7 +153,7 @@ impl<'a> PreparedPaperSourceFrame<'a> {
                     .then_with(|| left.original_index.cmp(&right.original_index))
             });
             streams.insert(
-                *interval,
+                stream_key,
                 PreparedPaperSourceStream {
                     indicator_ids,
                     rows_by_close,
@@ -139,7 +163,6 @@ impl<'a> PreparedPaperSourceFrame<'a> {
             );
         }
         Self {
-            market_code: market.code(),
             requirements,
             streams,
             provider_coverage: VerifiedProviderCoverage::empty(),
@@ -277,7 +300,12 @@ pub struct PaperMarketCheckpoint {
     pub last_finalized_candle_digest: Option<ContentHash>,
     pub last_source_event_at: Option<UtcTimestamp>,
     pub last_heartbeat_at: Option<UtcTimestamp>,
+    /// Cursors of non-decision source streams on this checkpoint's own market.
     pub source_cursors: BTreeMap<CandleInterval, PaperSourceCursor>,
+    /// Cursors of cross-market reference streams, keyed by source market. Omitted
+    /// when empty so same-market checkpoints keep their stored bytes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub external_source_cursors: BTreeMap<MarketId, BTreeMap<CandleInterval, PaperSourceCursor>>,
     pub warmup_completed_bars: u32,
     pub warmup_required_bars: u32,
     pub initial_mark: Option<AccountMark>,
@@ -428,10 +456,19 @@ pub fn policy_option_from_revision(revision: &FrozenPolicyRevision) -> PaperPoli
             rules,
             started_at,
         )?;
-        let source_intervals = cp.source_cursors.keys().copied().collect();
+        // The probe market stands in for any session market, so a stream read
+        // through an explicit `source_market` is reported only as an external
+        // feed, even when it names the probe market itself.
+        let source_intervals = cp
+            .source_cursors
+            .keys()
+            .copied()
+            .filter(|interval| reads_session_market_interval(revision, *interval))
+            .collect();
         Ok((cp.warmup_required_bars, source_intervals))
     })();
 
+    let external_source_feeds = declared_external_source_feeds(revision);
     match probe_result {
         Ok((decision_warmup_bars, source_intervals)) => PaperPolicyOption {
             reference: revision.reference.clone(),
@@ -441,6 +478,7 @@ pub fn policy_option_from_revision(revision: &FrozenPolicyRevision) -> PaperPoli
             unavailable_reason: None,
             decision_warmup_bars,
             source_intervals,
+            external_source_feeds,
         },
         Err(err) => PaperPolicyOption {
             reference: revision.reference.clone(),
@@ -450,8 +488,53 @@ pub fn policy_option_from_revision(revision: &FrozenPolicyRevision) -> PaperPoli
             unavailable_reason: Some(err.to_string()),
             decision_warmup_bars: 1,
             source_intervals: Vec::new(),
+            external_source_feeds,
         },
     }
+}
+
+/// Whether an indicator without an explicit `source_market` reads `interval`.
+fn reads_session_market_interval(
+    revision: &FrozenPolicyRevision,
+    interval: CandleInterval,
+) -> bool {
+    let PolicyProgram::Rules { program } = &revision.definition.program else {
+        return false;
+    };
+    program.indicators.iter().any(|indicator| {
+        indicator.source_market.is_none() && indicator.source_interval == Some(interval)
+    })
+}
+
+/// Explicit `source_market` feeds read from the definition itself, so the
+/// listing does not depend on the market used by the support probe.
+fn declared_external_source_feeds(revision: &FrozenPolicyRevision) -> Vec<PaperExternalSourceFeed> {
+    let PolicyProgram::Rules { program } = &revision.definition.program else {
+        return Vec::new();
+    };
+    let mut feeds = Vec::<PaperExternalSourceFeed>::new();
+    for indicator in &program.indicators {
+        let Some(market) = &indicator.source_market else {
+            continue;
+        };
+        let feed = PaperExternalSourceFeed {
+            market: market.clone(),
+            interval: indicator.source_interval,
+        };
+        if !feeds.contains(&feed) {
+            feeds.push(feed);
+        }
+    }
+    feeds.sort_by(|left, right| {
+        left.market.code().cmp(&right.market.code()).then_with(|| {
+            let seconds = |feed: &PaperExternalSourceFeed| {
+                feed.interval
+                    .map(|interval| interval.duration().num_seconds())
+            };
+            seconds(left).cmp(&seconds(right))
+        })
+    });
+    feeds
 }
 
 /// Default verification block for persistent paper sessions.
@@ -510,15 +593,6 @@ impl PaperMarketCheckpoint {
                     .into(),
             ));
         }
-        if policy_revision
-            .definition
-            .has_external_market_sources(&market)
-        {
-            return Err(LabError::InvalidConfig(
-                "paper sessions currently support same-market policy indicators only; use historical backtest for cross-market reference feeds"
-                    .into(),
-            ));
-        }
         let cost_policy_digest = semantic_digest("paper_cost_policy_v1", &costs)?;
         let rules_digest = semantic_digest("paper_market_rules_v1", &market_rules)?;
         let model_id = ModelId::new(format!(
@@ -555,16 +629,14 @@ impl PaperMarketCheckpoint {
         let warmup_required_bars = u32::try_from(evaluator.decision_warmup_bars().max(1))
             .map_err(|_| LabError::ResourceLimit("warmup bar count exceeds u32".into()))?;
         let mut source_cursors = BTreeMap::new();
-        for (source_interval, _) in evaluator.source_requirements() {
-            source_cursors.insert(
-                source_interval,
-                PaperSourceCursor {
-                    interval: source_interval,
-                    last_bar_close_utc: None,
-                    last_bar_digest: None,
-                    completed_bars: 0,
-                },
-            );
+        let mut external_source_cursors = BTreeMap::<MarketId, BTreeMap<_, _>>::new();
+        for (source_market, source_interval, _) in evaluator.cross_source_requirements() {
+            let cursors = if source_market == market {
+                &mut source_cursors
+            } else {
+                external_source_cursors.entry(source_market).or_default()
+            };
+            cursors.insert(source_interval, PaperSourceCursor::empty(source_interval));
         }
         let benchmark_account = Account::new(initial_cash);
         Ok(Self {
@@ -591,6 +663,7 @@ impl PaperMarketCheckpoint {
             last_source_event_at: None,
             last_heartbeat_at: None,
             source_cursors,
+            external_source_cursors,
             warmup_completed_bars: 0,
             warmup_required_bars,
             initial_mark: None,
@@ -692,7 +765,7 @@ impl PaperMarketCheckpoint {
     pub fn warm_up_pre_start(
         &mut self,
         decision_bars: &[CandleObservation],
-        source_bars: &BTreeMap<CandleInterval, Vec<CandleObservation>>,
+        source_bars: &PaperSourceBars,
         evidence: Option<&EvidenceSnapshot>,
         started_at: UtcTimestamp,
     ) -> Result<(), LabError> {
@@ -705,8 +778,7 @@ impl PaperMarketCheckpoint {
             // indicators still need their own completed source history. Seed
             // those streams without observing a decision candle or emitting
             // any pre-start economic effects.
-            let mut source_frame =
-                PreparedPaperSourceFrame::new(&self.evaluator, &self.market, source_bars);
+            let mut source_frame = PreparedPaperSourceFrame::new(&self.evaluator, source_bars);
             let _ = self.feed_sources_until_prepared(&mut source_frame, started_at)?;
             return Ok(());
         }
@@ -742,8 +814,7 @@ impl PaperMarketCheckpoint {
         let warmup_slice = &contiguous[contiguous.len() - max_pre_start..];
         let evidence_evaluator = EvidenceEvaluator::new(evidence, self.plan.spec.pit_policy)?;
         let cash = PositionView::cash()?;
-        let mut source_frame =
-            PreparedPaperSourceFrame::new(&self.evaluator, &self.market, source_bars);
+        let mut source_frame = PreparedPaperSourceFrame::new(&self.evaluator, source_bars);
         for bar in warmup_slice {
             if !self.feed_sources_until_prepared(&mut source_frame, bar.candle.close_time_utc)? {
                 return Ok(());
@@ -776,15 +847,15 @@ impl PaperMarketCheckpoint {
             started_at,
             self.plan.spec.decision_interval,
         )?;
-        for (interval, required_bars) in self.evaluator.source_requirements() {
+        for stream in self.source_streams() {
             let earliest_causal_close =
-                crate::scheduling::latest_completed_boundary(decision_boundary, interval)?;
+                crate::scheduling::latest_completed_boundary(decision_boundary, stream.interval)?;
             let latest_available_close =
-                crate::scheduling::latest_completed_boundary(started_at, interval)?;
-            let Some(cursor) = self.source_cursors.get(&interval) else {
+                crate::scheduling::latest_completed_boundary(started_at, stream.interval)?;
+            let Some(cursor) = stream.cursor else {
                 return Ok(false);
             };
-            let required_bars = u64::try_from(required_bars)
+            let required_bars = u64::try_from(stream.required_bars)
                 .map_err(|_| LabError::ResourceLimit("source warmup count overflow".into()))?;
             if cursor.last_bar_close_utc.is_none_or(|last_close| {
                 last_close < earliest_causal_close || last_close > latest_available_close
@@ -805,7 +876,7 @@ impl PaperMarketCheckpoint {
     pub fn catch_up_paused_bars(
         &mut self,
         decision_bars: &[CandleObservation],
-        source_bars: &BTreeMap<CandleInterval, Vec<CandleObservation>>,
+        source_bars: &PaperSourceBars,
         evidence: Option<&EvidenceSnapshot>,
         now_utc: UtcTimestamp,
     ) -> Result<PaperStepOutcome, LabError> {
@@ -821,7 +892,7 @@ impl PaperMarketCheckpoint {
     pub(crate) fn catch_up_with_provider_coverage(
         &mut self,
         decision_bars: &[CandleObservation],
-        source_bars: &BTreeMap<CandleInterval, Vec<CandleObservation>>,
+        source_bars: &PaperSourceBars,
         evidence: Option<&EvidenceSnapshot>,
         now_utc: UtcTimestamp,
         coverage: &VerifiedProviderCoverage,
@@ -833,9 +904,8 @@ impl PaperMarketCheckpoint {
             ));
         }
         let mut staged = self.clone();
-        let mut source_frame =
-            PreparedPaperSourceFrame::new(&staged.evaluator, &staged.market, source_bars)
-                .with_provider_coverage(coverage);
+        let mut source_frame = PreparedPaperSourceFrame::new(&staged.evaluator, source_bars)
+            .with_provider_coverage(coverage);
         let outcome = staged.catch_up_paused_bars_in_place(
             decision_bars,
             &mut source_frame,
@@ -1036,12 +1106,11 @@ impl PaperMarketCheckpoint {
     pub fn step_bar(
         &mut self,
         bar: &CandleObservation,
-        source_bars: &BTreeMap<CandleInterval, Vec<CandleObservation>>,
+        source_bars: &PaperSourceBars,
         evidence: Option<&EvidenceSnapshot>,
         now_utc: UtcTimestamp,
     ) -> Result<PaperStepOutcome, LabError> {
-        let mut source_frame =
-            PreparedPaperSourceFrame::new(&self.evaluator, &self.market, source_bars);
+        let mut source_frame = PreparedPaperSourceFrame::new(&self.evaluator, source_bars);
         self.step_bar_with_prepared_sources(bar, &mut source_frame, evidence, now_utc)
     }
 
@@ -1505,6 +1574,54 @@ impl PaperMarketCheckpoint {
         })
     }
 
+    /// Every source stream the compiled policy requires, same-market and
+    /// cross-market alike, ordered by `(market code, interval duration)`.
+    /// Enumeration follows the policy, never the cursor maps, so a stored
+    /// cursor the policy does not read is never subscribed, loaded or recovered.
+    pub(crate) fn source_streams(&self) -> Vec<PaperSourceStream<'_>> {
+        self.evaluator
+            .cross_source_requirements()
+            .into_iter()
+            .map(|(market, interval, required_bars)| PaperSourceStream {
+                cursor: self.source_cursor(&market, interval),
+                market,
+                interval,
+                required_bars,
+            })
+            .collect()
+    }
+
+    /// Cursor of one policy source stream: same-market streams live in
+    /// `source_cursors`, cross-market streams in `external_source_cursors`.
+    fn source_cursor(
+        &self,
+        market: &MarketId,
+        interval: CandleInterval,
+    ) -> Option<&PaperSourceCursor> {
+        if *market == self.market {
+            self.source_cursors.get(&interval)
+        } else {
+            self.external_source_cursors.get(market)?.get(&interval)
+        }
+    }
+
+    fn source_cursor_mut(
+        &mut self,
+        market: &MarketId,
+        interval: CandleInterval,
+    ) -> &mut PaperSourceCursor {
+        let cursors = if *market == self.market {
+            &mut self.source_cursors
+        } else {
+            self.external_source_cursors
+                .entry(market.clone())
+                .or_default()
+        };
+        cursors
+            .entry(interval)
+            .or_insert_with(|| PaperSourceCursor::empty(interval))
+    }
+
     fn feed_sources_for_paused_bar(
         &mut self,
         source_frame: &mut PreparedPaperSourceFrame<'_>,
@@ -1530,11 +1647,10 @@ impl PaperMarketCheckpoint {
     #[cfg(test)]
     fn feed_sources_until(
         &mut self,
-        source_bars: &BTreeMap<CandleInterval, Vec<CandleObservation>>,
+        source_bars: &PaperSourceBars,
         decision_close: UtcTimestamp,
     ) -> Result<bool, LabError> {
-        let mut source_frame =
-            PreparedPaperSourceFrame::new(&self.evaluator, &self.market, source_bars);
+        let mut source_frame = PreparedPaperSourceFrame::new(&self.evaluator, source_bars);
         self.feed_sources_until_prepared(&mut source_frame, decision_close)
     }
 
@@ -1549,23 +1665,25 @@ impl PaperMarketCheckpoint {
 
         let mut plans = Vec::with_capacity(source_frame.requirements.len());
         let mut cold_deferred = false;
-        for (interval, required_bars) in &source_frame.requirements {
-            let market_code = source_frame.market_code.as_str();
-            let stream = source_frame.streams.get_mut(interval).ok_or_else(|| {
-                LabError::DataCorrupt(format!(
-                    "prepared paper source stream missing for {interval:?}"
-                ))
-            })?;
+        for requirement in &source_frame.requirements {
+            let (market, interval, _) = requirement;
+            let stream = source_frame
+                .streams
+                .get_mut(&(market.clone(), *interval))
+                .ok_or_else(|| {
+                    LabError::DataCorrupt(format!(
+                        "prepared paper source stream missing for {market} {interval:?}"
+                    ))
+                })?;
             if stream.indicator_ids.is_empty() {
                 return Err(LabError::DataCorrupt(format!(
-                    "source requirement {interval:?} has no declared indicators"
+                    "source requirement {market} {interval:?} has no declared indicators"
                 )));
             }
-            let ordered_end = stream.prefix_until(market_code, *interval, decision_close)?;
+            let ordered_end = stream.prefix_until(&market.code(), *interval, decision_close)?;
             let ordered_prefix = &stream.ordered_prefix[..ordered_end];
             if let Some(plan) = self.plan_source_interval(
-                *interval,
-                *required_bars,
+                requirement,
                 stream,
                 ordered_prefix,
                 decision_close,
@@ -1581,17 +1699,21 @@ impl PaperMarketCheckpoint {
         }
 
         for plan in plans {
+            let PlannedPaperSourceFeed {
+                market,
+                interval,
+                bars,
+            } = plan;
             let indicator_ids = &source_frame
                 .streams
-                .get(&plan.interval)
+                .get(&(market.clone(), interval))
                 .ok_or_else(|| {
                     LabError::DataCorrupt(format!(
-                        "prepared paper source stream missing for {:?}",
-                        plan.interval
+                        "prepared paper source stream missing for {market} {interval:?}"
                     ))
                 })?
                 .indicator_ids;
-            for planned_bar in plan.bars {
+            for planned_bar in bars {
                 for indicator_id in indicator_ids {
                     self.evaluator.observe_source_with_provider_coverage(
                         indicator_id,
@@ -1599,33 +1721,25 @@ impl PaperMarketCheckpoint {
                         &source_frame.provider_coverage,
                     )?;
                 }
-                let cursor =
-                    self.source_cursors
-                        .entry(plan.interval)
-                        .or_insert_with(|| PaperSourceCursor {
-                            interval: plan.interval,
-                            last_bar_close_utc: None,
-                            last_bar_digest: None,
-                            completed_bars: 0,
-                        });
+                let cursor = self.source_cursor_mut(&market, interval);
                 cursor.last_bar_close_utc = Some(planned_bar.bar.candle.close_time_utc);
                 cursor.last_bar_digest = Some(planned_bar.digest);
                 cursor.completed_bars = cursor.completed_bars.saturating_add(1);
             }
         }
 
-        for (interval, required_bars) in &source_frame.requirements {
+        for (market, interval, required_bars) in &source_frame.requirements {
             let expected = crate::scheduling::latest_completed_boundary(decision_close, *interval)?;
-            let Some(cursor) = self.source_cursors.get(interval) else {
+            let Some(cursor) = self.source_cursor(market, *interval) else {
                 return Ok(false);
             };
             if cursor.last_bar_close_utc.is_none_or(|last| {
                 !source_frame
                     .provider_coverage
-                    .covers(&self.market, *interval, last, expected)
+                    .covers(market, *interval, last, expected)
             }) {
                 return Err(LabError::DataGap(format!(
-                    "paper source cursor for {interval:?} does not reach completed boundary {expected}"
+                    "paper source cursor for {market} {interval:?} does not reach completed boundary {expected}"
                 )));
             }
             let required_bars = u64::try_from(*required_bars)
@@ -1643,15 +1757,15 @@ impl PaperMarketCheckpoint {
     )]
     fn plan_source_interval<'a>(
         &self,
-        interval: CandleInterval,
-        required_bars: usize,
+        (market, interval, required_bars): &(MarketId, CandleInterval, usize),
         stream: &PreparedPaperSourceStream<'a>,
         ordered_prefix: &[usize],
         decision_close: UtcTimestamp,
         coverage: &VerifiedProviderCoverage,
     ) -> Result<Option<PlannedPaperSourceFeed<'a>>, LabError> {
+        let (interval, required_bars) = (*interval, *required_bars);
         let expected = crate::scheduling::latest_completed_boundary(decision_close, interval)?;
-        let cursor = self.source_cursors.get(&interval);
+        let cursor = self.source_cursor(market, interval);
         let last_close = cursor.and_then(|cursor| cursor.last_bar_close_utc);
         if let Some(cursor) = cursor
             && (cursor.interval != interval
@@ -1660,7 +1774,7 @@ impl PaperMarketCheckpoint {
                 || (cursor.last_bar_close_utc.is_some() && cursor.completed_bars == 0))
         {
             return Err(LabError::DataCorrupt(format!(
-                "paper source cursor integrity mismatch for {interval:?}"
+                "paper source cursor integrity mismatch for {market} {interval:?}"
             )));
         }
         let last_fed = self.evaluator.cross_last_close();
@@ -1670,7 +1784,7 @@ impl PaperMarketCheckpoint {
             .any(|indicator_id| last_fed.get(indicator_id).copied() != last_close)
         {
             return Err(LabError::DataCorrupt(format!(
-                "paper source evaluator/cursor mismatch for {interval:?}"
+                "paper source evaluator/cursor mismatch for {market} {interval:?}"
             )));
         }
 
@@ -1679,7 +1793,7 @@ impl PaperMarketCheckpoint {
                 return Ok(None);
             };
             if !coverage.covers(
-                &self.market,
+                market,
                 interval,
                 stream.rows_by_close[last_index].bar.candle.close_time_utc,
                 expected,
@@ -1691,7 +1805,7 @@ impl PaperMarketCheckpoint {
                 let previous = &stream.rows_by_close[ordered_prefix[contiguous_start - 1]].bar;
                 let current = &stream.rows_by_close[ordered_prefix[contiguous_start]].bar;
                 if coverage.covers(
-                    &self.market,
+                    market,
                     interval,
                     previous.candle.close_time_utc,
                     current.candle.open_time_utc,
@@ -1709,12 +1823,16 @@ impl PaperMarketCheckpoint {
                 .iter()
                 .map(|row_index| stream.planned_row(*row_index))
                 .collect::<Result<Vec<_>, _>>()?;
-            return Ok(Some(PlannedPaperSourceFeed { interval, bars }));
+            return Ok(Some(PlannedPaperSourceFeed {
+                market: market.clone(),
+                interval,
+                bars,
+            }));
         };
 
         if last_close > expected {
             return Err(LabError::DataCorrupt(format!(
-                "paper source cursor for {interval:?} is ahead of completed boundary {expected}"
+                "paper source cursor for {market} {interval:?} is ahead of completed boundary {expected}"
             )));
         }
         if let Some(cursor) = cursor {
@@ -1732,7 +1850,7 @@ impl PaperMarketCheckpoint {
                     })?;
                 if Some(digest) != cursor.last_bar_digest.as_ref() {
                     return Err(LabError::InputHashMismatch(format!(
-                        "paper source row conflicts with persisted {interval:?} cursor"
+                        "paper source row conflicts with persisted {market} {interval:?} cursor"
                     )));
                 }
             }
@@ -1748,29 +1866,25 @@ impl PaperMarketCheckpoint {
             let bar = source_row.bar;
             if bar.candle.close_time_utc > expected {
                 return Err(LabError::DataCorrupt(format!(
-                    "paper source row for {interval:?} exceeds completed boundary {expected}"
+                    "paper source row for {market} {interval:?} exceeds completed boundary {expected}"
                 )));
             }
-            if !coverage.covers(
-                &self.market,
-                interval,
-                expected_open,
-                bar.candle.open_time_utc,
-            ) {
+            if !coverage.covers(market, interval, expected_open, bar.candle.open_time_utc) {
                 return Err(LabError::DataGap(format!(
-                    "paper source gap for {interval:?} after {expected_open}"
+                    "paper source gap for {market} {interval:?} after {expected_open}"
                 )));
             }
             expected_open = bar.candle.close_time_utc;
             successors.push(stream.planned_row(*row_index)?);
         }
-        if !coverage.covers(&self.market, interval, expected_open, expected) {
+        if !coverage.covers(market, interval, expected_open, expected) {
             // There is no later eligible observed row beyond this edge. An
             // asynchronous source publication may still provide the suffix.
             // Interior holes before observed successors were rejected above.
             return Ok(None);
         }
         Ok(Some(PlannedPaperSourceFeed {
+            market: market.clone(),
             interval,
             bars: successors,
         }))

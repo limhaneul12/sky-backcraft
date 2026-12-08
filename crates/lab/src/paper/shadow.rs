@@ -1,6 +1,6 @@
 //! Deterministic, in-memory candidate evaluation against observed PAPER history.
 
-use super::{PaperMarketCheckpoint, PreparedPaperSourceFrame};
+use super::{PaperMarketCheckpoint, PaperSourceBars, PreparedPaperSourceFrame};
 use crate::contracts::{
     CandleInterval, CandleObservation, ContentHash, FrozenPolicyRevision, LabError, PaperEventKind,
     PaperMarketSnapshot, PaperSessionEvent, PaperSessionId, PaperSessionStartRequest,
@@ -65,6 +65,19 @@ struct ShadowInputDigest<'a> {
 /// # Errors
 /// Rejects invalid candidate policies, unsupported session configuration, or warmup bounds.
 pub(crate) fn prepare(context: PaperShadowContext) -> Result<PaperShadowReadPlan, LabError> {
+    // Saved shadow input is keyed by interval on the request market only.
+    if [&context.baseline_policy, &context.candidate_policy]
+        .iter()
+        .any(|policy| {
+            policy
+                .definition
+                .has_external_market_sources(&context.request.market)
+        })
+    {
+        return Err(LabError::InvalidConfig(
+            "paper shadow replay supports same-market policy indicators only".into(),
+        ));
+    }
     let market_start = context
         .configuration
         .markets
@@ -217,11 +230,8 @@ fn replay_candidate(
                 processed_at,
             )?
         } else {
-            let mut source_frame = PreparedPaperSourceFrame::new(
-                &candidate.evaluator,
-                &candidate.market,
-                &event_source_bars,
-            );
+            let mut source_frame =
+                PreparedPaperSourceFrame::new(&candidate.evaluator, &event_source_bars);
             candidate.step_bar_with_prepared_sources(bar, &mut source_frame, None, processed_at)?
         };
         if let Some(reason) = outcome.recovery_required {
@@ -396,7 +406,7 @@ fn source_bars_available_by(
     checkpoint: &PaperMarketCheckpoint,
     requirements: &[(CandleInterval, usize)],
     pre_start: bool,
-) -> BTreeMap<CandleInterval, Vec<CandleObservation>> {
+) -> PaperSourceBars {
     requirements
         .iter()
         .map(|(interval, _)| {
@@ -423,7 +433,7 @@ fn source_bars_available_by(
                 })
                 .map(|source| source.observation.clone())
                 .collect();
-            (*interval, rows)
+            ((checkpoint.market.clone(), *interval), rows)
         })
         .collect()
 }

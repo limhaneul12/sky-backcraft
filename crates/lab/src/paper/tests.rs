@@ -254,7 +254,7 @@ fn saved_preparation_deduplicates_without_advancing_evaluator_and_then_becomes_r
     )?;
     assert_eq!(repeated.sequence, waiting.sequence);
     assert_eq!(store.paper_checkpoint_digests_for_test(id)?, before);
-    let sources = BTreeMap::from([(
+    let sources = btc_sources([(
         CandleInterval::H1,
         constant_bars(
             "preparation-source",
@@ -1466,6 +1466,17 @@ fn paper_start_write_for_interval(
     })
 }
 
+/// Same-market source map for the KRW-BTC checkpoint fixtures.
+fn btc_sources<const N: usize>(
+    streams: [(CandleInterval, Vec<CandleObservation>); N],
+) -> PaperSourceBars {
+    let btc = MarketId::parse_upbit("KRW-BTC").expect("valid market");
+    streams
+        .into_iter()
+        .map(|(interval, rows)| ((btc.clone(), interval), rows))
+        .collect()
+}
+
 fn h1_history(prefix: &str, first_open: UtcTimestamp, closes: &[&str]) -> Vec<CandleObservation> {
     closes
         .iter()
@@ -1831,7 +1842,7 @@ fn paper_mtf_cold_source_defers_without_partial_evaluation_or_cursor_mutation()
     assert!(!checkpoint.feed_sources_until(&no_sources, ts("2025-01-02T10:01:00Z"))?);
     let incomplete_source =
         h1_history("mtf-incomplete-source", ts("2025-01-02T10:00:00Z"), &["82"]);
-    let incomplete_sources = BTreeMap::from([(CandleInterval::H1, incomplete_source)]);
+    let incomplete_sources = btc_sources([(CandleInterval::H1, incomplete_source)]);
 
     let no_source_id = PaperSessionId::new("paper-mtf-no-source-evaluation")?;
     let mut no_source_checkpoint = mtf_checkpoint(&no_source_id, started_at)?;
@@ -1969,7 +1980,7 @@ fn paper_m5_first_bar_waits_for_prestart_h1_h4_warmup_and_reopens_idempotently()
             })
             .collect::<Vec<_>>()
     };
-    let source_bars = BTreeMap::from([
+    let source_bars = btc_sources([
         (
             CandleInterval::H1,
             history("first-h1", CandleInterval::H1, 21),
@@ -2151,7 +2162,7 @@ fn prestart_finer_source_cursor_at_decision_boundary_is_ready()
         "100",
         "100",
     )];
-    let pre_start_sources = BTreeMap::from([(
+    let pre_start_sources = btc_sources([(
         CandleInterval::M5,
         vec![candle_obs_at(
             "pre-start-m5",
@@ -2183,7 +2194,7 @@ fn paper_mtf_bootstraps_from_fresh_contiguous_suffix_before_first_decision()
     let session_id = PaperSessionId::new("paper-mtf-cold-source-bootstrap")?;
     let started_at = ts("2025-01-02T10:00:30Z");
     let mut checkpoint = mtf_checkpoint(&session_id, started_at)?;
-    let sufficient_sources = BTreeMap::from([(
+    let sufficient_sources = btc_sources([(
         CandleInterval::H1,
         h1_history(
             "mtf-fresh-source",
@@ -2263,7 +2274,7 @@ fn provider_coverage_accounts_for_source_suffix_without_advancing_actual_cursor(
         &PaperSessionId::new("paper-proof-source-suffix")?,
         ts("2025-01-02T10:00:30Z"),
     )?;
-    let history = BTreeMap::from([(
+    let history = btc_sources([(
         CandleInterval::H1,
         h1_history("pre-gap", ts("2025-01-02T07:00:00Z"), &["80", "82", "84"]),
     )]);
@@ -2298,7 +2309,7 @@ fn provider_coverage_accounts_for_source_suffix_without_advancing_actual_cursor(
             },
         ],
     }])?;
-    let future = BTreeMap::from([(
+    let future = btc_sources([(
         CandleInterval::H1,
         vec![candle_obs(
             "post",
@@ -2310,7 +2321,7 @@ fn provider_coverage_accounts_for_source_suffix_without_advancing_actual_cursor(
         )],
     )]);
     let before = cp.checkpoint_digest()?;
-    let mut dense = PreparedPaperSourceFrame::new(&cp.evaluator, &cp.market, &future);
+    let mut dense = PreparedPaperSourceFrame::new(&cp.evaluator, &future);
     assert!(!cp.feed_sources_until_prepared(&mut dense, ts("2025-01-02T12:59:00Z"))?);
     assert_eq!(cp.checkpoint_digest()?, before);
     // The later row is not causal at 12:59. Once it closes, the unproved
@@ -2320,8 +2331,8 @@ fn provider_coverage_accounts_for_source_suffix_without_advancing_actual_cursor(
         Err(LabError::DataGap(_))
     ));
     assert_eq!(cp.checkpoint_digest()?, before);
-    let mut sparse = PreparedPaperSourceFrame::new(&cp.evaluator, &cp.market, &future)
-        .with_provider_coverage(&coverage);
+    let mut sparse =
+        PreparedPaperSourceFrame::new(&cp.evaluator, &future).with_provider_coverage(&coverage);
     assert!(cp.feed_sources_until_prepared(&mut sparse, ts("2025-01-02T11:30:00Z"))?);
     assert!(cp.feed_sources_until_prepared(&mut sparse, ts("2025-01-02T12:59:00Z"))?);
     assert_eq!(cp.source_cursors[&CandleInterval::H1], cursor_before);
@@ -2402,7 +2413,7 @@ fn paper_mtf_wait_preserves_pending_and_replays_same_bar_after_h1_arrives()
         started_at,
     )?;
 
-    let mut source_history = BTreeMap::from([(
+    let mut source_history = btc_sources([(
         CandleInterval::H1,
         h1_history("wait-h1", ts("2025-01-02T07:00:00Z"), &["80", "82", "84"]),
     )]);
@@ -2487,9 +2498,8 @@ fn paper_mtf_wait_preserves_pending_and_replays_same_bar_after_h1_arrives()
 
     let before = serde_json::to_value(&checkpoint)?;
     let account_before = serde_json::to_value(checkpoint.engine_state.account.state()?)?;
-    let mut unavailable =
-        PreparedPaperSourceFrame::new(&checkpoint.evaluator, &checkpoint.market, &source_history)
-            .with_provider_coverage(&coverage);
+    let mut unavailable = PreparedPaperSourceFrame::new(&checkpoint.evaluator, &source_history)
+        .with_provider_coverage(&coverage);
     let waiting = checkpoint.step_bar_with_prepared_sources(
         &next_bar,
         &mut unavailable,
@@ -2507,7 +2517,7 @@ fn paper_mtf_wait_preserves_pending_and_replays_same_bar_after_h1_arrives()
     );
 
     source_history
-        .get_mut(&CandleInterval::H1)
+        .get_mut(&(MarketId::parse_upbit("KRW-BTC")?, CandleInterval::H1))
         .expect("H1 history exists")
         .push(candle_obs_at(
             "wait-h1-post-absence",
@@ -2517,9 +2527,8 @@ fn paper_mtf_wait_preserves_pending_and_replays_same_bar_after_h1_arrives()
             "86",
             "86",
         ));
-    let mut available =
-        PreparedPaperSourceFrame::new(&checkpoint.evaluator, &checkpoint.market, &source_history)
-            .with_provider_coverage(&coverage);
+    let mut available = PreparedPaperSourceFrame::new(&checkpoint.evaluator, &source_history)
+        .with_provider_coverage(&coverage);
     let advanced = checkpoint.step_bar_with_prepared_sources(
         &next_bar,
         &mut available,
@@ -2545,9 +2554,8 @@ fn paper_mtf_wait_preserves_pending_and_replays_same_bar_after_h1_arrives()
     let events_after_advance = checkpoint.market_event_count;
     let signals_after_advance = checkpoint.engine_state.signals.len();
     let fills_after_advance = checkpoint.engine_state.fills.len();
-    let mut replay =
-        PreparedPaperSourceFrame::new(&checkpoint.evaluator, &checkpoint.market, &source_history)
-            .with_provider_coverage(&coverage);
+    let mut replay = PreparedPaperSourceFrame::new(&checkpoint.evaluator, &source_history)
+        .with_provider_coverage(&coverage);
     let duplicate = checkpoint.step_bar_with_prepared_sources(
         &next_bar,
         &mut replay,
@@ -2569,7 +2577,7 @@ fn paper_mtf_trailing_source_suffix_waits_but_later_actual_bar_keeps_interior_ga
         &PaperSessionId::new("paper-mtf-trailing-vs-interior")?,
         ts("2025-01-02T10:00:30Z"),
     )?;
-    let history = BTreeMap::from([(
+    let history = btc_sources([(
         CandleInterval::H1,
         h1_history(
             "trailing-h1",
@@ -2579,15 +2587,14 @@ fn paper_mtf_trailing_source_suffix_waits_but_later_actual_bar_keeps_interior_ga
     )]);
     assert!(checkpoint.feed_sources_until(&history, ts("2025-01-02T10:00:00Z"))?);
     let before = serde_json::to_value(&checkpoint)?;
-    let mut no_new_source =
-        PreparedPaperSourceFrame::new(&checkpoint.evaluator, &checkpoint.market, &history);
+    let mut no_new_source = PreparedPaperSourceFrame::new(&checkpoint.evaluator, &history);
     assert!(
         !checkpoint.feed_sources_until_prepared(&mut no_new_source, ts("2025-01-02T11:00:00Z"))?
     );
     assert_eq!(serde_json::to_value(&checkpoint)?, before);
 
     let coverage = verified_h1_omission_10_to_11(&checkpoint.market)?;
-    let later_h1 = BTreeMap::from([(
+    let later_h1 = btc_sources([(
         CandleInterval::H1,
         vec![candle_obs_at(
             "interior-gap-later-h1",
@@ -2598,9 +2605,8 @@ fn paper_mtf_trailing_source_suffix_waits_but_later_actual_bar_keeps_interior_ga
             "90",
         )],
     )]);
-    let mut interior =
-        PreparedPaperSourceFrame::new(&checkpoint.evaluator, &checkpoint.market, &later_h1)
-            .with_provider_coverage(&coverage);
+    let mut interior = PreparedPaperSourceFrame::new(&checkpoint.evaluator, &later_h1)
+        .with_provider_coverage(&coverage);
     assert!(matches!(
         checkpoint.feed_sources_until_prepared(&mut interior, ts("2025-01-02T13:00:00Z")),
         Err(LabError::DataGap(_))
@@ -2620,7 +2626,7 @@ fn paper_mtf_reuses_source_then_waits_and_retries_missing_completed_boundary()
     let started_at = ts("2025-01-02T10:00:30Z");
     let boundary = crate::scheduling::latest_completed_boundary(started_at, CandleInterval::M1)?;
     let mut checkpoint = mtf_checkpoint(&session_id, started_at)?;
-    let h1_sources = BTreeMap::from([(
+    let h1_sources = btc_sources([(
         CandleInterval::H1,
         h1_history(
             "mtf-boundary-source",
@@ -2705,7 +2711,7 @@ fn paper_mtf_reuses_source_then_waits_and_retries_missing_completed_boundary()
     assert_eq!(checkpoint.signal_count, signals_before_gap);
     assert_eq!(checkpoint.fill_count, 0);
     assert!(checkpoint.engine_state.orders.is_empty());
-    let arrived = BTreeMap::from([(
+    let arrived = btc_sources([(
         CandleInterval::H1,
         h1_history("mtf-late-source", boundary, &["86"]),
     )]);
@@ -2760,8 +2766,8 @@ fn paper_mtf_source_rows_validate_lazily_and_preserve_duplicate_semantics()
 
     let mut lazy = base.clone();
     let mut without_future = base.clone();
-    let future_sources = BTreeMap::from([(CandleInterval::H1, with_future_rows)]);
-    let historical_sources = BTreeMap::from([(CandleInterval::H1, valid_history.clone())]);
+    let future_sources = btc_sources([(CandleInterval::H1, with_future_rows)]);
+    let historical_sources = btc_sources([(CandleInterval::H1, valid_history.clone())]);
     assert!(lazy.feed_sources_until(&future_sources, source_boundary)?);
     assert!(without_future.feed_sources_until(&historical_sources, source_boundary)?);
     assert_eq!(
@@ -2788,7 +2794,7 @@ fn paper_mtf_source_rows_validate_lazily_and_preserve_duplicate_semantics()
             .clone(),
     );
     let mut identical_checkpoint = base.clone();
-    let identical_sources = BTreeMap::from([(CandleInterval::H1, identical_rows)]);
+    let identical_sources = btc_sources([(CandleInterval::H1, identical_rows)]);
     assert!(identical_checkpoint.feed_sources_until(&identical_sources, source_boundary)?);
     assert_eq!(
         identical_checkpoint.source_cursors[&CandleInterval::H1].completed_bars,
@@ -2808,7 +2814,7 @@ fn paper_mtf_source_rows_validate_lazily_and_preserve_duplicate_semantics()
     conflicting_rows.push(conflicting_duplicate);
     let mut conflicting_checkpoint = base;
     let before_conflicting_duplicate = conflicting_checkpoint.checkpoint_digest()?;
-    let conflicting_sources = BTreeMap::from([(CandleInterval::H1, conflicting_rows)]);
+    let conflicting_sources = btc_sources([(CandleInterval::H1, conflicting_rows)]);
     assert!(matches!(
         conflicting_checkpoint.feed_sources_until(&conflicting_sources, source_boundary),
         Err(LabError::DataCorrupt(_))
@@ -2854,7 +2860,7 @@ fn paper_mtf_multi_interval_cold_source_defers_after_ready_plan_without_mutation
         "100",
         "100",
     );
-    let sources = BTreeMap::from([(CandleInterval::M5, vec![ready_m5])]);
+    let sources = btc_sources([(CandleInterval::M5, vec![ready_m5])]);
     let before = checkpoint.checkpoint_digest()?;
 
     assert!(!checkpoint.feed_sources_until(&sources, decision_close)?);
@@ -2874,7 +2880,7 @@ fn paused_mtf_source_suffix_wait_preserves_prior_observation_until_arrival()
     let session_id = PaperSessionId::new("paper-mtf-paused-source-gap")?;
     let started_at = ts("2025-01-02T10:00:30Z");
     let mut checkpoint = mtf_checkpoint(&session_id, started_at)?;
-    let source_history = BTreeMap::from([(
+    let source_history = btc_sources([(
         CandleInterval::H1,
         h1_history(
             "mtf-paused-source",
@@ -2904,7 +2910,7 @@ fn paused_mtf_source_suffix_wait_preserves_prior_observation_until_arrival()
     assert!(outcome.recovery_required.is_none());
     assert_eq!(checkpoint.checkpoint_digest()?, before);
     assert!(!checkpoint.prior_bar_evaluated);
-    let arrived = BTreeMap::from([(
+    let arrived = btc_sources([(
         CandleInterval::H1,
         h1_history(
             "mtf-paused-late-source",
@@ -5617,48 +5623,120 @@ fn export_p13_paper_mtf_fixture_for_native_acceptance() -> Result<(), Box<dyn st
 }
 
 #[test]
-fn paper_checkpoint_fails_closed_on_external_source_market_policy() -> Result<(), LabError> {
-    let btc = MarketId::parse_upbit("KRW-BTC")?;
-    let xrp = MarketId::parse_upbit("KRW-XRP")?;
-    let definition = PolicyDefinition {
-        schema_version: crate::contracts::POLICY_SCHEMA_VERSION.into(),
-        name: "cross_market_btc_filter".into(),
-        description: "uses KRW-BTC H1 reference feed".into(),
-        program: PolicyProgram::Rules {
-            program: RulesProgram {
-                indicators: vec![PolicyIndicator {
-                    id: "btc_h1_sma".into(),
-                    indicator: PolicyIndicatorKind::Sma { window: 2 },
-                    source_interval: Some(CandleInterval::H1),
-                    source_market: Some(btc),
-                }],
-                states: Vec::new(),
-                rules: Vec::new(),
-                fallback: PolicyTarget::Hold,
-                signal_expiry: PolicySignalExpiry::EndOfRange,
-                condition_roles: Vec::new(),
+fn same_market_checkpoint_json_is_byte_stable_without_external_source_cursors()
+-> Result<(), Box<dyn std::error::Error>> {
+    let started_at = ts("2025-01-02T00:00:00Z");
+    let mut checkpoint = mtf_checkpoint(&PaperSessionId::new("paper-compat-pin")?, started_at)?;
+    let sources = btc_sources([(
+        CandleInterval::H1,
+        h1_history(
+            "compat-h1",
+            ts("2025-01-01T21:00:00Z"),
+            &["100", "101", "102"],
+        ),
+    )]);
+    checkpoint.warm_up_pre_start(&[], &sources, None, started_at)?;
+    let decision = candle_obs(
+        "compat-m1",
+        "KRW-BTC",
+        CandleInterval::M1,
+        "2025-01-02T00:00:00Z",
+        "102",
+        "103",
+    );
+    let outcome = checkpoint.step_bar(&decision, &sources, None, ts("2025-01-02T00:01:00Z"))?;
+    assert!(outcome.did_advance);
+
+    assert_eq!(
+        checkpoint
+            .source_cursors
+            .get(&CandleInterval::H1)
+            .map(|cursor| cursor.completed_bars),
+        Some(3)
+    );
+
+    // Pinned from the stored-row encoding (`serde_json::to_string` + `of_bytes`)
+    // before external source cursors existed.
+    let json = serde_json::to_string(&checkpoint)?;
+    assert_eq!(
+        ContentHash::of_bytes(json.as_bytes()).as_str(),
+        "a93f747f3a80fafd104829c870cc1cb3bb9d7cea4531c095d55750a95a0896d4"
+    );
+    assert!(!json.contains("external_source_cursors"));
+    let reparsed: PaperMarketCheckpoint = serde_json::from_str(&json)?;
+    assert_eq!(serde_json::to_string(&reparsed)?, json);
+    Ok(())
+}
+
+fn source_ref_indicator(
+    id: &str,
+    indicator: PolicyIndicatorKind,
+    source_interval: Option<CandleInterval>,
+    source_market: Option<&str>,
+) -> PolicyIndicator {
+    PolicyIndicator {
+        id: id.into(),
+        indicator,
+        source_interval,
+        source_market: source_market.map(|code| MarketId::parse_upbit(code).expect("valid market")),
+    }
+}
+
+/// KRW-XRP M15 decisions gated by KRW-BTC H1 SMA(2) > 150, the fixture of
+/// `policy_engine::tests::cross_market_backtest_enforces_strict_causality_pit_invariance_and_fail_closed_admission`.
+fn btc_regime_filter_revision() -> FrozenPolicyRevision {
+    let mut revision = rules_revision_with_indicators(
+        "xrp-btc-filter",
+        "xrp-btc-filter-rev1",
+        "xrp_with_btc_h1_filter",
+        vec![
+            source_ref_indicator("xrp_close", PolicyIndicatorKind::Close, None, None),
+            source_ref_indicator(
+                "btc_h1_sma2",
+                PolicyIndicatorKind::Sma { window: 2 },
+                Some(CandleInterval::H1),
+                Some("KRW-BTC"),
+            ),
+        ],
+    );
+    let PolicyProgram::Rules { program } = &mut revision.definition.program else {
+        unreachable!("cross-market fixture has a rules program");
+    };
+    program.rules = vec![PolicyRule {
+        id: "btc_regime_long".into(),
+        condition: BoolExpr::Compare {
+            comparison: CompareOp::Gt,
+            left: NumericExpr::Indicator {
+                id: "btc_h1_sma2".into(),
             },
+            right: NumericExpr::Constant { value: 150.0 },
         },
-    };
-    let digest = ContentHash::of_value(&definition)?;
-    let revision = FrozenPolicyRevision {
-        reference: PolicyRevisionRef {
-            policy_id: PolicyId::new("paper-cross-market")?,
-            revision_id: PolicyRevisionId::new("paper-cross-market-rev1")?,
-            definition_digest: digest,
+        target: PolicyTarget::Weight {
+            value: NumericExpr::Constant { value: 1.0 },
         },
-        revision_number: 1,
-        parent_revision_id: None,
-        family: StrategyKind::Other,
-        origin: PolicyOrigin::User,
-        definition,
+    }];
+    program.fallback = PolicyTarget::Weight {
+        value: NumericExpr::Constant { value: 0.0 },
     };
-    let err = PaperMarketCheckpoint::new(
-        &PaperSessionId::new("paper-cross-market-session")?,
-        xrp,
-        &revision,
-        CandleInterval::M15,
-        CandleInterval::M15,
+    revision.family = StrategyKind::Other;
+    revision.reference.definition_digest =
+        ContentHash::of_value(&revision.definition).expect("definition digest");
+    revision
+}
+
+fn rules_checkpoint_on(
+    session_id: &str,
+    market: &str,
+    interval: CandleInterval,
+    started_at: UtcTimestamp,
+    revision: &FrozenPolicyRevision,
+) -> Result<PaperMarketCheckpoint, LabError> {
+    PaperMarketCheckpoint::new(
+        &PaperSessionId::new(session_id)?,
+        MarketId::parse_upbit(market)?,
+        revision,
+        interval,
+        interval,
         0,
         ExecutionPolicy::NextBarOpen {
             participation_cap: Weight::new(Decimal::ONE)?,
@@ -5666,31 +5744,1640 @@ fn paper_checkpoint_fails_closed_on_external_source_market_policy() -> Result<()
         QuoteAmount::new(Decimal::from(100_000))?,
         zero_cost_policy(),
         simple_rules(),
-        ts("2025-01-01T00:00:00Z"),
+        started_at,
     )
-    .expect_err("cross-market policy on KRW-XRP must fail closed in paper");
-    assert!(
-        matches!(
-            err,
-            LabError::InvalidConfig(ref message)
-                if message.contains("same-market policy indicators only")
-        ),
-        "unexpected error: {err:?}"
+}
+
+fn contiguous_bars(
+    market: &str,
+    interval: CandleInterval,
+    first_open: UtcTimestamp,
+    closes: &[&str],
+) -> Vec<CandleObservation> {
+    closes
+        .iter()
+        .enumerate()
+        .map(|(index, close)| {
+            let offset =
+                interval.duration() * i32::try_from(index).expect("fixture count fits i32");
+            candle_obs_at(
+                &format!("{market}-{interval:?}-{index}"),
+                market,
+                interval,
+                UtcTimestamp(first_open.0 + offset),
+                close,
+                close,
+            )
+        })
+        .collect()
+}
+
+/// Step each actual decision bar at its close and collect the emitted signals.
+fn step_signals(
+    checkpoint: &mut PaperMarketCheckpoint,
+    bars: &[CandleObservation],
+    sources: &PaperSourceBars,
+) -> Result<Vec<SignalRecord>, LabError> {
+    let mut signals = Vec::new();
+    for bar in bars {
+        let outcome = checkpoint.step_bar(bar, sources, None, bar.candle.close_time_utc)?;
+        assert!(
+            outcome.did_advance,
+            "decision bar closing {} must advance",
+            bar.candle.close_time_utc
+        );
+        signals.extend(outcome.events.into_iter().flat_map(|event| event.signals));
+    }
+    Ok(signals)
+}
+
+fn policy_value(signal: &SignalRecord, id: &str) -> f64 {
+    signal
+        .indicators
+        .policy_values
+        .iter()
+        .find(|value| value.id == id)
+        .unwrap_or_else(|| panic!("signal at {} lacks {id}", signal.signal_time))
+        .value
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture drives the paper checkpoint and the historical engine over identical bars"
+)]
+fn paper_external_source_market_matches_hand_computed_backtest_without_lookahead()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::contracts::{
+        CollectRequest, DatasetManifest, DatasetSnapshot, DatasetStatus, MarketDataOrigin,
+    };
+    let btc = MarketId::parse_upbit("KRW-BTC")?;
+    let xrp = MarketId::parse_upbit("KRW-XRP")?;
+    let revision = btc_regime_filter_revision();
+    // KRW-BTC H1 closes from 00:00; the 04:00..05:00 bar and the 05:00..06:00
+    // suffix close after the last decision (04:45) and must not leak into it.
+    let btc_h1 = contiguous_bars(
+        "KRW-BTC",
+        CandleInterval::H1,
+        ts("2025-01-01T00:00:00Z"),
+        &["100", "100", "200", "300", "50", "9999"],
+    );
+    let xrp_m15 = contiguous_bars(
+        "KRW-XRP",
+        CandleInterval::M15,
+        ts("2025-01-01T01:00:00Z"),
+        &["1000"; 20],
+    );
+    // Session-market H1 bars are not a stream of this policy and must stay unread.
+    let xrp_h1 = contiguous_bars(
+        "KRW-XRP",
+        CandleInterval::H1,
+        ts("2025-01-01T00:00:00Z"),
+        &["1000000"; 6],
+    );
+    let sources: PaperSourceBars = BTreeMap::from([
+        ((btc.clone(), CandleInterval::H1), btc_h1.clone()),
+        ((xrp.clone(), CandleInterval::H1), xrp_h1),
+    ]);
+
+    let eval_start = ts("2025-01-01T02:00:00Z");
+    let mut checkpoint = rules_checkpoint_on(
+        "paper-xmarket-parity",
+        "KRW-XRP",
+        CandleInterval::M15,
+        eval_start,
+        &revision,
+    )?;
+    // Bars closing 02:00..04:45 are decisions; the 04:45..05:00 bar evaluates the last one.
+    let signals = step_signals(&mut checkpoint, &xrp_m15[3..=15], &sources)?;
+    let paper = signals
+        .iter()
+        .map(|signal| {
+            (
+                signal.signal_time,
+                policy_value(signal, "btc_h1_sma2"),
+                signal.raw_target_weight.get(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(paper.len(), 12);
+    for (signal_time, btc_sma, raw_target) in &paper {
+        let (expected_sma, expected_target) = if *signal_time < ts("2025-01-01T03:00:00Z") {
+            (100.0, Decimal::ZERO)
+        } else if *signal_time < ts("2025-01-01T04:00:00Z") {
+            (150.0, Decimal::ZERO)
+        } else {
+            (250.0, Decimal::ONE)
+        };
+        assert!(
+            (btc_sma - expected_sma).abs() < 1e-9,
+            "at {signal_time} expected KRW-BTC H1 SMA {expected_sma}, got {btc_sma}"
+        );
+        assert_eq!(*raw_target, expected_target, "raw target at {signal_time}");
+    }
+    // The bar closing at 03:00 is in the map for the 02:45 decision but closes
+    // after it; the 03:00 decision closes exactly with it and uses it.
+    assert_eq!(paper[3].0, ts("2025-01-01T02:45:00Z"));
+    assert!((paper[3].1 - 100.0).abs() < 1e-9);
+    assert_eq!(paper[4].0, ts("2025-01-01T03:00:00Z"));
+    assert!((paper[4].1 - 150.0).abs() < 1e-9);
+
+    assert!(checkpoint.source_cursors.is_empty());
+    let cursor = &checkpoint.external_source_cursors[&btc][&CandleInterval::H1];
+    assert_eq!(cursor.last_bar_close_utc, Some(ts("2025-01-01T04:00:00Z")));
+    assert_eq!(cursor.completed_bars, 4);
+    let json = serde_json::to_string(&checkpoint)?;
+    let reparsed: PaperMarketCheckpoint = serde_json::from_str(&json)?;
+    assert_eq!(
+        reparsed.external_source_cursors,
+        checkpoint.external_source_cursors
+    );
+    assert_eq!(serde_json::to_string(&reparsed)?, json);
+
+    // The historical engine over the same bars yields the same decision sequence.
+    let eval_range = UtcRange::new(eval_start, ts("2025-01-01T05:00:00Z"))?;
+    let snapshot = |id: &str,
+                    market: &MarketId,
+                    interval: CandleInterval,
+                    observations: Vec<CandleObservation>|
+     -> Result<DatasetSnapshot, LabError> {
+        let coverage = UtcRange::new(
+            observations[0].candle.open_time_utc,
+            observations[observations.len() - 1].candle.close_time_utc,
+        )?;
+        Ok(DatasetSnapshot {
+            manifest: DatasetManifest {
+                schema_version: "1.0".into(),
+                id: DatasetId::new(id)?,
+                request: CollectRequest {
+                    request_id: RequestId::new(format!("req-{id}"))?,
+                    markets: vec![market.clone()],
+                    range: coverage,
+                    data_resolution: interval,
+                    warmup_bars: 0,
+                    completed_only: true,
+                },
+                coverage,
+                status: DatasetStatus::Ready,
+                row_count: u64::try_from(observations.len()).expect("fixture count fits u64"),
+                normalizer_version: "fixture-v1".into(),
+                gap_policy: "FAIL_CLOSED".into(),
+                semantic_digest: ContentHash::of_value(&observations)?,
+                provenance_digest: ContentHash::of_bytes(id.as_bytes()),
+                raw_objects: Vec::new(),
+                quality_issues: Vec::new(),
+                reuse: None,
+                origin: MarketDataOrigin::SyntheticTestOnly,
+            },
+            observations,
+        })
+    };
+    let datasets = vec![
+        snapshot("ds-xrp-m15", &xrp, CandleInterval::M15, xrp_m15)?,
+        snapshot("ds-btc-h1", &btc, CandleInterval::H1, btc_h1)?,
+    ];
+    let spec = ExperimentSpec {
+        schema_version: "3.0".into(),
+        dataset_ids: datasets
+            .iter()
+            .map(|dataset| dataset.manifest.id.clone())
+            .collect(),
+        markets: vec![xrp],
+        range: eval_range,
+        strategies: Vec::new(),
+        policy_selections: vec![revision.reference.clone()],
+        causal_execution: Some(CausalExecutionPolicy::DeclaredPolicyWarmup),
+        capital_mode: None,
+        decision_interval: CandleInterval::M15,
+        execution_resolution: CandleInterval::M15,
+        latency_ms: 0,
+        initial_cash: QuoteAmount::new(Decimal::from(100_000))?,
+        costs: zero_cost_policy(),
+        execution: ExecutionPolicy::NextBarOpen {
+            participation_cap: Weight::new(Decimal::ONE)?,
+        },
+        protection: None,
+        market_rules: MarketRuleSnapshot {
+            id: RuleSnapshotId::new("cross-market-rules")?,
+            provenance: RuleProvenance::ExplicitScenario,
+            valid_range: eval_range,
+            observed_at: eval_start,
+            source_refs: vec!["synthetic://cross-market".into()],
+            assumption_label: "fixture".into(),
+            min_notional: QuoteAmount::new(Decimal::ONE)?,
+            quantity_step: AssetQuantity::new(Decimal::new(1, 4))?,
+            ticks: vec![TickBand {
+                lower_bound: QuoteAmount::new(Decimal::ZERO)?,
+                tick: PriceKrw::new(Decimal::ONE)?,
+            }],
+            fee_schedule: None,
+            trading_state: None,
+            maintenance_windows: Vec::new(),
+        },
+        market_rules_history: Vec::new(),
+        terminal_policy: TerminalPolicy::LiquidateScenario,
+        evidence_snapshot_id: None,
+        pit_policy: PitPolicy::StrictPit,
+        evidence_unavailable: EvidenceUnavailablePolicy::CashWithMatchedControl,
+        report_clock: ReportClock {
+            timezone: "UTC".into(),
+            min_annualization_days: 1,
+            risk_free_annual: 0.0,
+        },
+        seed: 7,
+    };
+    let plan = crate::planning::resolve_with_policies(
+        &spec,
+        &datasets,
+        None,
+        std::slice::from_ref(&revision),
+    )?;
+    assert_eq!(plan.admissions[0].status, AdmissionStatus::Eligible);
+    let ledger = crate::engine::run_model_with_cache(
+        &plan,
+        &datasets,
+        None,
+        &RunId::new("paper-xmarket-parity-backtest")?,
+        &plan.admissions[0],
+        0,
+        &|| false,
+        None,
+    )?;
+    let backtest = ledger
+        .signals
+        .iter()
+        .filter(|signal| !signal.reasons.contains(&ReasonCode::ArtificialTerminalExit))
+        .map(|signal| {
+            (
+                signal.signal_time,
+                policy_value(signal, "btc_h1_sma2"),
+                signal.raw_target_weight.get(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(paper, backtest);
+    Ok(())
+}
+
+#[test]
+fn paper_defers_on_late_external_bar_then_evaluates_the_decision_once()
+-> Result<(), Box<dyn std::error::Error>> {
+    let btc = MarketId::parse_upbit("KRW-BTC")?;
+    let btc_h1 = contiguous_bars(
+        "KRW-BTC",
+        CandleInterval::H1,
+        ts("2025-01-01T00:00:00Z"),
+        &["100", "100", "200"],
+    );
+    let xrp_m15 = contiguous_bars(
+        "KRW-XRP",
+        CandleInterval::M15,
+        ts("2025-01-01T01:45:00Z"),
+        &["1000"; 6],
+    );
+    let published = BTreeMap::from([((btc.clone(), CandleInterval::H1), btc_h1[..2].to_vec())]);
+    let mut checkpoint = rules_checkpoint_on(
+        "paper-xmarket-late-source",
+        "KRW-XRP",
+        CandleInterval::M15,
+        ts("2025-01-01T02:00:00Z"),
+        &btc_regime_filter_revision(),
+    )?;
+    // Decisions 02:00..02:45 need KRW-BTC only through its 02:00 close.
+    assert_eq!(
+        step_signals(&mut checkpoint, &xrp_m15[..5], &published)?.len(),
+        4
     );
 
-    // Probing a policy that targets KRW-ETH against the default KRW-BTC probe marks it unsupported.
-    let mut eth_rev = revision;
-    if let PolicyProgram::Rules { ref mut program } = eth_rev.definition.program {
-        program.indicators[0].source_market = Some(MarketId::parse_upbit("KRW-ETH")?);
-    }
-    eth_rev.reference.definition_digest = ContentHash::of_value(&eth_rev.definition)?;
-    let option = policy_option_from_revision(&eth_rev);
-    assert!(!option.supported);
-    assert!(
-        option
-            .unavailable_reason
-            .as_deref()
-            .is_some_and(|reason| reason.contains("same-market policy indicators only"))
+    // The 03:15 decision bar is published before the KRW-BTC bar closing at
+    // 03:00 that the pending 03:00 decision needs.
+    let next = &xrp_m15[5];
+    let before = checkpoint.checkpoint_digest()?;
+    let waiting = checkpoint.step_bar(next, &published, None, next.candle.close_time_utc)?;
+    assert!(!waiting.did_advance);
+    assert!(waiting.events.is_empty());
+    assert_eq!(
+        waiting.preparation.map(|preparation| preparation.status),
+        Some(crate::contracts::DecisionPreparationStatus::AwaitingPolicySources)
     );
+    assert_eq!(checkpoint.checkpoint_digest()?, before);
+
+    let arrived = BTreeMap::from([((btc.clone(), CandleInterval::H1), btc_h1)]);
+    let signals = step_signals(&mut checkpoint, std::slice::from_ref(next), &arrived)?;
+    assert_eq!(signals.len(), 1);
+    assert_eq!(signals[0].signal_time, ts("2025-01-01T03:00:00Z"));
+    assert!((policy_value(&signals[0], "btc_h1_sma2") - 150.0).abs() < 1e-9);
+
+    // Re-delivering the same decision bar does not evaluate it again.
+    let replay = checkpoint.step_bar(next, &arrived, None, ts("2025-01-01T03:16:00Z"))?;
+    assert!(!replay.did_advance);
+    assert!(replay.events.is_empty());
+    assert_eq!(checkpoint.signal_count, 5);
+    assert_eq!(
+        checkpoint.external_source_cursors[&btc][&CandleInterval::H1].completed_bars,
+        3
+    );
+    Ok(())
+}
+
+#[test]
+fn paper_external_source_interior_gap_needs_coverage_for_the_source_market()
+-> Result<(), Box<dyn std::error::Error>> {
+    let btc = MarketId::parse_upbit("KRW-BTC")?;
+    let xrp = MarketId::parse_upbit("KRW-XRP")?;
+    let mut checkpoint = rules_checkpoint_on(
+        "paper-xmarket-gap",
+        "KRW-XRP",
+        CandleInterval::M15,
+        ts("2025-01-02T10:00:00Z"),
+        &btc_regime_filter_revision(),
+    )?;
+    let mut rows = contiguous_bars(
+        "KRW-BTC",
+        CandleInterval::H1,
+        ts("2025-01-02T08:00:00Z"),
+        &["100", "100"],
+    );
+    let warm = BTreeMap::from([((btc.clone(), CandleInterval::H1), rows.clone())]);
+    assert!(checkpoint.feed_sources_until(&warm, ts("2025-01-02T10:00:00Z"))?);
+
+    // KRW-BTC has no 10:00..11:00 bar before the 11:00..12:00 bar.
+    rows.push(candle_obs(
+        "btc-after-hole",
+        "KRW-BTC",
+        CandleInterval::H1,
+        "2025-01-02T11:00:00Z",
+        "200",
+        "200",
+    ));
+    let holed = BTreeMap::from([((btc.clone(), CandleInterval::H1), rows)]);
+    let decision_close = ts("2025-01-02T12:00:00Z");
+    let before = checkpoint.checkpoint_digest()?;
+    assert!(matches!(
+        checkpoint.feed_sources_until(&holed, decision_close),
+        Err(LabError::DataGap(_))
+    ));
+    assert_eq!(checkpoint.checkpoint_digest()?, before);
+
+    let session_market_proof = verified_h1_omission_10_to_11(&xrp)?;
+    let mut frame = PreparedPaperSourceFrame::new(&checkpoint.evaluator, &holed)
+        .with_provider_coverage(&session_market_proof);
+    assert!(matches!(
+        checkpoint.feed_sources_until_prepared(&mut frame, decision_close),
+        Err(LabError::DataGap(_))
+    ));
+    assert_eq!(checkpoint.checkpoint_digest()?, before);
+
+    let source_market_proof = verified_h1_omission_10_to_11(&btc)?;
+    let mut frame = PreparedPaperSourceFrame::new(&checkpoint.evaluator, &holed)
+        .with_provider_coverage(&source_market_proof);
+    assert!(checkpoint.feed_sources_until_prepared(&mut frame, decision_close)?);
+    let cursor = &checkpoint.external_source_cursors[&btc][&CandleInterval::H1];
+    assert_eq!(cursor.last_bar_close_utc, Some(decision_close));
+    assert_eq!(cursor.completed_bars, 3);
+    Ok(())
+}
+
+#[test]
+fn paper_same_interval_streams_on_two_markets_read_only_their_own_bars()
+-> Result<(), Box<dyn std::error::Error>> {
+    let btc = MarketId::parse_upbit("KRW-BTC")?;
+    let xrp = MarketId::parse_upbit("KRW-XRP")?;
+    let revision = rules_revision_with_indicators(
+        "paper-two-market-h1",
+        "paper-two-market-h1-r1",
+        "two_market_h1_close",
+        vec![
+            source_ref_indicator(
+                "xrp_h1_close",
+                PolicyIndicatorKind::Close,
+                Some(CandleInterval::H1),
+                None,
+            ),
+            source_ref_indicator(
+                "btc_h1_close",
+                PolicyIndicatorKind::Close,
+                Some(CandleInterval::H1),
+                Some("KRW-BTC"),
+            ),
+        ],
+    );
+    let started_at = ts("2025-01-02T10:00:00Z");
+    let mut checkpoint = rules_checkpoint_on(
+        "paper-two-market-h1",
+        "KRW-XRP",
+        CandleInterval::M15,
+        started_at,
+        &revision,
+    )?;
+    assert!(checkpoint.source_cursors.contains_key(&CandleInterval::H1));
+    assert!(checkpoint.external_source_cursors[&btc].contains_key(&CandleInterval::H1));
+
+    let xrp_h1 = contiguous_bars(
+        "KRW-XRP",
+        CandleInterval::H1,
+        ts("2025-01-02T09:00:00Z"),
+        &["10"],
+    );
+    let btc_h1 = contiguous_bars(
+        "KRW-BTC",
+        CandleInterval::H1,
+        ts("2025-01-02T09:00:00Z"),
+        &["1000"],
+    );
+    let sources = BTreeMap::from([
+        ((xrp.clone(), CandleInterval::H1), xrp_h1.clone()),
+        ((btc.clone(), CandleInterval::H1), btc_h1.clone()),
+    ]);
+    let decisions = contiguous_bars("KRW-XRP", CandleInterval::M15, started_at, &["5", "5"]);
+    let signals = step_signals(&mut checkpoint, &decisions, &sources)?;
+    assert_eq!(signals.len(), 1);
+    assert!((policy_value(&signals[0], "xrp_h1_close") - 10.0).abs() < 1e-9);
+    assert!((policy_value(&signals[0], "btc_h1_close") - 1000.0).abs() < 1e-9);
+    assert_eq!(
+        checkpoint.source_cursors[&CandleInterval::H1].last_bar_digest,
+        Some(xrp_h1[0].content_digest.clone())
+    );
+    assert_eq!(
+        checkpoint.external_source_cursors[&btc][&CandleInterval::H1].last_bar_digest,
+        Some(btc_h1[0].content_digest.clone())
+    );
+
+    // A session-market bar filed under the KRW-BTC stream fails closed.
+    let misfiled = BTreeMap::from([
+        ((xrp, CandleInterval::H1), xrp_h1.clone()),
+        ((btc, CandleInterval::H1), xrp_h1),
+    ]);
+    let mut fresh = rules_checkpoint_on(
+        "paper-two-market-h1-misfiled",
+        "KRW-XRP",
+        CandleInterval::M15,
+        started_at,
+        &revision,
+    )?;
+    assert!(matches!(
+        fresh.feed_sources_until(&misfiled, started_at),
+        Err(LabError::DataCorrupt(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn paper_external_stream_at_the_decision_interval_reaches_the_decision_close()
+-> Result<(), Box<dyn std::error::Error>> {
+    let btc = MarketId::parse_upbit("KRW-BTC")?;
+    let revision = rules_revision_with_indicators(
+        "paper-btc-m15-reference",
+        "paper-btc-m15-reference-r1",
+        "btc_m15_reference",
+        vec![source_ref_indicator(
+            "btc_close",
+            PolicyIndicatorKind::Close,
+            None,
+            Some("KRW-BTC"),
+        )],
+    );
+    let mut checkpoint = rules_checkpoint_on(
+        "paper-btc-m15-reference",
+        "KRW-ETH",
+        CandleInterval::M15,
+        ts("2025-01-02T10:00:00Z"),
+        &revision,
+    )?;
+    assert!(checkpoint.source_cursors.is_empty());
+    assert!(checkpoint.external_source_cursors[&btc].contains_key(&CandleInterval::M15));
+
+    let decisions = contiguous_bars(
+        "KRW-ETH",
+        CandleInterval::M15,
+        ts("2025-01-02T10:00:00Z"),
+        &["5", "5"],
+    );
+    let btc_m15 = contiguous_bars(
+        "KRW-BTC",
+        CandleInterval::M15,
+        ts("2025-01-02T09:45:00Z"),
+        &["100", "200", "300"],
+    );
+    let first = &decisions[0];
+    let before = checkpoint.checkpoint_digest()?;
+    let early = BTreeMap::from([((btc.clone(), CandleInterval::M15), btc_m15[..1].to_vec())]);
+    let waiting = checkpoint.step_bar(first, &early, None, first.candle.close_time_utc)?;
+    assert!(!waiting.did_advance);
+    assert_eq!(checkpoint.checkpoint_digest()?, before);
+
+    // The bar closing at 10:30 is published but closes after the 10:15 decision.
+    let sources = BTreeMap::from([((btc.clone(), CandleInterval::M15), btc_m15)]);
+    let signals = step_signals(&mut checkpoint, &decisions, &sources)?;
+    assert_eq!(signals.len(), 1);
+    assert_eq!(signals[0].signal_time, first.candle.close_time_utc);
+    assert!((policy_value(&signals[0], "btc_close") - 200.0).abs() < 1e-9);
+    assert_eq!(
+        checkpoint.external_source_cursors[&btc][&CandleInterval::M15].last_bar_close_utc,
+        Some(first.candle.close_time_utc)
+    );
+    Ok(())
+}
+
+#[test]
+fn paper_shadow_rejects_external_source_market_baseline_or_candidate()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = PaperFeedTestRoot::new()?;
+    let mut store = crate::storage::Store::open(&root.0)?;
+    let started_at = ts("2025-01-02T00:00:00Z");
+    store
+        .seed_builtin_policies_once(&crate::contracts::builtin_policy_definitions()?, started_at)?;
+    let policy_ref = store
+        .paper_start_options()?
+        .policy_options
+        .into_iter()
+        .find(|option| option.family == StrategyKind::BuyAndHold && option.supported)
+        .expect("supported buy-and-hold fixture policy")
+        .reference;
+    let write = mtf_start_write("paper-shadow-xmarket", policy_ref)?;
+    let session = store.paper_write(&write, started_at)?.session;
+    let PaperSessionWrite::Start {
+        request_id,
+        policy_ref,
+        decision_interval,
+        execution_resolution,
+        latency_ms,
+        execution,
+        markets,
+    } = write
+    else {
+        unreachable!("start fixture is a start write");
+    };
+    let btc = MarketId::parse_upbit("KRW-BTC")?;
+    let same_market = mtf_rules_revision();
+    let external = rules_revision_with_indicators(
+        "paper-shadow-eth-reference",
+        "paper-shadow-eth-reference-r1",
+        "eth_h1_reference",
+        vec![source_ref_indicator(
+            "eth_h1_close",
+            PolicyIndicatorKind::Close,
+            Some(CandleInterval::H1),
+            Some("KRW-ETH"),
+        )],
+    );
+    let context = |baseline: &FrozenPolicyRevision, candidate: &FrozenPolicyRevision| {
+        Ok::<_, LabError>(shadow::PaperShadowContext {
+            request: crate::contracts::PaperShadowRequest {
+                session_id: session.session_id.clone(),
+                market: btc.clone(),
+                expected_session_sequence: session.sequence,
+                expected_baseline_policy_ref: baseline.reference.clone(),
+                candidate_policy_ref: candidate.reference.clone(),
+                cutoff: started_at,
+            },
+            session: session.clone(),
+            configuration: crate::contracts::PaperSessionStartRequest {
+                request_id: request_id.clone(),
+                policy_ref: policy_ref.clone(),
+                decision_interval,
+                execution_resolution,
+                latency_ms,
+                execution: execution.clone(),
+                markets: markets.clone(),
+            },
+            baseline_market: mtf_checkpoint(&session.session_id, started_at)?
+                .to_market_snapshot()?,
+            baseline_policy: baseline.clone(),
+            candidate_policy: candidate.clone(),
+            baseline_events: Vec::new(),
+            decision_bars: Vec::new(),
+        })
+    };
+
+    assert!(shadow::prepare(context(&same_market, &same_market)?).is_ok());
+    for (baseline, candidate) in [(&external, &same_market), (&same_market, &external)] {
+        let rejected = shadow::prepare(context(baseline, candidate)?);
+        assert!(
+            matches!(rejected, Err(LabError::InvalidConfig(ref message)) if message.contains("same-market")),
+            "external source market must be rejected before shadow replay"
+        );
+    }
+    store.close()?;
+    Ok(())
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture family pins checkpoint streams and both option stream lists against the probe market"
+)]
+fn paper_checkpoint_accepts_external_source_market_policy_and_lists_its_feeds()
+-> Result<(), Box<dyn std::error::Error>> {
+    let btc = MarketId::parse_upbit("KRW-BTC")?;
+    let eth = MarketId::parse_upbit("KRW-ETH")?;
+    let revision = btc_regime_filter_revision();
+    let started_at = ts("2025-01-01T00:00:00Z");
+    let on_xrp = rules_checkpoint_on(
+        "paper-cross-market-session",
+        "KRW-XRP",
+        CandleInterval::M15,
+        started_at,
+        &revision,
+    )?;
+    assert!(on_xrp.source_cursors.is_empty());
+    assert_eq!(
+        on_xrp.external_source_cursors,
+        BTreeMap::from([(
+            btc.clone(),
+            BTreeMap::from([(
+                CandleInterval::H1,
+                PaperSourceCursor::empty(CandleInterval::H1)
+            )])
+        )])
+    );
+    // The same reference on its own market is a same-market stream.
+    let on_btc = rules_checkpoint_on(
+        "paper-cross-market-on-btc",
+        "KRW-BTC",
+        CandleInterval::M15,
+        started_at,
+        &revision,
+    )?;
+    assert!(on_btc.external_source_cursors.is_empty());
+    assert!(on_btc.source_cursors.contains_key(&CandleInterval::H1));
+
+    // The option lists explicit feeds from the definition, including the
+    // KRW-BTC feed that the KRW-BTC support probe sees as same-market.
+    let option = policy_option_from_revision(&revision);
+    assert!(option.supported);
+    assert_eq!(option.unavailable_reason, None);
+    assert_eq!(
+        option.external_source_feeds,
+        vec![PaperExternalSourceFeed {
+            market: btc,
+            interval: Some(CandleInterval::H1),
+        }]
+    );
+    let mut eth_revision = revision;
+    let PolicyProgram::Rules { program } = &mut eth_revision.definition.program else {
+        unreachable!("cross-market fixture has a rules program");
+    };
+    program.indicators[1].source_market = Some(eth.clone());
+    eth_revision.reference.definition_digest = ContentHash::of_value(&eth_revision.definition)?;
+    let eth_option = policy_option_from_revision(&eth_revision);
+    assert!(eth_option.supported);
+    assert_eq!(
+        eth_option.external_source_feeds,
+        vec![PaperExternalSourceFeed {
+            market: eth,
+            interval: Some(CandleInterval::H1),
+        }]
+    );
+
+    let same_market = policy_option_from_revision(&mtf_rules_revision());
+    assert!(same_market.external_source_feeds.is_empty());
+    assert!(
+        serde_json::to_value(&same_market)?
+            .get("external_source_feeds")
+            .is_none()
+    );
+
+    // `source_intervals` lists only streams without an explicit market, so it
+    // does not depend on whether the feed names the KRW-BTC probe market.
+    let m15_feeds = |source_market: Option<&str>, session_m15: bool| {
+        let mut indicators = vec![source_ref_indicator(
+            "reference_m15",
+            PolicyIndicatorKind::Close,
+            Some(CandleInterval::M15),
+            source_market,
+        )];
+        if session_m15 {
+            indicators.push(source_ref_indicator(
+                "session_m15",
+                PolicyIndicatorKind::Close,
+                Some(CandleInterval::M15),
+                None,
+            ));
+        }
+        policy_option_from_revision(&rules_revision_with_indicators(
+            "paper-option-m15",
+            "paper-option-m15-r1",
+            "option_m15_feeds",
+            indicators,
+        ))
+    };
+    for (code, session_m15, source_intervals) in [
+        ("KRW-BTC", false, vec![]),
+        ("KRW-ETH", false, vec![]),
+        ("KRW-BTC", true, vec![CandleInterval::M15]),
+    ] {
+        let option = m15_feeds(Some(code), session_m15);
+        assert!(option.supported, "{code} reference must be supported");
+        assert_eq!(
+            option.source_intervals, source_intervals,
+            "{code} {session_m15}"
+        );
+        assert_eq!(
+            option.external_source_feeds,
+            vec![PaperExternalSourceFeed {
+                market: MarketId::parse_upbit(code)?,
+                interval: Some(CandleInterval::M15),
+            }]
+        );
+    }
+    // Without any explicit market the listing is the probe's same-market streams.
+    let unmarketed = policy_option_from_revision(&rules_revision_with_indicators(
+        "paper-option-unmarketed",
+        "paper-option-unmarketed-r1",
+        "option_unmarketed",
+        vec![
+            source_ref_indicator(
+                "h4_close",
+                PolicyIndicatorKind::Close,
+                Some(CandleInterval::H4),
+                None,
+            ),
+            source_ref_indicator(
+                "m15_close",
+                PolicyIndicatorKind::Close,
+                Some(CandleInterval::M15),
+                None,
+            ),
+            source_ref_indicator(
+                "h1_close",
+                PolicyIndicatorKind::Close,
+                Some(CandleInterval::H1),
+                None,
+            ),
+        ],
+    ));
+    assert_eq!(
+        unmarketed.source_intervals,
+        vec![CandleInterval::M15, CandleInterval::H4]
+    );
+    assert!(unmarketed.external_source_feeds.is_empty());
+    Ok(())
+}
+
+/// Persist the KRW-BTC H1 regime filter so a store session can freeze it.
+fn stored_btc_regime_filter(
+    store: &mut crate::storage::Store,
+    at: UtcTimestamp,
+) -> Result<PolicyRevisionRef, LabError> {
+    Ok(store
+        .write_policy(
+            &PolicyWrite::Create {
+                request_id: RequestId::new("paper-xmarket-store-policy")?,
+                definition: btc_regime_filter_revision().definition,
+            },
+            at,
+        )?
+        .snapshot
+        .reference)
+}
+
+/// Publish bars through the owner path and keep the batch for replay.
+fn reconcile_published(
+    store: &mut crate::storage::Store,
+    batches: &mut Vec<(crate::contracts::RawObjectRef, Vec<CandleObservation>)>,
+    bars: Vec<CandleObservation>,
+    at: UtcTimestamp,
+) -> Result<u32, LabError> {
+    let batch = synthetic_store_batch(store, bars, at, "paper external source fixture")?;
+    batches.push(batch.clone());
+    store.reconcile_running_paper_sessions(&[batch], at)
+}
+
+fn store_signals(
+    store: &crate::storage::Store,
+    session_id: &PaperSessionId,
+    market: &MarketId,
+) -> Result<Vec<(UtcTimestamp, f64, Decimal)>, LabError> {
+    Ok(store
+        .paper_list_events(session_id, None, 100)?
+        .items
+        .iter()
+        .filter(|event| event.market.as_ref() == Some(market))
+        .flat_map(|event| &event.signals)
+        .map(|signal| {
+            (
+                signal.signal_time,
+                policy_value(signal, "btc_h1_sma2"),
+                signal.raw_target_weight.get(),
+            )
+        })
+        .collect())
+}
+
+/// Source-indicator audit report for the last signal saved for `market`.
+fn last_signal_source_audit(
+    store: &crate::storage::Store,
+    session_id: &PaperSessionId,
+    market: &MarketId,
+) -> Result<
+    (
+        crate::contracts::SourceIndicatorAuditInput,
+        crate::contracts::ReviewAuditReport,
+    ),
+    LabError,
+> {
+    let as_of_sequence = store
+        .paper_get_session(session_id, ts("2025-01-02T00:00:00Z"))?
+        .session
+        .sequence;
+    let (event_sequence, signal_id) = store
+        .paper_list_events(session_id, None, 100)?
+        .items
+        .iter()
+        .rev()
+        .filter(|event| event.market.as_ref() == Some(market))
+        .find_map(|event| {
+            event
+                .signals
+                .last()
+                .map(|signal| (event.sequence, signal.signal_id.clone()))
+        })
+        .ok_or_else(|| LabError::DataGap(format!("no saved {market} signal")))?;
+    let review = store.paper_review_decision(&crate::contracts::PaperReviewSelection {
+        session_id: session_id.clone(),
+        event_sequence,
+        as_of_sequence,
+        signal_id: Some(signal_id),
+    })?;
+    let input = store
+        .paper_indicator_audit_input(&review, 64)?
+        .ok_or_else(|| LabError::DataGap(format!("no {market} source audit input")))?;
+    let report = crate::reporting::review_audit::audit_source_indicators(&input)?;
+    Ok((input, report))
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one store journey proves stored-source warmup, late-source deferral, trading, replay, verification and audit"
+)]
+fn store_external_source_session_warms_defers_late_source_trades_and_verifies()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = PaperFeedTestRoot::new()?;
+    let mut store = crate::storage::Store::open(&root.0)?;
+    let btc = MarketId::parse_upbit("KRW-BTC")?;
+    let xrp = MarketId::parse_upbit("KRW-XRP")?;
+    let btc_h1 = contiguous_bars(
+        "KRW-BTC",
+        CandleInterval::H1,
+        ts("2025-01-01T00:00:00Z"),
+        &["100", "100", "200", "300"],
+    );
+    // Decisions close 02:15..04:45; the last one stays pending.
+    let xrp_m15 = contiguous_bars(
+        "KRW-XRP",
+        CandleInterval::M15,
+        ts("2025-01-01T02:00:00Z"),
+        &["1000"; 11],
+    );
+    let mut batches = Vec::new();
+
+    // KRW-BTC history is stored before the KRW-XRP session exists.
+    assert_eq!(
+        reconcile_published(
+            &mut store,
+            &mut batches,
+            btc_h1[..2].to_vec(),
+            ts("2025-01-01T02:00:01Z")
+        )?,
+        0
+    );
+    let started_at = ts("2025-01-01T02:00:30Z");
+    let policy_ref = stored_btc_regime_filter(&mut store, started_at)?;
+    let session_id = store
+        .paper_write(
+            &paper_start_write_for_interval(
+                "paper-xmarket-store",
+                policy_ref,
+                CandleInterval::M15,
+                "KRW-XRP",
+            )?,
+            started_at,
+        )?
+        .session
+        .session_id;
+    let started = &store.paper_checkpoints_for_test(&session_id)?[0];
+    assert!(started.source_cursors.is_empty());
+    let warmed = &started.external_source_cursors[&btc][&CandleInterval::H1];
+    assert_eq!(warmed.last_bar_close_utc, Some(ts("2025-01-01T02:00:00Z")));
+    assert_eq!(warmed.completed_bars, 2);
+
+    reconcile_published(
+        &mut store,
+        &mut batches,
+        xrp_m15[..4].to_vec(),
+        ts("2025-01-01T03:00:01Z"),
+    )?;
+    assert_eq!(
+        store_signals(&store, &session_id, &xrp)?,
+        [
+            (ts("2025-01-01T02:15:00Z"), 100.0, Decimal::ZERO),
+            (ts("2025-01-01T02:30:00Z"), 100.0, Decimal::ZERO),
+            (ts("2025-01-01T02:45:00Z"), 100.0, Decimal::ZERO),
+        ]
+    );
+
+    // The next decision bar arrives before the KRW-BTC bar its pending 03:00
+    // decision needs: the session stays RUNNING and unadvanced.
+    let before_late = paper_store_test_snapshot(&store, &session_id, ts("2025-01-01T03:15:01Z"))?;
+    reconcile_published(
+        &mut store,
+        &mut batches,
+        xrp_m15[4..5].to_vec(),
+        ts("2025-01-01T03:15:01Z"),
+    )?;
+    let waiting = paper_store_test_snapshot(&store, &session_id, ts("2025-01-01T03:15:01Z"))?;
+    assert_eq!(waiting.view.state, PaperSessionState::Running);
+    assert_eq!(waiting.checkpoint_digests, before_late.checkpoint_digests);
+    assert_eq!(
+        waiting.view.markets[0].last_finalized_candle_at,
+        before_late.view.markets[0].last_finalized_candle_at
+    );
+    assert_eq!(store_signals(&store, &session_id, &xrp)?.len(), 3);
+
+    // Once it is published the pending decision is evaluated exactly once.
+    reconcile_published(
+        &mut store,
+        &mut batches,
+        btc_h1[2..3].to_vec(),
+        ts("2025-01-01T03:15:02Z"),
+    )?;
+    let signals = store_signals(&store, &session_id, &xrp)?;
+    assert_eq!(signals.len(), 4);
+    assert_eq!(
+        signals[3],
+        (ts("2025-01-01T03:00:00Z"), 150.0, Decimal::ZERO)
+    );
+
+    let mut rest = xrp_m15[5..].to_vec();
+    rest.push(btc_h1[3].clone());
+    let finished_at = ts("2025-01-01T04:45:01Z");
+    reconcile_published(&mut store, &mut batches, rest, finished_at)?;
+    let signals = store_signals(&store, &session_id, &xrp)?;
+    assert_eq!(
+        signals[4..],
+        [
+            (ts("2025-01-01T03:15:00Z"), 150.0, Decimal::ZERO),
+            (ts("2025-01-01T03:30:00Z"), 150.0, Decimal::ZERO),
+            (ts("2025-01-01T03:45:00Z"), 150.0, Decimal::ZERO),
+            (ts("2025-01-01T04:00:00Z"), 250.0, Decimal::ONE),
+            (ts("2025-01-01T04:15:00Z"), 250.0, Decimal::ONE),
+            (ts("2025-01-01T04:30:00Z"), 250.0, Decimal::ONE),
+        ]
+    );
+    let finished = paper_store_test_snapshot(&store, &session_id, finished_at)?;
+    assert_eq!(finished.view.state, PaperSessionState::Running);
+    assert!(finished.view.markets[0].fill_count > 0);
+    let cursor = &store.paper_checkpoints_for_test(&session_id)?[0].external_source_cursors[&btc]
+        [&CandleInterval::H1];
+    assert_eq!(cursor.last_bar_close_utc, Some(ts("2025-01-01T04:00:00Z")));
+    assert_eq!(cursor.completed_bars, 4);
+
+    // Replaying every published batch advances nothing.
+    assert_eq!(
+        store.reconcile_running_paper_sessions(&batches, finished_at)?,
+        0
+    );
+    let replayed = paper_store_test_snapshot(&store, &session_id, finished_at)?;
+    assert_eq!(replayed.checkpoint_digests, finished.checkpoint_digests);
+    assert_eq!(
+        serde_json::to_value(&replayed.events)?,
+        serde_json::to_value(&finished.events)?
+    );
+
+    // Signals record only the decision bar, so the independent verifier passes.
+    assert_eq!(
+        finished.view.markets[0].verification.status,
+        PaperVerificationStatus::Pass,
+        "{:?}",
+        finished.view.markets[0].verification
+    );
+    // KRW-BTC bars are never loaded as KRW-XRP sources; the audit says so.
+    let (input, report) = last_signal_source_audit(&store, &session_id, &xrp)?;
+    assert!(input.source_series.is_empty());
+    assert_eq!(
+        report.status,
+        crate::contracts::ReviewAuditStatus::Unsupported
+    );
+    Ok(())
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one two-market store session proves same-market and external streams of one reference side by side"
+)]
+fn store_two_market_session_reads_one_reference_as_same_market_and_external()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = PaperFeedTestRoot::new()?;
+    let mut store = crate::storage::Store::open(&root.0)?;
+    let btc = MarketId::parse_upbit("KRW-BTC")?;
+    let eth = MarketId::parse_upbit("KRW-ETH")?;
+    let mut batches = Vec::new();
+    let btc_h1 = contiguous_bars(
+        "KRW-BTC",
+        CandleInterval::H1,
+        ts("2025-01-01T00:00:00Z"),
+        &["100", "100", "200"],
+    );
+    reconcile_published(
+        &mut store,
+        &mut batches,
+        btc_h1[..2].to_vec(),
+        ts("2025-01-01T02:00:01Z"),
+    )?;
+    let started_at = ts("2025-01-01T02:00:30Z");
+    let policy_ref = stored_btc_regime_filter(&mut store, started_at)?;
+    let mut start = paper_start_write_for_interval(
+        "paper-xmarket-pair",
+        policy_ref,
+        CandleInterval::M15,
+        "KRW-BTC",
+    )?;
+    let PaperSessionWrite::Start { markets, .. } = &mut start else {
+        unreachable!("start fixture is a start write");
+    };
+    let mut eth_start = markets[0].clone();
+    eth_start.market = eth.clone();
+    markets.push(eth_start);
+    let session_id = store.paper_write(&start, started_at)?.session.session_id;
+
+    let checkpoints = store.paper_checkpoints_for_test(&session_id)?;
+    assert_eq!(checkpoints[0].market, btc);
+    assert!(checkpoints[0].external_source_cursors.is_empty());
+    assert_eq!(
+        checkpoints[0].source_cursors[&CandleInterval::H1].last_bar_close_utc,
+        Some(ts("2025-01-01T02:00:00Z"))
+    );
+    assert_eq!(checkpoints[1].market, eth);
+    assert!(checkpoints[1].source_cursors.is_empty());
+    assert_eq!(
+        checkpoints[1].external_source_cursors[&btc][&CandleInterval::H1].last_bar_close_utc,
+        Some(ts("2025-01-01T02:00:00Z"))
+    );
+    let polls = store
+        .active_running_paper_polls()?
+        .into_iter()
+        .map(|poll| (poll.market, poll.interval, poll.last_bar_close_utc))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        polls,
+        vec![
+            (btc.clone(), CandleInterval::M15, None),
+            (
+                btc.clone(),
+                CandleInterval::H1,
+                Some(ts("2025-01-01T02:00:00Z"))
+            ),
+            (eth.clone(), CandleInterval::M15, None),
+        ]
+    );
+
+    let mut bars = contiguous_bars(
+        "KRW-BTC",
+        CandleInterval::M15,
+        ts("2025-01-01T02:00:00Z"),
+        &["1000"; 5],
+    );
+    bars.extend(contiguous_bars(
+        "KRW-ETH",
+        CandleInterval::M15,
+        ts("2025-01-01T02:00:00Z"),
+        &["1000"; 5],
+    ));
+    bars.push(btc_h1[2].clone());
+    let at = ts("2025-01-01T03:15:01Z");
+    reconcile_published(&mut store, &mut batches, bars, at)?;
+    let expected = [
+        (ts("2025-01-01T02:15:00Z"), 100.0, Decimal::ZERO),
+        (ts("2025-01-01T02:30:00Z"), 100.0, Decimal::ZERO),
+        (ts("2025-01-01T02:45:00Z"), 100.0, Decimal::ZERO),
+        (ts("2025-01-01T03:00:00Z"), 150.0, Decimal::ZERO),
+    ];
+    assert_eq!(store_signals(&store, &session_id, &btc)?, expected);
+    assert_eq!(store_signals(&store, &session_id, &eth)?, expected);
+    let checkpoints = store.paper_checkpoints_for_test(&session_id)?;
+    for checkpoint in &checkpoints {
+        assert_eq!(
+            checkpoint.last_finalized_candle_at,
+            Some(ts("2025-01-01T03:15:00Z")),
+            "{} advances",
+            checkpoint.market
+        );
+    }
+    assert_eq!(
+        checkpoints[0].source_cursors[&CandleInterval::H1],
+        checkpoints[1].external_source_cursors[&btc][&CandleInterval::H1]
+    );
+    let view = store.paper_get_session(&session_id, at)?.session;
+    assert_eq!(view.state, PaperSessionState::Running);
+    for market in &view.markets {
+        assert_eq!(
+            market.verification.status,
+            PaperVerificationStatus::Pass,
+            "{:?}",
+            market.verification
+        );
+    }
+
+    // Bars that close while paused are caught up from the store on resume,
+    // each source stream read from its own market, without new decisions.
+    let paused = store.paper_write(
+        &PaperSessionWrite::Pause {
+            request_id: RequestId::new("paper-xmarket-pair-pause")?,
+            session_id: session_id.clone(),
+            expected_sequence: view.sequence,
+        },
+        ts("2025-01-01T03:15:02Z"),
+    )?;
+    let mut paused_bars = Vec::new();
+    for code in ["KRW-BTC", "KRW-ETH"] {
+        paused_bars.extend(contiguous_bars(
+            code,
+            CandleInterval::M15,
+            ts("2025-01-01T03:15:00Z"),
+            &["1000"; 4],
+        ));
+    }
+    paused_bars.extend(contiguous_bars(
+        "KRW-BTC",
+        CandleInterval::H1,
+        ts("2025-01-01T03:00:00Z"),
+        &["300"],
+    ));
+    reconcile_published(
+        &mut store,
+        &mut batches,
+        paused_bars,
+        ts("2025-01-01T04:15:01Z"),
+    )?;
+    store.paper_write(
+        &PaperSessionWrite::Resume {
+            request_id: RequestId::new("paper-xmarket-pair-resume")?,
+            session_id: session_id.clone(),
+            expected_sequence: paused.session.sequence,
+        },
+        ts("2025-01-01T04:15:02Z"),
+    )?;
+    let resumed = store.paper_checkpoints_for_test(&session_id)?;
+    for checkpoint in &resumed {
+        assert_eq!(
+            checkpoint.last_finalized_candle_at,
+            Some(ts("2025-01-01T04:15:00Z")),
+            "{} catches up",
+            checkpoint.market
+        );
+    }
+    let btc_cursor = &resumed[0].source_cursors[&CandleInterval::H1];
+    assert_eq!(
+        btc_cursor.last_bar_close_utc,
+        Some(ts("2025-01-01T04:00:00Z"))
+    );
+    assert_eq!(btc_cursor.completed_bars, 4);
+    assert_eq!(
+        &resumed[1].external_source_cursors[&btc][&CandleInterval::H1],
+        btc_cursor
+    );
+    assert_eq!(store_signals(&store, &session_id, &btc)?, expected);
+    assert_eq!(store_signals(&store, &session_id, &eth)?, expected);
+
+    // The same reference is audited on its own market and reported unsupported
+    // where it is a cross-market feed.
+    let (btc_input, btc_report) = last_signal_source_audit(&store, &session_id, &btc)?;
+    assert!(!btc_input.source_series.is_empty());
+    assert_eq!(
+        btc_report.status,
+        crate::contracts::ReviewAuditStatus::Verified,
+        "{:?}",
+        btc_report.diagnostics
+    );
+    let (eth_input, eth_report) = last_signal_source_audit(&store, &session_id, &eth)?;
+    assert!(eth_input.source_series.is_empty());
+    assert_eq!(
+        eth_report.status,
+        crate::contracts::ReviewAuditStatus::Unsupported
+    );
+    Ok(())
+}
+
+/// Start a KRW-XRP M15 session over 150 stored KRW-BTC H1 bars whose filter
+/// needs 100 of them, with `decision_window` setting the decision warmup, and
+/// return the warmed KRW-BTC cursor and the signals after two decision bars.
+/// With `history_after_start` the KRW-BTC history is published only after the
+/// session starts, so only the reconcile pre-start warmup can seed it.
+fn first_decision_after_long_source_window(
+    decision_window: usize,
+    history_after_start: bool,
+) -> Result<(PaperSourceCursor, Vec<SignalRecord>), Box<dyn std::error::Error>> {
+    let root = PaperFeedTestRoot::new()?;
+    let mut store = crate::storage::Store::open(&root.0)?;
+    let btc = MarketId::parse_upbit("KRW-BTC")?;
+    let xrp = MarketId::parse_upbit("KRW-XRP")?;
+    let btc_h1 = contiguous_bars(
+        "KRW-BTC",
+        CandleInterval::H1,
+        ts("2025-01-01T00:00:00Z"),
+        &["100"; 150],
+    );
+    let started_at = ts("2025-01-07T06:00:30Z");
+    assert_eq!(
+        btc_h1[149].candle.close_time_utc,
+        ts("2025-01-07T06:00:00Z")
+    );
+    let mut batches = Vec::new();
+    let btc_h1 = if history_after_start {
+        Some(btc_h1)
+    } else {
+        reconcile_published(&mut store, &mut batches, btc_h1, ts("2025-01-07T06:00:01Z"))?;
+        None
+    };
+    // Pre-start decision bars ending at the started boundary for the warmup.
+    let pre_start = decision_window.saturating_sub(1);
+    if pre_start > 0 {
+        let first_open = UtcTimestamp(
+            ts("2025-01-07T06:00:00Z").0
+                - chrono::Duration::minutes(15 * i64::try_from(pre_start)?),
+        );
+        reconcile_published(
+            &mut store,
+            &mut batches,
+            contiguous_bars(
+                "KRW-XRP",
+                CandleInterval::M15,
+                first_open,
+                &vec!["1000"; pre_start],
+            ),
+            ts("2025-01-07T06:00:02Z"),
+        )?;
+    }
+    let mut definition = btc_regime_filter_revision().definition;
+    let PolicyProgram::Rules { program } = &mut definition.program else {
+        unreachable!("cross-market fixture has a rules program");
+    };
+    if decision_window > 1 {
+        program.indicators[0].indicator = PolicyIndicatorKind::Sma {
+            window: decision_window,
+        };
+    }
+    // Keep the fixture's indicator id; only its window outgrows the
+    // decision-stream pre-start limit of 64 rows.
+    program.indicators[1].indicator = PolicyIndicatorKind::Sma { window: 100 };
+    let policy_ref = store
+        .write_policy(
+            &PolicyWrite::Create {
+                request_id: RequestId::new("paper-xmarket-sma100-policy")?,
+                definition,
+            },
+            started_at,
+        )?
+        .snapshot
+        .reference;
+    let session_id = store
+        .paper_write(
+            &paper_start_write_for_interval(
+                "paper-xmarket-sma100",
+                policy_ref,
+                CandleInterval::M15,
+                "KRW-XRP",
+            )?,
+            started_at,
+        )?
+        .session
+        .session_id;
+    if let Some(btc_h1) = btc_h1 {
+        reconcile_published(&mut store, &mut batches, btc_h1, ts("2025-01-07T06:00:40Z"))?;
+    }
+    reconcile_published(
+        &mut store,
+        &mut batches,
+        contiguous_bars(
+            "KRW-XRP",
+            CandleInterval::M15,
+            ts("2025-01-07T06:00:00Z"),
+            &["1000"; 2],
+        ),
+        ts("2025-01-07T06:30:01Z"),
+    )?;
+    let cursor = store.paper_checkpoints_for_test(&session_id)?[0].external_source_cursors[&btc]
+        [&CandleInterval::H1]
+        .clone();
+    let signals = store
+        .paper_list_events(&session_id, None, 100)?
+        .items
+        .iter()
+        .filter(|event| event.market.as_ref() == Some(&xrp))
+        .flat_map(|event| event.signals.clone())
+        .collect::<Vec<_>>();
+    Ok((cursor, signals))
+}
+
+#[test]
+fn store_external_long_window_source_warms_from_stored_history_before_first_decision()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Decision warmup 1 seeds sources at the start time.
+    let (cursor, signals) = first_decision_after_long_source_window(1, false)?;
+    assert_eq!(cursor.last_bar_close_utc, Some(ts("2025-01-07T06:00:00Z")));
+    // A cold stream seeds from exactly its required contiguous suffix.
+    assert_eq!(cursor.completed_bars, 100);
+    assert_eq!(signals.len(), 1);
+    assert_eq!(signals[0].signal_time, ts("2025-01-07T06:15:00Z"));
+    assert!((policy_value(&signals[0], "btc_h1_sma2") - 100.0).abs() < 1e-9);
+
+    // Decision warmup 3 seeds sources at the first warmup bar (05:45), whose
+    // KRW-BTC boundary is one H1 bar before the start boundary.
+    let (cursor, signals) = first_decision_after_long_source_window(3, false)?;
+    assert_eq!(cursor.last_bar_close_utc, Some(ts("2025-01-07T06:00:00Z")));
+    assert_eq!(cursor.completed_bars, 101);
+    assert_eq!(signals.len(), 1);
+    assert_eq!(signals[0].signal_time, ts("2025-01-07T06:15:00Z"));
+
+    // History published after the start finds the stream cold, so only the
+    // reconcile pre-start warmup can seed it.
+    let (cursor, signals) = first_decision_after_long_source_window(1, true)?;
+    assert_eq!(cursor.last_bar_close_utc, Some(ts("2025-01-07T06:00:00Z")));
+    assert_eq!(cursor.completed_bars, 100);
+    assert_eq!(signals.len(), 1);
+    assert_eq!(signals[0].signal_time, ts("2025-01-07T06:15:00Z"));
+    Ok(())
+}
+
+/// KRW-BTC M5 closes `opens_from` onward, skipping any open in `without`.
+fn btc_m5_bars(
+    opens_from: UtcTimestamp,
+    count: usize,
+    without: &[UtcTimestamp],
+) -> Vec<CandleObservation> {
+    contiguous_bars(
+        "KRW-BTC",
+        CandleInterval::M5,
+        opens_from,
+        &vec!["100"; count],
+    )
+    .into_iter()
+    .filter(|bar| !without.contains(&bar.candle.open_time_utc))
+    .collect()
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one store journey proves a source-market feed gap, its exact recovery reads and an idempotent explicit resume"
+)]
+fn store_source_market_feed_gap_resumes_explicitly_with_exact_source_reads()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = PaperFeedTestRoot::new()?;
+    let mut store = crate::storage::Store::open(&root.0)?;
+    let btc = MarketId::parse_upbit("KRW-BTC")?;
+    let xrp = MarketId::parse_upbit("KRW-XRP")?;
+    let missing = ts("2025-01-01T10:20:00Z");
+    let mut batches = Vec::new();
+
+    // KRW-XRP H1 decisions read KRW-BTC M5 closes.
+    reconcile_published(
+        &mut store,
+        &mut batches,
+        btc_m5_bars(ts("2025-01-01T09:55:00Z"), 1, &[]),
+        ts("2025-01-01T10:00:01Z"),
+    )?;
+    let started_at = ts("2025-01-01T10:00:30Z");
+    let policy_ref = store
+        .write_policy(
+            &PolicyWrite::Create {
+                request_id: RequestId::new("paper-source-feed-gap-policy")?,
+                definition: rules_revision_with_indicators(
+                    "xrp-btc-m5",
+                    "xrp-btc-m5-rev1",
+                    "xrp_with_btc_m5_close",
+                    vec![source_ref_indicator(
+                        "btc_m5_close",
+                        PolicyIndicatorKind::Close,
+                        Some(CandleInterval::M5),
+                        Some("KRW-BTC"),
+                    )],
+                )
+                .definition,
+            },
+            started_at,
+        )?
+        .snapshot
+        .reference;
+    let session_id = store
+        .paper_write(
+            &paper_start_write_for_interval(
+                "paper-source-feed-gap",
+                policy_ref,
+                CandleInterval::H1,
+                "KRW-XRP",
+            )?,
+            started_at,
+        )?
+        .session
+        .session_id;
+
+    // The KRW-BTC 10:20 bar is missing while later bars before the first
+    // decision close are present: the session stops on the source market.
+    let gap_at = ts("2025-01-01T12:00:05Z");
+    let mut rows = contiguous_bars(
+        "KRW-XRP",
+        CandleInterval::H1,
+        ts("2025-01-01T10:00:00Z"),
+        &["1000", "1000"],
+    );
+    rows.extend(btc_m5_bars(ts("2025-01-01T10:00:00Z"), 12, &[missing]));
+    reconcile_published(&mut store, &mut batches, rows, gap_at)?;
+    let before = paper_store_test_snapshot(&store, &session_id, gap_at)?;
+    assert_eq!(before.view.state, PaperSessionState::RecoveryRequired);
+    assert_eq!(
+        before.view.recovery_cause,
+        Some(PaperRecoveryCause::FeedGap)
+    );
+    assert!(
+        before
+            .view
+            .recovery_detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("paper source gap for KRW-BTC M5")),
+        "{:?}",
+        before.view.recovery_detail
+    );
+    assert_eq!(before.view.markets[0].last_finalized_candle_at, None);
+
+    // Recovery reads cover the external stream at its own cursor.
+    let requirements = store
+        .paper_recovery_poll_requirements(&session_id, before.view.sequence)?
+        .ok_or("feed-gap session has recovery reads")?;
+    assert_eq!(
+        requirements
+            .iter()
+            .map(|item| (item.market.clone(), item.interval, item.last_bar_close_utc))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                btc.clone(),
+                CandleInterval::M5,
+                Some(ts("2025-01-01T10:00:00Z"))
+            ),
+            (xrp.clone(), CandleInterval::H1, None),
+        ]
+    );
+    let fetch = |store: &crate::storage::Store, fill_gap: bool, label: &str| {
+        requirements
+            .iter()
+            .map(|requirement| {
+                let bars = if requirement.market == btc {
+                    let without: &[UtcTimestamp] = if fill_gap { &[] } else { &[missing] };
+                    btc_m5_bars(ts("2025-01-01T10:00:00Z"), 24, without)
+                } else {
+                    contiguous_bars(
+                        "KRW-XRP",
+                        CandleInterval::H1,
+                        ts("2025-01-01T10:00:00Z"),
+                        &["1000", "1000"],
+                    )
+                };
+                synthetic_store_batch(store, bars, ts("2025-01-01T12:00:09Z"), label)
+            })
+            .collect::<Result<Vec<_>, _>>()
+    };
+
+    // A fetch that still lacks the KRW-BTC bar leaves every checkpoint as it was.
+    let resume_at = ts("2025-01-01T12:00:10Z");
+    let partial = store.paper_write_for_feed_gap_resume(
+        &PaperSessionWrite::Resume {
+            request_id: RequestId::new("paper-source-feed-gap-partial")?,
+            session_id: session_id.clone(),
+            expected_sequence: before.view.sequence,
+        },
+        &requirements,
+        &fetch(&store, false, "source gap still open")?,
+        resume_at,
+    )?;
+    assert_eq!(partial.session.state, PaperSessionState::RecoveryRequired);
+    assert_eq!(
+        partial.session.recovery_cause,
+        Some(PaperRecoveryCause::FeedGap)
+    );
+    let after_partial = paper_store_test_snapshot(&store, &session_id, resume_at)?;
+    assert_eq!(after_partial.checkpoint_digests, before.checkpoint_digests);
+
+    // The fetched KRW-BTC bar closes the gap; the explicit resume catches up.
+    let requirements = store
+        .paper_recovery_poll_requirements(&session_id, partial.session.sequence)?
+        .ok_or("still a feed-gap session")?;
+    let resume = PaperSessionWrite::Resume {
+        request_id: RequestId::new("paper-source-feed-gap-resume")?,
+        session_id: session_id.clone(),
+        expected_sequence: partial.session.sequence,
+    };
+    let fetched = fetch(&store, true, "source gap filled")?;
+    let resumed =
+        store.paper_write_for_feed_gap_resume(&resume, &requirements, &fetched, resume_at)?;
+    assert_eq!(resumed.session.state, PaperSessionState::Running);
+    assert_eq!(resumed.session.recovery_cause, None);
+    assert_eq!(
+        resumed.session.markets[0].last_finalized_candle_at,
+        Some(ts("2025-01-01T12:00:00Z"))
+    );
+    let checkpoint = &store.paper_checkpoints_for_test(&session_id)?[0];
+    assert!(checkpoint.source_cursors.is_empty());
+    let cursor = &checkpoint.external_source_cursors[&btc][&CandleInterval::M5];
+    assert_eq!(cursor.last_bar_close_utc, Some(ts("2025-01-01T12:00:00Z")));
+
+    // Replaying the same request returns the committed outcome unchanged.
+    let after_resume = paper_store_test_snapshot(&store, &session_id, resume_at)?;
+    let replayed =
+        store.paper_write_for_feed_gap_resume(&resume, &requirements, &fetched, resume_at)?;
+    assert_eq!(replayed.session.sequence, resumed.session.sequence);
+    let after_replay = paper_store_test_snapshot(&store, &session_id, resume_at)?;
+    assert_eq!(
+        after_replay.checkpoint_digests,
+        after_resume.checkpoint_digests
+    );
+    assert_eq!(
+        serde_json::to_value(&after_replay.events)?,
+        serde_json::to_value(&after_resume.events)?
+    );
+    Ok(())
+}
+
+#[test]
+fn store_start_rejects_a_source_warmup_above_the_pre_start_bound_atomically()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = PaperFeedTestRoot::new()?;
+    let mut store = crate::storage::Store::open(&root.0)?;
+    let started_at = ts("2025-01-10T00:00:30Z");
+    // On KRW-BTC the D1 SMA9 is the decision stream, so its eight pre-start
+    // warmup closes span 7 days of KRW-BTC M1 bars: 1 + 7 * 1440 = 10,081.
+    // On KRW-XRP it is an external source and the M1 stream needs one bar.
+    let policy_ref = store
+        .write_policy(
+            &PolicyWrite::Create {
+                request_id: RequestId::new("paper-pre-start-bound-policy")?,
+                definition: rules_revision_with_indicators(
+                    "btc-d1-m1",
+                    "btc-d1-m1-rev1",
+                    "btc_d1_sma_with_m1_close",
+                    vec![
+                        source_ref_indicator(
+                            "btc_d1_sma9",
+                            PolicyIndicatorKind::Sma { window: 9 },
+                            None,
+                            Some("KRW-BTC"),
+                        ),
+                        source_ref_indicator(
+                            "btc_m1_close",
+                            PolicyIndicatorKind::Close,
+                            Some(CandleInterval::M1),
+                            Some("KRW-BTC"),
+                        ),
+                    ],
+                )
+                .definition,
+            },
+            started_at,
+        )?
+        .snapshot
+        .reference;
+    let mut write = paper_start_write_for_interval(
+        "paper-pre-start-bound",
+        policy_ref.clone(),
+        CandleInterval::D1,
+        "KRW-BTC",
+    )?;
+    let PaperSessionWrite::Start { markets, .. } = &mut write else {
+        unreachable!("start fixture");
+    };
+    let mut xrp = markets[0].clone();
+    xrp.market = MarketId::parse_upbit("KRW-XRP")?;
+    // The KRW-XRP market fits and is prepared first; nothing of it may persist.
+    markets.insert(0, xrp);
+
+    for _ in 0..2 {
+        let Err(LabError::ResourceLimit(message)) = store.paper_write(&write, started_at) else {
+            panic!("a never-warmable source stream must be rejected at start");
+        };
+        assert_eq!(
+            message,
+            "paper source KRW-BTC M1 needs 10081 completed pre-start bars, above the \
+             10000-bar bound, so the session could never reach a decision"
+        );
+        assert_eq!(
+            store.paper_list_sessions(None, 10, started_at)?.total_count,
+            0
+        );
+    }
+
+    // The same policy within the bound still starts.
+    let started = store.paper_write(
+        &paper_start_write_for_interval(
+            "paper-pre-start-bound-xrp",
+            policy_ref,
+            CandleInterval::D1,
+            "KRW-XRP",
+        )?,
+        started_at,
+    )?;
+    assert_eq!(started.session.state, PaperSessionState::Running);
     Ok(())
 }

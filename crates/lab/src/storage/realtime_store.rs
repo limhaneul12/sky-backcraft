@@ -67,8 +67,8 @@ impl Store {
                     checkpoint.market.clone(),
                     checkpoint.plan.spec.decision_interval,
                 ));
-                for interval in checkpoint.source_cursors.keys().copied() {
-                    requirements.insert((checkpoint.market.clone(), interval));
+                for stream in checkpoint.source_streams() {
+                    requirements.insert((stream.market, stream.interval));
                 }
             }
         }
@@ -133,10 +133,9 @@ impl Store {
                 strict_loaded_ids.insert(running_session_id.clone());
             }
             for checkpoint in session_checkpoints {
-                if checkpoint.market != *market {
-                    continue;
-                }
-                if checkpoint.plan.spec.decision_interval == interval {
+                if checkpoint.market == *market
+                    && checkpoint.plan.spec.decision_interval == interval
+                {
                     has_consumer = true;
                     if let Some(anchor) = self.anchor_for_cursor(
                         &checkpoint.market,
@@ -147,14 +146,22 @@ impl Store {
                         candidates.push(anchor);
                     }
                 }
-                if let Some(cursor) = checkpoint.source_cursors.get(&interval) {
+                // Each required source stream consumes its own (market, interval);
+                // a checkpoint on another market reaches this key only through a
+                // cross-market stream, whose cursor is then an anchor candidate.
+                for stream in checkpoint.source_streams() {
+                    if stream.market != *market || stream.interval != interval {
+                        continue;
+                    }
                     has_consumer = true;
-                    if let Some(anchor) = self.anchor_for_cursor(
-                        &checkpoint.market,
-                        interval,
-                        cursor.last_bar_close_utc,
-                        cursor.last_bar_digest.as_ref(),
-                    )? {
+                    if let Some(cursor) = stream.cursor
+                        && let Some(anchor) = self.anchor_for_cursor(
+                            market,
+                            interval,
+                            cursor.last_bar_close_utc,
+                            cursor.last_bar_digest.as_ref(),
+                        )?
+                    {
                         candidates.push(anchor);
                     }
                 }

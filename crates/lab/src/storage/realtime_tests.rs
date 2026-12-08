@@ -110,6 +110,7 @@ fn write_feed_observer_policy(
     request_id: &str,
     name: &str,
     source_interval: Option<CandleInterval>,
+    source_market: Option<&str>,
     at: UtcTimestamp,
 ) -> FrozenPolicyRevision {
     let definition = PolicyDefinition {
@@ -125,7 +126,8 @@ fn write_feed_observer_policy(
                         id: "source-close".into(),
                         indicator: PolicyIndicatorKind::Close,
                         source_interval: Some(source_interval),
-                        source_market: None,
+                        source_market: source_market
+                            .map(|code| MarketId::parse_upbit(code).expect("fixture market")),
                     })
                     .collect(),
                 states: Vec::new(),
@@ -655,6 +657,7 @@ fn feed_union_preserves_database_view_mismatches() {
         "feed-view-mismatch-policy",
         "feed_view_mismatch_fixture",
         None,
+        None,
         realtime_fixture_time("2025-01-01T00:00:00Z"),
     );
 
@@ -724,6 +727,7 @@ fn feed_union_parses_running_sql_ids_before_malformed_views() {
         "invalid-running-id-policy",
         "invalid_running_id_fixture",
         None,
+        None,
         realtime_fixture_time("2025-01-01T00:00:00Z"),
     );
     let running = start_observer_session(
@@ -774,6 +778,7 @@ fn feed_union_preserves_sql_view_session_id_redirection() {
         &mut store,
         "feed-session-redirection-policy",
         "feed_session_redirection_fixture",
+        None,
         None,
         realtime_fixture_time("2025-01-01T00:00:00Z"),
     );
@@ -838,6 +843,7 @@ fn inactive_paper_sessions_ignore_hidden_corruption() {
         &mut store,
         "hidden-corruption-policy",
         "hidden_corruption_fixture",
+        None,
         None,
         realtime_fixture_time("2025-01-01T00:00:00Z"),
     );
@@ -933,6 +939,7 @@ fn active_mtf_automation_contributes_decision_and_source_intervals_in_order() {
         "feed-mtf-automation-policy",
         "feed_mtf_automation_fixture",
         Some(CandleInterval::M5),
+        None,
         realtime_fixture_time("2025-01-01T00:00:00Z"),
     );
     let start = AutomationSessionWrite::Start {
@@ -1003,6 +1010,7 @@ fn active_paper_observer_errors_keep_view_before_checkpoint_order() {
         "feed-active-error-policy",
         "feed_active_error_fixture",
         None,
+        None,
         realtime_fixture_time("2025-01-01T00:00:00Z"),
     );
     let running = start_observer_session(
@@ -1070,4 +1078,420 @@ fn active_paper_observer_errors_keep_view_before_checkpoint_order() {
         store.active_realtime_market_requirements(),
         Err(LabError::Internal(_))
     ));
+}
+
+fn stored_paper_checkpoint(
+    store: &Store,
+    session_id: &crate::contracts::PaperSessionId,
+) -> crate::paper::PaperMarketCheckpoint {
+    let json: String = store
+        .connection
+        .query_row(
+            "SELECT checkpoint_json FROM paper_market_checkpoints WHERE session_id=?1",
+            [session_id.as_str()],
+            |row| row.get(0),
+        )
+        .expect("read stored checkpoint");
+    serde_json::from_str(&json).expect("decode stored checkpoint")
+}
+
+/// Replace one stored checkpoint, keeping its row digest consistent.
+fn rewrite_paper_checkpoint(
+    store: &Store,
+    session_id: &crate::contracts::PaperSessionId,
+    edit: impl FnOnce(&mut crate::paper::PaperMarketCheckpoint),
+) {
+    let mut checkpoint = stored_paper_checkpoint(store, session_id);
+    edit(&mut checkpoint);
+    let json = serde_json::to_string(&checkpoint).expect("encode checkpoint");
+    store
+        .connection
+        .execute(
+            "UPDATE paper_market_checkpoints SET checkpoint_json=?1,checkpoint_digest=?2 \
+             WHERE session_id=?3",
+            rusqlite::params![
+                json,
+                ContentHash::of_bytes(json.as_bytes()).to_string(),
+                session_id.as_str(),
+            ],
+        )
+        .expect("store rewritten checkpoint");
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one durable journey proves external subscription, backfill anchoring after restart, stray-cursor exclusion and post-restart progress"
+)]
+fn external_source_stream_is_subscribed_and_anchored_after_restart_without_stray_cursors() {
+    let root = TempRoot::new("feed-external-source-anchor");
+    let btc = MarketId::parse_upbit("KRW-BTC").expect("BTC market");
+    let eth = MarketId::parse_upbit("KRW-ETH").expect("ETH market");
+    let started_at = realtime_fixture_time("2025-01-01T01:00:30Z");
+    let session_id = {
+        let mut store = Store::open(&root.0).expect("open isolated paper database");
+        let policy = write_feed_observer_policy(
+            &mut store,
+            "feed-external-source-policy",
+            "feed_external_source_fixture",
+            Some(CandleInterval::H1),
+            Some("KRW-BTC"),
+            realtime_fixture_time("2025-01-01T00:00:00Z"),
+        );
+        let session = start_observer_session(
+            &mut store,
+            &policy.reference,
+            "external-source",
+            eth.clone(),
+            CandleInterval::M15,
+            started_at,
+        );
+        let requirements = store
+            .active_realtime_market_requirements()
+            .expect("read external requirements");
+        assert_eq!(
+            requirements,
+            [
+                (btc.clone(), CandleInterval::H1),
+                (eth.clone(), CandleInterval::M15)
+            ]
+            .into_iter()
+            .collect()
+        );
+        assert_eq!(
+            store
+                .active_feed_consumer_boundary(&btc, CandleInterval::H1)
+                .expect("cold external boundary"),
+            crate::storage::ActiveFeedConsumerBoundary::UnbootstrappedConsumers
+        );
+        // The session's own market is not consumed at the external interval.
+        assert_eq!(
+            store
+                .active_feed_consumer_boundary(&eth, CandleInterval::H1)
+                .expect("session market at the external interval"),
+            crate::storage::ActiveFeedConsumerBoundary::NoActiveConsumers
+        );
+
+        let fetched = realtime_fixture_time("2025-01-01T01:00:31Z");
+        let raw = publish(&store, b"external-btc-h1", fetched);
+        let bar = observation_at(&raw.object, "2025-01-01T00:00:00Z", "100");
+        store
+            .reconcile_running_paper_sessions(&[(raw.object, vec![bar])], fetched)
+            .expect("warm the external stream from the stored source bar");
+        session.session_id
+    };
+
+    let stored = Store::open(&root.0).expect("reopen paper database");
+    let checkpoint = stored_paper_checkpoint(&stored, &session_id);
+    assert!(checkpoint.source_cursors.is_empty());
+    let cursor = checkpoint.external_source_cursors[&btc][&CandleInterval::H1].clone();
+    assert_eq!(
+        cursor.last_bar_close_utc,
+        Some(realtime_fixture_time("2025-01-01T01:00:00Z"))
+    );
+    drop(stored);
+
+    // Stray cursors the policy does not read: another market, and the
+    // checkpoint's own market filed as external. Both point at no candle, so
+    // any attempt to anchor them would fail rather than pass silently.
+    let xrp = MarketId::parse_upbit("KRW-XRP").expect("XRP market");
+    let stray = |interval| crate::paper::PaperSourceCursor {
+        interval,
+        last_bar_close_utc: Some(realtime_fixture_time("2025-01-01T01:00:00Z")),
+        last_bar_digest: Some(ContentHash::of_bytes(b"no such candle")),
+        completed_bars: 1,
+    };
+    {
+        let store = Store::open(&root.0).expect("reopen to plant stray cursors");
+        rewrite_paper_checkpoint(&store, &session_id, |checkpoint| {
+            checkpoint.external_source_cursors.insert(
+                xrp.clone(),
+                [(CandleInterval::M5, stray(CandleInterval::M5))].into(),
+            );
+            checkpoint.external_source_cursors.insert(
+                eth.clone(),
+                [(CandleInterval::H4, stray(CandleInterval::H4))].into(),
+            );
+        });
+    }
+
+    let restarted = Store::open(&root.0).expect("restart paper database");
+    assert_eq!(
+        restarted
+            .active_realtime_market_requirements()
+            .expect("requirements after restart"),
+        [
+            (btc.clone(), CandleInterval::H1),
+            (eth.clone(), CandleInterval::M15)
+        ]
+        .into_iter()
+        .collect()
+    );
+    let polls = restarted
+        .active_running_paper_polls()
+        .expect("poll requirements after restart");
+    assert_eq!(
+        polls
+            .iter()
+            .map(|poll| (poll.market.clone(), poll.interval, poll.last_bar_close_utc))
+            .collect::<Vec<_>>(),
+        vec![
+            (btc.clone(), CandleInterval::H1, cursor.last_bar_close_utc),
+            (eth.clone(), CandleInterval::M15, None),
+        ]
+    );
+    let crate::storage::ActiveFeedConsumerBoundary::Accepted(anchor) = restarted
+        .active_feed_consumer_boundary(&btc, CandleInterval::H1)
+        .expect("external boundary after restart")
+    else {
+        panic!("the external cursor must anchor KRW-BTC H1 backfill");
+    };
+    assert_eq!(
+        anchor.open_time_utc,
+        realtime_fixture_time("2025-01-01T00:00:00Z")
+    );
+    assert_eq!(
+        Some(&anchor.content_digest),
+        cursor.last_bar_digest.as_ref()
+    );
+    for (market, interval) in [
+        (&xrp, CandleInterval::M5),
+        (&eth, CandleInterval::H4),
+        (
+            &MarketId::parse_upbit("KRW-DOGE").expect("DOGE market"),
+            CandleInterval::H1,
+        ),
+    ] {
+        assert_eq!(
+            restarted
+                .active_feed_consumer_boundary(market, interval)
+                .expect("unconsumed boundary"),
+            crate::storage::ActiveFeedConsumerBoundary::NoActiveConsumers,
+            "{market} {interval:?} has no consumer"
+        );
+    }
+    drop(restarted);
+
+    // The reopened session keeps advancing on the next decision and external
+    // bars. Each decision is evaluated when its successor closes, so the
+    // 02:15 decision bar is what feeds the external bar closing at 02:00.
+    let mut store = Store::open(&root.0).expect("reopen to publish the next bars");
+    let fetched = realtime_fixture_time("2025-01-01T02:15:01Z");
+    let btc_raw = publish(&store, b"external-btc-h1-next", fetched);
+    let btc_bar = observation_at(&btc_raw.object, "2025-01-01T01:00:00Z", "101");
+    let eth_raw = publish(&store, b"external-eth-m15-next", fetched);
+    let eth_bars = [
+        "2025-01-01T01:00:00Z",
+        "2025-01-01T01:15:00Z",
+        "2025-01-01T01:30:00Z",
+        "2025-01-01T01:45:00Z",
+        "2025-01-01T02:00:00Z",
+    ]
+    .map(|open_at| {
+        let mut bar = observation_at(&eth_raw.object, open_at, "100");
+        bar.candle.market = eth.code();
+        bar.candle.interval = CandleInterval::M15;
+        bar.candle.close_time_utc =
+            UtcTimestamp(bar.candle.open_time_utc.0 + chrono::Duration::minutes(15));
+        bar.content_digest = observation_digest(&bar.candle).expect("decision bar digest");
+        bar.id = crate::contracts::ObservationId::from_seed(bar.content_digest.as_str());
+        bar
+    });
+    store
+        .reconcile_running_paper_sessions(
+            &[
+                (btc_raw.object, vec![btc_bar.clone()]),
+                (eth_raw.object, eth_bars.to_vec()),
+            ],
+            fetched,
+        )
+        .expect("advance the reopened session");
+    let advanced = store
+        .paper_get_session(&session_id, fetched)
+        .expect("read advanced session")
+        .session;
+    assert_eq!(advanced.state, PaperSessionState::Running);
+    assert_eq!(
+        advanced.markets[0].last_finalized_candle_at,
+        Some(realtime_fixture_time("2025-01-01T02:15:00Z"))
+    );
+    assert_eq!(advanced.markets[0].signal_count, 4);
+    // Evaluating the 02:00 decision consumed the new KRW-BTC bar.
+    let checkpoint = stored_paper_checkpoint(&store, &session_id);
+    let cursor = &checkpoint.external_source_cursors[&btc][&CandleInterval::H1];
+    assert_eq!(
+        cursor.last_bar_close_utc,
+        Some(realtime_fixture_time("2025-01-01T02:00:00Z"))
+    );
+    assert_eq!(
+        cursor.last_bar_digest.as_ref(),
+        Some(&btc_bar.content_digest)
+    );
+    assert_eq!(cursor.completed_bars, 2);
+    let crate::storage::ActiveFeedConsumerBoundary::Accepted(anchor) = store
+        .active_feed_consumer_boundary(&btc, CandleInterval::H1)
+        .expect("external boundary after advancing")
+    else {
+        panic!("the advanced external cursor must anchor KRW-BTC H1 backfill");
+    };
+    assert_eq!(
+        anchor.open_time_utc,
+        realtime_fixture_time("2025-01-01T01:00:00Z")
+    );
+}
+
+#[derive(Clone, Default)]
+struct CapturedLog(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for CapturedLog {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .expect("log capture lock")
+            .extend_from_slice(buffer);
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl tracing_subscriber::fmt::MakeWriter<'_> for CapturedLog {
+    type Writer = Self;
+
+    fn make_writer(&self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one reconcile pass proves an unwarmable stored session defers with one warning while another session advances"
+)]
+fn stored_session_above_the_pre_start_bound_defers_with_a_warning_without_blocking_others() {
+    let root = TempRoot::new("feed-pre-start-bound");
+    let mut store = Store::open(&root.0).expect("open isolated paper database");
+    let btc = MarketId::parse_upbit("KRW-BTC").expect("BTC market");
+    let started_at = realtime_fixture_time("2025-01-10T00:00:30Z");
+    let indicator = |id: &str, indicator, source_interval| PolicyIndicator {
+        id: id.into(),
+        indicator,
+        source_interval,
+        source_market: Some(btc.clone()),
+    };
+    let bound_policy = store
+        .write_policy(
+            &PolicyWrite::Create {
+                request_id: RequestId::new("feed-pre-start-bound-policy").expect("request id"),
+                definition: PolicyDefinition {
+                    schema_version: "1.0".into(),
+                    name: "feed_pre_start_bound_fixture".into(),
+                    description: "synthetic pre-start bound fixture".into(),
+                    program: PolicyProgram::Rules {
+                        program: RulesProgram {
+                            condition_roles: Vec::new(),
+                            indicators: vec![
+                                indicator(
+                                    "btc_d1_sma9",
+                                    PolicyIndicatorKind::Sma { window: 9 },
+                                    None,
+                                ),
+                                indicator(
+                                    "btc_m1_close",
+                                    PolicyIndicatorKind::Close,
+                                    Some(CandleInterval::M1),
+                                ),
+                            ],
+                            states: Vec::new(),
+                            rules: Vec::new(),
+                            fallback: PolicyTarget::Hold,
+                            signal_expiry: PolicySignalExpiry::EndOfRange,
+                        },
+                    },
+                },
+            },
+            started_at,
+        )
+        .expect("write bound fixture policy")
+        .snapshot;
+    let stuck = start_observer_session(
+        &mut store,
+        &bound_policy.reference,
+        "pre-start-bound",
+        MarketId::parse_upbit("KRW-XRP").expect("XRP market"),
+        CandleInterval::D1,
+        started_at,
+    );
+    // Stand in for a session an older binary stored: nine decision warmup bars
+    // put eight warmup closes, seven days of KRW-BTC M1 bars, before the start.
+    rewrite_paper_checkpoint(&store, &stuck.session_id, |checkpoint| {
+        checkpoint.warmup_required_bars = 9;
+    });
+    let observer = write_feed_observer_policy(
+        &mut store,
+        "feed-pre-start-bound-observer",
+        "feed_pre_start_bound_observer",
+        None,
+        None,
+        started_at,
+    );
+    let healthy = start_observer_session(
+        &mut store,
+        &observer.reference,
+        "pre-start-bound-healthy",
+        btc.clone(),
+        CandleInterval::H1,
+        started_at,
+    );
+
+    let fetched = realtime_fixture_time("2025-01-10T02:00:01Z");
+    let raw = publish(&store, b"pre-start-bound-btc-h1", fetched);
+    let bars = vec![
+        observation_at(&raw.object, "2025-01-10T00:00:00Z", "100"),
+        observation_at(&raw.object, "2025-01-10T01:00:00Z", "100"),
+    ];
+    let log = CapturedLog::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(log.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        store
+            .reconcile_running_paper_sessions(&[(raw.object, bars)], fetched)
+            .expect("an unwarmable session does not fail the pass");
+    });
+
+    let stuck = store
+        .paper_get_session(&stuck.session_id, fetched)
+        .expect("read deferred session")
+        .session;
+    assert_eq!(stuck.state, PaperSessionState::Running);
+    assert_eq!(stuck.markets[0].last_finalized_candle_at, None);
+    let healthy = store
+        .paper_get_session(&healthy.session_id, fetched)
+        .expect("read healthy session")
+        .session;
+    assert_eq!(
+        healthy.markets[0].last_finalized_candle_at,
+        Some(realtime_fixture_time("2025-01-10T02:00:00Z"))
+    );
+    let text =
+        String::from_utf8(log.0.lock().expect("log capture lock").clone()).expect("utf-8 log");
+    assert_eq!(
+        text.matches("paper session can never reach a first decision")
+            .count(),
+        1,
+        "{text}"
+    );
+    for expected in [
+        stuck.session_id.as_str(),
+        "market=KRW-BTC",
+        "interval=M1",
+        "needs 10081 completed pre-start bars",
+    ] {
+        assert!(text.contains(expected), "{expected} missing from {text}");
+    }
 }

@@ -2,12 +2,12 @@
 
 use super::{
     BTreeMap, BTreeSet, CandleInterval, CandleObservation, ContentHash, LabError,
-    MAX_PAPER_RECOVERY_BARS, OptionalExtension, PAPER_SESSION_EVENT_INSERT_SQL, PaperEventKind,
-    PaperMarketCheckpoint, PaperRecoveryCause, PaperSessionEvent, PaperSessionState,
-    PaperSessionView, PaperStepOutcome, Transaction, UtcTimestamp, execute_paper_session_event_row,
-    json_error, load_completed_bars_after, mark_session_recovery_required,
-    materialize_candle_event, params, sql_error, update_session_row, upsert_checkpoint_row,
-    usize_to_i64, verify_recovery_checkpoint_identity,
+    MAX_PAPER_RECOVERY_BARS, MarketId, OptionalExtension, PAPER_SESSION_EVENT_INSERT_SQL,
+    PaperEventKind, PaperMarketCheckpoint, PaperRecoveryCause, PaperSessionEvent,
+    PaperSessionState, PaperSessionView, PaperSourceBars, PaperStepOutcome, Transaction,
+    UtcTimestamp, execute_paper_session_event_row, json_error, load_completed_bars_after,
+    mark_session_recovery_required, materialize_candle_event, params, sql_error,
+    update_session_row, upsert_checkpoint_row, usize_to_i64, verify_recovery_checkpoint_identity,
 };
 use crate::contracts::{
     PaperCheckpointTransition, PaperProviderRecovery, PaperProviderRecoveryPhase,
@@ -107,17 +107,8 @@ pub(super) fn session_coverage(
         .map(|span| (span.proof_id.clone(), span))
         .collect();
     for checkpoint in checkpoints {
-        let requirements = std::iter::once((
-            checkpoint.plan.spec.decision_interval,
-            checkpoint.last_finalized_candle_at,
-        ))
-        .chain(
-            checkpoint
-                .source_cursors
-                .iter()
-                .map(|(interval, cursor)| (*interval, cursor.last_bar_close_utc)),
-        );
-        for (interval, cursor) in requirements {
+        // Each source stream's absence proofs belong to the stream's own market.
+        for (market, interval, cursor) in stream_closes(checkpoint) {
             let Some(start) = cursor else {
                 continue;
             };
@@ -126,12 +117,7 @@ pub(super) fn session_coverage(
                 continue;
             }
             for span in super::super::public_feed_recovery::load_verified_provider_absence_spans(
-                connection,
-                raw,
-                &checkpoint.market,
-                interval,
-                start,
-                end,
+                connection, raw, &market, interval, start, end,
             )? {
                 if span
                     .snapshots
@@ -162,21 +148,36 @@ pub(super) fn needs_recovery(
     {
         return true;
     }
+    // A checkpoint on another market is a target when one of its cross-market
+    // source streams reads the span's market and interval.
     coverage.spans().iter().any(|span| {
         checkpoints.iter().any(|cp| {
-            if cp.market != span.market {
-                return false;
-            }
-            let cursor = if span.interval == cp.plan.spec.decision_interval {
-                cp.last_finalized_candle_at
-            } else {
-                cp.source_cursors
-                    .get(&span.interval)
-                    .and_then(|cursor| cursor.last_bar_close_utc)
-            };
-            cursor.is_some_and(|last| last < span.end_utc)
+            stream_closes(cp).any(|(market, interval, cursor)| {
+                market == span.market
+                    && interval == span.interval
+                    && cursor.is_some_and(|last| last < span.end_utc)
+            })
         })
     })
+}
+
+/// The decision stream followed by every policy source stream of one
+/// checkpoint, each as `(market, interval, last accepted close)`.
+fn stream_closes(
+    cp: &PaperMarketCheckpoint,
+) -> impl Iterator<Item = (MarketId, CandleInterval, Option<UtcTimestamp>)> {
+    std::iter::once((
+        cp.market.clone(),
+        cp.plan.spec.decision_interval,
+        cp.last_finalized_candle_at,
+    ))
+    .chain(cp.source_streams().into_iter().map(|stream| {
+        (
+            stream.market,
+            stream.interval,
+            stream.cursor.and_then(|cursor| cursor.last_bar_close_utc),
+        )
+    }))
 }
 
 fn transition(
@@ -461,7 +462,7 @@ fn commit_recovery(
 
 struct RecoveryRows {
     decisions: Vec<CandleObservation>,
-    sources: BTreeMap<CandleInterval, Vec<CandleObservation>>,
+    sources: PaperSourceBars,
 }
 
 fn recovery_rows(
@@ -480,17 +481,19 @@ fn recovery_rows(
         now,
         MAX_PAPER_RECOVERY_BARS as usize,
     )?)?;
+    let streams = cp.source_streams();
     let mut sources = BTreeMap::new();
-    for (&interval, cursor) in &cp.source_cursors {
+    for stream in &streams {
+        let last_close = stream.cursor.and_then(|cursor| cursor.last_bar_close_utc);
         sources.insert(
-            interval,
+            (stream.market.clone(), stream.interval),
             unique_rows(load_completed_bars_after(
                 transaction,
-                &cp.market,
-                interval,
-                cursor.last_bar_close_utc.unwrap_or(session.started_at),
+                &stream.market,
+                stream.interval,
+                last_close.unwrap_or(session.started_at),
                 now,
-                source_row_limit(cp.plan.spec.decision_interval, interval)?,
+                source_row_limit(cp.plan.spec.decision_interval, stream.interval)?,
             )?)?,
         );
     }
@@ -500,16 +503,17 @@ fn recovery_rows(
     let mut admitted = 0;
     for bar in &decision_bars {
         let mut available = true;
-        for (&interval, cursor) in &cp.source_cursors {
+        for stream in &streams {
+            let (market, interval) = (&stream.market, stream.interval);
             let expected =
                 crate::scheduling::latest_completed_boundary(bar.candle.close_time_utc, interval)?;
             let through = sources
-                .get(&interval)
+                .get(&(market.clone(), interval))
                 .and_then(|rows| rows.last())
                 .map(|row| row.candle.close_time_utc)
-                .or(cursor.last_bar_close_utc);
+                .or(stream.cursor.and_then(|cursor| cursor.last_bar_close_utc));
             if through.is_none_or(|last| {
-                last < expected && !coverage.covers(&cp.market, interval, last, expected)
+                last < expected && !coverage.covers(market, interval, last, expected)
             }) {
                 available = false;
                 break;
@@ -576,11 +580,14 @@ fn checkpoint_is_current(
     }) {
         return Ok(false);
     }
-    for (&interval, cursor) in &cp.source_cursors {
-        let expected = crate::scheduling::latest_completed_boundary(expected, interval)?;
-        if cursor
-            .last_bar_close_utc
-            .is_none_or(|last| !coverage.covers(&cp.market, interval, last, expected))
+    // An external stream that lags keeps the session out of RUNNING exactly
+    // like a same-market one; its coverage is checked on its own market.
+    for stream in cp.source_streams() {
+        let expected = crate::scheduling::latest_completed_boundary(expected, stream.interval)?;
+        if stream
+            .cursor
+            .and_then(|cursor| cursor.last_bar_close_utc)
+            .is_none_or(|last| !coverage.covers(&stream.market, stream.interval, last, expected))
         {
             return Ok(false);
         }
