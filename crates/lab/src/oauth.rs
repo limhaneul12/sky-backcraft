@@ -2655,7 +2655,7 @@ fn consent_response_with_status(status: StatusCode, body: String) -> Response {
         .header(header::PRAGMA, "no-cache")
         .header("x-frame-options", "DENY")
         .header("x-content-type-options", "nosniff")
-        .header("referrer-policy", "no-referrer")
+        .header("referrer-policy", "same-origin")
         .header(
             "content-security-policy",
             "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https: http:; frame-ancestors 'none'; base-uri 'none'",

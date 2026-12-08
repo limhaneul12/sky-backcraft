@@ -2377,10 +2377,19 @@ fn public_host_origin_allowed(
             .any(|allowed| authority_matches(h, allowed))
     });
     // Only GET /authorize is exempted from Origin matching (browser redirect from OAuth client).
-    // POST /authorize/approve must match an allowed origin whenever Origin is present.
+    // POST /authorize/approve must match an allowed origin whenever Origin is present, except
+    // when a browser privacy policy emits `Origin: null` on a verified `Sec-Fetch-Site: same-origin`
+    // form submission (cross-site sandboxed iframes emit `Sec-Fetch-Site: cross-site` and are rejected).
     let is_oauth_authorize_get = *method == axum::http::Method::GET && path == "/authorize";
+    let is_same_origin_null_form_post = *method == axum::http::Method::POST
+        && path == "/authorize/approve"
+        && headers
+            .get("sec-fetch-site")
+            .and_then(|value| value.to_str().ok())
+            == Some("same-origin");
     let origin_ok = origin.is_none_or(|orig| {
         is_oauth_authorize_get
+            || (orig == "null" && is_same_origin_null_form_post)
             || allowed_origins
                 .iter()
                 .any(|allowed| authority_matches(orig, allowed))
@@ -3387,6 +3396,45 @@ mod tests {
             &axum::http::Method::POST,
             "/authorize/approve",
             &absent,
+            &allowed_hosts,
+            &allowed_origins,
+        ));
+
+        let mut null_same_origin = axum::http::HeaderMap::new();
+        null_same_origin.insert(
+            axum::http::header::HOST,
+            axum::http::HeaderValue::from_static("skybackcraft.store"),
+        );
+        null_same_origin.insert(
+            axum::http::header::ORIGIN,
+            axum::http::HeaderValue::from_static("null"),
+        );
+        assert!(!public_host_origin_allowed(
+            &axum::http::Method::POST,
+            "/authorize/approve",
+            &null_same_origin,
+            &allowed_hosts,
+            &allowed_origins,
+        ));
+        null_same_origin.insert(
+            axum::http::HeaderName::from_static("sec-fetch-site"),
+            axum::http::HeaderValue::from_static("cross-site"),
+        );
+        assert!(!public_host_origin_allowed(
+            &axum::http::Method::POST,
+            "/authorize/approve",
+            &null_same_origin,
+            &allowed_hosts,
+            &allowed_origins,
+        ));
+        null_same_origin.insert(
+            axum::http::HeaderName::from_static("sec-fetch-site"),
+            axum::http::HeaderValue::from_static("same-origin"),
+        );
+        assert!(public_host_origin_allowed(
+            &axum::http::Method::POST,
+            "/authorize/approve",
+            &null_same_origin,
             &allowed_hosts,
             &allowed_origins,
         ));
