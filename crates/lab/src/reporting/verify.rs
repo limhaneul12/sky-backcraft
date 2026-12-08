@@ -1209,10 +1209,11 @@ impl<'a> Verifier<'a> {
         requires_evidence: bool,
         rules_states: Option<&[crate::contracts::PolicyState]>,
     ) {
-        let artificial_terminal = signal
+        let synthetic_exit = signal
             .reasons
-            .contains(&crate::contracts::ReasonCode::ArtificialTerminalExit);
-        let continuity_target = if artificial_terminal {
+            .contains(&crate::contracts::ReasonCode::ArtificialTerminalExit)
+            || is_protection_signal(signal);
+        let continuity_target = if synthetic_exit {
             &trace.state_after
         } else {
             &trace.state_before
@@ -1230,7 +1231,7 @@ impl<'a> Verifier<'a> {
         let evidence_valid = trace.evidence.as_ref().is_none_or(|evidence| {
             evidence.policy == self.bundle.plan.spec.pit_policy
                 && evidence.snapshot_id == self.bundle.plan.spec.evidence_snapshot_id
-                && if artificial_terminal {
+                && if synthetic_exit {
                     evidence.used_at <= signal.decision_available_at
                 } else {
                     evidence.used_at == signal.decision_available_at
@@ -1418,18 +1419,26 @@ impl<'a> Verifier<'a> {
         signal: &crate::contracts::SignalRecord,
         observations: &BTreeMap<&str, &crate::contracts::CandleObservation>,
     ) {
+        let is_protection = is_protection_signal(signal);
+        let expected_interval = if is_protection {
+            self.bundle.plan.spec.execution_resolution
+        } else {
+            self.bundle.plan.spec.decision_interval
+        };
         let decision_bar = signal
             .source_bar_ids
             .last()
             .and_then(|id| observations.get(id.as_str()));
-        if decision_bar.is_none_or(|observation| {
-            observation.candle.market != model.market.code()
-                || observation.candle.interval != self.bundle.plan.spec.decision_interval
-                || !observation.candle.completed
-                || observation.candle.close_time_utc != signal.signal_time
-                || observation.candle.close_time_utc != signal.decision_available_at
-                || signal.context.accounting_event_time != signal.decision_available_at
-        }) {
+        if (is_protection && self.bundle.plan.spec.protection.is_none())
+            || decision_bar.is_none_or(|observation| {
+                observation.candle.market != model.market.code()
+                    || observation.candle.interval != expected_interval
+                    || !observation.candle.completed
+                    || observation.candle.close_time_utc != signal.signal_time
+                    || observation.candle.close_time_utc != signal.decision_available_at
+                    || signal.context.accounting_event_time != signal.decision_available_at
+            })
+        {
             self.finding(format!(
                 "{} signal {} decision source/time mismatch",
                 model.model_id, signal.signal_id
@@ -1474,12 +1483,14 @@ impl<'a> Verifier<'a> {
             .last()
             .and_then(|id| observations.get(id.as_str()))
             .copied();
+        let is_protection_exit = is_protection_signal(signal);
         let modeled_time = match (&fill.timing, order.order_type) {
             (
                 crate::contracts::FillTiming::Exact { at },
                 crate::contracts::SimulatedOrderType::Market,
-            ) if (!fill.artificial_terminal_exit && *at == source.candle.open_time_utc)
-                || (fill.artificial_terminal_exit && *at == source.candle.close_time_utc) =>
+            ) if !is_protection_exit
+                && ((!fill.artificial_terminal_exit && *at == source.candle.open_time_utc)
+                    || (fill.artificial_terminal_exit && *at == source.candle.close_time_utc)) =>
             {
                 Some(*at)
             }
@@ -1489,8 +1500,25 @@ impl<'a> Verifier<'a> {
                     end,
                     accounting_at,
                 },
-                crate::contracts::SimulatedOrderType::PassiveBuyLimit,
-            ) if *start == source.candle.open_time_utc
+                crate::contracts::SimulatedOrderType::Market,
+            ) if is_protection_exit
+                && !fill.artificial_terminal_exit
+                && *start == source.candle.open_time_utc
+                && *end == source.candle.close_time_utc
+                && *accounting_at == *end =>
+            {
+                Some(*accounting_at)
+            }
+            (
+                crate::contracts::FillTiming::Interval {
+                    start,
+                    end,
+                    accounting_at,
+                },
+                crate::contracts::SimulatedOrderType::PassiveBuyLimit
+                | crate::contracts::SimulatedOrderType::PassiveSellLimit,
+            ) if !is_protection_exit
+                && *start == source.candle.open_time_utc
                 && *end == source.candle.close_time_utc
                 && *accounting_at == *end =>
             {
@@ -1506,17 +1534,28 @@ impl<'a> Verifier<'a> {
             return;
         };
         let normal_time_valid = !fill.artificial_terminal_exit
-            && match order.order_type {
-                crate::contracts::SimulatedOrderType::Market => {
-                    fill_time >= order.effective_at
-                        && fill_time < order.expires_at
-                        && fill_time < self.bundle.plan.spec.range.end()
-                }
-                crate::contracts::SimulatedOrderType::PassiveBuyLimit => {
-                    source.candle.open_time_utc >= order.effective_at
-                        && fill_time == order.expires_at
-                        && source.candle.open_time_utc < self.bundle.plan.spec.range.end()
-                        && fill_time <= self.bundle.plan.spec.range.end()
+            && if is_protection_exit {
+                self.bundle.plan.spec.protection.is_some()
+                    && fill.side == Side::Sell
+                    && fill_time == order.created_at
+                    && fill_time == order.effective_at
+                    && fill_time == order.expires_at
+                    && source.candle.open_time_utc >= self.bundle.plan.spec.range.start()
+                    && fill_time <= self.bundle.plan.spec.range.end()
+            } else {
+                match order.order_type {
+                    crate::contracts::SimulatedOrderType::Market => {
+                        fill_time >= order.effective_at
+                            && fill_time < order.expires_at
+                            && fill_time < self.bundle.plan.spec.range.end()
+                    }
+                    crate::contracts::SimulatedOrderType::PassiveBuyLimit
+                    | crate::contracts::SimulatedOrderType::PassiveSellLimit => {
+                        source.candle.open_time_utc >= order.effective_at
+                            && fill_time == order.expires_at
+                            && source.candle.open_time_utc < self.bundle.plan.spec.range.end()
+                            && fill_time <= self.bundle.plan.spec.range.end()
+                    }
                 }
             };
         let terminal_time_valid = fill.artificial_terminal_exit
@@ -1529,6 +1568,7 @@ impl<'a> Verifier<'a> {
             && source.candle.interval == self.bundle.plan.spec.execution_resolution
             && source.candle.completed
             && (fill.artificial_terminal_exit
+                || is_protection_exit
                 || !signal.source_bar_ids.contains(&fill.source_bar_id))
             && fill.bar_open_proxy == source.candle.open
             && fill.context.accounting_event_time == fill_time;
@@ -1567,7 +1607,25 @@ impl<'a> Verifier<'a> {
                 model.model_id, fill.fill_id
             ));
         }
-        if order.order_type == crate::contracts::SimulatedOrderType::PassiveBuyLimit {
+        if is_protection_exit {
+            let fee_valid = self
+                .bundle
+                .plan
+                .spec
+                .fee_policy_at(order.created_at)
+                .is_ok_and(|fees| fill.fee_bps == fees.sell);
+            if !fee_valid || fill.price > source.candle.high {
+                self.finding(format!(
+                    "{} protection fill {} fee or price bound mismatch",
+                    model.model_id, fill.fill_id
+                ));
+            }
+        }
+        if matches!(
+            order.order_type,
+            crate::contracts::SimulatedOrderType::PassiveBuyLimit
+                | crate::contracts::SimulatedOrderType::PassiveSellLimit
+        ) {
             self.verify_passive_fill(model, fill, order, source, liquidity_source, observations);
         }
         if signal_time_sequences
@@ -1594,20 +1652,74 @@ impl<'a> Verifier<'a> {
         liquidity_source: &crate::contracts::CandleObservation,
         observations: &BTreeMap<&str, &crate::contracts::CandleObservation>,
     ) {
-        let crate::contracts::ExecutionPolicy::PassiveBuy {
+        let (
+            is_buy,
             offset_bps,
             penetration_ticks,
             fill_fraction,
             ttl_execution_bars,
             participation_cap,
-            ..
-        } = &self.bundle.plan.spec.execution
-        else {
-            self.finding(format!(
-                "{} passive fill {} was produced under a non-passive policy",
-                model.model_id, fill.fill_id
-            ));
-            return;
+        ) = match (&self.bundle.plan.spec.execution, order.order_type) {
+            (
+                crate::contracts::ExecutionPolicy::PassiveBuy {
+                    offset_bps,
+                    penetration_ticks,
+                    fill_fraction,
+                    ttl_execution_bars,
+                    participation_cap,
+                },
+                crate::contracts::SimulatedOrderType::PassiveBuyLimit,
+            ) => (
+                true,
+                *offset_bps,
+                *penetration_ticks,
+                *fill_fraction,
+                *ttl_execution_bars,
+                *participation_cap,
+            ),
+            (
+                crate::contracts::ExecutionPolicy::PassiveLimit {
+                    buy_offset_bps,
+                    penetration_ticks,
+                    fill_fraction,
+                    ttl_execution_bars,
+                    participation_cap,
+                    ..
+                },
+                crate::contracts::SimulatedOrderType::PassiveBuyLimit,
+            ) => (
+                true,
+                *buy_offset_bps,
+                *penetration_ticks,
+                *fill_fraction,
+                *ttl_execution_bars,
+                *participation_cap,
+            ),
+            (
+                crate::contracts::ExecutionPolicy::PassiveLimit {
+                    sell_offset_bps,
+                    penetration_ticks,
+                    fill_fraction,
+                    ttl_execution_bars,
+                    participation_cap,
+                    ..
+                },
+                crate::contracts::SimulatedOrderType::PassiveSellLimit,
+            ) => (
+                false,
+                *sell_offset_bps,
+                *penetration_ticks,
+                *fill_fraction,
+                *ttl_execution_bars,
+                *participation_cap,
+            ),
+            _ => {
+                self.finding(format!(
+                    "{} passive fill {} was produced under an incompatible execution policy",
+                    model.model_id, fill.fill_id
+                ));
+                return;
+            }
         };
         let Some(limit) = order.requested_price else {
             self.finding(format!(
@@ -1632,7 +1744,13 @@ impl<'a> Verifier<'a> {
         let expected_limit = offset_bps
             .get()
             .checked_div(Decimal::from(10_000_u32))
-            .and_then(|offset| Decimal::ONE.checked_sub(offset))
+            .and_then(|offset| {
+                if is_buy {
+                    Decimal::ONE.checked_sub(offset)
+                } else {
+                    Decimal::ONE.checked_add(offset)
+                }
+            })
             .and_then(|multiplier| fill.decision_reference.get().checked_mul(multiplier))
             .and_then(|unrounded| {
                 rules
@@ -1640,16 +1758,31 @@ impl<'a> Verifier<'a> {
                     .iter()
                     .rev()
                     .find(|band| unrounded >= band.lower_bound.get())
-                    .and_then(|band| floor_decimal_step(unrounded, band.tick.get()))
+                    .and_then(|band| {
+                        if is_buy {
+                            floor_decimal_step(unrounded, band.tick.get())
+                        } else {
+                            ceil_decimal_step(unrounded, band.tick.get())
+                        }
+                    })
             });
         let penetration = tick
-            .and_then(|tick| tick.checked_mul(Decimal::from(*penetration_ticks)))
-            .and_then(|amount| limit.get().checked_sub(amount));
+            .and_then(|tick| tick.checked_mul(Decimal::from(penetration_ticks)))
+            .and_then(|amount| {
+                if is_buy {
+                    limit.get().checked_sub(amount)
+                } else {
+                    limit.get().checked_add(amount)
+                }
+            });
         let price_path_valid = penetration.is_some_and(|threshold| {
             expected_limit == Some(limit.get())
-                && source.candle.open > limit
-                && source.candle.low.get() < threshold
                 && fill.price == limit
+                && if is_buy {
+                    source.candle.open > limit && source.candle.low.get() < threshold
+                } else {
+                    source.candle.open < limit && source.candle.high.get() > threshold
+                }
         });
         let first_eligible = !observations.values().copied().any(|candidate| {
             candidate.candle.market == model.market.code()
@@ -1671,21 +1804,27 @@ impl<'a> Verifier<'a> {
         let fraction_cap = order
             .requested_qty
             .get()
-            .checked_mul((*fill_fraction).decimal());
+            .checked_mul(fill_fraction.decimal());
         let volume_cap = liquidity_source
             .candle
             .volume
             .get()
-            .checked_mul((*participation_cap).get());
-        let reservation_cap = fee_rate
-            .and_then(|rate| Decimal::ONE.checked_add(rate))
-            .and_then(|multiplier| limit.get().checked_mul(multiplier))
-            .and_then(|per_unit| order.reserved_cash.get().checked_div(per_unit));
-        let expected_qty = fraction_cap.zip(volume_cap).zip(reservation_cap).and_then(
-            |((fraction, volume), reservation)| {
-                floor_decimal_step(fraction.min(volume).min(reservation), step)
-            },
-        );
+            .checked_mul(participation_cap.get());
+        let expected_qty = if is_buy {
+            let reservation_cap = fee_rate
+                .and_then(|rate| Decimal::ONE.checked_add(rate))
+                .and_then(|multiplier| limit.get().checked_mul(multiplier))
+                .and_then(|per_unit| order.reserved_cash.get().checked_div(per_unit));
+            fraction_cap.zip(volume_cap).zip(reservation_cap).and_then(
+                |((fraction, volume), reservation)| {
+                    floor_decimal_step(fraction.min(volume).min(reservation), step)
+                },
+            )
+        } else {
+            fraction_cap
+                .zip(volume_cap)
+                .and_then(|(fraction, volume)| floor_decimal_step(fraction.min(volume), step))
+        };
         let size_valid = expected_qty == Some(fill.qty.get())
             && fill.qty.get() > Decimal::ZERO
             && model
@@ -1744,8 +1883,9 @@ impl<'a> Verifier<'a> {
                     || signal.context.event_seq > close_mark.context.event_seq
             })
         });
-        if *ttl_execution_bars != 1
-            || fill.side != Side::Buy
+        let expected_side = if is_buy { Side::Buy } else { Side::Sell };
+        if ttl_execution_bars != 1
+            || fill.side != expected_side
             || fill.fee_bps != fees.maker
             || !price_path_valid
             || !first_eligible
@@ -1852,15 +1992,19 @@ impl<'a> Verifier<'a> {
                 model.model_id, projection.order_id
             ));
         }
-        let expected_effective = i64::try_from(self.bundle.plan.spec.latency_ms)
-            .ok()
-            .and_then(|latency_ms| {
-                first
-                    .created_at
-                    .0
-                    .checked_add_signed(chrono::Duration::milliseconds(latency_ms))
-                    .map(crate::contracts::UtcTimestamp)
-            });
+        let expected_effective = if parent_signal.is_some_and(is_protection_signal) {
+            Some(first.created_at)
+        } else {
+            i64::try_from(self.bundle.plan.spec.latency_ms)
+                .ok()
+                .and_then(|latency_ms| {
+                    first
+                        .created_at
+                        .0
+                        .checked_add_signed(chrono::Duration::milliseconds(latency_ms))
+                        .map(crate::contracts::UtcTimestamp)
+                })
+        };
         if first.context.accounting_event_time != first.created_at
             || expected_effective != Some(first.effective_at)
             || parent_signal.is_none_or(|signal| {
@@ -2144,6 +2288,24 @@ fn floor_decimal_step(value: Decimal, step: Decimal) -> Option<Decimal> {
         return None;
     }
     value.checked_div(step)?.floor().checked_mul(step)
+}
+
+fn ceil_decimal_step(value: Decimal, step: Decimal) -> Option<Decimal> {
+    if step <= Decimal::ZERO {
+        return None;
+    }
+    value.checked_div(step)?.ceil().checked_mul(step)
+}
+
+fn is_protection_signal(signal: &crate::contracts::SignalRecord) -> bool {
+    signal.reasons.iter().any(|reason| {
+        matches!(
+            reason,
+            crate::contracts::ReasonCode::ProtectionStopLoss
+                | crate::contracts::ReasonCode::ProtectionTakeProfit
+                | crate::contracts::ReasonCode::ProtectionTrailingStop
+        )
+    })
 }
 
 fn within_numeric_tolerance(left: Decimal, right: Decimal) -> bool {

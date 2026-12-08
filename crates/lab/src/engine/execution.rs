@@ -369,6 +369,137 @@ pub(super) fn plan_passive_arrival(
     })
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "passive sell request sizing keeps the checked post-fee equation auditable"
+)]
+pub(super) fn plan_passive_sell_request(
+    account: &Account,
+    target: Weight,
+    decision_close: PriceKrw,
+    offset_bps: BasisPoints,
+    maker_fee_bps: BasisPoints,
+    rules: &MarketRuleSnapshot,
+) -> Result<ExecutionDecision, LabError> {
+    let offset = bps_rate(offset_bps)?;
+    let unrounded = checked_mul(
+        decision_close.get(),
+        checked_add(Decimal::ONE, offset, "passive sell offset multiplier")?,
+        "passive sell limit",
+    )?;
+    let tick = tick_for(unrounded, rules)?;
+    let limit = round_to_tick(unrounded, tick, Side::Buy)?;
+    let fee_rate = bps_rate(maker_fee_bps)?;
+    let position_value = checked_mul(account.qty(), limit, "passive-sell position")?;
+    let equity = checked_add(account.cash_free()?, position_value, "passive-sell equity")?;
+    let numerator = checked_sub(
+        position_value,
+        checked_mul(
+            target.get(),
+            equity,
+            "passive sell target post-trade equity",
+        )?,
+        "passive sell target gap",
+    )?;
+    if numerator <= Decimal::ZERO {
+        return Ok(no_fill(ReasonCode::NoAction));
+    }
+    let denominator = checked_sub(
+        Decimal::ONE,
+        checked_mul(target.get(), fee_rate, "passive sell target fee term")?,
+        "passive sell sizing denominator",
+    )?;
+    let desired_notional = checked_div(numerator, denominator, "passive sell target notional")?;
+    let desired_qty = checked_div(desired_notional, limit, "passive sell target quantity")?;
+    let qty = floor_to_step(desired_qty.min(account.qty()), rules.quantity_step.get())?;
+    if qty.is_zero() {
+        return Ok(no_fill(ReasonCode::QuantityRoundedToZero));
+    }
+    let notional = checked_mul(qty, limit, "passive sell requested notional")?;
+    if notional < rules.min_notional.get() {
+        return Ok(no_fill(ReasonCode::RuleBlocked));
+    }
+    let fee = checked_mul(notional, fee_rate, "passive sell requested fee")?;
+    Ok(ExecutionDecision {
+        fill: Some(PlannedFill {
+            side: Side::Sell,
+            price: PriceKrw::new(limit)?,
+            qty: AssetQuantity::new(qty)?,
+            notional: QuoteAmount::new(notional)?,
+            fee: QuoteAmount::new(fee)?,
+            fee_bps: maker_fee_bps,
+            reserved_cash: QuoteAmount::new(Decimal::ZERO)?,
+            price_cost_attribution: checked_sub(
+                decision_close.get(),
+                limit,
+                "passive sell price attribution",
+            )?,
+            reason: ReasonCode::MarketFilled,
+            cost_provenance: None,
+        }),
+        reason: ReasonCode::MarketFilled,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn plan_passive_sell_arrival(
+    account: &Account,
+    request: &PlannedFill,
+    bar_open: PriceKrw,
+    bar_high: PriceKrw,
+    prior_volume: AssetQuantity,
+    participation_cap: Weight,
+    fill_fraction: PassiveFraction,
+    penetration_ticks: u32,
+    rules: &MarketRuleSnapshot,
+) -> Result<ExecutionDecision, LabError> {
+    if bar_open.get() >= request.price.get() {
+        return Ok(no_fill(ReasonCode::WouldTakeOrUnknown));
+    }
+    let tick = tick_for(request.price.get(), rules)?;
+    let penetration = checked_mul(tick, Decimal::from(penetration_ticks), "penetration")?;
+    let threshold = checked_add(request.price.get(), penetration, "penetration threshold")?;
+    if bar_high.get() <= threshold {
+        return Ok(no_fill(ReasonCode::PassiveNotPenetrated));
+    }
+    let fraction_cap = checked_mul(request.qty.get(), fill_fraction.decimal(), "fill fraction")?;
+    let volume_cap = checked_mul(prior_volume.get(), participation_cap.get(), "volume cap")?;
+    let position_cap = account.qty();
+    let qty = floor_to_step(
+        fraction_cap.min(volume_cap).min(position_cap),
+        rules.quantity_step.get(),
+    )?;
+    if qty.is_zero() {
+        return Ok(no_fill(ReasonCode::QuantityRoundedToZero));
+    }
+    let notional = checked_mul(qty, request.price.get(), "passive sell fill notional")?;
+    if notional < rules.min_notional.get() {
+        return Ok(no_fill(ReasonCode::RuleBlocked));
+    }
+    let fee_rate = bps_rate(request.fee_bps)?;
+    let fee = checked_mul(notional, fee_rate, "passive sell fill fee")?;
+    let reason = if qty < request.qty.get() {
+        ReasonCode::PassivePartial
+    } else {
+        ReasonCode::MarketFilled
+    };
+    Ok(ExecutionDecision {
+        fill: Some(PlannedFill {
+            side: Side::Sell,
+            price: request.price,
+            qty: AssetQuantity::new(qty)?,
+            notional: QuoteAmount::new(notional)?,
+            fee: QuoteAmount::new(fee)?,
+            fee_bps: request.fee_bps,
+            reserved_cash: QuoteAmount::new(Decimal::ZERO)?,
+            price_cost_attribution: request.price_cost_attribution,
+            reason,
+            cost_provenance: request.cost_provenance.clone(),
+        }),
+        reason,
+    })
+}
+
 pub(crate) fn market_price(
     reference: PriceKrw,
     side: Side,
@@ -411,7 +542,11 @@ pub(crate) fn tick_for(value: Decimal, rules: &MarketRuleSnapshot) -> Result<Dec
     Ok(tick)
 }
 
-fn round_to_tick(value: Decimal, tick: Decimal, side: Side) -> Result<Decimal, LabError> {
+pub(crate) fn round_to_tick(
+    value: Decimal,
+    tick: Decimal,
+    side: Side,
+) -> Result<Decimal, LabError> {
     if tick <= Decimal::ZERO {
         return Err(LabError::InvalidConfig("tick must be positive".into()));
     }

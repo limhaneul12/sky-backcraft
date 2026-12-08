@@ -989,10 +989,10 @@ fn evaluate_variant_policy(
         candidate.market.clone(),
         variant.decision_interval,
     )?;
-    if !policy.source_requirements().is_empty() {
+    if !policy.cross_source_requirements().is_empty() {
         return Ok(PolicyDecisionStage::Unsupported(
             CounterfactualUnavailableReason::CrossIntervalPolicyUnsupported,
-            "the bounded candidate input contains one decision interval and cannot supply policy source intervals",
+            "the bounded candidate input contains one market and decision interval and cannot supply external policy source feeds",
         ));
     }
     let evidence_snapshot = match source_evidence_snapshot(candidate, variant)? {
@@ -1341,9 +1341,11 @@ struct MarketStep<'a> {
 fn next_open_participation(variant: &CounterfactualVariant) -> Result<Weight, LabError> {
     match &variant.execution {
         ExecutionPolicy::NextBarOpen { participation_cap } => Ok(*participation_cap),
-        ExecutionPolicy::PassiveBuy { .. } => Err(LabError::InvalidConfig(
-            "NextBarOpen participation requested for a passive variant".into(),
-        )),
+        ExecutionPolicy::PassiveBuy { .. } | ExecutionPolicy::PassiveLimit { .. } => {
+            Err(LabError::InvalidConfig(
+                "NextBarOpen participation requested for a passive variant".into(),
+            ))
+        }
     }
 }
 

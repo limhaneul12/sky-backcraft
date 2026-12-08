@@ -15,7 +15,7 @@ description: Sky Backcraft의 기존 독립 모델·공유 포트폴리오·regi
 - 독립 summary의 `market`, `strategy`, `policy_ref`, `status`, `initial_cash`, `terminal_equity`, `total_return_ratio`, `total_fees`, `fill_count`, `closed_positions`, `open_positions`, `win_rate`, `payoff_ratio_r`, `breakeven_win_rate`, `max_consecutive_losses`, 사유를 사용한다. review의 `equity_metrics`에서는 수익률·MDD·Sharpe·Sortino와 함께 과적합/낙폭 깊이 지표인 `calmar`(연환산 수익률 ÷ 최대낙폭)와 `ulcer_index`(구간 전체 고점 대비 낙폭의 RMS)를 확인할 수 있다. family가 같아도 다른 revision/model은 별개다. 독립 모델의 기말자산을 합쳐 공유 포트폴리오 수익률로 보고하지 않는다. 공유 실행은 실제 한 cash pool의 결과를 읽는다.
 - `total_return_ratio`는 비율이다. 퍼센트 표시는 ×100하고 원본 JSON 값과 단위를 보존한다. `null`과 `financial_null_reason`은 0/무손실로 바꾸지 않는다. 반대로 실제 완료됐지만 매매가 없었던 모델의 0 수익률은 차단 모델과 구분한다.
 - 승률(Win rate) 해석 시 단독 수치로 우열을 단정하지 않고 손익비 `R`(평균 이익 ÷ 평균 손실 또는 목표/손절 비율)에 따른 **손익분기 승률 `1 / (1 + R)`**(예: `2R`이면 `33.3%`, `1.5R`이면 `40.0%`, `1R`이면 `50.0%`) 및 표본 수(`closed_positions`)와 함께 대조한다. 관측 승률이 손익분기 승률의 `±5%p` 이내면 `"손익분기 근처(동전 던지기에 가까움)"`로 명시한다. 어떤 종목·정책·신호도 `"매수 추천"`이나 `"승리 전략"`으로 포장하지 않고 항상 `"동결된 규칙/조건과 일치함"`으로 서술한다.
-- 상세 확인이 필요할 때만 `result_query(action="costs", run_id, model_id)` 또는 `action="ledger"`를 사용한다. ledger 인자는 `query` 안에 넣는다:
+- 상세 확인이 필요할 때만 `result_query(action="costs", run_id, model_id)` 또는 `action="ledger"`를 사용한다. 전략 병목과 과적합 위험을 한 번에 정량 진단할 때는 원장 전체를 여러 페이지 넘기기 전에 `result_query({action:"diagnostic_digest", run_id, model_id?, trial_count?})`를 우선 호출해 `cost_leakage`(명시 수수료·내재 가격비용 드래그·무비용 가상 수익률), `execution_funnel`(`VolumeCap`·`PassiveNotPenetrated`·자본/규칙 차단 병목), `exit_efficiency`(MFE 포착률, 장중 수익 후 손실 마감한 `profit_giveback_episodes` 비율), `overfitting_guard`(`psr`·`dsr`·`overfit_risk`), `findings`를 읽는다(`INSUFFICIENT_SAMPLES` 등 null 사유를 0으로 바꾸지 않는다). ledger 인자는 `query` 안에 넣는다:
 
 ```text
 {action:"ledger", query:{run_id, model_id, section:"episodes", range:null, cursor:null, limit:100}}
@@ -193,5 +193,5 @@ V3·paper·automation의 신규 기록과 과거 누락을 구분한다. 매수 
 
 - 필드 해석: [데이터 사전](../../docs/data-dictionary.md), [result-query 스키마](../../docs/schema/mcp-result-query.json).
 - 공유 회계: [summary](../../docs/schema/portfolio-result-summary.json), [contributions](../../docs/schema/portfolio-contributions.json), [regime timeline](../../docs/schema/portfolio-regime-timeline.json), [regime summary](../../docs/schema/portfolio-regime-summary.json).
-- 수신·작업: [운영 가이드](../../docs/operator-guide.md), [수신기](../../scripts/python/download-export.py), [artifact 응답 스키마](../../docs/schema/artifact-query-result.json).
+- 수신·작업: [운영 가이드](../../docs/operator-guide.md), [수신기](../../../scripts/python/download-export.py), [artifact 응답 스키마](../../docs/schema/artifact-query-result.json).
 - 점검 근거: [공백 분류 기준](../../docs/upbit-maintenance.md).

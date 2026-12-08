@@ -116,8 +116,8 @@ impl Store {
         write: &PolicyWrite,
         now: UtcTimestamp,
     ) -> Result<PolicyRevision, LabError> {
+        let request_id = policy_write_request_id(write)?;
         let request_digest = ContentHash::of_value(write)?;
-        let request_id = policy_write_request_id(write);
         if let Some((digest, policy_id, revision_id)) = self.connection.query_row(
             "SELECT request_digest,policy_id,revision_id FROM policy_revisions WHERE request_id=?1",
             [request_id.as_str()],
@@ -134,9 +134,11 @@ impl Store {
             });
         }
         match write {
-            PolicyWrite::Sweep { .. } | PolicyWrite::Preflight { .. } => {
+            PolicyWrite::Sweep { .. }
+            | PolicyWrite::Preflight { .. }
+            | PolicyWrite::CompilePreview { .. } => {
                 Err(LabError::InvalidConfig(
-                    "parameter sweep actions must use their dedicated read/materialization path"
+                    "parameter sweep and compile_preview actions must use their dedicated read/materialization path"
                         .into(),
                 ))
             }
@@ -714,12 +716,15 @@ fn insert_policy_revision(
     })
 }
 
-fn policy_write_request_id(write: &PolicyWrite) -> &RequestId {
+fn policy_write_request_id(write: &PolicyWrite) -> Result<&RequestId, LabError> {
     match write {
         PolicyWrite::Create { request_id, .. }
         | PolicyWrite::Revise { request_id, .. }
         | PolicyWrite::Sweep { request_id, .. }
-        | PolicyWrite::Preflight { request_id, .. } => request_id,
+        | PolicyWrite::Preflight { request_id, .. } => Ok(request_id),
+        PolicyWrite::CompilePreview { .. } => Err(LabError::InvalidConfig(
+            "compile_preview is a pure read-only calculation and cannot enter write_policy".into(),
+        )),
     }
 }
 

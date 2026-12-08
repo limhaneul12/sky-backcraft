@@ -13,6 +13,7 @@ pub mod oauth;
 pub mod observability;
 pub mod paper;
 pub mod planning;
+pub mod policy_compiler;
 mod policy_engine;
 pub mod portfolio;
 pub mod quality;

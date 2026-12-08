@@ -800,7 +800,8 @@ pub fn causal_input_digest_with_cache(
             observation.candle.close_time_utc < plan.spec.range.end()
         })?;
         insert_causal_observations(&mut observations, &execution_bars, |_| true)?;
-        for (source_interval, source_warmup) in compiled.source_requirements() {
+        for (source_market, source_interval, source_warmup) in compiled.cross_source_requirements()
+        {
             let source_range = crate::policy_engine::source_causal_range(
                 plan.spec.range,
                 plan.spec.decision_interval,
@@ -809,7 +810,7 @@ pub fn causal_input_digest_with_cache(
             )?;
             let source_bars = crate::policy_engine::prepare_interval_bars_cached(
                 datasets,
-                &admission.market,
+                &source_market,
                 source_interval,
                 crate::policy_engine::SourceWindow::declared_warmup(
                     source_range,

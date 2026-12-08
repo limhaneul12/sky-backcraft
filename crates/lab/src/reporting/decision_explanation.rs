@@ -1047,6 +1047,21 @@ fn reason_for_code(code: ReasonCode) -> RecordedDecisionReason {
             "POLICY_FALLBACK",
             "저장된 정책 기본 경로가 선택됨",
         ),
+        R::ProtectionStopLoss => (
+            RecordedDecisionStage::Execution,
+            "PROTECTION_STOP_LOSS",
+            "포지션 손절 보호 발동",
+        ),
+        R::ProtectionTakeProfit => (
+            RecordedDecisionStage::Execution,
+            "PROTECTION_TAKE_PROFIT",
+            "포지션 익절 보호 발동",
+        ),
+        R::ProtectionTrailingStop => (
+            RecordedDecisionStage::Execution,
+            "PROTECTION_TRAILING_STOP",
+            "포지션 트레일링 스탑 발동",
+        ),
     };
     stage_reason(stage, code_name, label)
 }

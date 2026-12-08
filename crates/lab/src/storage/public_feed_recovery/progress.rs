@@ -82,6 +82,36 @@ impl Store {
         load_cursor(&self.connection, market, interval)
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_force_wedged_recovery_cursor(
+        &mut self,
+        market: &MarketId,
+        interval: CandleInterval,
+        anchor: &ProviderAbsenceAnchor,
+        next_page_to: UtcTimestamp,
+        pages_scanned: u32,
+        rows_scanned: u64,
+    ) -> Result<(), LabError> {
+        let transaction = self.connection.transaction().map_err(sql_error)?;
+        upsert_cursor(
+            &transaction,
+            RecoveryCursorUpdate {
+                market,
+                interval,
+                accepted_anchor: Some(anchor),
+                last_tip: Some(anchor),
+                next_page_to: Some(next_page_to),
+                pages_scanned,
+                rows_scanned,
+                target_count: 199,
+                pending: false,
+                started_at: next_page_to,
+                updated_at: next_page_to,
+            },
+        )?;
+        transaction.commit().map_err(sql_error)
+    }
+
     /// Save one full validated page and advance the durable backwards cursor.
     /// A page with a pending absence read retains its current exclusive `to` cursor.
     #[expect(
@@ -127,7 +157,16 @@ impl Store {
         let previous = load_cursor(&self.connection, market, interval)?;
         let (started_at, accepted_anchor, last_tip, old_pages, old_rows, old_pending) =
             if let Some(cursor) = previous {
-                if cursor.is_complete() {
+                if cursor.is_complete()
+                    || incomplete_cursor_is_orphaned(
+                        self,
+                        market,
+                        interval,
+                        &cursor,
+                        requested_to,
+                        seed_anchor.as_ref(),
+                    )?
+                {
                     if requested_to.is_some() {
                         return Err(LabError::Conflict(
                             "provider recovery cannot restart at an unrecorded historical cursor"
@@ -843,6 +882,32 @@ fn validate_canonical_provider_row(
         ));
     }
     Ok(())
+}
+
+fn incomplete_cursor_is_orphaned(
+    store: &Store,
+    market: &MarketId,
+    interval: CandleInterval,
+    cursor: &ProviderFeedRecoveryCursor,
+    requested_to: Option<UtcTimestamp>,
+    seed_anchor: Option<&ProviderAbsenceAnchor>,
+) -> Result<bool, LabError> {
+    if requested_to.is_some() {
+        return Ok(false);
+    }
+    let Some(old_anchor) = cursor.progress.accepted_anchor.as_ref() else {
+        return Ok(false);
+    };
+    match store.active_feed_consumer_boundary(market, interval)? {
+        crate::storage::ActiveFeedConsumerBoundary::NoActiveConsumers => Ok(false),
+        crate::storage::ActiveFeedConsumerBoundary::UnbootstrappedConsumers => {
+            Ok(seed_anchor.is_none())
+        }
+        crate::storage::ActiveFeedConsumerBoundary::Accepted(oldest_active) => Ok(old_anchor
+            .open_time_utc
+            < oldest_active.open_time_utc
+            && seed_anchor.is_some_and(|seed| seed.open_time_utc >= oldest_active.open_time_utc)),
+    }
 }
 
 fn load_cursor(

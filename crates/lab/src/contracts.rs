@@ -82,8 +82,12 @@ pub mod review_audit;
 pub use review_audit::*;
 pub mod counterfactual;
 pub use counterfactual::*;
+pub mod venue;
+pub use venue::*;
 mod limits;
 pub use limits::*;
+pub mod error_hint;
+pub use error_hint::*;
 
 /// Domain error taxonomy per F02. Transport failures stay distinct from
 /// economic outcomes; unknown values must surface as errors, never as zero.

@@ -55,6 +55,9 @@ pub enum ReasonCode {
     Cancelled,
     PolicyRule,
     PolicyFallback,
+    ProtectionStopLoss,
+    ProtectionTakeProfit,
+    ProtectionTrailingStop,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -133,6 +136,7 @@ pub struct SignalRecord {
 pub enum SimulatedOrderType {
     Market,
     PassiveBuyLimit,
+    PassiveSellLimit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

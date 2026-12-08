@@ -168,6 +168,7 @@ fn plan(markets: &[&str], strategy: StrategySpec) -> ResolvedPlan {
             execution: ExecutionPolicy::NextBarOpen {
                 participation_cap: Weight::new(Decimal::ONE).expect("weight"),
             },
+            protection: None,
             market_rules: rules(),
             market_rules_history: Vec::new(),
             terminal_policy: TerminalPolicy::LiquidateScenario,
@@ -1761,5 +1762,90 @@ fn single_market_portfolio_and_engine_reconcile_fills_fees_and_terminal_equity()
     assert_eq!(
         engine_terminal_equity, portfolio_ledger.totals.terminal_equity,
         "single-market terminal equity must match exactly between engine and portfolio"
+    );
+}
+
+#[test]
+fn single_market_portfolio_and_engine_reconcile_oco_protection_fills_and_equity() {
+    let mut btc = dataset("KRW-BTC", &FLAT_PRICES);
+    for (idx, obs) in btc.observations.iter_mut().enumerate() {
+        obs.candle.volume = AssetQuantity::new(Decimal::from(1_000_000)).expect("vol");
+        // Intrabar wick drops 10% on bar 5 (breaching the 5% hard stop-loss even
+        // though close recovers to open), proving causal intrabar OCO parity.
+        if idx == 5 {
+            let drop_low = obs
+                .candle
+                .open
+                .get()
+                .checked_mul(decimal("0.90"))
+                .expect("drop");
+            obs.candle.low = PriceKrw::new(drop_low).expect("low");
+        }
+    }
+    let datasets = vec![btc];
+
+    let mut engine_plan = plan(&["KRW-BTC"], StrategySpec::BuyAndHold);
+    engine_plan.spec.capital_mode = None;
+    engine_plan.spec.initial_cash = quote("300000");
+    engine_plan.spec.protection = Some(crate::contracts::PositionProtectionPolicy {
+        hard_stop_loss_bps: Some(500),
+        take_profit_bps: Some(1_500),
+        trailing_stop_bps: None,
+        intrabar_path: crate::contracts::IntrabarPathPolicy::PessimisticFirst,
+    });
+
+    let run_id = RunId::new("run-prot-eq").expect("run id");
+    let admission = engine_plan.admissions[0].clone();
+    let model_ledger = run_model(
+        &engine_plan,
+        &datasets,
+        None,
+        &run_id,
+        &admission,
+        1,
+        &|| false,
+    )
+    .expect("single-market engine protection run should succeed");
+
+    let mut portfolio_plan = engine_plan;
+    portfolio_plan.spec.capital_mode = Some(crate::contracts::CapitalMode::SharedPortfolio);
+    let spec = portfolio_spec(
+        "300000",
+        &[("KRW-BTC", "1.00")],
+        "1.00",
+        "0.00",
+        "0.00",
+        ArbitrationPolicy::Priority,
+    );
+    let portfolio_ledger =
+        run_portfolio(&portfolio_plan, &datasets, &spec, None, &run_id, 1, &|| {
+            false
+        })
+        .expect("single-market portfolio protection run should succeed");
+
+    assert!(
+        model_ledger.fills.len() >= 2,
+        "protection stop-loss must trigger an exit fill before rehearing"
+    );
+    assert_eq!(
+        model_ledger.fills.len(),
+        portfolio_ledger.fills.len(),
+        "protection fill count must match between engine and portfolio"
+    );
+    for (engine_fill, port_fill) in model_ledger.fills.iter().zip(&portfolio_ledger.fills) {
+        assert_eq!(engine_fill.side, port_fill.side);
+        assert_eq!(engine_fill.price, port_fill.price);
+        assert_eq!(engine_fill.qty, port_fill.qty);
+        assert_eq!(engine_fill.notional, port_fill.notional);
+        assert_eq!(engine_fill.fee, port_fill.fee);
+    }
+    let engine_terminal_equity = model_ledger
+        .account_marks
+        .last()
+        .expect("engine terminal mark")
+        .equity;
+    assert_eq!(
+        engine_terminal_equity, portfolio_ledger.totals.terminal_equity,
+        "terminal equity under OCO protection must match between engine and portfolio"
     );
 }

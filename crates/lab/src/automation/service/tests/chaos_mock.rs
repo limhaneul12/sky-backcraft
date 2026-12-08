@@ -13,6 +13,9 @@ use crate::automation::{
     AutomationOrderAdmission, AutomationOrderDispatch, PersistentMockVenue, VenueAdapter,
     VenueFuture, VerifiedMarketRules,
 };
+use crate::contracts::venue::{
+    VenueAccountBalance, VenueClientError, VenueOrderChance, VenueOrderDetail,
+};
 use crate::contracts::{
     AssetQuantity, AutomationAction, AutomationCommandOutcome, AutomationIntentId,
     AutomationOrderIdentifier, AutomationOrderKind, AutomationOrderRequest, AutomationOrderState,
@@ -23,7 +26,7 @@ use crate::contracts::{
 };
 use crate::database::DatabaseOwner;
 use crate::market_data::UpbitClient;
-use crate::upbit::client::{ClientError, UpbitAccountBalance, UpbitOrderChance, UpbitOrderDetail};
+use crate::upbit::client::{UpbitAccountBalance, UpbitOrderDetail};
 use crate::upbit::risk::{RiskConfig, RiskGuard};
 use rusqlite::params;
 use rust_decimal::Decimal;
@@ -71,11 +74,11 @@ impl VenueAdapter for ChaosMockVenue {
         self.inner.account_identity()
     }
 
-    fn account_balances(&self) -> VenueFuture<'_, Vec<UpbitAccountBalance>> {
+    fn account_balances(&self) -> VenueFuture<'_, Vec<VenueAccountBalance>> {
         self.inner.account_balances()
     }
 
-    fn order_chance<'a>(&'a self, market: &'a MarketId) -> VenueFuture<'a, UpbitOrderChance> {
+    fn order_chance<'a>(&'a self, market: &'a MarketId) -> VenueFuture<'a, VenueOrderChance> {
         self.inner.order_chance(market)
     }
 
@@ -84,7 +87,7 @@ impl VenueAdapter for ChaosMockVenue {
         request: &'a AutomationOrderRequest,
         decision_mark: PriceKrw,
         send_generation: Option<u64>,
-    ) -> VenueFuture<'a, UpbitOrderDetail> {
+    ) -> VenueFuture<'a, VenueOrderDetail> {
         let inner = self.inner.clone();
         let request = request.clone();
         let knobs = self.knobs.clone();
@@ -94,7 +97,7 @@ impl VenueAdapter for ChaosMockVenue {
                 .submit_order(&request, decision_mark, send_generation)
                 .await?;
             if knobs.drop_submit_response.load(Ordering::SeqCst) {
-                return Err(ClientError::Network(
+                return Err(VenueClientError::Network(
                     "simulated network connection reset on submit".into(),
                 ));
             }
@@ -105,7 +108,7 @@ impl VenueAdapter for ChaosMockVenue {
     fn order_by_identifier<'a>(
         &'a self,
         identifier: &'a AutomationOrderIdentifier,
-    ) -> VenueFuture<'a, Option<UpbitOrderDetail>> {
+    ) -> VenueFuture<'a, Option<VenueOrderDetail>> {
         let inner = self.inner.clone();
         let identifier = identifier.clone();
         let knobs = self.knobs.clone();
@@ -122,7 +125,7 @@ impl VenueAdapter for ChaosMockVenue {
         })
     }
 
-    fn cancel_order<'a>(&'a self, uuid: &'a str) -> VenueFuture<'a, UpbitOrderDetail> {
+    fn cancel_order<'a>(&'a self, uuid: &'a str) -> VenueFuture<'a, VenueOrderDetail> {
         let inner = self.inner.clone();
         let uuid = uuid.to_owned();
         let knobs = self.knobs.clone();
@@ -1378,7 +1381,7 @@ async fn test_chaos_interleaved_out_of_order_partial_fills_and_cancels()
     service
         .reconcile_venue_detail(
             &order.request.client_identifier,
-            partial_detail.clone(),
+            partial_detail.clone().into(),
             AutomationSessionMode::Mock,
             "mock:upbit-default",
         )
@@ -1421,7 +1424,7 @@ async fn test_chaos_interleaved_out_of_order_partial_fills_and_cancels()
     service
         .reconcile_venue_detail(
             &order.request.client_identifier,
-            partial_detail,
+            partial_detail.into(),
             AutomationSessionMode::Mock,
             "mock:upbit-default",
         )
@@ -1478,7 +1481,7 @@ async fn test_chaos_interleaved_out_of_order_partial_fills_and_cancels()
     service
         .reconcile_venue_detail(
             &order.request.client_identifier,
-            cancel_detail,
+            cancel_detail.into(),
             AutomationSessionMode::Mock,
             "mock:upbit-default",
         )

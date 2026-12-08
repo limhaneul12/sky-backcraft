@@ -182,6 +182,13 @@ pub enum ResultQueryParams {
         model_id: crate::contracts::ModelId,
         max_points: u32,
     },
+    DiagnosticDigest {
+        run_id: RunId,
+        #[serde(default)]
+        model_id: Option<crate::contracts::ModelId>,
+        #[serde(default)]
+        trial_count: Option<u32>,
+    },
     PortfolioSummary {
         run_id: RunId,
     },
@@ -411,7 +418,7 @@ fn parse_arguments<T: DeserializeOwned>(arguments: JsonObject) -> Result<T, McpE
 fn invalid_params(error: &LabError) -> McpError {
     let details = match error {
         LabError::RequestLimit(report) => serde_json::to_value(report).ok(),
-        _ => None,
+        _ => serde_json::to_value(error.actionable_hint()).ok(),
     };
     McpError::invalid_params(error.to_string(), details)
 }
@@ -432,9 +439,12 @@ fn public_error_text(error: &LabError) -> String {
 
 fn tool_error(error: &LabError) -> Result<CallToolResult, McpError> {
     if let LabError::RequestLimit(report) = error {
-        let text =
-            serde_json::to_string(&serde_json::json!({"code":"RESOURCE_LIMIT","details":report}))
-                .map_err(|_| McpError::internal_error("serialize limit report", None))?;
+        let text = serde_json::to_string(&serde_json::json!({
+            "code": "RESOURCE_LIMIT",
+            "details": report,
+            "hint": error.actionable_hint(),
+        }))
+        .map_err(|_| McpError::internal_error("serialize limit report", None))?;
         return Ok(CallToolResult::error(vec![ContentBlock::text(text)]));
     }
     if matches!(error, LabError::Internal(_)) {
@@ -445,9 +455,9 @@ fn tool_error(error: &LabError) -> Result<CallToolResult, McpError> {
         );
         Err(McpError::internal_error(public_error_text(error), None))
     } else {
-        Ok(CallToolResult::error(vec![ContentBlock::text(
-            public_error_text(error),
-        )]))
+        let mut res = CallToolResult::error(vec![ContentBlock::text(public_error_text(error))]);
+        res.structured_content = serde_json::to_value(error.actionable_hint()).ok();
+        Ok(res)
     }
 }
 
@@ -1028,7 +1038,8 @@ fn portfolio_result_value(
         ResultQueryParams::Ledger { .. }
         | ResultQueryParams::Summary { .. }
         | ResultQueryParams::Costs { .. }
-        | ResultQueryParams::EquityChart { .. } => {
+        | ResultQueryParams::EquityChart { .. }
+        | ResultQueryParams::DiagnosticDigest { .. } => {
             return Err(LabError::Internal(
                 "ordinary results cannot enter the portfolio projection adapter".into(),
             ));
@@ -2139,7 +2150,12 @@ impl LabMcpService {
     )]
     async fn policy_write(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
         let write: PolicyWrite = parse_arguments(arguments)?;
-        if self.exposure.public_no_auth() && !matches!(&write, PolicyWrite::Preflight { .. }) {
+        if self.exposure.public_no_auth()
+            && !matches!(
+                &write,
+                PolicyWrite::Preflight { .. } | PolicyWrite::CompilePreview { .. }
+            )
+        {
             return result_or_error::<()>(Err(LabError::Conflict(
                 "policy mutation is disabled when public_no_auth is enabled; authenticated local or bearer access required".into(),
             )));
@@ -2150,8 +2166,10 @@ impl LabMcpService {
                     .validate()
                     .map_err(|error| invalid_params(&error))?;
             }
-            // Sweep definitions are validated during expansion.
-            PolicyWrite::Sweep { .. } | PolicyWrite::Preflight { .. } => {}
+            // Sweep and compile-preview inputs are validated during expansion/compilation.
+            PolicyWrite::Sweep { .. }
+            | PolicyWrite::Preflight { .. }
+            | PolicyWrite::CompilePreview { .. } => {}
         }
         let now = crate::contracts::UtcTimestamp::now();
         let result = match write {
@@ -2188,6 +2206,11 @@ impl LabMcpService {
                 research.as_ref(),
             )
             .and_then(|report| serde_json::to_value(report).map_err(LabError::from)),
+            PolicyWrite::CompilePreview {
+                spec,
+                decision_interval,
+            } => crate::policy_compiler::compile_compact_policy(&spec, decision_interval)
+                .and_then(|report| serde_json::to_value(report).map_err(LabError::from)),
             write => {
                 self.database
                     .call("mcp_policy_write", move |store| {
@@ -2544,6 +2567,26 @@ impl LabMcpService {
                     .database
                     .call("mcp_equity_chart", move |store| {
                         store.equity_chart_projection(&run_id, &model_id, max_points)
+                    })
+                    .await;
+                result_or_error(result)
+            }
+            ResultQueryParams::DiagnosticDigest {
+                run_id,
+                model_id,
+                trial_count,
+            } => {
+                let result = self
+                    .database
+                    .call("mcp_diagnostic_digest", move |store| {
+                        let bundle = store
+                            .load_run_bundle(&run_id)?
+                            .ok_or_else(|| LabError::InvalidConfig("unknown run ID".into()))?;
+                        crate::reporting::diagnostic_digest::build_run_diagnostic_digest(
+                            &bundle,
+                            model_id.as_ref(),
+                            trial_count,
+                        )
                     })
                     .await;
                 result_or_error(result)

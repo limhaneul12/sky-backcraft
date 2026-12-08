@@ -1070,6 +1070,7 @@ mod tests {
         let references = observations.iter().map(source_ref).collect::<Vec<_>>();
         let capture = PolicyIndicatorSourceTrace {
             indicator_id: "close".into(),
+            source_market: None,
             source_interval: CandleInterval::H1,
             required_warmup_bars: 1,
             capture_origin: PolicySourceCaptureOrigin::CapturedFromEvaluatorStart,

@@ -689,16 +689,19 @@ mod tests {
                             id: "ema_fast".to_owned(),
                             indicator: PolicyIndicatorKind::Ema { window: 20 },
                             source_interval: None,
+                            source_market: None,
                         },
                         PolicyIndicator {
                             id: "ema_h4".to_owned(),
                             indicator: PolicyIndicatorKind::Ema { window: 60 },
                             source_interval: Some(CandleInterval::H4),
+                            source_market: None,
                         },
                         PolicyIndicator {
                             id: "rsi14".to_owned(),
                             indicator: PolicyIndicatorKind::Rsi { window: 14 },
                             source_interval: None,
+                            source_market: None,
                         },
                     ],
                     states: vec![PolicyState {

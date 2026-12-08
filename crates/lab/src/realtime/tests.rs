@@ -2418,3 +2418,363 @@ async fn cold_advanced_watermark_backfills_from_the_original_consumer_not_the_ne
     owner.shutdown()?;
     Ok(())
 }
+
+fn m1_recovery_fixture_page(
+    store: &mut crate::storage::Store,
+    start_open: UtcTimestamp,
+    count: i64,
+    at: UtcTimestamp,
+    requested_to: Option<UtcTimestamp>,
+) -> Result<(RawObjectRef, Vec<CandleObservation>), LabError> {
+    let market = MarketId::parse_upbit("KRW-BTC")?;
+    let body = serde_json::to_vec(
+        &(0..count)
+            .rev()
+            .map(|offset| {
+                let open = (start_open.0 + chrono::Duration::minutes(offset))
+                    .format("%Y-%m-%dT%H:%M:%S")
+                    .to_string();
+                serde_json::json!({
+                    "market":"KRW-BTC","candle_date_time_utc":open,
+                    "opening_price":100,"high_price":101,"low_price":99,"trade_price":100,
+                    "candle_acc_trade_volume":1,"candle_acc_trade_price":100
+                })
+            })
+            .collect::<Vec<_>>(),
+    )?;
+    let cursor = requested_to.map_or_else(String::new, |to| format!("&to={}", to.to_rfc3339()));
+    let published = store.publish_raw(crate::storage::RawObjectInput {
+        source_url: format!(
+            "http://127.0.0.1:1/v1/candles/minutes/1?market=KRW-BTC&count=200{cursor}"
+        ),
+        fetched_at: at,
+        persisted_at: at,
+        http_status: 200,
+        remaining_req: None,
+        origin: crate::contracts::MarketDataOrigin::SyntheticTestOnly,
+        body,
+    })?;
+    store.catalog_raw(&published.object)?;
+    let rows =
+        crate::market_data::decode_candles(&published.body, &market, CandleInterval::M1, at)?
+            .into_iter()
+            .rev()
+            .map(|candle| {
+                let digest = observation_digest(&candle)?;
+                Ok(CandleObservation {
+                    id: crate::contracts::ObservationId::from_seed(digest.as_str()),
+                    candle,
+                    content_digest: digest,
+                    raw_object_ids: vec![published.object.id.clone()],
+                    constituent_ids: vec![],
+                })
+            })
+            .collect::<Result<Vec<_>, LabError>>()?;
+    Ok((published.object, rows))
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn unbootstrapped_m1_paper_session_ignores_dormant_and_wedged_cursors_while_active_old_anchor_fails_closed()
+-> Result<(), TestError> {
+    use crate::contracts::{
+        AssetQuantity, BasisPoints, CostPolicy, ExecutionPolicy, PaperMarketRuleScenario,
+        PaperMarketStart, PaperSessionWrite, PolicyDefinition, PolicyProgram, PolicySignalExpiry,
+        PolicyTarget, PolicyWrite, PriceKrw, QuoteAmount, RequestId, RulesProgram, TickBand,
+        Weight,
+    };
+    use rust_decimal::Decimal;
+
+    let root = TestRoot::new("unbootstrapped-m1-dormant-cursor")?;
+    let owner = crate::database::DatabaseOwner::open(root.0.clone())?;
+    let market = MarketId::parse_upbit("KRW-BTC")?;
+    let interval = CandleInterval::M1;
+    let nov_open = time("2026-11-10T08:07:00Z")?;
+    let nov_at = time("2026-11-10T11:27:05Z")?;
+    let dec_open = time("2026-12-08T00:18:00Z")?;
+    let dec_at = time("2026-12-08T03:38:05Z")?;
+
+    let (nov_tip_anchor, nov_raw, nov_rows_saved, policy_ref, dec_raw, dec_rows) = owner
+        .handle()
+        .call(
+            "seed_dormant_november_m1_cursor_and_new_december_session",
+            move |store| {
+                let market = MarketId::parse_upbit("KRW-BTC")?;
+                let (nov_raw, nov_rows) =
+                    m1_recovery_fixture_page(store, nov_open, 200, nov_at, None)?;
+                let nov_first = &nov_rows[0];
+                let nov_last = nov_rows
+                    .last()
+                    .ok_or_else(|| LabError::DataGap("empty fixture".into()))?;
+                let first_anchor = ProviderAbsenceAnchor {
+                    observation_id: nov_first.id.clone(),
+                    open_time_utc: nov_first.candle.open_time_utc,
+                    content_digest: nov_first.content_digest.clone(),
+                };
+                let tip_anchor = ProviderAbsenceAnchor {
+                    observation_id: nov_last.id.clone(),
+                    open_time_utc: nov_last.candle.open_time_utc,
+                    content_digest: nov_last.content_digest.clone(),
+                };
+                store.record_provider_feed_recovery_page(
+                    crate::storage::PersistedProviderRecoveryPage {
+                        raw: nov_raw.clone(),
+                        market: market.clone(),
+                        interval,
+                        requested_to: None,
+                        seed_anchor: Some(first_anchor),
+                        target_count: 199,
+                        observations: nov_rows.clone(),
+                        pending_absence_confirmation: false,
+                        as_of_utc: nov_at,
+                    },
+                )?;
+                store
+                    .confirm_provider_feed_recovery_window(&market, interval, &nov_rows, nov_at)?;
+
+                let revision = store.write_policy(
+                    &PolicyWrite::Create {
+                        request_id: RequestId::new("m1-dormant-cursor-policy")?,
+                        definition: PolicyDefinition {
+                            schema_version: "1.0".into(),
+                            name: "m1_dormant_cursor_fixture".into(),
+                            description: "verify fresh M1 session ignores dormant stopped cursor"
+                                .into(),
+                            program: PolicyProgram::Rules {
+                                program: RulesProgram {
+                                    condition_roles: Vec::new(),
+                                    indicators: Vec::new(),
+                                    states: Vec::new(),
+                                    rules: Vec::new(),
+                                    fallback: PolicyTarget::Hold,
+                                    signal_expiry: PolicySignalExpiry::EndOfRange,
+                                },
+                            },
+                        },
+                    },
+                    dec_at,
+                )?;
+                let policy_ref = revision.snapshot.reference;
+                let zero = BasisPoints::new(Decimal::ZERO)?;
+                let started = store.paper_write(
+                    &PaperSessionWrite::Start {
+                        request_id: RequestId::new("start-fresh-december-m1")?,
+                        policy_ref: policy_ref.clone(),
+                        decision_interval: interval,
+                        execution_resolution: interval,
+                        latency_ms: 0,
+                        execution: ExecutionPolicy::NextBarOpen {
+                            participation_cap: Weight::new(Decimal::ONE)?,
+                        },
+                        markets: vec![PaperMarketStart {
+                            market: market.clone(),
+                            initial_cash: QuoteAmount::new(Decimal::from(10_000_000))?,
+                            costs: CostPolicy {
+                                buy_fee_bps: zero,
+                                sell_fee_bps: zero,
+                                maker_fee_bps: zero,
+                                half_spread_bps: zero,
+                                slippage_bps: zero,
+                                impact_bps: zero,
+                                assumption_label: "zero cost fixture".into(),
+                                dynamic: None,
+                            },
+                            market_rules: PaperMarketRuleScenario::SimulatedScenario {
+                                min_notional: QuoteAmount::new(Decimal::from(5_000))?,
+                                quantity_step: AssetQuantity::new(Decimal::new(1, 8))?,
+                                ticks: vec![TickBand {
+                                    lower_bound: QuoteAmount::new(Decimal::ZERO)?,
+                                    tick: PriceKrw::new(Decimal::ONE)?,
+                                }],
+                                assumption_label: "SIMULATED_SCENARIO fixture".into(),
+                            },
+                        }],
+                    },
+                    dec_at,
+                )?;
+                assert_eq!(started.session.sequence, 0);
+                assert_eq!(
+                    store.active_feed_consumer_boundary(&market, interval)?,
+                    crate::storage::ActiveFeedConsumerBoundary::UnbootstrappedConsumers
+                );
+                let (dec_raw, dec_rows) =
+                    m1_recovery_fixture_page(store, dec_open, 200, dec_at, None)?;
+                Ok((tip_anchor, nov_raw, nov_rows, policy_ref, dec_raw, dec_rows))
+            },
+        )
+        .await?;
+
+    let (feed, runtime) = PublicMarketFeed::start(
+        UpbitClient::new()?,
+        owner.handle(),
+        PublicMarketFeedConfig::loopback_fixture("ws://127.0.0.1:1/websocket/v1")?,
+    )?;
+    let subscription = PublicMarketSubscription::new(market.clone(), interval);
+
+    // 1) Dormant completed cursor from 28 days (> 39,000 M1 bars) ago does not
+    // force a brand-new unbootstrapped M1 paper session to backfill November.
+    let (ctx_cursor, ctx_seed, ctx_to, ctx_pin) =
+        feed.provider_recovery_context(&subscription).await?;
+    assert!(ctx_cursor.is_some());
+    assert!(ctx_seed.is_none());
+    assert!(ctx_to.is_none());
+    assert!(ctx_pin.is_none());
+    assert!(
+        feed.with_cache(|cache| Ok(cache.accepted_anchor(&subscription)))?
+            .is_none(),
+        "dormant stopped watermark must not pollute cold FeedCache"
+    );
+    let (bootstrapped_rows, spans, progress) = feed
+        .prepare_provider_observations(ProviderRecoveryPage {
+            subscription: &subscription,
+            raw: &dec_raw,
+            observations: &dec_rows,
+            cursor_before: ctx_cursor,
+            seed_anchor: ctx_seed,
+            requested_to: ctx_to,
+            target_count: 199,
+        })
+        .await?;
+    validate_rest_snapshot(&bootstrapped_rows, ProbeCount::try_from(199_u32)?, &spans)?;
+    assert_eq!(bootstrapped_rows.len(), 200);
+    assert_eq!(progress.pages_scanned, 1);
+    assert!(progress.next_page_to_utc.is_none());
+
+    // 2) Simulate an already-wedged 64-page incomplete cursor chasing November 10:
+    // while the only active M1 session is still unbootstrapped, it self-heals in 1 page;
+    // once an active session actually accepts November 10, page 65 fails closed with RESOURCE_LIMIT.
+    let wedged_next_to = time("2026-11-29T13:58:00Z")?;
+    let nov_tip_for_wedge = nov_tip_anchor.clone();
+    let (dec_raw_2, dec_rows_2, page_65_raw, page_65_rows) = owner
+        .handle()
+        .call("simulate_wedged_64_page_cursor", move |store| {
+            let market = MarketId::parse_upbit("KRW-BTC")?;
+            store.test_force_wedged_recovery_cursor(
+                &market,
+                interval,
+                &nov_tip_for_wedge,
+                wedged_next_to,
+                64,
+                12_799,
+            )?;
+            let second_at = time("2026-12-08T03:38:07Z")?;
+            let (dec_raw_2, dec_rows_2) =
+                m1_recovery_fixture_page(store, dec_open, 200, second_at, None)?;
+            let page_65_open = UtcTimestamp(wedged_next_to.0 - chrono::Duration::minutes(200));
+            let (page_65_raw, page_65_rows) = m1_recovery_fixture_page(
+                store,
+                page_65_open,
+                200,
+                second_at,
+                Some(wedged_next_to),
+            )?;
+            Ok((dec_raw_2, dec_rows_2, page_65_raw, page_65_rows))
+        })
+        .await?;
+
+    let (wedged_ctx_cursor, wedged_seed, wedged_to, wedged_pin) =
+        feed.provider_recovery_context(&subscription).await?;
+    assert!(wedged_ctx_cursor.is_none());
+    assert!(wedged_seed.is_none());
+    assert!(wedged_to.is_none());
+    assert!(wedged_pin.is_none());
+    let (healed_rows, _, healed_progress) = feed
+        .prepare_provider_observations(ProviderRecoveryPage {
+            subscription: &subscription,
+            raw: &dec_raw_2,
+            observations: &dec_rows_2,
+            cursor_before: wedged_ctx_cursor,
+            seed_anchor: wedged_seed,
+            requested_to: wedged_to,
+            target_count: 199,
+        })
+        .await?;
+    assert_eq!(healed_rows.len(), 200);
+    assert_eq!(healed_progress.pages_scanned, 1);
+    assert!(healed_progress.next_page_to_utc.is_none());
+    feed.confirm_provider_recovery_window(&subscription, &healed_rows)
+        .await?;
+
+    // 3) Fail-closed proof: if an active session actually accepted a November 10 bar
+    // and 64 pages have already been scanned, page 65 MUST fail closed with RESOURCE_LIMIT.
+    owner
+        .handle()
+        .call("verify_active_old_anchor_still_fails_closed_at_page_65", move |store| {
+            let market = MarketId::parse_upbit("KRW-BTC")?;
+            let zero = BasisPoints::new(Decimal::ZERO)?;
+            let _old_session = store.paper_write(
+                &PaperSessionWrite::Start {
+                    request_id: RequestId::new("start-old-november-m1")?,
+                    policy_ref,
+                    decision_interval: interval,
+                    execution_resolution: interval,
+                    latency_ms: 0,
+                    execution: ExecutionPolicy::NextBarOpen {
+                        participation_cap: Weight::new(Decimal::ONE)?,
+                    },
+                    markets: vec![PaperMarketStart {
+                        market: market.clone(),
+                        initial_cash: QuoteAmount::new(Decimal::from(10_000_000))?,
+                        costs: CostPolicy {
+                            buy_fee_bps: zero,
+                            sell_fee_bps: zero,
+                            maker_fee_bps: zero,
+                            half_spread_bps: zero,
+                            slippage_bps: zero,
+                            impact_bps: zero,
+                            assumption_label: "zero cost fixture".into(),
+                            dynamic: None,
+                        },
+                        market_rules: PaperMarketRuleScenario::SimulatedScenario {
+                            min_notional: QuoteAmount::new(Decimal::from(5_000))?,
+                            quantity_step: AssetQuantity::new(Decimal::new(1, 8))?,
+                            ticks: vec![TickBand {
+                                lower_bound: QuoteAmount::new(Decimal::ZERO)?,
+                                tick: PriceKrw::new(Decimal::ONE)?,
+                            }],
+                            assumption_label: "SIMULATED_SCENARIO fixture".into(),
+                        },
+                    }],
+                },
+                nov_open,
+            )?;
+            let _ = store.reconcile_running_paper_sessions(&[(nov_raw, nov_rows_saved)], nov_at)?;
+            let crate::storage::ActiveFeedConsumerBoundary::Accepted(accepted_nov) =
+                store.active_feed_consumer_boundary(&market, interval)?
+            else {
+                return Err(LabError::Internal("expected accepted November boundary".into()));
+            };
+            assert_eq!(accepted_nov.open_time_utc, time("2026-11-10T11:25:00Z")?);
+            store.test_force_wedged_recovery_cursor(
+                &market,
+                interval,
+                &accepted_nov,
+                wedged_next_to,
+                64,
+                12_799,
+            )?;
+            let err = store
+                .record_provider_feed_recovery_page(crate::storage::PersistedProviderRecoveryPage {
+                    raw: page_65_raw,
+                    market,
+                    interval,
+                    requested_to: Some(wedged_next_to),
+                    seed_anchor: Some(accepted_nov),
+                    target_count: 199,
+                    observations: page_65_rows,
+                    pending_absence_confirmation: false,
+                    as_of_utc: time("2026-12-08T03:38:08Z")?,
+                })
+                .expect_err("active old consumer must fail closed at 64-page budget");
+            assert!(
+                matches!(&err, LabError::ResourceLimit(msg) if msg.contains("bounded public-feed recovery page/row budget exhausted")),
+                "unexpected error: {err:?}"
+            );
+            Ok(())
+        })
+        .await?;
+
+    runtime.shutdown().await?;
+    owner.shutdown()?;
+    Ok(())
+}

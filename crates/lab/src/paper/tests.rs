@@ -177,6 +177,7 @@ fn saved_preparation_deduplicates_without_advancing_evaluator_and_then_becomes_r
             id: "h1_ema".into(),
             indicator: PolicyIndicatorKind::Ema { window: 2 },
             source_interval: Some(CandleInterval::H1),
+            source_market: None,
         }],
     )
     .definition;
@@ -1270,11 +1271,13 @@ fn mtf_rules_revision() -> FrozenPolicyRevision {
                         id: "h1_fast".into(),
                         indicator: PolicyIndicatorKind::Ema { window: 2 },
                         source_interval: Some(CandleInterval::H1),
+                        source_market: None,
                     },
                     PolicyIndicator {
                         id: "h1_slow".into(),
                         indicator: PolicyIndicatorKind::Ema { window: 3 },
                         source_interval: Some(CandleInterval::H1),
+                        source_market: None,
                     },
                 ],
                 states: Vec::new(),
@@ -1320,6 +1323,7 @@ fn mtf_buy_rules_revision() -> FrozenPolicyRevision {
         id: "m1_close".into(),
         indicator: PolicyIndicatorKind::Close,
         source_interval: Some(CandleInterval::M1),
+        source_market: None,
     });
     program.rules[0].target = PolicyTarget::Weight {
         value: NumericExpr::Constant { value: 1.0 },
@@ -1909,16 +1913,19 @@ fn paper_m5_first_bar_waits_for_prestart_h1_h4_warmup_and_reopens_idempotently()
                 id: "h1_prior_high20".into(),
                 indicator: PolicyIndicatorKind::PriorHigh { window: 20 },
                 source_interval: Some(CandleInterval::H1),
+                source_market: None,
             },
             PolicyIndicator {
                 id: "h1_prior_low10".into(),
                 indicator: PolicyIndicatorKind::PriorLow { window: 10 },
                 source_interval: Some(CandleInterval::H1),
+                source_market: None,
             },
             PolicyIndicator {
                 id: "h4_ema60".into(),
                 indicator: PolicyIndicatorKind::Ema { window: 60 },
                 source_interval: Some(CandleInterval::H4),
+                source_market: None,
             },
         ],
     );
@@ -2108,11 +2115,13 @@ fn prestart_finer_source_cursor_at_decision_boundary_is_ready()
                 id: "h1_ema2".into(),
                 indicator: PolicyIndicatorKind::Ema { window: 2 },
                 source_interval: Some(CandleInterval::H1),
+                source_market: None,
             },
             PolicyIndicator {
                 id: "m5_close".into(),
                 indicator: PolicyIndicatorKind::Close,
                 source_interval: Some(CandleInterval::M5),
+                source_market: None,
             },
         ],
     );
@@ -2823,11 +2832,13 @@ fn paper_mtf_multi_interval_cold_source_defers_after_ready_plan_without_mutation
                 id: "m5_close".into(),
                 indicator: PolicyIndicatorKind::Close,
                 source_interval: Some(CandleInterval::M5),
+                source_market: None,
             },
             PolicyIndicator {
                 id: "h1_close".into(),
                 indicator: PolicyIndicatorKind::Close,
                 source_interval: Some(CandleInterval::H1),
+                source_market: None,
             },
         ],
     );
@@ -5603,4 +5614,83 @@ fn export_p13_paper_mtf_fixture_for_native_acceptance() -> Result<(), Box<dyn st
     let destination = p13_fixture_destination()?;
     let as_of = p13_fixture_as_of()?;
     export_p13_paper_fixture(&destination, as_of)
+}
+
+#[test]
+fn paper_checkpoint_fails_closed_on_external_source_market_policy() -> Result<(), LabError> {
+    let btc = MarketId::parse_upbit("KRW-BTC")?;
+    let xrp = MarketId::parse_upbit("KRW-XRP")?;
+    let definition = PolicyDefinition {
+        schema_version: crate::contracts::POLICY_SCHEMA_VERSION.into(),
+        name: "cross_market_btc_filter".into(),
+        description: "uses KRW-BTC H1 reference feed".into(),
+        program: PolicyProgram::Rules {
+            program: RulesProgram {
+                indicators: vec![PolicyIndicator {
+                    id: "btc_h1_sma".into(),
+                    indicator: PolicyIndicatorKind::Sma { window: 2 },
+                    source_interval: Some(CandleInterval::H1),
+                    source_market: Some(btc),
+                }],
+                states: Vec::new(),
+                rules: Vec::new(),
+                fallback: PolicyTarget::Hold,
+                signal_expiry: PolicySignalExpiry::EndOfRange,
+                condition_roles: Vec::new(),
+            },
+        },
+    };
+    let digest = ContentHash::of_value(&definition)?;
+    let revision = FrozenPolicyRevision {
+        reference: PolicyRevisionRef {
+            policy_id: PolicyId::new("paper-cross-market")?,
+            revision_id: PolicyRevisionId::new("paper-cross-market-rev1")?,
+            definition_digest: digest,
+        },
+        revision_number: 1,
+        parent_revision_id: None,
+        family: StrategyKind::Other,
+        origin: PolicyOrigin::User,
+        definition,
+    };
+    let err = PaperMarketCheckpoint::new(
+        &PaperSessionId::new("paper-cross-market-session")?,
+        xrp,
+        &revision,
+        CandleInterval::M15,
+        CandleInterval::M15,
+        0,
+        ExecutionPolicy::NextBarOpen {
+            participation_cap: Weight::new(Decimal::ONE)?,
+        },
+        QuoteAmount::new(Decimal::from(100_000))?,
+        zero_cost_policy(),
+        simple_rules(),
+        ts("2025-01-01T00:00:00Z"),
+    )
+    .expect_err("cross-market policy on KRW-XRP must fail closed in paper");
+    assert!(
+        matches!(
+            err,
+            LabError::InvalidConfig(ref message)
+                if message.contains("same-market policy indicators only")
+        ),
+        "unexpected error: {err:?}"
+    );
+
+    // Probing a policy that targets KRW-ETH against the default KRW-BTC probe marks it unsupported.
+    let mut eth_rev = revision;
+    if let PolicyProgram::Rules { ref mut program } = eth_rev.definition.program {
+        program.indicators[0].source_market = Some(MarketId::parse_upbit("KRW-ETH")?);
+    }
+    eth_rev.reference.definition_digest = ContentHash::of_value(&eth_rev.definition)?;
+    let option = policy_option_from_revision(&eth_rev);
+    assert!(!option.supported);
+    assert!(
+        option
+            .unavailable_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("same-market policy indicators only"))
+    );
+    Ok(())
 }

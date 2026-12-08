@@ -1,6 +1,9 @@
 use super::*;
 
 use crate::automation::{AutomationCheckpoint, VenueAdapter, VenueFuture};
+use crate::contracts::venue::{
+    VenueAccountBalance, VenueClientError, VenueOrderChance, VenueOrderDetail,
+};
 use crate::contracts::{
     AssetQuantity, AutomationAccountDayBaselineInput, AutomationActivationReferenceSource,
     AutomationActivationValuationState, AutomationBaselineAssetInput, AutomationBaselineSource,
@@ -14,9 +17,7 @@ use crate::contracts::{
 };
 use crate::database::{DatabaseHandle, DatabaseOwner};
 use crate::jobs::JobService;
-use crate::upbit::client::{
-    ClientError, UpbitAccountBalance, UpbitOrderChance, UpbitOrderDetail, UpbitPrivateClient,
-};
+use crate::upbit::client::{UpbitAccountBalance, UpbitPrivateClient};
 use crate::upbit::control::{
     ExchangeReadMode, TradingControlAction, TradingControlRequest, TradingControlService,
 };
@@ -138,14 +139,14 @@ impl VenueAdapter for SyntheticLiveVenue {
         self.account_identity.clone()
     }
 
-    fn account_balances(&self) -> VenueFuture<'_, Vec<UpbitAccountBalance>> {
+    fn account_balances(&self) -> VenueFuture<'_, Vec<VenueAccountBalance>> {
         Box::pin(async move {
             let state = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             Ok(vec![
-                UpbitAccountBalance {
+                VenueAccountBalance {
                     currency: "KRW".into(),
                     balance: state.quote_free,
                     locked: Decimal::ZERO,
@@ -153,7 +154,7 @@ impl VenueAdapter for SyntheticLiveVenue {
                     avg_buy_price_modified: false,
                     unit_currency: "KRW".into(),
                 },
-                UpbitAccountBalance {
+                VenueAccountBalance {
                     currency: "BTC".into(),
                     balance: state.base_free,
                     locked: Decimal::ZERO,
@@ -165,9 +166,9 @@ impl VenueAdapter for SyntheticLiveVenue {
         })
     }
 
-    fn order_chance<'a>(&'a self, market: &'a MarketId) -> VenueFuture<'a, UpbitOrderChance> {
+    fn order_chance<'a>(&'a self, market: &'a MarketId) -> VenueFuture<'a, VenueOrderChance> {
         Box::pin(async move {
-            Ok(UpbitOrderChance {
+            Ok(VenueOrderChance {
                 bid_fee: Decimal::new(5, 4),
                 ask_fee: Decimal::new(5, 4),
                 maker_bid_fee: None,
@@ -195,7 +196,7 @@ impl VenueAdapter for SyntheticLiveVenue {
         request: &'a crate::contracts::AutomationOrderRequest,
         decision_mark: PriceKrw,
         _send_generation: Option<u64>,
-    ) -> VenueFuture<'a, UpbitOrderDetail> {
+    ) -> VenueFuture<'a, VenueOrderDetail> {
         let state = Arc::clone(&self.state);
         let request = request.clone();
         Box::pin(async move {
@@ -205,11 +206,11 @@ impl VenueAdapter for SyntheticLiveVenue {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if state.private_not_ready {
                     state.private_not_ready_count += 1;
-                    return Err(ClientError::PrivateAccountNotReady);
+                    return Err(VenueClientError::PrivateAccountNotReady);
                 }
             }
             let crate::contracts::AutomationOrderKind::MarketBuy { budget } = &request.order else {
-                return Err(ClientError::InvalidParams(
+                return Err(VenueClientError::InvalidParams(
                     "synthetic LIVE journey expects its bounded market-buy intent".into(),
                 ));
             };
@@ -218,17 +219,17 @@ impl VenueAdapter for SyntheticLiveVenue {
             let volume =
                 (budget / mark).round_dp_with_strategy(8, rust_decimal::RoundingStrategy::ToZero);
             let funds = mark.checked_mul(volume).ok_or_else(|| {
-                ClientError::InvalidParams("synthetic LIVE fill funds overflow".into())
+                VenueClientError::InvalidParams("synthetic LIVE fill funds overflow".into())
             })?;
             let fee = funds
                 .checked_mul(Decimal::new(5, 4))
-                .ok_or_else(|| ClientError::InvalidParams("synthetic fee overflow".into()))?;
+                .ok_or_else(|| VenueClientError::InvalidParams("synthetic fee overflow".into()))?;
             let mut state = state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.submit_count += 1;
             if state.order.is_some() {
-                return Err(ClientError::InvalidParams(
+                return Err(VenueClientError::InvalidParams(
                     "synthetic LIVE fixture received a duplicate submit".into(),
                 ));
             }
@@ -244,7 +245,7 @@ impl VenueAdapter for SyntheticLiveVenue {
                 partial_applied: false,
                 full_applied: false,
             });
-            Err(ClientError::Network(
+            Err(VenueClientError::Network(
                 "synthetic venue accepted the order and lost the submit reply".into(),
             ))
         })
@@ -253,7 +254,7 @@ impl VenueAdapter for SyntheticLiveVenue {
     fn order_by_identifier<'a>(
         &'a self,
         identifier: &'a crate::contracts::AutomationOrderIdentifier,
-    ) -> VenueFuture<'a, Option<UpbitOrderDetail>> {
+    ) -> VenueFuture<'a, Option<VenueOrderDetail>> {
         let state = Arc::clone(&self.state);
         let identifier = identifier.clone();
         Box::pin(async move {
@@ -288,8 +289,8 @@ impl VenueAdapter for SyntheticLiveVenue {
         })
     }
 
-    fn cancel_order<'a>(&'a self, _uuid: &'a str) -> VenueFuture<'a, UpbitOrderDetail> {
-        Box::pin(async { Err(ClientError::LiveTradingDisabled) })
+    fn cancel_order<'a>(&'a self, _uuid: &'a str) -> VenueFuture<'a, VenueOrderDetail> {
+        Box::pin(async { Err(VenueClientError::LiveTradingDisabled) })
     }
 }
 
@@ -318,12 +319,12 @@ fn synthetic_trade(order: &SyntheticOrder, suffix: &str) -> serde_json::Value {
     })
 }
 
-fn synthetic_order_detail(order: &SyntheticOrder, partial: bool) -> UpbitOrderDetail {
+fn synthetic_order_detail(order: &SyntheticOrder, partial: bool) -> VenueOrderDetail {
     let half_volume = order.volume / Decimal::from(2);
     let half_funds = order.funds / Decimal::from(2);
     let half_fee = order.fee / Decimal::from(2);
     if partial {
-        UpbitOrderDetail {
+        VenueOrderDetail {
             uuid: "synthetic-live-order-1".into(),
             identifier: Some(order.identifier.clone()),
             side: "bid".into(),
@@ -343,7 +344,7 @@ fn synthetic_order_detail(order: &SyntheticOrder, partial: bool) -> UpbitOrderDe
             trades: vec![synthetic_trade(order, "1")],
         }
     } else {
-        UpbitOrderDetail {
+        VenueOrderDetail {
             uuid: "synthetic-live-order-1".into(),
             identifier: Some(order.identifier.clone()),
             side: "bid".into(),
@@ -466,11 +467,11 @@ impl VenueAdapter for BlockingOrderChanceVenue {
         self.inner.account_identity()
     }
 
-    fn account_balances(&self) -> VenueFuture<'_, Vec<UpbitAccountBalance>> {
+    fn account_balances(&self) -> VenueFuture<'_, Vec<VenueAccountBalance>> {
         self.inner.account_balances()
     }
 
-    fn order_chance<'a>(&'a self, market: &'a MarketId) -> VenueFuture<'a, UpbitOrderChance> {
+    fn order_chance<'a>(&'a self, market: &'a MarketId) -> VenueFuture<'a, VenueOrderChance> {
         let inner = self.inner.clone();
         let market = market.clone();
         let entered = Arc::clone(&self.entered);
@@ -487,7 +488,7 @@ impl VenueAdapter for BlockingOrderChanceVenue {
         request: &'a crate::contracts::AutomationOrderRequest,
         decision_mark: PriceKrw,
         send_generation: Option<u64>,
-    ) -> VenueFuture<'a, UpbitOrderDetail> {
+    ) -> VenueFuture<'a, VenueOrderDetail> {
         self.inner
             .submit_order(request, decision_mark, send_generation)
     }
@@ -495,11 +496,11 @@ impl VenueAdapter for BlockingOrderChanceVenue {
     fn order_by_identifier<'a>(
         &'a self,
         identifier: &'a crate::contracts::AutomationOrderIdentifier,
-    ) -> VenueFuture<'a, Option<UpbitOrderDetail>> {
+    ) -> VenueFuture<'a, Option<VenueOrderDetail>> {
         self.inner.order_by_identifier(identifier)
     }
 
-    fn cancel_order<'a>(&'a self, uuid: &'a str) -> VenueFuture<'a, UpbitOrderDetail> {
+    fn cancel_order<'a>(&'a self, uuid: &'a str) -> VenueFuture<'a, VenueOrderDetail> {
         self.inner.cancel_order(uuid)
     }
 }
@@ -527,7 +528,7 @@ impl VenueAdapter for BlockingAccountBalanceVenue {
         self.inner.account_identity()
     }
 
-    fn account_balances(&self) -> VenueFuture<'_, Vec<UpbitAccountBalance>> {
+    fn account_balances(&self) -> VenueFuture<'_, Vec<VenueAccountBalance>> {
         let inner = self.inner.clone();
         let block_next = Arc::clone(&self.block_next);
         let entered = Arc::clone(&self.entered);
@@ -541,7 +542,7 @@ impl VenueAdapter for BlockingAccountBalanceVenue {
         })
     }
 
-    fn order_chance<'a>(&'a self, market: &'a MarketId) -> VenueFuture<'a, UpbitOrderChance> {
+    fn order_chance<'a>(&'a self, market: &'a MarketId) -> VenueFuture<'a, VenueOrderChance> {
         self.inner.order_chance(market)
     }
 
@@ -550,7 +551,7 @@ impl VenueAdapter for BlockingAccountBalanceVenue {
         request: &'a crate::contracts::AutomationOrderRequest,
         decision_mark: PriceKrw,
         send_generation: Option<u64>,
-    ) -> VenueFuture<'a, UpbitOrderDetail> {
+    ) -> VenueFuture<'a, VenueOrderDetail> {
         self.inner
             .submit_order(request, decision_mark, send_generation)
     }
@@ -558,11 +559,11 @@ impl VenueAdapter for BlockingAccountBalanceVenue {
     fn order_by_identifier<'a>(
         &'a self,
         identifier: &'a crate::contracts::AutomationOrderIdentifier,
-    ) -> VenueFuture<'a, Option<UpbitOrderDetail>> {
+    ) -> VenueFuture<'a, Option<VenueOrderDetail>> {
         self.inner.order_by_identifier(identifier)
     }
 
-    fn cancel_order<'a>(&'a self, uuid: &'a str) -> VenueFuture<'a, UpbitOrderDetail> {
+    fn cancel_order<'a>(&'a self, uuid: &'a str) -> VenueFuture<'a, VenueOrderDetail> {
         self.inner.cancel_order(uuid)
     }
 }
@@ -579,6 +580,7 @@ fn live_policy_definition() -> PolicyDefinition {
                     id: "close".into(),
                     indicator: PolicyIndicatorKind::Close,
                     source_interval: None,
+                    source_market: None,
                 }],
                 states: vec![PolicyState {
                     id: "memory".into(),

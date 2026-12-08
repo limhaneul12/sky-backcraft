@@ -984,7 +984,15 @@ impl PublicMarketFeed {
         let cursor_was_complete = cursor_before
             .as_ref()
             .is_some_and(ProviderFeedRecoveryCursor::is_complete);
+        let previously_confirmed_tip = cursor_before
+            .as_ref()
+            .and_then(|cursor| cursor.last_recovered_tip.as_ref());
+        let seed_covers_prior_tip = seed_anchor.as_ref().is_some_and(|required| {
+            previously_confirmed_tip
+                .is_none_or(|watermark| watermark.open_time_utc >= required.open_time_utc)
+        });
         let mut source_window_repair = if cursor_was_complete
+            && seed_covers_prior_tip
             && !self.with_cache(|cache| Ok(cache.is_bootstrapped(subscription)))?
         {
             let market = subscription.market.clone();
@@ -1002,9 +1010,6 @@ impl PublicMarketFeed {
         } else {
             None
         };
-        let previously_confirmed_tip = cursor_before
-            .as_ref()
-            .and_then(|cursor| cursor.last_recovered_tip.as_ref());
         let missing_history_anchor = if cursor_was_complete
             && !self.with_cache(|cache| Ok(cache.is_bootstrapped(subscription)))?
             && let (Some(accepted), Some(watermark)) = (seed_anchor, previously_confirmed_tip)
@@ -1036,19 +1041,20 @@ impl PublicMarketFeed {
 
         let mut cursor = cursor_before.clone();
         if should_record {
-            let current_seed = missing_history_anchor
-                .or_else(|| {
-                    cursor
-                        .as_ref()
-                        .filter(|_| cursor_was_complete)
-                        .and_then(|cursor| {
-                            cursor
-                                .last_recovered_tip
-                                .clone()
-                                .or_else(|| cursor.progress.accepted_anchor.clone())
-                        })
-                })
-                .or(seed_anchor.clone());
+            let current_seed = missing_history_anchor.or_else(|| {
+                let required = seed_anchor.as_ref()?;
+                cursor
+                    .as_ref()
+                    .filter(|_| cursor_was_complete)
+                    .and_then(|cursor| {
+                        cursor
+                            .last_recovered_tip
+                            .clone()
+                            .or_else(|| cursor.progress.accepted_anchor.clone())
+                    })
+                    .filter(|watermark| watermark.open_time_utc >= required.open_time_utc)
+                    .or_else(|| Some(required.clone()))
+            });
             let market = subscription.market.clone();
             let interval = subscription.interval;
             let raw = raw.clone();
@@ -1192,14 +1198,31 @@ impl PublicMarketFeed {
         ),
         LabError,
     > {
+        let cached_anchor = self.with_cache(|cache| Ok(cache.accepted_anchor(subscription)))?;
         let market_for_cursor = subscription.market.clone();
         let interval = subscription.interval;
-        let cursor = self
+        let (cursor, consumer_boundary) = self
             .database
-            .call("load_public_feed_recovery_cursor", move |store| {
-                store.provider_feed_recovery_cursor(&market_for_cursor, interval)
+            .call("load_public_feed_recovery_context", move |store| {
+                Ok((
+                    store.provider_feed_recovery_cursor(&market_for_cursor, interval)?,
+                    store.active_feed_consumer_boundary(&market_for_cursor, interval)?,
+                ))
             })
             .await?;
+        if !matches!(
+            consumer_boundary,
+            crate::storage::ActiveFeedConsumerBoundary::NoActiveConsumers
+        ) {
+            return self
+                .active_consumer_recovery_context(
+                    subscription,
+                    cursor,
+                    consumer_boundary,
+                    cached_anchor,
+                )
+                .await;
+        }
         if let Some(cursor) = cursor.as_ref() {
             self.restore_distinct_source_watermark(subscription, cursor)
                 .await?;
@@ -1219,38 +1242,113 @@ impl PublicMarketFeed {
             ));
         }
         if let Some(completed) = cursor.as_ref() {
-            let market = subscription.market.clone();
-            let interval = subscription.interval;
-            let consumer_anchor = self
-                .database
-                .call("load_cold_paper_consumer_anchor", move |store| {
-                    store.provider_feed_accepted_anchor(&market, interval)
-                })
-                .await?;
-            let anchor = completed_provider_backfill_anchor(completed, consumer_anchor)?;
+            let anchor = completed_provider_backfill_anchor(completed, cached_anchor)?;
             let accepted_pin = self
                 .load_provider_anchor_observation(subscription, anchor.as_ref())
                 .await?;
-            return Ok((cursor.clone(), anchor, None, accepted_pin));
+            return Ok((cursor, anchor, None, accepted_pin));
         }
+        Ok((None, cached_anchor, None, None))
+    }
 
-        let cached_anchor = self.with_cache(|cache| Ok(cache.accepted_anchor(subscription)))?;
-        let market_for_anchor = subscription.market.clone();
-        let interval = subscription.interval;
-        let durable_anchor = self
-            .database
-            .call("load_accepted_paper_feed_anchor", move |store| {
-                store.provider_feed_accepted_anchor(&market_for_anchor, interval)
+    async fn active_consumer_recovery_context(
+        &self,
+        subscription: &PublicMarketSubscription,
+        cursor: Option<ProviderFeedRecoveryCursor>,
+        consumer_boundary: crate::storage::ActiveFeedConsumerBoundary,
+        cached_anchor: Option<ProviderAbsenceAnchor>,
+    ) -> Result<
+        (
+            Option<ProviderFeedRecoveryCursor>,
+            Option<ProviderAbsenceAnchor>,
+            Option<UtcTimestamp>,
+            Option<CandleObservation>,
+        ),
+        LabError,
+    > {
+        let durable_anchor = match consumer_boundary {
+            crate::storage::ActiveFeedConsumerBoundary::UnbootstrappedConsumers
+                if cached_anchor.is_none() =>
+            {
+                if let Some(in_progress) = cursor.as_ref()
+                    && !in_progress.is_complete()
+                    && in_progress.progress.accepted_anchor.is_none()
+                {
+                    return Ok((
+                        Some(in_progress.clone()),
+                        None,
+                        in_progress.progress.next_page_to_utc,
+                        None,
+                    ));
+                }
+                let reusable_cursor = cursor.filter(ProviderFeedRecoveryCursor::is_complete);
+                return Ok((reusable_cursor, None, None, None));
+            }
+            crate::storage::ActiveFeedConsumerBoundary::Accepted(anchor) => Some(anchor),
+            crate::storage::ActiveFeedConsumerBoundary::UnbootstrappedConsumers
+            | crate::storage::ActiveFeedConsumerBoundary::NoActiveConsumers => None,
+        };
+        let required_anchor = earliest_provider_anchor(cached_anchor.clone(), durable_anchor)?;
+        if let Some(cursor) = cursor.as_ref()
+            && cursor.last_recovered_tip.as_ref().is_some_and(|watermark| {
+                required_anchor
+                    .as_ref()
+                    .is_none_or(|required| watermark.open_time_utc >= required.open_time_utc)
             })
-            .await?;
-        let anchor = earliest_provider_anchor(cached_anchor.clone(), durable_anchor)?;
-        let accepted_pin = if anchor.as_ref() == cached_anchor.as_ref() {
+        {
+            self.restore_distinct_source_watermark(subscription, cursor)
+                .await?;
+        }
+        if let Some(in_progress) = cursor.as_ref()
+            && !in_progress.is_complete()
+        {
+            let orphaned_incomplete =
+                in_progress
+                    .progress
+                    .accepted_anchor
+                    .as_ref()
+                    .is_some_and(|old| {
+                        required_anchor
+                            .as_ref()
+                            .is_none_or(|required| old.open_time_utc < required.open_time_utc)
+                    });
+            if !orphaned_incomplete {
+                let anchor = cursor_backfill_anchor(in_progress);
+                let accepted_pin = self
+                    .load_provider_anchor_observation(subscription, anchor.as_ref())
+                    .await?;
+                return Ok((
+                    Some(in_progress.clone()),
+                    anchor,
+                    in_progress.progress.next_page_to_utc,
+                    accepted_pin,
+                ));
+            }
+            let accepted_pin = if required_anchor.as_ref() == cached_anchor.as_ref() {
+                None
+            } else {
+                self.load_provider_anchor_observation(subscription, required_anchor.as_ref())
+                    .await?
+            };
+            return Ok((None, required_anchor, None, accepted_pin));
+        }
+        if let Some(completed) = cursor.as_ref() {
+            let anchor = completed_provider_backfill_anchor(completed, required_anchor)?;
+            let accepted_pin = if anchor.as_ref() == cached_anchor.as_ref() {
+                None
+            } else {
+                self.load_provider_anchor_observation(subscription, anchor.as_ref())
+                    .await?
+            };
+            return Ok((Some(completed.clone()), anchor, None, accepted_pin));
+        }
+        let accepted_pin = if required_anchor.as_ref() == cached_anchor.as_ref() {
             None
         } else {
-            self.load_provider_anchor_observation(subscription, anchor.as_ref())
+            self.load_provider_anchor_observation(subscription, required_anchor.as_ref())
                 .await?
         };
-        Ok((None, anchor, None, accepted_pin))
+        Ok((None, required_anchor, None, accepted_pin))
     }
 
     async fn restore_distinct_source_watermark(
@@ -1751,6 +1849,17 @@ fn completed_provider_backfill_anchor(
     } else {
         cursor_backfill_anchor(cursor)
     };
+    if let (Some(source), Some(consumer)) = (source.as_ref(), active_consumer.as_ref()) {
+        if source.open_time_utc == consumer.open_time_utc
+            && (source.observation_id != consumer.observation_id
+                || source.content_digest != consumer.content_digest)
+        {
+            return Err(LabError::Conflict(
+                "feed and paper owners disagree at the same accepted candle boundary".into(),
+            ));
+        }
+        return Ok(Some(consumer.clone()));
+    }
     earliest_provider_anchor(source, active_consumer)
 }
 

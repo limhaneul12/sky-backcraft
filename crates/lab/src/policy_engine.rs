@@ -79,7 +79,9 @@ impl PolicyEvaluator {
         let program = revision.definition.program.clone();
         let decision_warmup_bars = match &program {
             PolicyProgram::Builtin { strategy } => strategy.warmup_bars()?,
-            PolicyProgram::Rules { .. } => revision.definition.decision_warmup_bars(interval)?,
+            PolicyProgram::Rules { .. } => revision
+                .definition
+                .decision_warmup_bars_for_market(&market, interval)?,
         };
         let inner = match program {
             PolicyProgram::Builtin { strategy } => {
@@ -117,7 +119,7 @@ impl PolicyEvaluator {
                         LabError::InputHashMismatch("RULES policy revision is not frozen".into())
                     })?
                     .definition
-                    .decision_warmup_bars(interval)?
+                    .decision_warmup_bars_for_market(&market, interval)?
             }
         };
         let inner = match program {
@@ -217,11 +219,20 @@ impl PolicyEvaluator {
     }
 
     /// Cross-interval indicator sources: `(indicator id, interval, kind
-    /// warmup)` triples whose stream differs from the decision interval.
+    /// warmup)` triples whose stream differs from the decision stream.
     pub(crate) fn source_indicators(&self) -> Vec<(String, CandleInterval, usize)> {
         match &self.inner {
             CompiledPolicy::Builtin(_) => Vec::new(),
             CompiledPolicy::Rules(evaluator) => evaluator.source_indicators(),
+        }
+    }
+
+    /// External indicator sources: `(indicator id, source market, source interval,
+    /// kind warmup)` tuples whose stream differs from the evaluated `(market, interval)`.
+    pub(crate) fn cross_source_indicators(&self) -> Vec<(String, MarketId, CandleInterval, usize)> {
+        match &self.inner {
+            CompiledPolicy::Builtin(_) => Vec::new(),
+            CompiledPolicy::Rules(evaluator) => evaluator.cross_source_indicators(),
         }
     }
 
@@ -238,6 +249,33 @@ impl PolicyEvaluator {
             }
         }
         requirements.sort_by_key(|(interval, _)| interval.duration().num_seconds());
+        requirements
+    }
+
+    /// Deduplicated external `(source_market, source_interval, max_warmup)` requirements,
+    /// deterministically ordered by `(market.code(), interval duration)`.
+    pub(crate) fn cross_source_requirements(&self) -> Vec<(MarketId, CandleInterval, usize)> {
+        let mut requirements = Vec::<(MarketId, CandleInterval, usize)>::new();
+        for (_, market, interval, warmup) in self.cross_source_indicators() {
+            if let Some((_, _, current)) =
+                requirements
+                    .iter_mut()
+                    .find(|(candidate_market, candidate_interval, _)| {
+                        *candidate_market == market && *candidate_interval == interval
+                    })
+            {
+                *current = (*current).max(warmup);
+            } else {
+                requirements.push((market, interval, warmup));
+            }
+        }
+        requirements.sort_by(|(m1, i1, _), (m2, i2, _)| {
+            m1.code().cmp(&m2.code()).then_with(|| {
+                i1.duration()
+                    .num_seconds()
+                    .cmp(&i2.duration().num_seconds())
+            })
+        });
         requirements
     }
 
@@ -388,48 +426,50 @@ pub(crate) fn first_eligible_execution_open(
         .ok_or_else(|| LabError::InvalidConfig("first eligible execution open overflow".into()))
 }
 
-/// Bounded incremental cross-interval feed: per-interval cursors over the
-/// frozen causal source bars. Feeding is O(new bars per decision), never a
+type ExternalFeedBars = ((MarketId, CandleInterval), Arc<[CandleObservation]>);
+
+/// Bounded incremental external-source feed: per-`(market, interval)` cursors
+/// over frozen causal source bars. Feeding is O(new bars per decision), never a
 /// full history reaggregation.
 #[derive(Debug)]
 pub(crate) struct CrossIntervalFeed {
-    /// One bounded causal bar list per declared source interval (at most a
-    /// handful of intervals, hence a small association vec, not a map).
-    bars: Vec<(CandleInterval, Arc<[CandleObservation]>)>,
-    /// Cached indicator order and independent next-bar cursor per source.
-    sources: Vec<(String, CandleInterval, usize)>,
+    /// One bounded causal bar list per declared external `(market, interval)` stream.
+    bars: Vec<ExternalFeedBars>,
+    /// Cached indicator order, source `(market, interval)`, and independent next-bar cursor.
+    sources: Vec<(String, MarketId, CandleInterval, usize)>,
 }
 
 impl CrossIntervalFeed {
-    /// Load the causal source bars for every cross-interval indicator of one
-    /// compiled policy. Absent when the policy is single-interval.
+    /// Load the causal source bars for every cross-interval or cross-market
+    /// indicator of one compiled policy. Empty when all indicators read the
+    /// decision stream.
     /// # Errors
-    /// Rejects missing, gapped or incomplete source bars for a declared
-    /// source interval (fail closed; never interpolated).
+    /// Rejects missing, gapped or incomplete source bars for any declared
+    /// external source stream (fail closed; never interpolated).
     pub(crate) fn new_with_cache(
         evaluator: &PolicyEvaluator,
         datasets: &[DatasetSnapshot],
-        market: &MarketId,
+        _market: &MarketId,
         range: crate::contracts::UtcRange,
         cache: Option<&PreparedBarCache>,
     ) -> Result<Self, LabError> {
-        let mut bars: Vec<(CandleInterval, Arc<[CandleObservation]>)> = Vec::new();
-        for (interval, kind_warmup) in evaluator.source_requirements() {
+        let mut bars: Vec<ExternalFeedBars> = Vec::new();
+        for (source_market, interval, kind_warmup) in evaluator.cross_source_requirements() {
             let causal_range =
                 source_causal_range(range, evaluator.decision_interval, interval, kind_warmup)?;
             let loaded = prepare_interval_bars_cached(
                 datasets,
-                market,
+                &source_market,
                 interval,
                 SourceWindow::declared_warmup(causal_range, range.start()),
                 cache,
             )?;
-            bars.push((interval, loaded));
+            bars.push(((source_market, interval), loaded));
         }
         let sources = evaluator
-            .source_indicators()
+            .cross_source_indicators()
             .into_iter()
-            .map(|(id, interval, _)| (id, interval, 0_usize))
+            .map(|(id, source_market, interval, _)| (id, source_market, interval, 0_usize))
             .collect();
         Ok(Self { bars, sources })
     }
@@ -444,11 +484,13 @@ impl CrossIntervalFeed {
         evaluator: &mut PolicyEvaluator,
         decision_time: crate::contracts::UtcTimestamp,
     ) -> Result<(), LabError> {
-        for (id, interval, cursor) in &mut self.sources {
-            let Some((_, bars)) = self
-                .bars
-                .iter()
-                .find(|(declared, _)| *declared == *interval)
+        for (id, source_market, interval, cursor) in &mut self.sources {
+            let Some((_, bars)) =
+                self.bars
+                    .iter()
+                    .find(|((declared_market, declared_interval), _)| {
+                        *declared_market == *source_market && *declared_interval == *interval
+                    })
             else {
                 continue;
             };
@@ -766,7 +808,9 @@ impl PreparedBarCache {
                 interval: plan.spec.execution_resolution,
                 window: SourceWindow::Complete(execution_range),
             });
-            for (source_interval, source_warmup) in evaluator.source_requirements() {
+            for (source_market, source_interval, source_warmup) in
+                evaluator.cross_source_requirements()
+            {
                 if let Ok(source_range) = source_causal_range(
                     plan.spec.range,
                     plan.spec.decision_interval,
@@ -774,7 +818,7 @@ impl PreparedBarCache {
                     source_warmup,
                 ) {
                     keys.insert(PreparedBarKey {
-                        market: admission.market.clone(),
+                        market: source_market,
                         interval: source_interval,
                         window: SourceWindow::declared_warmup(
                             source_range,
@@ -1382,10 +1426,28 @@ struct EvalContext<'a> {
 struct IndicatorRuntime {
     id: String,
     kind: IndicatorState,
+    /// Optional cross-market source feed. Absent means the evaluator's own market.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_market: Option<MarketId>,
     /// Effective source stream: the declared interval or the decision one.
     source_interval: CandleInterval,
     /// The declared indicator kind's own warmup (window) in source bars.
     kind_warmup: usize,
+}
+
+impl IndicatorRuntime {
+    fn effective_market<'a>(&'a self, decision_market: &'a MarketId) -> &'a MarketId {
+        self.source_market.as_ref().unwrap_or(decision_market)
+    }
+
+    fn is_decision_stream(
+        &self,
+        decision_market: &MarketId,
+        decision_interval: CandleInterval,
+    ) -> bool {
+        self.source_interval == decision_interval
+            && self.effective_market(decision_market) == decision_market
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1425,7 +1487,7 @@ impl RulesEvaluator {
         market: MarketId,
         interval: CandleInterval,
     ) -> Result<Self, LabError> {
-        let warmup_bars = definition.decision_warmup_bars(interval)?;
+        let warmup_bars = definition.decision_warmup_bars_for_market(&market, interval)?;
         let PolicyProgram::Rules { program } = &definition.program else {
             return Err(LabError::InvalidConfig(
                 "rules evaluator requires a RULES policy definition".into(),
@@ -1517,6 +1579,7 @@ impl RulesEvaluator {
                     .and_then(|states| states.get(&indicator.id));
                 Ok(PolicyIndicatorSourceTrace {
                     indicator_id: indicator.id.clone(),
+                    source_market: indicator.source_market.clone(),
                     source_interval: indicator.source_interval,
                     required_warmup_bars,
                     capture_origin: state.map_or(PolicySourceCaptureOrigin::NotCaptured, |state| {
@@ -1531,15 +1594,32 @@ impl RulesEvaluator {
             .collect()
     }
 
-    /// Cross-interval indicator sources: `(indicator id, interval, kind
-    /// warmup)` triples whose stream differs from the decision interval.
+    /// External indicator sources: `(indicator id, interval, kind warmup)` triples
+    /// whose stream differs from the decision stream.
     pub(crate) fn source_indicators(&self) -> Vec<(String, CandleInterval, usize)> {
         self.indicators
             .iter()
-            .filter(|indicator| indicator.source_interval != self.interval)
+            .filter(|indicator| !indicator.is_decision_stream(&self.market, self.interval))
             .map(|indicator| {
                 (
                     indicator.id.clone(),
+                    indicator.source_interval,
+                    indicator.kind_warmup,
+                )
+            })
+            .collect()
+    }
+
+    /// External indicator sources: `(indicator id, effective market, interval, kind warmup)`
+    /// tuples whose stream differs from the decision `(market, interval)`.
+    pub(crate) fn cross_source_indicators(&self) -> Vec<(String, MarketId, CandleInterval, usize)> {
+        self.indicators
+            .iter()
+            .filter(|indicator| !indicator.is_decision_stream(&self.market, self.interval))
+            .map(|indicator| {
+                (
+                    indicator.id.clone(),
+                    indicator.effective_market(&self.market).clone(),
                     indicator.source_interval,
                     indicator.kind_warmup,
                 )
@@ -1589,13 +1669,14 @@ impl RulesEvaluator {
         };
         let indicator = &self.indicators[index];
         let source = indicator.source_interval;
-        if source == self.interval {
+        let source_market = indicator.effective_market(&self.market).clone();
+        if indicator.is_decision_stream(&self.market, self.interval) {
             return Err(LabError::InvalidConfig(format!(
                 "indicator {id} reads the decision stream; feed it through observe"
             )));
         }
         let candle = &observation.candle;
-        if candle.market != self.market.code()
+        if candle.market != source_market.code()
             || candle.interval != source
             || !candle.completed
             || candle.open_time_utc.0.timestamp_subsec_nanos() != 0
@@ -1608,11 +1689,12 @@ impl RulesEvaluator {
                 != 0
             || candle.close_time_utc.0 - candle.open_time_utc.0 != source.duration()
             || self.cross_last_close.get(id).is_some_and(|previous| {
-                !coverage.covers(&self.market, source, *previous, candle.open_time_utc)
+                !coverage.covers(&source_market, source, *previous, candle.open_time_utc)
             })
         {
             return Err(LabError::DataGap(format!(
-                "policy source {id} requires contiguous completed {source:?} bars closing forward"
+                "policy source {id} requires contiguous completed {} {source:?} bars closing forward",
+                source_market.code()
             )));
         }
         if candle.high < candle.open
@@ -1885,10 +1967,12 @@ impl RulesEvaluator {
                     "policy source provenance map is absent after initialization".into(),
                 )
             })?;
+            let decision_market = self.market.clone();
+            let decision_interval = self.interval;
             for indicator in &mut self.indicators {
-                if indicator.source_interval != self.interval {
-                    // Cross-interval indicators hold their latest fed value;
-                    // they are updated only through observe_source.
+                if !indicator.is_decision_stream(&decision_market, decision_interval) {
+                    // External-source indicators (cross-interval or cross-market) hold
+                    // their latest fed value; they are updated only through observe_source.
                     if let Some(value) = self.cross_latest.get(&indicator.id) {
                         values.insert(indicator.id.clone(), *value);
                     }
@@ -2483,6 +2567,7 @@ impl IndicatorRuntime {
         Self {
             id: spec.id.clone(),
             kind,
+            source_market: spec.source_market.clone(),
             source_interval: spec.source_interval.unwrap_or(decision_interval),
             kind_warmup: spec.indicator.warmup_bars(),
         }

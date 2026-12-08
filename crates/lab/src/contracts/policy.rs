@@ -94,6 +94,12 @@ pub struct PolicyIndicator {
     /// interval whose close time is at or before each decision time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_interval: Option<super::CandleInterval>,
+    /// Source market for this indicator. Absent (or equal to the evaluated
+    /// market) uses the evaluated market's stream; a different market declares
+    /// a cross-market reference feed fed from completed bars of that market
+    /// whose close time is at or before each decision time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_market: Option<super::MarketId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -666,6 +672,8 @@ pub struct PolicySourceObservationRef {
 #[serde(deny_unknown_fields)]
 pub struct PolicyIndicatorSourceTrace {
     pub indicator_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_market: Option<super::MarketId>,
     pub source_interval: super::CandleInterval,
     pub required_warmup_bars: u64,
     pub capture_origin: PolicySourceCaptureOrigin,
@@ -723,11 +731,36 @@ impl PolicyDefinition {
         }
     }
 
+    /// True when any indicator explicitly targets a market other than `evaluated_market`.
+    #[must_use]
+    pub fn has_external_market_sources(&self, evaluated_market: &super::MarketId) -> bool {
+        match &self.program {
+            PolicyProgram::Builtin { .. } => false,
+            PolicyProgram::Rules { program } => {
+                program.has_external_market_sources(evaluated_market)
+            }
+        }
+    }
+
+    /// Every declared `(source_market, source_interval)` feed for indicators that
+    /// specify a `source_interval`, falling back to `default_market` when
+    /// `source_market` is absent. Returned deduplicated and sorted deterministically.
+    #[must_use]
+    pub fn declared_source_feeds(
+        &self,
+        default_market: &super::MarketId,
+    ) -> Vec<(super::MarketId, super::CandleInterval)> {
+        match &self.program {
+            PolicyProgram::Builtin { .. } => Vec::new(),
+            PolicyProgram::Rules { program } => program.declared_source_feeds(default_market),
+        }
+    }
+
     /// Exact causal source requirements for indicators whose stream differs
     /// from `decision_interval`. Duplicate interval declarations collapse to
     /// the largest indicator warmup and the result is stably ordered by width.
     #[must_use]
-    pub(crate) fn source_requirements(
+    pub fn source_requirements(
         &self,
         decision_interval: crate::contracts::CandleInterval,
     ) -> Vec<(crate::contracts::CandleInterval, usize)> {
@@ -737,8 +770,25 @@ impl PolicyDefinition {
         program.source_requirements(decision_interval)
     }
 
+    /// Exact causal external source requirements for one target `evaluated_market`
+    /// and `decision_interval`. Includes both cross-interval and cross-market
+    /// feeds, collapses duplicate `(market, interval)` keys to the maximum warmup,
+    /// and sorts deterministically by `(market.code(), interval duration)`.
+    #[must_use]
+    pub fn source_requirements_for_market(
+        &self,
+        evaluated_market: &super::MarketId,
+        decision_interval: super::CandleInterval,
+    ) -> Vec<(super::MarketId, super::CandleInterval, usize)> {
+        let PolicyProgram::Rules { program } = &self.program else {
+            return Vec::new();
+        };
+        program.source_requirements_for_market(evaluated_market, decision_interval)
+    }
+
     /// Required completed decision-stream bars before policy evaluation.
-    /// Cross-interval indicator windows are warmed on their own streams and
+    /// Indicators with an explicit `source_market` or a `source_interval`
+    /// different from `decision_interval` are warmed on their own streams and
     /// therefore do not inflate this count.
     ///
     /// # Errors
@@ -751,6 +801,27 @@ impl PolicyDefinition {
         match &self.program {
             PolicyProgram::Builtin { strategy } => strategy.warmup_bars(),
             PolicyProgram::Rules { program } => program.decision_warmup_bars(decision_interval),
+        }
+    }
+
+    /// Required completed decision-stream bars for a known `evaluated_market`.
+    /// An indicator sits on the decision stream iff its effective interval
+    /// matches `decision_interval` AND its `source_market` is absent or equals
+    /// `evaluated_market`.
+    ///
+    /// # Errors
+    /// Rejects an invalid definition or warmup arithmetic overflow.
+    pub fn decision_warmup_bars_for_market(
+        &self,
+        evaluated_market: &super::MarketId,
+        decision_interval: super::CandleInterval,
+    ) -> Result<usize, LabError> {
+        self.validate()?;
+        match &self.program {
+            PolicyProgram::Builtin { strategy } => strategy.warmup_bars(),
+            PolicyProgram::Rules { program } => {
+                program.decision_warmup_bars_for_market(evaluated_market, decision_interval)
+            }
         }
     }
 
@@ -859,12 +930,71 @@ impl RulesProgram {
             .iter()
             .filter(|indicator| {
                 indicator.source_interval.unwrap_or(decision_interval) == decision_interval
+                    && indicator.source_market.is_none()
             })
             .map(|indicator| indicator.indicator.warmup_bars())
             .max()
             .unwrap_or(1);
         base.checked_add(usize::from(self.has_cross()))
             .ok_or_else(|| LabError::ResourceLimit("policy warmup calculation overflow".into()))
+    }
+
+    fn decision_warmup_bars_for_market(
+        &self,
+        evaluated_market: &super::MarketId,
+        decision_interval: super::CandleInterval,
+    ) -> Result<usize, LabError> {
+        let base = self
+            .indicators
+            .iter()
+            .filter(|indicator| {
+                indicator.source_interval.unwrap_or(decision_interval) == decision_interval
+                    && indicator
+                        .source_market
+                        .as_ref()
+                        .is_none_or(|market| market == evaluated_market)
+            })
+            .map(|indicator| indicator.indicator.warmup_bars())
+            .max()
+            .unwrap_or(1);
+        base.checked_add(usize::from(self.has_cross()))
+            .ok_or_else(|| LabError::ResourceLimit("policy warmup calculation overflow".into()))
+    }
+
+    fn has_external_market_sources(&self, evaluated_market: &super::MarketId) -> bool {
+        self.indicators.iter().any(|indicator| {
+            indicator
+                .source_market
+                .as_ref()
+                .is_some_and(|market| market != evaluated_market)
+        })
+    }
+
+    fn declared_source_feeds(
+        &self,
+        default_market: &super::MarketId,
+    ) -> Vec<(super::MarketId, super::CandleInterval)> {
+        let mut feeds = Vec::<(super::MarketId, super::CandleInterval)>::new();
+        for indicator in &self.indicators {
+            let Some(interval) = indicator.source_interval else {
+                continue;
+            };
+            let market = indicator
+                .source_market
+                .clone()
+                .unwrap_or_else(|| default_market.clone());
+            if !feeds.contains(&(market.clone(), interval)) {
+                feeds.push((market, interval));
+            }
+        }
+        feeds.sort_by(|(m1, i1), (m2, i2)| {
+            m1.code().cmp(&m2.code()).then_with(|| {
+                i1.duration()
+                    .num_seconds()
+                    .cmp(&i2.duration().num_seconds())
+            })
+        });
+        feeds
     }
 
     fn source_requirements(
@@ -888,6 +1018,37 @@ impl RulesProgram {
             }
         }
         requirements.sort_by_key(|(interval, _)| interval.duration().num_seconds());
+        requirements
+    }
+
+    fn source_requirements_for_market(
+        &self,
+        evaluated_market: &super::MarketId,
+        decision_interval: super::CandleInterval,
+    ) -> Vec<(super::MarketId, super::CandleInterval, usize)> {
+        let mut requirements = Vec::<(super::MarketId, super::CandleInterval, usize)>::new();
+        for indicator in &self.indicators {
+            let source_market = indicator.source_market.as_ref().unwrap_or(evaluated_market);
+            let source_interval = indicator.source_interval.unwrap_or(decision_interval);
+            if source_market == evaluated_market && source_interval == decision_interval {
+                continue;
+            }
+            let warmup = indicator.indicator.warmup_bars();
+            if let Some((_, _, current)) = requirements.iter_mut().find(|(market, interval, _)| {
+                market == source_market && *interval == source_interval
+            }) {
+                *current = (*current).max(warmup);
+            } else {
+                requirements.push((source_market.clone(), source_interval, warmup));
+            }
+        }
+        requirements.sort_by(|(m1, i1, _), (m2, i2, _)| {
+            m1.code().cmp(&m2.code()).then_with(|| {
+                i1.duration()
+                    .num_seconds()
+                    .cmp(&i2.duration().num_seconds())
+            })
+        });
         requirements
     }
 
@@ -1587,6 +1748,7 @@ mod tests {
                 id: "close".into(),
                 indicator: PolicyIndicatorKind::Close,
                 source_interval: None,
+                source_market: None,
             }],
             states: vec![PolicyState {
                 id: "memory".into(),
@@ -1665,5 +1827,116 @@ mod tests {
             value: oversized_ast,
         };
         assert!(definition(excessive_depth).validate().is_err());
+    }
+
+    #[test]
+    fn source_market_none_preserves_legacy_json_and_definition_digest() -> Result<(), LabError> {
+        let def = definition(valid_program());
+        let serialized = serde_json::to_string(&def)?;
+        assert!(
+            !serialized.contains("source_market"),
+            "None source_market must be omitted from canonical JSON: {serialized}"
+        );
+        let legacy_json = r#"{"schema_version":"1.0","name":"custom_policy","description":"","program":{"kind":"RULES","program":{"indicators":[{"id":"close","indicator":{"kind":"CLOSE"}}],"states":[{"id":"memory","initial":0.0,"next":{"op":"STATE","id":"memory"}}],"rules":[{"id":"enter","condition":{"op":"COMPARE","comparison":"GT","left":{"op":"INDICATOR","id":"close"},"right":{"op":"CONSTANT","value":0.0}},"target":{"kind":"WEIGHT","value":{"op":"CONSTANT","value":1.0}}}],"fallback":{"kind":"HOLD"},"signal_expiry":{"kind":"DECISION_BARS","bars":1}}}}"#;
+        assert_eq!(serialized, legacy_json);
+        let round_trip: PolicyDefinition = serde_json::from_str(legacy_json)?;
+        assert_eq!(
+            ContentHash::of_value(&def)?,
+            ContentHash::of_value(&round_trip)?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cross_market_source_requirements_and_warmup_depend_on_evaluated_market()
+    -> Result<(), LabError> {
+        let btc = super::super::MarketId::parse_upbit("KRW-BTC")?;
+        let eth = super::super::MarketId::parse_upbit("KRW-ETH")?;
+        let xrp = super::super::MarketId::parse_upbit("KRW-XRP")?;
+        let program = RulesProgram {
+            indicators: vec![
+                PolicyIndicator {
+                    id: "local_sma".into(),
+                    indicator: PolicyIndicatorKind::Sma { window: 3 },
+                    source_interval: None,
+                    source_market: None,
+                },
+                PolicyIndicator {
+                    id: "btc_m15_sma".into(),
+                    indicator: PolicyIndicatorKind::Sma { window: 12 },
+                    source_interval: None,
+                    source_market: Some(btc.clone()),
+                },
+                PolicyIndicator {
+                    id: "btc_h1_ema_fast".into(),
+                    indicator: PolicyIndicatorKind::Ema { window: 5 },
+                    source_interval: Some(super::super::CandleInterval::H1),
+                    source_market: Some(btc.clone()),
+                },
+                PolicyIndicator {
+                    id: "btc_h1_ema_slow".into(),
+                    indicator: PolicyIndicatorKind::Ema { window: 20 },
+                    source_interval: Some(super::super::CandleInterval::H1),
+                    source_market: Some(btc.clone()),
+                },
+                PolicyIndicator {
+                    id: "eth_h4_close".into(),
+                    indicator: PolicyIndicatorKind::Close,
+                    source_interval: Some(super::super::CandleInterval::H4),
+                    source_market: Some(eth.clone()),
+                },
+            ],
+            states: Vec::new(),
+            rules: Vec::new(),
+            fallback: PolicyTarget::Hold,
+            signal_expiry: PolicySignalExpiry::EndOfRange,
+            condition_roles: Vec::new(),
+        };
+        let def = definition(program);
+        def.validate()?;
+
+        // Unknown market: only source_market.is_none() indicators warm the decision stream.
+        assert_eq!(
+            def.decision_warmup_bars(super::super::CandleInterval::M15)?,
+            3
+        );
+        // Evaluated on KRW-XRP: btc_m15_sma is external, so decision warmup stays 3.
+        assert_eq!(
+            def.decision_warmup_bars_for_market(&xrp, super::super::CandleInterval::M15)?,
+            3
+        );
+        assert!(def.has_external_market_sources(&xrp));
+        assert_eq!(
+            def.source_requirements_for_market(&xrp, super::super::CandleInterval::M15),
+            vec![
+                (btc.clone(), super::super::CandleInterval::M15, 12),
+                (btc.clone(), super::super::CandleInterval::H1, 20),
+                (eth.clone(), super::super::CandleInterval::H4, 1),
+            ]
+        );
+
+        // Evaluated on KRW-BTC: btc_m15_sma sits on the decision stream (warmup 12),
+        // while BTC H1 and ETH H4 remain external.
+        assert_eq!(
+            def.decision_warmup_bars_for_market(&btc, super::super::CandleInterval::M15)?,
+            12
+        );
+        assert!(def.has_external_market_sources(&btc));
+        assert_eq!(
+            def.source_requirements_for_market(&btc, super::super::CandleInterval::M15),
+            vec![
+                (btc.clone(), super::super::CandleInterval::H1, 20),
+                (eth.clone(), super::super::CandleInterval::H4, 1),
+            ]
+        );
+
+        assert_eq!(
+            def.declared_source_feeds(&xrp),
+            vec![
+                (btc, super::super::CandleInterval::H1),
+                (eth, super::super::CandleInterval::H4),
+            ]
+        );
+        Ok(())
     }
 }

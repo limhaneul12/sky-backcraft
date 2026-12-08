@@ -1109,6 +1109,7 @@ mod backpressure_tests {
                     execution: ExecutionPolicy::NextBarOpen {
                         participation_cap: Weight::new(Decimal::ONE)?,
                     },
+                    protection: None,
                     market_rules: MarketRuleSnapshot {
                         id: RuleSnapshotId::new("bp-rules")?,
                         provenance: RuleProvenance::ExplicitScenario,

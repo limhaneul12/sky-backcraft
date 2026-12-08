@@ -1717,7 +1717,7 @@ fn verify_fill_references(
                 end,
                 accounting_at,
             },
-            SimulatedOrderType::PassiveBuyLimit,
+            SimulatedOrderType::PassiveBuyLimit | SimulatedOrderType::PassiveSellLimit,
         ) if *start == source.candle.open_time_utc
             && *end == source.candle.close_time_utc
             && *accounting_at == *end =>
@@ -1735,7 +1735,9 @@ fn verify_fill_references(
                 SimulatedOrderType::Market => {
                     fill_time < order.expires_at && fill_time < checkpoint.plan.spec.range.end()
                 }
-                SimulatedOrderType::PassiveBuyLimit => fill_time == order.expires_at,
+                SimulatedOrderType::PassiveBuyLimit | SimulatedOrderType::PassiveSellLimit => {
+                    fill_time == order.expires_at
+                }
             }
         };
     let source_valid = source.candle.open_time_utc < source.candle.close_time_utc
@@ -2119,7 +2121,7 @@ fn verify_fill_fee_terms(
         .fee_policy_at(order.created_at)
         .map_err(|_| "FEE_POLICY_UNRESOLVABLE")?;
     let expected_bps = match order.order_type {
-        SimulatedOrderType::PassiveBuyLimit => fees.maker,
+        SimulatedOrderType::PassiveBuyLimit | SimulatedOrderType::PassiveSellLimit => fees.maker,
         SimulatedOrderType::Market => match fill.side {
             Side::Buy => fees.buy,
             Side::Sell => fees.sell,

@@ -5,6 +5,10 @@
 //! `DatabaseOwner`; venue effects cross `VenueAdapter` only after a durable
 //! intent and risk reservation have committed.
 
+use crate::contracts::venue::{
+    AsVenueOrderDetail, VenueAccountBalance, VenueClientError, VenueOrderChance, VenueOrderDetail,
+    VenueOrderTrade,
+};
 use crate::contracts::{
     AssetQuantity, AutomationFillView, AutomationOrderIdentifier, AutomationOrderKind,
     AutomationOrderRequest, AutomationOrderState, AutomationSessionId, AutomationSessionMode,
@@ -13,7 +17,6 @@ use crate::contracts::{
 use crate::contracts::{CandleInterval, CandleObservation, FrozenPolicyRevision};
 use crate::policy_engine::PolicyEvaluator;
 use crate::strategy::{PositionView, StrategyEvaluation};
-use crate::upbit::client::{ClientError, UpbitAccountBalance, UpbitOrderChance, UpbitOrderDetail};
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -27,7 +30,7 @@ pub(crate) use mock_venue::PersistentMockVenue;
 pub(crate) mod protection;
 
 pub(crate) type VenueFuture<'a, T> =
-    Pin<Box<dyn Future<Output = Result<T, ClientError>> + Send + 'a>>;
+    Pin<Box<dyn Future<Output = Result<T, VenueClientError>> + Send + 'a>>;
 
 /// Object-safe asynchronous exchange boundary shared by production and the
 /// durable deterministic mock venue.
@@ -35,9 +38,9 @@ pub(crate) trait VenueAdapter: Send + Sync {
     fn is_live(&self) -> bool;
     fn account_identity(&self) -> String;
 
-    fn account_balances(&self) -> VenueFuture<'_, Vec<UpbitAccountBalance>>;
+    fn account_balances(&self) -> VenueFuture<'_, Vec<VenueAccountBalance>>;
 
-    fn order_chance<'a>(&'a self, market: &'a MarketId) -> VenueFuture<'a, UpbitOrderChance>;
+    fn order_chance<'a>(&'a self, market: &'a MarketId) -> VenueFuture<'a, VenueOrderChance>;
 
     /// `decision_mark` is for deterministic mock settlement only. Production
     /// adapters must omit it from the exchange request body.
@@ -46,14 +49,14 @@ pub(crate) trait VenueAdapter: Send + Sync {
         request: &'a AutomationOrderRequest,
         decision_mark: PriceKrw,
         send_generation: Option<u64>,
-    ) -> VenueFuture<'a, UpbitOrderDetail>;
+    ) -> VenueFuture<'a, VenueOrderDetail>;
 
     fn order_by_identifier<'a>(
         &'a self,
         identifier: &'a AutomationOrderIdentifier,
-    ) -> VenueFuture<'a, Option<UpbitOrderDetail>>;
+    ) -> VenueFuture<'a, Option<VenueOrderDetail>>;
 
-    fn cancel_order<'a>(&'a self, uuid: &'a str) -> VenueFuture<'a, UpbitOrderDetail>;
+    fn cancel_order<'a>(&'a self, uuid: &'a str) -> VenueFuture<'a, VenueOrderDetail>;
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -259,7 +262,7 @@ struct MarketSideRules {
 /// order types, malformed fee/min/max amounts, or a market identity mismatch.
 pub(crate) fn verify_market_rules(
     market: &MarketId,
-    chance: &UpbitOrderChance,
+    chance: &VenueOrderChance,
     source_mode: AutomationSessionMode,
     observed_at_utc: UtcTimestamp,
 ) -> Result<VerifiedMarketRules, LabError> {
@@ -348,27 +351,13 @@ pub(crate) struct ValidatedOrderUpdate {
     pub fills: Vec<AutomationFillView>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct VenueTrade {
-    market: String,
-    uuid: String,
-    price: Decimal,
-    volume: Decimal,
-    funds: Decimal,
-    created_at: String,
-    side: String,
-    #[serde(default)]
-    trend: Option<String>,
-}
-
 /// Validate the order identity returned by `POST /v1/orders` before issuing `GET /v1/order`.
 ///
 /// `POST /v1/orders` only proves acceptance of the order identity (`uuid`, `identifier`,
 /// `market`, `side`, `ord_type`). It never proves execution or fill settlement.
 pub(crate) fn validate_submit_ack_identity(
     request: &AutomationOrderRequest,
-    acknowledgement: &UpbitOrderDetail,
+    acknowledgement: &VenueOrderDetail,
 ) -> Result<(), LabError> {
     let expected_side = match request.side {
         AutomationSide::Bid => "bid",
@@ -403,9 +392,11 @@ pub(crate) fn validate_submit_ack_identity(
 #[allow(clippy::too_many_lines)] // Every venue total and constituent trade is validated before any fill enters the durable ledger.
 pub(crate) fn validate_order_update(
     request: &AutomationOrderRequest,
-    detail: &UpbitOrderDetail,
+    detail: &impl AsVenueOrderDetail,
     now: UtcTimestamp,
 ) -> Result<ValidatedOrderUpdate, LabError> {
+    let detail = detail.as_venue_order_detail();
+    let detail = detail.as_ref();
     request.validate()?;
     let expected_side = match request.side {
         AutomationSide::Bid => "bid",
@@ -508,7 +499,7 @@ pub(crate) fn validate_order_update(
     let mut trade_volume = Decimal::ZERO;
     let mut trade_funds = Decimal::ZERO;
     for raw in &detail.trades {
-        let trade: VenueTrade = serde_json::from_value(raw.clone()).map_err(|error| {
+        let trade: VenueOrderTrade = serde_json::from_value(raw.clone()).map_err(|error| {
             LabError::DataCorrupt(format!("malformed venue trade detail: {error}"))
         })?;
         if trade.uuid.is_empty()
@@ -715,7 +706,7 @@ mod order_update_tests {
             if let Some(source) = tick_size_source {
                 market_json["tick_size_source"] = json!(source);
             }
-            UpbitOrderChance {
+            VenueOrderChance {
                 bid_fee: Decimal::new(5, 4),
                 ask_fee: Decimal::new(5, 4),
                 maker_bid_fee: None,
@@ -768,7 +759,7 @@ mod order_update_tests {
                 budget: QuoteAmount::new(Decimal::from(9_000))?,
             },
         };
-        let mut detail = UpbitOrderDetail {
+        let mut detail = VenueOrderDetail {
             uuid: "market-buy-uuid".into(),
             identifier: Some(identifier.as_str().into()),
             side: "bid".into(),
@@ -834,7 +825,7 @@ mod order_update_tests {
                 },
             };
             let funds = trade_price;
-            let detail = UpbitOrderDetail {
+            let detail = VenueOrderDetail {
                 uuid: format!("limit-{wire_side}-uuid"),
                 identifier: Some(identifier.as_str().into()),
                 side: wire_side.into(),
@@ -894,7 +885,7 @@ mod order_update_tests {
                 volume: AssetQuantity::new(Decimal::ONE)?,
             },
         };
-        let detail: UpbitOrderDetail = serde_json::from_value(json!({
+        let detail: VenueOrderDetail = serde_json::from_value(json!({
             "uuid":"upbit-market-sell",
             "identifier":identifier.as_str(),
             "side":"ask",
@@ -942,7 +933,7 @@ mod order_update_tests {
                 budget: QuoteAmount::new(Decimal::from(9_000))?,
             },
         };
-        let mut detail: UpbitOrderDetail = serde_json::from_value(json!({
+        let mut detail: VenueOrderDetail = serde_json::from_value(json!({
             "uuid":"upbit-market-buy-dust",
             "identifier":identifier.as_str(),
             "side":"bid",
@@ -1000,7 +991,7 @@ mod order_update_tests {
         let now = UtcTimestamp::parse_rfc3339("2026-10-14T03:00:05Z")?;
 
         // 1. POST /v1/orders ACK only proves order acceptance identity, never fill settlement.
-        let ack = UpbitOrderDetail {
+        let ack = VenueOrderDetail {
             uuid: "upbit-limit-partial-cancel".into(),
             identifier: Some(identifier.as_str().into()),
             side: "bid".into(),
@@ -1022,7 +1013,7 @@ mod order_update_tests {
         validate_submit_ack_identity(&request, &ack)?;
 
         // 2. Partial fill via GET /v1/order: 0.4 executed at 100,000 KRW (funds = 40,000, paid_fee = 20, remaining_fee = 30, locked = 60,030).
-        let partial_detail: UpbitOrderDetail = serde_json::from_value(json!({
+        let partial_detail: VenueOrderDetail = serde_json::from_value(json!({
             "uuid":"upbit-limit-partial-cancel",
             "identifier":identifier.as_str(),
             "side":"bid",

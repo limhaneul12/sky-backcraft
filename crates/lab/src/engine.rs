@@ -2,6 +2,8 @@
 
 pub(crate) mod accounting;
 pub(crate) mod execution;
+pub(crate) mod intrabar;
+pub mod protection;
 
 use crate::contracts::{
     AccountMark, AdmissionStatus, AssetQuantity, CandleObservation, CausalExecutionPolicy,
@@ -25,15 +27,26 @@ use accounting::{
 };
 use execution::{
     ExecutionDecision, PlannedFill, bps_rate, market_price, plan_market_arrival,
-    plan_market_request, plan_passive_arrival, plan_passive_buy_request, tick_for,
+    plan_market_request, plan_passive_arrival, plan_passive_buy_request, plan_passive_sell_arrival,
+    plan_passive_sell_request, tick_for,
 };
+use protection::evaluate_bar_oco_protection;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 const STRATEGY_VERSION: &str = "spot-lab-strategy-v1";
 const EXECUTION_POLICY_VERSION: &str = "next-bar-open-v2-decision-mark-fixed-base-quantity";
 const PASSIVE_POLICY_VERSION: &str = "passive-buy-v1-strict-penetration-partial-once-ttl1";
+const PASSIVE_LIMIT_POLICY_VERSION: &str = "passive-limit-v1-strict-penetration-partial-once-ttl1";
+const PROTECTION_POLICY_VERSION: &str = "position-protection-oco-v1";
 const EPISODE_SAMPLING: &str = "EXECUTION_CLOSE_AND_AFTER_FILL_NET_PNL_V1";
+
+const fn is_passive_order_type(order_type: SimulatedOrderType) -> bool {
+    matches!(
+        order_type,
+        SimulatedOrderType::PassiveBuyLimit | SimulatedOrderType::PassiveSellLimit
+    )
+}
 
 /// Execute one admitted model against immutable inputs without clocks, I/O, or global state.
 ///
@@ -120,6 +133,9 @@ fn run_model_inner(
     let participation_cap = match plan.spec.execution {
         ExecutionPolicy::NextBarOpen { participation_cap }
         | ExecutionPolicy::PassiveBuy {
+            participation_cap, ..
+        }
+        | ExecutionPolicy::PassiveLimit {
             participation_cap, ..
         } => participation_cap,
     };
@@ -342,10 +358,30 @@ fn advance_execution_segment(
                 .ok_or_else(|| LabError::Internal("pending order disappeared".into()))?;
             continuation.state.expire_pending(&expired, now)?;
         }
+        if plan.spec.protection.is_some()
+            && continuation.state.account.qty() > Decimal::ZERO
+            && liquidity_source.candle.open_time_utc >= plan.spec.range.start()
+        {
+            let prior_liquidity = execution_index
+                .checked_sub(2)
+                .and_then(|index| context.execution_bars.get(index))
+                .copied()
+                .ok_or_else(|| {
+                    LabError::InsufficientWarmup(
+                        "protection execution needs a prior completed liquidity bar".into(),
+                    )
+                })?;
+            continuation.state.process_protection_on_bar(
+                &mut continuation.pending,
+                liquidity_source,
+                prior_liquidity,
+                plan,
+            )?;
+        }
         if continuation
             .pending
             .as_ref()
-            .is_some_and(|order| order.order.order_type == SimulatedOrderType::PassiveBuyLimit)
+            .is_some_and(|order| is_passive_order_type(order.order.order_type))
         {
             let passive_liquidity = execution_index
                 .checked_sub(2)
@@ -520,6 +556,22 @@ fn advance_execution_segment(
     Ok(())
 }
 
+fn prior_bar_before<'a>(
+    execution_bars: &[&'a CandleObservation],
+    target: &CandleObservation,
+    missing_reason: &str,
+) -> Result<&'a CandleObservation, LabError> {
+    let index = execution_bars
+        .iter()
+        .position(|bar| bar.id == target.id)
+        .ok_or_else(|| LabError::Internal("terminal execution bar disappeared".into()))?;
+    index
+        .checked_sub(1)
+        .and_then(|prior| execution_bars.get(prior))
+        .copied()
+        .ok_or_else(|| LabError::InsufficientWarmup(missing_reason.into()))
+}
+
 fn finish_model(
     continuation: EngineContinuation,
     context: &EngineRunContext<'_>,
@@ -534,24 +586,26 @@ fn finish_model(
         .rev()
         .find(|bar| bar.candle.close_time_utc == plan.spec.range.end())
         .ok_or_else(|| LabError::DataGap("missing terminal execution mark".into()))?;
+    if plan.spec.protection.is_some()
+        && state.account.qty() > Decimal::ZERO
+        && terminal_bar.candle.open_time_utc >= plan.spec.range.start()
+    {
+        let prior_liquidity = prior_bar_before(
+            &context.execution_bars,
+            terminal_bar,
+            "terminal protection bar lacks prior liquidity source",
+        )?;
+        state.process_protection_on_bar(&mut pending, terminal_bar, prior_liquidity, plan)?;
+    }
     if pending
         .as_ref()
-        .is_some_and(|order| order.order.order_type == SimulatedOrderType::PassiveBuyLimit)
+        .is_some_and(|order| is_passive_order_type(order.order.order_type))
     {
-        let terminal_index = context
-            .execution_bars
-            .iter()
-            .position(|bar| bar.id == terminal_bar.id)
-            .ok_or_else(|| LabError::Internal("terminal execution bar disappeared".into()))?;
-        let passive_liquidity = terminal_index
-            .checked_sub(1)
-            .and_then(|index| context.execution_bars.get(index))
-            .copied()
-            .ok_or_else(|| {
-                LabError::InsufficientWarmup(
-                    "terminal passive bar lacks prior liquidity source".into(),
-                )
-            })?;
+        let passive_liquidity = prior_bar_before(
+            &context.execution_bars,
+            terminal_bar,
+            "terminal passive bar lacks prior liquidity source",
+        )?;
         state.process_passive_close(
             &mut pending,
             terminal_bar,
@@ -778,6 +832,7 @@ pub(crate) struct PendingExecution {
 enum ExecutionMoment {
     MarketOpen,
     PassiveClose,
+    ProtectionExit,
     TerminalClose,
 }
 
@@ -1067,6 +1122,68 @@ impl EngineState {
         Ok(self.signals.len() - 1)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn plan_order_request(
+        &self,
+        is_terminal_liquidation: bool,
+        execution: &ExecutionPolicy,
+        intended_side: Option<Side>,
+        target: Weight,
+        decision_close: PriceKrw,
+        costs: &CostPolicy,
+        rules: &crate::contracts::MarketRuleSnapshot,
+    ) -> Result<(ExecutionDecision, SimulatedOrderType, &'static str), LabError> {
+        match (is_terminal_liquidation, execution, intended_side) {
+            (false, ExecutionPolicy::PassiveBuy { offset_bps, .. }, Some(Side::Buy)) => Ok((
+                plan_passive_buy_request(
+                    &self.account,
+                    target,
+                    decision_close,
+                    *offset_bps,
+                    costs.maker_fee_bps,
+                    rules,
+                )?,
+                SimulatedOrderType::PassiveBuyLimit,
+                PASSIVE_POLICY_VERSION,
+            )),
+            (false, ExecutionPolicy::PassiveLimit { buy_offset_bps, .. }, Some(Side::Buy)) => Ok((
+                plan_passive_buy_request(
+                    &self.account,
+                    target,
+                    decision_close,
+                    *buy_offset_bps,
+                    costs.maker_fee_bps,
+                    rules,
+                )?,
+                SimulatedOrderType::PassiveBuyLimit,
+                PASSIVE_LIMIT_POLICY_VERSION,
+            )),
+            (
+                false,
+                ExecutionPolicy::PassiveLimit {
+                    sell_offset_bps, ..
+                },
+                Some(Side::Sell),
+            ) => Ok((
+                plan_passive_sell_request(
+                    &self.account,
+                    target,
+                    decision_close,
+                    *sell_offset_bps,
+                    costs.maker_fee_bps,
+                    rules,
+                )?,
+                SimulatedOrderType::PassiveSellLimit,
+                PASSIVE_LIMIT_POLICY_VERSION,
+            )),
+            _ => Ok((
+                plan_market_request(&self.account, target, decision_close, costs, rules)?,
+                SimulatedOrderType::Market,
+                EXECUTION_POLICY_VERSION,
+            )),
+        }
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "one ordered request-planning phase needs signal, liquidity, sizing and timing inputs"
@@ -1086,31 +1203,20 @@ impl EngineState {
         let (costs, provenance) =
             effective_costs(plan, decision_at, liquidity_source, requested_notional)?;
         let rules = plan.spec.rules_at(decision_at)?;
-        let passive_buy = matches!(plan.spec.execution, ExecutionPolicy::PassiveBuy { .. })
-            && self.signals[signal_index].intended_side == Some(Side::Buy);
-        let mut decision = if passive_buy {
-            let ExecutionPolicy::PassiveBuy { offset_bps, .. } = &plan.spec.execution else {
-                return Err(LabError::Internal(
-                    "passive execution policy disappeared".into(),
-                ));
-            };
-            plan_passive_buy_request(
-                &self.account,
-                target,
-                decision_bar.candle.close,
-                *offset_bps,
-                costs.maker_fee_bps,
-                rules,
-            )?
-        } else {
-            plan_market_request(
-                &self.account,
-                target,
-                decision_bar.candle.close,
-                &costs,
-                rules,
-            )?
-        };
+        let is_terminal_liquidation = self.signals[signal_index]
+            .reasons
+            .contains(&ReasonCode::ArtificialTerminalExit);
+        let intended_side = self.signals[signal_index].intended_side;
+        let (mut decision, order_type, policy_version) = self.plan_order_request(
+            is_terminal_liquidation,
+            &plan.spec.execution,
+            intended_side,
+            target,
+            decision_bar.candle.close,
+            &costs,
+            rules,
+        )?;
+        let is_passive = is_passive_order_type(order_type);
         if let Some(fill) = decision.fill.as_mut() {
             fill.cost_provenance = provenance;
         }
@@ -1146,22 +1252,14 @@ impl EngineState {
                 .as_ref()
                 .map(|episode| episode.id.clone()),
             side: request.side,
-            order_type: if passive_buy {
-                SimulatedOrderType::PassiveBuyLimit
-            } else {
-                SimulatedOrderType::Market
-            },
-            requested_price: passive_buy.then_some(request.price),
+            order_type,
+            requested_price: is_passive.then_some(request.price),
             requested_qty: request.qty,
             created_at: decision_bar.candle.close_time_utc,
             effective_at,
             expires_at,
             rule_snapshot_id: rules.id.clone(),
-            policy_version: if passive_buy {
-                PASSIVE_POLICY_VERSION.into()
-            } else {
-                EXECUTION_POLICY_VERSION.into()
-            },
+            policy_version: policy_version.into(),
             reserved_cash: request.reserved_cash,
             cumulative_filled_qty: AssetQuantity::new(Decimal::ZERO)?,
             status: OrderStatus::Created,
@@ -1196,7 +1294,7 @@ impl EngineState {
         let Some(order) = pending.as_ref() else {
             return Ok(());
         };
-        if order.order.order_type == SimulatedOrderType::PassiveBuyLimit {
+        if is_passive_order_type(order.order.order_type) {
             return Ok(());
         }
         let now = execution_bar.candle.open_time_utc;
@@ -1258,7 +1356,7 @@ impl EngineState {
         let Some(order) = pending.as_ref() else {
             return Ok(());
         };
-        if order.order.order_type != SimulatedOrderType::PassiveBuyLimit
+        if !is_passive_order_type(order.order.order_type)
             || completed_bar.candle.open_time_utc < order.order.effective_at
         {
             return Ok(());
@@ -1279,27 +1377,54 @@ impl EngineState {
         let order = pending
             .take()
             .ok_or_else(|| LabError::Internal("pending passive order disappeared".into()))?;
-        self.account.release(order.request.reserved_cash)?;
-        let ExecutionPolicy::PassiveBuy {
-            penetration_ticks,
-            fill_fraction,
-            ..
-        } = &plan.spec.execution
-        else {
-            return Err(LabError::Internal(
-                "passive execution policy disappeared".into(),
-            ));
+        if order.request.side == Side::Buy {
+            self.account.release(order.request.reserved_cash)?;
+        }
+        let (penetration_ticks, fill_fraction) = match &plan.spec.execution {
+            ExecutionPolicy::PassiveBuy {
+                penetration_ticks,
+                fill_fraction,
+                ..
+            }
+            | ExecutionPolicy::PassiveLimit {
+                penetration_ticks,
+                fill_fraction,
+                ..
+            } => (*penetration_ticks, *fill_fraction),
+            ExecutionPolicy::NextBarOpen { .. } => {
+                return Err(LabError::Internal(
+                    "passive execution policy disappeared".into(),
+                ));
+            }
         };
-        let decision = plan_passive_arrival(
-            &order.request,
-            completed_bar.candle.open,
-            completed_bar.candle.low,
-            liquidity_source.candle.volume,
-            participation_cap,
-            *fill_fraction,
-            *penetration_ticks,
-            rules,
-        )?;
+        let decision = match order.order.order_type {
+            SimulatedOrderType::PassiveBuyLimit => plan_passive_arrival(
+                &order.request,
+                completed_bar.candle.open,
+                completed_bar.candle.low,
+                liquidity_source.candle.volume,
+                participation_cap,
+                fill_fraction,
+                penetration_ticks,
+                rules,
+            )?,
+            SimulatedOrderType::PassiveSellLimit => plan_passive_sell_arrival(
+                &self.account,
+                &order.request,
+                completed_bar.candle.open,
+                completed_bar.candle.high,
+                liquidity_source.candle.volume,
+                participation_cap,
+                fill_fraction,
+                penetration_ticks,
+                rules,
+            )?,
+            SimulatedOrderType::Market => {
+                return Err(LabError::Internal(
+                    "market order reached passive close handler".into(),
+                ));
+            }
+        };
         self.record_execution(
             &order,
             decision,
@@ -1307,6 +1432,196 @@ impl EngineState {
             liquidity_source,
             ExecutionMoment::PassiveClose,
         )
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "OCO protection evaluation, pending cancellation, and ledger emission form one atomic phase"
+    )]
+    pub(crate) fn process_protection_on_bar(
+        &mut self,
+        pending: &mut Option<PendingExecution>,
+        completed_bar: &CandleObservation,
+        prior_liquidity: &CandleObservation,
+        plan: &ResolvedPlan,
+    ) -> Result<(), LabError> {
+        let Some(policy) = &plan.spec.protection else {
+            return Ok(());
+        };
+        if self.account.qty() <= Decimal::ZERO
+            || completed_bar.candle.open_time_utc < plan.spec.range.start()
+        {
+            return Ok(());
+        }
+        let execution_at = completed_bar.candle.close_time_utc;
+        let rules = plan.spec.rules_at(execution_at)?;
+        let qty = self.account.qty();
+        let account_state = self.account.state()?;
+        let avg_entry = PriceKrw::new(checked_div(
+            account_state.price_basis.get(),
+            qty,
+            "protection avg entry price",
+        )?)?;
+        let prior_peak = self
+            .active_episode
+            .as_ref()
+            .and_then(|episode| episode.running_peak_price)
+            .unwrap_or(avg_entry)
+            .max(avg_entry);
+
+        let outcome = evaluate_bar_oco_protection(
+            policy,
+            avg_entry,
+            prior_peak,
+            completed_bar.candle.open,
+            completed_bar.candle.high,
+            completed_bar.candle.low,
+            completed_bar.candle.close,
+            rules,
+        )?;
+        let Some(breach) = outcome.breach else {
+            if let Some(episode) = self.active_episode.as_mut() {
+                episode.running_peak_price = Some(outcome.updated_peak);
+            }
+            return Ok(());
+        };
+        if !rules.tradable_at(execution_at) {
+            if let Some(episode) = self.active_episode.as_mut() {
+                episode.running_peak_price = Some(outcome.updated_peak);
+            }
+            return Ok(());
+        }
+        if let Some(cancelled) = pending.take() {
+            self.cancel_pending(&cancelled, execution_at, ReasonCode::Cancelled)?;
+        }
+
+        let estimated_notional = checked_mul(
+            qty,
+            breach.execution_reference.get(),
+            "protection estimated notional",
+        )?;
+        let (costs, provenance) =
+            effective_costs(plan, execution_at, prior_liquidity, estimated_notional)?;
+        let (fill_price, price_cost_attribution) =
+            market_price(breach.execution_reference, Side::Sell, &costs, rules)?;
+        let notional = checked_mul(qty, fill_price.get(), "protection exit notional")?;
+        let fee_rate = bps_rate(costs.sell_fee_bps)?;
+        let fee = checked_mul(notional, fee_rate, "protection exit fee")?;
+        let fill = PlannedFill {
+            side: Side::Sell,
+            price: fill_price,
+            qty: AssetQuantity::new(qty)?,
+            notional: QuoteAmount::new(notional)?,
+            fee: QuoteAmount::new(fee)?,
+            fee_bps: costs.sell_fee_bps,
+            reserved_cash: QuoteAmount::new(Decimal::ZERO)?,
+            price_cost_attribution,
+            reason: ReasonCode::MarketFilled,
+            cost_provenance: provenance,
+        };
+
+        let zero = Weight::new(Decimal::ZERO)?;
+        let trigger_reason = breach.kind.reason_code();
+        let signal_index = self.push_protection_signal(completed_bar, zero, trigger_reason)?;
+        self.ensure_capacity(1)?;
+        let order_context = self.next_context(execution_at)?;
+        let order = OrderRecord {
+            order_id: OrderId::from_seed(&format!(
+                "model:{}:order:event:{}",
+                self.model_id, order_context.event_seq
+            )),
+            context: order_context,
+            parent_signal_id: self.signals[signal_index].signal_id.clone(),
+            episode_id: self
+                .active_episode
+                .as_ref()
+                .map(|episode| episode.id.clone()),
+            side: Side::Sell,
+            order_type: SimulatedOrderType::Market,
+            requested_price: Some(breach.trigger_price),
+            requested_qty: fill.qty,
+            created_at: execution_at,
+            effective_at: execution_at,
+            expires_at: execution_at,
+            rule_snapshot_id: rules.id.clone(),
+            policy_version: PROTECTION_POLICY_VERSION.into(),
+            reserved_cash: QuoteAmount::new(Decimal::ZERO)?,
+            cumulative_filled_qty: AssetQuantity::new(Decimal::ZERO)?,
+            status: OrderStatus::Created,
+            reason: trigger_reason,
+            order_origin: "SIMULATED".into(),
+        };
+        self.order_events.push(order.clone());
+        let protection_pending = PendingExecution {
+            signal_index,
+            target: zero,
+            request: fill.clone(),
+            order,
+            decision_reference: completed_bar.candle.close,
+        };
+        let decision = ExecutionDecision {
+            fill: Some(fill),
+            reason: ReasonCode::MarketFilled,
+        };
+        self.last_target = zero;
+        self.record_execution(
+            &protection_pending,
+            decision,
+            completed_bar,
+            prior_liquidity,
+            ExecutionMoment::ProtectionExit,
+        )
+    }
+
+    fn push_protection_signal(
+        &mut self,
+        bar: &CandleObservation,
+        zero: Weight,
+        reason: ReasonCode,
+    ) -> Result<usize, LabError> {
+        self.ensure_capacity(1)?;
+        let (indicators, mut policy_trace) = self
+            .signals
+            .last()
+            .map(|signal| (signal.indicators.clone(), signal.policy_trace.clone()))
+            .ok_or_else(|| {
+                LabError::AccountingInvariant(
+                    "protection exit has no prior strategy decision".into(),
+                )
+            })?;
+        if let Some(trace) = policy_trace.as_mut() {
+            trace.state_before = trace.state_after.clone();
+            trace.matched_rule_id = None;
+            trace.condition_trace = None;
+        }
+        let context = self.next_context(bar.candle.close_time_utc)?;
+        self.signals.push(SignalRecord {
+            signal_id: SignalId::from_seed(&format!(
+                "model:{}:protection-signal:bar:{}",
+                self.model_id, bar.id
+            )),
+            context,
+            strategy: self.strategy.kind(),
+            strategy_version: STRATEGY_VERSION.into(),
+            policy_ref: self.strategy.policy_ref().cloned(),
+            policy_trace,
+            decision_trace: None,
+            actual_weight_at_decision: None,
+            source_bar_ids: vec![bar.id.clone()],
+            signal_time: bar.candle.close_time_utc,
+            decision_available_at: bar.candle.close_time_utc,
+            valid_until: bar.candle.close_time_utc,
+            state_before: crate::contracts::PositionState::Long,
+            state_after: crate::contracts::PositionState::Cash,
+            raw_target_weight: zero,
+            constrained_target_weight: zero,
+            intended_side: Some(Side::Sell),
+            reasons: vec![reason],
+            indicators,
+            evidence_effect: None,
+            outcome: SignalOutcome::OrderUnfilled,
+        });
+        Ok(self.signals.len() - 1)
     }
 
     pub(crate) fn cancel_pending(
@@ -1478,9 +1793,9 @@ impl EngineState {
     ) -> Result<(), LabError> {
         let execution_at = match moment {
             ExecutionMoment::MarketOpen => bar.candle.open_time_utc,
-            ExecutionMoment::PassiveClose | ExecutionMoment::TerminalClose => {
-                bar.candle.close_time_utc
-            }
+            ExecutionMoment::PassiveClose
+            | ExecutionMoment::ProtectionExit
+            | ExecutionMoment::TerminalClose => bar.candle.close_time_utc,
         };
         let artificial_terminal_exit = moment == ExecutionMoment::TerminalClose;
         let Some(fill) = decision.fill else {
@@ -1571,7 +1886,10 @@ impl EngineState {
             fee: fill.fee,
             fee_bps: fill.fee_bps,
             fee_currency: "KRW".into(),
-            timing: if moment == ExecutionMoment::PassiveClose {
+            timing: if matches!(
+                moment,
+                ExecutionMoment::PassiveClose | ExecutionMoment::ProtectionExit
+            ) {
                 FillTiming::Interval {
                     start: bar.candle.open_time_utc,
                     end: bar.candle.close_time_utc,
@@ -1595,10 +1913,12 @@ impl EngineState {
             price_cost_attribution: crate::contracts::SignedAmount::new(
                 fill.price_cost_attribution,
             )?,
-            liquidity_role_assumption: if moment == ExecutionMoment::PassiveClose {
-                "MAKER_SCENARIO_STRICT_PENETRATION".into()
-            } else {
-                "TAKER_SCENARIO_PRIOR_COMPLETED_VOLUME".into()
+            liquidity_role_assumption: match moment {
+                ExecutionMoment::PassiveClose => "MAKER_SCENARIO_STRICT_PENETRATION".into(),
+                ExecutionMoment::ProtectionExit => "TAKER_SCENARIO_OCO_PROTECTION".into(),
+                ExecutionMoment::MarketOpen | ExecutionMoment::TerminalClose => {
+                    "TAKER_SCENARIO_PRIOR_COMPLETED_VOLUME".into()
+                }
             },
             execution_origin: "SIMULATED_ONLY".into(),
             fill_observed: false,
@@ -1973,6 +2293,8 @@ pub(crate) struct ActiveEpisode {
     pub(crate) last_fill_at: Option<UtcTimestamp>,
     #[serde(default)]
     pub(crate) last_fill_side: Option<Side>,
+    #[serde(default)]
+    pub(crate) running_peak_price: Option<PriceKrw>,
 }
 
 impl ActiveEpisode {
@@ -2011,6 +2333,7 @@ impl ActiveEpisode {
             last_fill_qty: None,
             last_fill_at: None,
             last_fill_side: None,
+            running_peak_price: None,
         }
     }
 
@@ -2082,6 +2405,10 @@ impl ActiveEpisode {
         self.running_qty = next_running_qty;
         self.allocated_entry_fee = next_allocated_fee;
         self.allocated_embedded_cost = next_allocated_embedded;
+        self.running_peak_price = Some(
+            self.running_peak_price
+                .map_or(fill.price, |peak| peak.max(fill.price)),
+        );
         Ok(())
     }
 
@@ -2385,7 +2712,12 @@ fn passive_order_expiry(
     effective_at: UtcTimestamp,
     signal_expiry: UtcTimestamp,
 ) -> UtcTimestamp {
-    if !is_buy || !matches!(policy, ExecutionPolicy::PassiveBuy { .. }) {
+    let is_passive = match policy {
+        ExecutionPolicy::NextBarOpen { .. } => false,
+        ExecutionPolicy::PassiveBuy { .. } => is_buy,
+        ExecutionPolicy::PassiveLimit { .. } => true,
+    };
+    if !is_passive {
         return signal_expiry;
     }
     execution_bars

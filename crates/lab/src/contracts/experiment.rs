@@ -675,6 +675,69 @@ impl PassiveFraction {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum IntrabarPathPolicy {
+    /// For a Long position, visits Open -> Low -> High -> Close so adverse
+    /// stop triggers before optimistic take-profit on ambiguous bars.
+    #[default]
+    PessimisticFirst,
+    /// Visits whichever of High or Low is closer to Open first, breaking
+    /// ties conservatively toward Low first.
+    AdaptiveOpenProximity,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PositionProtectionPolicy {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hard_stop_loss_bps: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub take_profit_bps: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trailing_stop_bps: Option<u32>,
+    #[serde(default)]
+    pub intrabar_path: IntrabarPathPolicy,
+}
+
+impl PositionProtectionPolicy {
+    /// # Errors
+    /// Rejects empty protection policies or basis-point bounds outside valid positive ranges.
+    pub fn validate(&self) -> Result<(), LabError> {
+        if self.hard_stop_loss_bps.is_none()
+            && self.take_profit_bps.is_none()
+            && self.trailing_stop_bps.is_none()
+        {
+            return Err(LabError::InvalidConfig(
+                "position protection policy requires at least one of hard_stop_loss_bps, take_profit_bps, or trailing_stop_bps"
+                    .into(),
+            ));
+        }
+        if let Some(bps) = self.hard_stop_loss_bps
+            && !(1..=10_000).contains(&bps)
+        {
+            return Err(LabError::InvalidConfig(
+                "hard_stop_loss_bps must be in 1..=10000".into(),
+            ));
+        }
+        if let Some(bps) = self.take_profit_bps
+            && !(1..=100_000).contains(&bps)
+        {
+            return Err(LabError::InvalidConfig(
+                "take_profit_bps must be in 1..=100000".into(),
+            ));
+        }
+        if let Some(bps) = self.trailing_stop_bps
+            && !(1..=10_000).contains(&bps)
+        {
+            return Err(LabError::InvalidConfig(
+                "trailing_stop_bps must be in 1..=10000".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum ExecutionPolicy {
@@ -688,6 +751,60 @@ pub enum ExecutionPolicy {
         ttl_execution_bars: u32,
         participation_cap: Weight,
     },
+    PassiveLimit {
+        buy_offset_bps: BasisPoints,
+        sell_offset_bps: BasisPoints,
+        penetration_ticks: u32,
+        fill_fraction: PassiveFraction,
+        ttl_execution_bars: u32,
+        participation_cap: Weight,
+    },
+}
+
+impl ExecutionPolicy {
+    /// # Errors
+    /// Rejects out-of-range passive offsets, penetration ticks, or unsupported TTLs.
+    pub fn validate(&self) -> Result<(), LabError> {
+        match self {
+            Self::NextBarOpen { .. } => Ok(()),
+            Self::PassiveBuy {
+                offset_bps,
+                penetration_ticks,
+                ttl_execution_bars,
+                ..
+            } => {
+                if offset_bps.get() >= Decimal::from(10_000)
+                    || *penetration_ticks > 100
+                    || *ttl_execution_bars != 1
+                {
+                    return Err(LabError::InvalidConfig(
+                        "passive policy requires offset<10000bps, penetration<=100 and one-bar TTL"
+                            .into(),
+                    ));
+                }
+                Ok(())
+            }
+            Self::PassiveLimit {
+                buy_offset_bps,
+                sell_offset_bps,
+                penetration_ticks,
+                ttl_execution_bars,
+                ..
+            } => {
+                if buy_offset_bps.get() >= Decimal::from(10_000)
+                    || sell_offset_bps.get() >= Decimal::from(10_000)
+                    || *penetration_ticks > 100
+                    || *ttl_execution_bars != 1
+                {
+                    return Err(LabError::InvalidConfig(
+                        "passive policy requires offset<10000bps, penetration<=100 and one-bar TTL"
+                            .into(),
+                    ));
+                }
+                Ok(())
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -721,6 +838,8 @@ pub struct ExperimentSpec {
     pub initial_cash: QuoteAmount,
     pub costs: CostPolicy,
     pub execution: ExecutionPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protection: Option<PositionProtectionPolicy>,
     pub market_rules: MarketRuleSnapshot,
     /// Optional point-in-time rule history. When present it must exactly tile
     /// the evaluation range with adjacent, non-overlapping segments, and
@@ -859,19 +978,9 @@ impl ExperimentSpec {
                 "price costs must be below 10000 bps with explicit bounded assumptions".into(),
             ));
         }
-        if let ExecutionPolicy::PassiveBuy {
-            offset_bps,
-            penetration_ticks,
-            ttl_execution_bars,
-            ..
-        } = &self.execution
-            && (offset_bps.get() >= Decimal::from(10_000)
-                || *penetration_ticks > 100
-                || *ttl_execution_bars != 1)
-        {
-            return Err(LabError::InvalidConfig(
-                "passive policy requires offset<10000bps, penetration<=100 and one-bar TTL".into(),
-            ));
+        self.execution.validate()?;
+        if let Some(protection) = &self.protection {
+            protection.validate()?;
         }
         if let Some(dynamic) = &self.costs.dynamic {
             dynamic.validate()?;
@@ -1230,6 +1339,7 @@ mod tests {
             execution: ExecutionPolicy::NextBarOpen {
                 participation_cap: super::Weight::new(Decimal::ONE).expect("valid weight"),
             },
+            protection: None,
             market_rules: first,
             market_rules_history: Vec::new(),
             terminal_policy: TerminalPolicy::MarkToMarket,
@@ -1385,5 +1495,118 @@ mod tests {
         ];
         assert!(!rules.tradable_at(at("2025-01-01T12:00:00Z")));
         assert!(rules.tradable_at(at("2025-01-01T14:00:00Z")));
+    }
+
+    #[test]
+    fn protection_none_preserves_exact_json_bytes_and_config_digest() {
+        let mut spec = reference_spec_for_rules();
+        spec.market_rules.valid_range =
+            UtcRange::new(at("2025-01-01T00:00:00Z"), at("2025-01-03T00:00:00Z"))
+                .expect("valid range");
+        spec.validate().expect("valid spec");
+        let serialized = serde_json::to_string(&spec).expect("serialize spec");
+        assert!(
+            !serialized.contains("\"protection\""),
+            "protection: None must omit the JSON key for byte-stable compatibility"
+        );
+        let decoded: ExperimentSpec =
+            serde_json::from_str(&serialized).expect("legacy JSON without protection deserializes");
+        assert_eq!(decoded.protection, None);
+        assert_eq!(
+            serde_json::to_string(&decoded).expect("reserialize"),
+            serialized
+        );
+        let digest_before =
+            crate::contracts::experiment_config_digest(&spec, &[]).expect("digest before");
+        let digest_after =
+            crate::contracts::experiment_config_digest(&decoded, &[]).expect("digest after");
+        assert_eq!(digest_before, digest_after);
+    }
+
+    #[test]
+    fn protection_policy_and_passive_limit_validate_bounds_fail_closed() {
+        let empty = PositionProtectionPolicy {
+            hard_stop_loss_bps: None,
+            take_profit_bps: None,
+            trailing_stop_bps: None,
+            intrabar_path: IntrabarPathPolicy::PessimisticFirst,
+        };
+        assert!(matches!(empty.validate(), Err(LabError::InvalidConfig(_))));
+
+        for invalid in [
+            PositionProtectionPolicy {
+                hard_stop_loss_bps: Some(0),
+                take_profit_bps: None,
+                trailing_stop_bps: None,
+                intrabar_path: IntrabarPathPolicy::PessimisticFirst,
+            },
+            PositionProtectionPolicy {
+                hard_stop_loss_bps: Some(10_001),
+                take_profit_bps: None,
+                trailing_stop_bps: None,
+                intrabar_path: IntrabarPathPolicy::PessimisticFirst,
+            },
+            PositionProtectionPolicy {
+                hard_stop_loss_bps: None,
+                take_profit_bps: Some(0),
+                trailing_stop_bps: None,
+                intrabar_path: IntrabarPathPolicy::PessimisticFirst,
+            },
+            PositionProtectionPolicy {
+                hard_stop_loss_bps: None,
+                take_profit_bps: Some(100_001),
+                trailing_stop_bps: None,
+                intrabar_path: IntrabarPathPolicy::PessimisticFirst,
+            },
+            PositionProtectionPolicy {
+                hard_stop_loss_bps: None,
+                take_profit_bps: None,
+                trailing_stop_bps: Some(0),
+                intrabar_path: IntrabarPathPolicy::PessimisticFirst,
+            },
+            PositionProtectionPolicy {
+                hard_stop_loss_bps: None,
+                take_profit_bps: None,
+                trailing_stop_bps: Some(10_001),
+                intrabar_path: IntrabarPathPolicy::PessimisticFirst,
+            },
+        ] {
+            assert!(matches!(
+                invalid.validate(),
+                Err(LabError::InvalidConfig(_))
+            ));
+        }
+
+        let valid = PositionProtectionPolicy {
+            hard_stop_loss_bps: Some(300),
+            take_profit_bps: Some(600),
+            trailing_stop_bps: Some(250),
+            intrabar_path: IntrabarPathPolicy::AdaptiveOpenProximity,
+        };
+        valid.validate().expect("valid protection policy");
+
+        let mut spec = reference_spec_for_rules();
+        spec.market_rules.valid_range =
+            UtcRange::new(at("2025-01-01T00:00:00Z"), at("2025-01-03T00:00:00Z"))
+                .expect("valid range");
+        spec.execution = ExecutionPolicy::PassiveLimit {
+            buy_offset_bps: bps("50"),
+            sell_offset_bps: bps("10000"),
+            penetration_ticks: 1,
+            fill_fraction: PassiveFraction::Full,
+            ttl_execution_bars: 1,
+            participation_cap: super::Weight::new(Decimal::ONE).expect("weight"),
+        };
+        assert!(matches!(spec.validate(), Err(LabError::InvalidConfig(_))));
+
+        spec.execution = ExecutionPolicy::PassiveLimit {
+            buy_offset_bps: bps("50"),
+            sell_offset_bps: bps("50"),
+            penetration_ticks: 1,
+            fill_fraction: PassiveFraction::Full,
+            ttl_execution_bars: 2,
+            participation_cap: super::Weight::new(Decimal::ONE).expect("weight"),
+        };
+        assert!(matches!(spec.validate(), Err(LabError::InvalidConfig(_))));
     }
 }

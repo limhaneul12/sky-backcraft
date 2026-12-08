@@ -3,6 +3,9 @@ use crate::automation::{
     AutomationOrderAdmission, AutomationOrderDispatch, PersistentMockVenue, VenueAdapter,
     VenueFuture, VerifiedMarketRules,
 };
+use crate::contracts::venue::{
+    VenueAccountBalance, VenueClientError, VenueOrderChance, VenueOrderDetail,
+};
 use crate::contracts::{
     AssetQuantity, AutomationOrderIdentifier, AutomationOrderRequest, AutomationRiskPolicy,
     AutomationSessionMode, AutomationSessionQuery, AutomationSessionWrite, BoolExpr,
@@ -14,8 +17,7 @@ use crate::contracts::{
 use crate::database::DatabaseOwner;
 use crate::jobs::{Inner, JobService};
 use crate::market_data::UpbitClient;
-use crate::upbit::client::UpbitPrivateClient;
-use crate::upbit::client::{ClientError, UpbitAccountBalance, UpbitOrderChance, UpbitOrderDetail};
+use crate::upbit::client::{UpbitAccountBalance, UpbitOrderDetail, UpbitPrivateClient};
 use crate::upbit::risk::{RiskConfig, RiskGuard};
 use rust_decimal::Decimal;
 use std::sync::{
@@ -104,6 +106,7 @@ fn initialized_cross_source_must_reach_each_decisions_completed_boundary()
                     id: "h1-close".into(),
                     indicator: PolicyIndicatorKind::Close,
                     source_interval: Some(CandleInterval::H1),
+                    source_market: None,
                 }],
                 states: Vec::new(),
                 rules: Vec::new(),
@@ -164,7 +167,7 @@ fn initialized_cross_source_must_reach_each_decisions_completed_boundary()
     let prefix = serde_json::to_value(&checkpoint)?;
     for missing in [
         BTreeMap::new(),
-        BTreeMap::from([(CandleInterval::H1, Vec::new())]),
+        BTreeMap::from([((market.clone(), CandleInterval::H1), Vec::new())]),
     ] {
         assert!(matches!(
             super::feed_causal_sources(&mut checkpoint, &missing, at("2025-01-02T02:01:00Z")),
@@ -177,7 +180,7 @@ fn initialized_cross_source_must_reach_each_decisions_completed_boundary()
         &BTreeMap::new(),
         at("2025-01-02T01:10:00Z"),
     )?;
-    let with_future = BTreeMap::from([(CandleInterval::H1, vec![next])]);
+    let with_future = BTreeMap::from([((market.clone(), CandleInterval::H1), vec![next])]);
     super::feed_causal_sources(&mut checkpoint, &with_future, at("2025-01-02T01:10:00Z"))?;
     assert_eq!(serde_json::to_value(&checkpoint)?, prefix);
     super::feed_causal_sources(&mut checkpoint, &with_future, at("2025-01-02T02:01:00Z"))?;
@@ -290,6 +293,7 @@ fn frozen_policy_fills_through_mock_venue_and_restart_does_not_duplicate_it()
                         id: "close".into(),
                         indicator: PolicyIndicatorKind::Close,
                         source_interval: None,
+                        source_market: None,
                     }],
                     states: vec![PolicyState {
                         id: "memory".into(),
@@ -1063,14 +1067,14 @@ impl VenueAdapter for AcceptThenLoseReplyVenue {
         self.inner.account_identity()
     }
 
-    fn account_balances(&self) -> VenueFuture<'_, Vec<UpbitAccountBalance>> {
+    fn account_balances(&self) -> VenueFuture<'_, Vec<VenueAccountBalance>> {
         self.inner.account_balances()
     }
 
     fn order_chance<'a>(
         &'a self,
         market: &'a crate::contracts::MarketId,
-    ) -> VenueFuture<'a, UpbitOrderChance> {
+    ) -> VenueFuture<'a, VenueOrderChance> {
         self.inner.order_chance(market)
     }
 
@@ -1079,7 +1083,7 @@ impl VenueAdapter for AcceptThenLoseReplyVenue {
         request: &'a crate::contracts::AutomationOrderRequest,
         decision_mark: PriceKrw,
         send_generation: Option<u64>,
-    ) -> VenueFuture<'a, UpbitOrderDetail> {
+    ) -> VenueFuture<'a, VenueOrderDetail> {
         let inner = self.inner.clone();
         let request = request.clone();
         let submit_count = self.submit_count.clone();
@@ -1088,7 +1092,7 @@ impl VenueAdapter for AcceptThenLoseReplyVenue {
             let _accepted_order = inner
                 .submit_order(&request, decision_mark, send_generation)
                 .await?;
-            Err(ClientError::Network(
+            Err(VenueClientError::Network(
                 "test fault after persistent mock accepted the order".into(),
             ))
         })
@@ -1097,7 +1101,7 @@ impl VenueAdapter for AcceptThenLoseReplyVenue {
     fn order_by_identifier<'a>(
         &'a self,
         identifier: &'a crate::contracts::AutomationOrderIdentifier,
-    ) -> VenueFuture<'a, Option<UpbitOrderDetail>> {
+    ) -> VenueFuture<'a, Option<VenueOrderDetail>> {
         let inner = self.inner.clone();
         let identifier = identifier.clone();
         let lookup_count = self.lookup_count.clone();
@@ -1112,7 +1116,7 @@ impl VenueAdapter for AcceptThenLoseReplyVenue {
         })
     }
 
-    fn cancel_order<'a>(&'a self, uuid: &'a str) -> VenueFuture<'a, UpbitOrderDetail> {
+    fn cancel_order<'a>(&'a self, uuid: &'a str) -> VenueFuture<'a, VenueOrderDetail> {
         self.inner.cancel_order(uuid)
     }
 }
@@ -1132,14 +1136,14 @@ impl VenueAdapter for IncompleteSubmitAckVenue {
         self.inner.account_identity()
     }
 
-    fn account_balances(&self) -> VenueFuture<'_, Vec<UpbitAccountBalance>> {
+    fn account_balances(&self) -> VenueFuture<'_, Vec<VenueAccountBalance>> {
         self.inner.account_balances()
     }
 
     fn order_chance<'a>(
         &'a self,
         market: &'a crate::contracts::MarketId,
-    ) -> VenueFuture<'a, UpbitOrderChance> {
+    ) -> VenueFuture<'a, VenueOrderChance> {
         self.inner.order_chance(market)
     }
 
@@ -1148,7 +1152,7 @@ impl VenueAdapter for IncompleteSubmitAckVenue {
         request: &'a AutomationOrderRequest,
         decision_mark: PriceKrw,
         send_generation: Option<u64>,
-    ) -> VenueFuture<'a, UpbitOrderDetail> {
+    ) -> VenueFuture<'a, VenueOrderDetail> {
         let inner = self.inner.clone();
         let request = request.clone();
         let submit_calls = self.submit_calls.clone();
@@ -1169,20 +1173,20 @@ impl VenueAdapter for IncompleteSubmitAckVenue {
     fn order_by_identifier<'a>(
         &'a self,
         identifier: &'a AutomationOrderIdentifier,
-    ) -> VenueFuture<'a, Option<UpbitOrderDetail>> {
+    ) -> VenueFuture<'a, Option<VenueOrderDetail>> {
         self.lookup_calls.fetch_add(1, Ordering::SeqCst);
         self.inner.order_by_identifier(identifier)
     }
 
-    fn cancel_order<'a>(&'a self, uuid: &'a str) -> VenueFuture<'a, UpbitOrderDetail> {
+    fn cancel_order<'a>(&'a self, uuid: &'a str) -> VenueFuture<'a, VenueOrderDetail> {
         self.inner.cancel_order(uuid)
     }
 }
 
 struct CycleCancelVenue {
     inner: PersistentMockVenue,
-    waiting: UpbitOrderDetail,
-    cancelled: UpbitOrderDetail,
+    waiting: VenueOrderDetail,
+    cancelled: VenueOrderDetail,
     cancel_calls: Arc<AtomicUsize>,
     lookup_calls: Arc<AtomicUsize>,
 }
@@ -1196,14 +1200,14 @@ impl VenueAdapter for CycleCancelVenue {
         self.inner.account_identity()
     }
 
-    fn account_balances(&self) -> VenueFuture<'_, Vec<UpbitAccountBalance>> {
+    fn account_balances(&self) -> VenueFuture<'_, Vec<VenueAccountBalance>> {
         self.inner.account_balances()
     }
 
     fn order_chance<'a>(
         &'a self,
         market: &'a crate::contracts::MarketId,
-    ) -> VenueFuture<'a, UpbitOrderChance> {
+    ) -> VenueFuture<'a, VenueOrderChance> {
         self.inner.order_chance(market)
     }
 
@@ -1212,7 +1216,7 @@ impl VenueAdapter for CycleCancelVenue {
         request: &'a AutomationOrderRequest,
         decision_mark: PriceKrw,
         send_generation: Option<u64>,
-    ) -> VenueFuture<'a, UpbitOrderDetail> {
+    ) -> VenueFuture<'a, VenueOrderDetail> {
         self.inner
             .submit_order(request, decision_mark, send_generation)
     }
@@ -1220,7 +1224,7 @@ impl VenueAdapter for CycleCancelVenue {
     fn order_by_identifier<'a>(
         &'a self,
         identifier: &'a AutomationOrderIdentifier,
-    ) -> VenueFuture<'a, Option<UpbitOrderDetail>> {
+    ) -> VenueFuture<'a, Option<VenueOrderDetail>> {
         let identifier = identifier.clone();
         let waiting = self.waiting.clone();
         let cancelled = self.cancelled.clone();
@@ -1232,7 +1236,7 @@ impl VenueAdapter for CycleCancelVenue {
         })
     }
 
-    fn cancel_order<'a>(&'a self, _uuid: &'a str) -> VenueFuture<'a, UpbitOrderDetail> {
+    fn cancel_order<'a>(&'a self, _uuid: &'a str) -> VenueFuture<'a, VenueOrderDetail> {
         self.cancel_calls.fetch_add(1, Ordering::SeqCst);
         let waiting = self.waiting.clone();
         Box::pin(async move { Ok(waiting) })
@@ -1243,13 +1247,13 @@ fn cycle_cancel_order_detail(
     order: &crate::automation::AutomationPendingOrder,
     now: crate::contracts::UtcTimestamp,
     state: &str,
-) -> UpbitOrderDetail {
+) -> VenueOrderDetail {
     let price = match &order.request.order {
         crate::contracts::AutomationOrderKind::MarketBuy { budget } => Some(budget.get()),
         crate::contracts::AutomationOrderKind::Limit { price, .. } => Some(price.get()),
         crate::contracts::AutomationOrderKind::MarketSell { .. } => None,
     };
-    UpbitOrderDetail {
+    VenueOrderDetail {
         uuid: "mock-open-order-uuid".into(),
         identifier: Some(order.request.client_identifier.as_str().into()),
         side: "bid".into(),
@@ -1298,17 +1302,17 @@ impl VenueAdapter for CountingLiveVenue {
         "live:upbit:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()
     }
 
-    fn account_balances(&self) -> VenueFuture<'_, Vec<UpbitAccountBalance>> {
+    fn account_balances(&self) -> VenueFuture<'_, Vec<VenueAccountBalance>> {
         self.private_calls.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { Err(ClientError::LiveTradingDisabled) })
+        Box::pin(async { Err(VenueClientError::LiveTradingDisabled) })
     }
 
     fn order_chance<'a>(
         &'a self,
         _market: &'a crate::contracts::MarketId,
-    ) -> VenueFuture<'a, UpbitOrderChance> {
+    ) -> VenueFuture<'a, VenueOrderChance> {
         self.private_calls.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { Err(ClientError::LiveTradingDisabled) })
+        Box::pin(async { Err(VenueClientError::LiveTradingDisabled) })
     }
 
     fn submit_order<'a>(
@@ -1316,22 +1320,22 @@ impl VenueAdapter for CountingLiveVenue {
         _request: &'a AutomationOrderRequest,
         _decision_mark: PriceKrw,
         _send_generation: Option<u64>,
-    ) -> VenueFuture<'a, UpbitOrderDetail> {
+    ) -> VenueFuture<'a, VenueOrderDetail> {
         self.private_calls.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { Err(ClientError::LiveTradingDisabled) })
+        Box::pin(async { Err(VenueClientError::LiveTradingDisabled) })
     }
 
     fn order_by_identifier<'a>(
         &'a self,
         _identifier: &'a AutomationOrderIdentifier,
-    ) -> VenueFuture<'a, Option<UpbitOrderDetail>> {
+    ) -> VenueFuture<'a, Option<VenueOrderDetail>> {
         self.private_calls.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { Err(ClientError::LiveTradingDisabled) })
+        Box::pin(async { Err(VenueClientError::LiveTradingDisabled) })
     }
 
-    fn cancel_order<'a>(&'a self, _uuid: &'a str) -> VenueFuture<'a, UpbitOrderDetail> {
+    fn cancel_order<'a>(&'a self, _uuid: &'a str) -> VenueFuture<'a, VenueOrderDetail> {
         self.private_calls.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { Err(ClientError::LiveTradingDisabled) })
+        Box::pin(async { Err(VenueClientError::LiveTradingDisabled) })
     }
 }
 
@@ -1362,14 +1366,14 @@ impl VenueAdapter for LatchBeforeClaimVenue {
         self.inner.account_identity()
     }
 
-    fn account_balances(&self) -> VenueFuture<'_, Vec<UpbitAccountBalance>> {
+    fn account_balances(&self) -> VenueFuture<'_, Vec<VenueAccountBalance>> {
         self.inner.account_balances()
     }
 
     fn order_chance<'a>(
         &'a self,
         market: &'a crate::contracts::MarketId,
-    ) -> VenueFuture<'a, UpbitOrderChance> {
+    ) -> VenueFuture<'a, VenueOrderChance> {
         let inner = self.inner.clone();
         let guard = self.risk_guard.clone();
         let market = market.clone();
@@ -1388,7 +1392,7 @@ impl VenueAdapter for LatchBeforeClaimVenue {
         request: &'a AutomationOrderRequest,
         decision_mark: PriceKrw,
         send_generation: Option<u64>,
-    ) -> VenueFuture<'a, UpbitOrderDetail> {
+    ) -> VenueFuture<'a, VenueOrderDetail> {
         self.submit_calls.fetch_add(1, Ordering::SeqCst);
         self.inner
             .submit_order(request, decision_mark, send_generation)
@@ -1397,11 +1401,11 @@ impl VenueAdapter for LatchBeforeClaimVenue {
     fn order_by_identifier<'a>(
         &'a self,
         identifier: &'a AutomationOrderIdentifier,
-    ) -> VenueFuture<'a, Option<UpbitOrderDetail>> {
+    ) -> VenueFuture<'a, Option<VenueOrderDetail>> {
         self.inner.order_by_identifier(identifier)
     }
 
-    fn cancel_order<'a>(&'a self, uuid: &'a str) -> VenueFuture<'a, UpbitOrderDetail> {
+    fn cancel_order<'a>(&'a self, uuid: &'a str) -> VenueFuture<'a, VenueOrderDetail> {
         self.inner.cancel_order(uuid)
     }
 }
@@ -1845,9 +1849,10 @@ fn coordinator_reconciles_pending_cancel_each_cycle_without_repeating_delete()
         let waiting = cycle_cancel_order_detail(&order, now, "wait");
         let cancelled = cycle_cancel_order_detail(&order, now, "cancel");
         let order_identifier = order.request.client_identifier.clone();
+        let waiting_upbit: UpbitOrderDetail = waiting.clone().into();
         database
             .call("test_seed_cancelable_open_order", move |store| {
-                store.automation_reconcile_order(&waiting, now)
+                store.automation_reconcile_order(&waiting_upbit, now)
             })
             .await?;
         let record_session = session_id.clone();
@@ -1999,7 +2004,8 @@ fn paused_restart_reconciliation_clears_reason_without_auto_resuming()
             Some("PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK")
         );
 
-        let terminal = cycle_cancel_order_detail(&order, UtcTimestamp::now(), "cancel");
+        let terminal: UpbitOrderDetail =
+            cycle_cancel_order_detail(&order, UtcTimestamp::now(), "cancel").into();
         database
             .call("test_reconcile_paused_restart_order", move |store| {
                 store.automation_reconcile_order(&terminal, UtcTimestamp::now())
@@ -2527,7 +2533,7 @@ fn fast_emergency_latch_before_claim_prevents_service_submit()
 
 struct RolloverTestLiveVenue {
     account_identity: String,
-    balances: Arc<Mutex<Vec<UpbitAccountBalance>>>,
+    balances: Arc<Mutex<Vec<VenueAccountBalance>>>,
     balance_calls: Arc<AtomicUsize>,
 }
 
@@ -2540,7 +2546,7 @@ impl VenueAdapter for RolloverTestLiveVenue {
         self.account_identity.clone()
     }
 
-    fn account_balances(&self) -> VenueFuture<'_, Vec<UpbitAccountBalance>> {
+    fn account_balances(&self) -> VenueFuture<'_, Vec<VenueAccountBalance>> {
         self.balance_calls.fetch_add(1, Ordering::SeqCst);
         let balances = self
             .balances
@@ -2553,8 +2559,8 @@ impl VenueAdapter for RolloverTestLiveVenue {
     fn order_chance<'a>(
         &'a self,
         _market: &'a crate::contracts::MarketId,
-    ) -> VenueFuture<'a, UpbitOrderChance> {
-        Box::pin(async { Err(ClientError::LiveTradingDisabled) })
+    ) -> VenueFuture<'a, VenueOrderChance> {
+        Box::pin(async { Err(VenueClientError::LiveTradingDisabled) })
     }
 
     fn submit_order<'a>(
@@ -2562,19 +2568,19 @@ impl VenueAdapter for RolloverTestLiveVenue {
         _request: &'a AutomationOrderRequest,
         _decision_mark: PriceKrw,
         _send_generation: Option<u64>,
-    ) -> VenueFuture<'a, UpbitOrderDetail> {
-        Box::pin(async { Err(ClientError::LiveTradingDisabled) })
+    ) -> VenueFuture<'a, VenueOrderDetail> {
+        Box::pin(async { Err(VenueClientError::LiveTradingDisabled) })
     }
 
     fn order_by_identifier<'a>(
         &'a self,
         _identifier: &'a AutomationOrderIdentifier,
-    ) -> VenueFuture<'a, Option<UpbitOrderDetail>> {
+    ) -> VenueFuture<'a, Option<VenueOrderDetail>> {
         Box::pin(async { Ok(None) })
     }
 
-    fn cancel_order<'a>(&'a self, _uuid: &'a str) -> VenueFuture<'a, UpbitOrderDetail> {
-        Box::pin(async { Err(ClientError::LiveTradingDisabled) })
+    fn cancel_order<'a>(&'a self, _uuid: &'a str) -> VenueFuture<'a, VenueOrderDetail> {
+        Box::pin(async { Err(VenueClientError::LiveTradingDisabled) })
     }
 }
 
@@ -2612,7 +2618,7 @@ fn live_midnight_baseline_rollover_watchdog_rolls_over_exact_ledger_and_fails_cl
         let account_hex = "d".repeat(64);
         let live_identity = format!("live:upbit:{account_hex}");
         let exact_day2_balances = vec![
-            UpbitAccountBalance {
+            VenueAccountBalance {
                 currency: "KRW".into(),
                 balance: Decimal::from(4_997_500),
                 locked: Decimal::ZERO,
@@ -2620,7 +2626,7 @@ fn live_midnight_baseline_rollover_watchdog_rolls_over_exact_ledger_and_fails_cl
                 avg_buy_price_modified: false,
                 unit_currency: "KRW".into(),
             },
-            UpbitAccountBalance {
+            VenueAccountBalance {
                 currency: "BTC".into(),
                 balance: Decimal::new(5, 2),
                 locked: Decimal::ZERO,

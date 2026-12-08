@@ -490,7 +490,7 @@ impl PaperMarketCheckpoint {
     ///
     /// # Errors
     /// Rejects invalid policy definitions, unsupported intervals, or invalid cost/rule parameters.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub fn new(
         session_id: &PaperSessionId,
         market: MarketId,
@@ -507,6 +507,15 @@ impl PaperMarketCheckpoint {
         if decision_interval != execution_resolution {
             return Err(LabError::InvalidConfig(
                 "paper sessions currently require execution_resolution equal to decision_interval"
+                    .into(),
+            ));
+        }
+        if policy_revision
+            .definition
+            .has_external_market_sources(&market)
+        {
+            return Err(LabError::InvalidConfig(
+                "paper sessions currently support same-market policy indicators only; use historical backtest for cross-market reference feeds"
                     .into(),
             ));
         }
@@ -1163,6 +1172,12 @@ impl PaperMarketCheckpoint {
             | ExecutionPolicy::PassiveBuy {
                 participation_cap, ..
             } => participation_cap,
+            ExecutionPolicy::PassiveLimit { .. } => {
+                return Err(LabError::InvalidConfig(
+                    "paper execution currently supports NextBarOpen and PassiveBuy only; PassiveLimit is supported in historical backtests"
+                        .into(),
+                ));
+            }
         };
 
         if let Some(prev) = self.prior_execution_bar.clone() {
@@ -2053,6 +2068,7 @@ fn build_single_market_plan(
         initial_cash,
         costs,
         execution,
+        protection: None,
         market_rules: rules_snapshot,
         market_rules_history: Vec::new(),
         terminal_policy: TerminalPolicy::MarkToMarket,

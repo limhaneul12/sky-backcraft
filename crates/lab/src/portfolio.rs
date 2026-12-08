@@ -63,6 +63,7 @@ struct MarketSlot {
     last_fill_qty: Option<AssetQuantity>,
     last_fill_at: Option<UtcTimestamp>,
     last_fill_side: Option<Side>,
+    episode_peak_price: Option<PriceKrw>,
     gate: Option<(
         RegimeClassifier,
         Vec<CandleObservation>,
@@ -394,6 +395,7 @@ fn run_portfolio_with_split(
     if matches!(
         plan.spec.execution,
         crate::contracts::ExecutionPolicy::PassiveBuy { .. }
+            | crate::contracts::ExecutionPolicy::PassiveLimit { .. }
     ) {
         return Err(LabError::InvalidConfig(
             "portfolio v1 executes every fill as a next-bar-open taker; passive execution is not supported"
@@ -404,6 +406,9 @@ fn run_portfolio_with_split(
     let participation_cap = match plan.spec.execution {
         crate::contracts::ExecutionPolicy::NextBarOpen { participation_cap }
         | crate::contracts::ExecutionPolicy::PassiveBuy {
+            participation_cap, ..
+        }
+        | crate::contracts::ExecutionPolicy::PassiveLimit {
             participation_cap, ..
         } => participation_cap,
     };
@@ -839,6 +844,7 @@ impl<'a> PortfolioReplay<'a> {
             .get(pending.step_index + 1)
             .copied()
             .unwrap_or(self.plan.spec.range.end());
+        self.apply_protection_between(pending.time, next_time)?;
         let step_seconds = u64::try_from((next_time.0 - pending.time.0).num_seconds()).unwrap_or(0);
         if step_seconds > 0 {
             let mut portfolio_has_position = false;
@@ -853,6 +859,105 @@ impl<'a> PortfolioReplay<'a> {
                     .state
                     .portfolio_exposure_seconds
                     .saturating_add(step_seconds);
+            }
+        }
+        Ok(())
+    }
+
+    /// Evaluate causal OCO position protection across `[window_start, window_end)`
+    /// using the shared `engine::protection::evaluate_bar_oco_protection` authority.
+    #[allow(
+        clippy::needless_range_loop,
+        reason = "protection exits mutate individual market slots, shared cash and state"
+    )]
+    fn apply_protection_between(
+        &mut self,
+        window_start: UtcTimestamp,
+        window_end: UtcTimestamp,
+    ) -> Result<(), LabError> {
+        let Some(protection) = &self.plan.spec.protection else {
+            return Ok(());
+        };
+        for slot_index in 0..self.slots.len() {
+            if self.slots[slot_index].qty <= Decimal::ZERO {
+                continue;
+            }
+            let start_idx = self.slots[slot_index]
+                .execution_bars
+                .partition_point(|bar| bar.candle.open_time_utc < window_start);
+            let end_idx = self.slots[slot_index]
+                .execution_bars
+                .partition_point(|bar| bar.candle.open_time_utc < window_end);
+            for exec_idx in start_idx..end_idx {
+                if self.slots[slot_index].qty <= Decimal::ZERO {
+                    break;
+                }
+                let bar = self.slots[slot_index].execution_bars[exec_idx].clone();
+                let execution_at = bar.candle.close_time_utc;
+                let rules = self.plan.spec.rules_at(execution_at)?;
+                let avg_entry_dec = checked_div(
+                    self.slots[slot_index].price_basis,
+                    self.slots[slot_index].qty,
+                    "portfolio protection avg entry",
+                )?;
+                let entry_ref = PriceKrw::new(avg_entry_dec)?;
+                let prior_peak = self.slots[slot_index]
+                    .episode_peak_price
+                    .unwrap_or(entry_ref)
+                    .max(entry_ref);
+                let outcome = crate::engine::protection::evaluate_bar_oco_protection(
+                    protection,
+                    entry_ref,
+                    prior_peak,
+                    bar.candle.open,
+                    bar.candle.high,
+                    bar.candle.low,
+                    bar.candle.close,
+                    rules,
+                )?;
+                self.slots[slot_index].episode_peak_price = Some(outcome.updated_peak);
+                if let Some(breach) = outcome.breach
+                    && rules.tradable_at(execution_at)
+                {
+                    let liquidity_index = exec_idx.checked_sub(1).ok_or_else(|| {
+                        LabError::InsufficientWarmup(
+                            "portfolio protection exit needs one prior liquidity bar".into(),
+                        )
+                    })?;
+                    let liquidity_source =
+                        self.slots[slot_index].execution_bars[liquidity_index].clone();
+                    let sell_qty = self.slots[slot_index].qty;
+                    let requested = checked_mul(
+                        sell_qty,
+                        breach.execution_reference.get(),
+                        "portfolio protection notional",
+                    )?;
+                    self.state.push_intent(
+                        execution_at,
+                        &self.slots[slot_index].market,
+                        Side::Sell,
+                        Decimal::ZERO,
+                        requested,
+                        0,
+                    )?;
+                    execute_fill(
+                        &mut self.slots[slot_index],
+                        &mut self.cash,
+                        &mut self.state,
+                        Side::Sell,
+                        sell_qty,
+                        None,
+                        breach.execution_reference.get(),
+                        breach.execution_reference.get(),
+                        &bar,
+                        &liquidity_source,
+                        Weight::new(Decimal::ONE)?,
+                        self.plan,
+                        breach.kind.reason_code(),
+                        execution_at,
+                        execution_at,
+                    )?;
+                }
             }
         }
         Ok(())
@@ -1149,6 +1254,7 @@ fn market_slots(
             last_fill_qty: None,
             last_fill_at: None,
             last_fill_side: None,
+            episode_peak_price: None,
             source_feed,
             gate,
         });
@@ -2046,10 +2152,15 @@ fn execute_fill(
             slot.buy_notional = checked_add(slot.buy_notional, notional, "buy notional")?;
             slot.episode_fill_count = slot.episode_fill_count.saturating_add(1);
             slot.episode_buy_fill_count = slot.episode_buy_fill_count.saturating_add(1);
-            slot.last_fill_price = Some(PriceKrw::new(rounded)?);
+            let fill_px = PriceKrw::new(rounded)?;
+            slot.last_fill_price = Some(fill_px);
             slot.last_fill_qty = Some(AssetQuantity::new(qty)?);
             slot.last_fill_at = Some(execution_time);
             slot.last_fill_side = Some(Side::Buy);
+            slot.episode_peak_price = Some(
+                slot.episode_peak_price
+                    .map_or(fill_px, |prior| prior.max(fill_px)),
+            );
         }
         Side::Sell => {
             if qty > slot.qty {
@@ -2084,6 +2195,7 @@ fn execute_fill(
                 slot.last_fill_qty = None;
                 slot.last_fill_at = None;
                 slot.last_fill_side = None;
+                slot.episode_peak_price = None;
             } else {
                 let retain_ratio = checked_div(slot.qty, prior_qty, "portfolio retain ratio")?;
                 slot.open_entry_fee = checked_mul(

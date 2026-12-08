@@ -98,7 +98,14 @@ pub fn audit_source_indicators(
     let PolicyProgram::Rules { program } = &input.policy.definition.program else {
         return unsupported_source_audit(input, Code::BuiltinPolicyUnsupported, "policy.program");
     };
-    if program.indicators.is_empty() {
+    if program.indicators.is_empty()
+        || program.indicators.iter().any(|indicator| {
+            indicator
+                .source_market
+                .as_ref()
+                .is_some_and(|market| market != &input.market)
+        })
+    {
         return unsupported_source_audit(
             input,
             Code::UnsupportedAuditShape,

@@ -200,6 +200,7 @@ fn frozen_plan_with_mode(
         execution: ExecutionPolicy::NextBarOpen {
             participation_cap: Weight::new(Decimal::ONE).expect("participation cap"),
         },
+        protection: None,
         market_rules: MarketRuleSnapshot {
             id: RuleSnapshotId::new(format!("input-lifetime-rules-{suffix}")).expect("rule ID"),
             provenance: RuleProvenance::ExplicitScenario,

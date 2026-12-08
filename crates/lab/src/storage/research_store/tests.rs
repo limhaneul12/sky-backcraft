@@ -364,6 +364,7 @@ fn pause_resume_retry_repins_once_and_admission_readback_is_idempotent() {
     assert_eq!(case.attempt_id.as_ref(), Some(&retried.attempts[1].id));
 }
 
+#[allow(clippy::too_many_lines)]
 fn suite_fixture(seed: &str) -> (FrozenResearchSuite, Vec<SuiteCase>) {
     let range =
         UtcRange::new(time("2024-01-01T00:00:00Z"), time("2024-01-01T02:00:00Z")).expect("range");
@@ -424,6 +425,7 @@ fn suite_fixture(seed: &str) -> (FrozenResearchSuite, Vec<SuiteCase>) {
         execution: ExecutionPolicy::NextBarOpen {
             participation_cap: Weight::new(Decimal::ONE).expect("weight"),
         },
+        protection: None,
         market_rules: MarketRuleSnapshot {
             id: RuleSnapshotId::new(format!("rules-{seed}")).expect("rules"),
             provenance: RuleProvenance::ExplicitScenario,

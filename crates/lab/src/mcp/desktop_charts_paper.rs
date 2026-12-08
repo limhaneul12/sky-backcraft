@@ -997,8 +997,10 @@ fn build_paper_overview_response(
                 let last_ws_received_at_utc = sub
                     .and_then(|entry| entry.last_received_at_utc)
                     .or(market_snapshot.last_source_event_at);
-                let recovery_progress =
-                    sub.and_then(|entry| entry.provider_recovery_progress.clone());
+                let recovery_progress = sub
+                    .and_then(|entry| entry.provider_recovery_progress.as_ref())
+                    .filter(|progress| is_active_recovery_progress(progress))
+                    .cloned();
                 PaperMarketOverviewDto {
                     market: market_snapshot.market.code(),
                     ws_status_label_ko: ws_status_label_ko.to_owned(),
@@ -1030,11 +1032,16 @@ fn build_paper_overview_response(
     }
 }
 
+const fn is_active_recovery_progress(progress: &ProviderRecoveryProgressSummary) -> bool {
+    progress.next_page_to_utc.is_some() || progress.pending_absence_confirmation
+}
+
 fn build_paper_ws_banner(market_feed: &RealtimeFeedStatus) -> PaperWsBannerDto {
-    let active_recovery = market_feed
-        .subscription_readiness
-        .iter()
-        .find_map(|sub| sub.provider_recovery_progress.as_ref());
+    let active_recovery = market_feed.subscription_readiness.iter().find_map(|sub| {
+        sub.provider_recovery_progress
+            .as_ref()
+            .filter(|progress| is_active_recovery_progress(progress))
+    });
     let is_recovering =
         market_feed.state == RealtimeConnectionState::Recovering || active_recovery.is_some();
 
@@ -1140,7 +1147,7 @@ fn paper_market_status_meta(
 ) -> (&'static str, &'static str) {
     if sub
         .and_then(|entry| entry.provider_recovery_progress.as_ref())
-        .is_some()
+        .is_some_and(is_active_recovery_progress)
     {
         return ("REST 구간 보충 중", "warn");
     }
@@ -1547,7 +1554,7 @@ mod tests {
                 last_rest_fetched_at_utc: None,
                 confirmed_provider_absence_spans: Vec::new(),
                 provider_recovery_progress: Some(ProviderRecoveryProgressSummary {
-                    next_page_to_utc: None,
+                    next_page_to_utc: Some(ts("2026-10-15T12:00:00Z")),
                     pages_scanned: 3,
                     rows_scanned: 600,
                     page_limit: 12,
@@ -1560,6 +1567,41 @@ mod tests {
         assert!(banner.pulse);
         assert_eq!(banner.recovery_pages_scanned, Some(3));
         assert_eq!(banner.recovery_page_limit, Some(12));
+        assert_eq!(
+            paper_market_status_meta(
+                PaperSessionState::Running,
+                PaperFreshness::Live,
+                feed.subscription_readiness.first(),
+            ),
+            ("REST 구간 보충 중", "warn")
+        );
+
+        // Once backwards paging finishes (`next_page_to_utc == None` and no pending absence),
+        // the retained 1/64 bootstrap receipt must NOT keep the UI stuck in "REST 구간 보충 중".
+        feed.state = RealtimeConnectionState::Ready;
+        feed.subscription_readiness[0].ready = true;
+        feed.subscription_readiness[0].provider_recovery_progress =
+            Some(ProviderRecoveryProgressSummary {
+                next_page_to_utc: None,
+                pages_scanned: 1,
+                rows_scanned: 199,
+                page_limit: 64,
+                row_limit: 12_800,
+                pending_absence_confirmation: false,
+            });
+        let ready_banner = build_paper_ws_banner(&feed);
+        assert_eq!(ready_banner.tone, "ok");
+        assert_eq!(ready_banner.headline_ko, "실시간 Upbit WebSocket 수신 중");
+        assert_eq!(ready_banner.recovery_pages_scanned, None);
+        assert_eq!(ready_banner.recovery_page_limit, None);
+        assert_eq!(
+            paper_market_status_meta(
+                PaperSessionState::Running,
+                PaperFreshness::Live,
+                feed.subscription_readiness.first(),
+            ),
+            ("실시간 WS 정상", "ok")
+        );
 
         let reconnects = format_paper_recent_reconnects(&[
             RealtimeReconnectSample {

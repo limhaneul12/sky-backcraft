@@ -18,6 +18,16 @@ const MAX_ACTIVE_SESSION_SCAN: i64 = 1024;
 const MAX_PRIVATE_STREAM_PAYLOAD_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PRIVATE_PAYLOAD_NODES: usize = 50_000;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ActiveFeedConsumerBoundary {
+    /// No active paper or automation session subscribes to this key.
+    NoActiveConsumers,
+    /// Active session(s) subscribe to this key, and none has accepted a candle yet.
+    UnbootstrappedConsumers,
+    /// Active session(s) subscribe to this key; oldest accepted candle across them.
+    Accepted(ProviderAbsenceAnchor),
+}
+
 impl Store {
     /// Select canonical active requirements without changing session state.
     /// # Errors
@@ -102,42 +112,62 @@ impl Store {
         Ok(requirements)
     }
 
-    /// Resolve the oldest exact candle already accepted by active paper consumers.
-    /// This is the cold-restart backfill seed; failed/latest REST pages never seed it.
-    pub(crate) fn provider_feed_accepted_anchor(
+    /// Resolve the active consumer state and oldest accepted candle for `(market, interval)`.
+    pub(crate) fn active_feed_consumer_boundary(
         &self,
         market: &MarketId,
         interval: CandleInterval,
-    ) -> Result<Option<ProviderAbsenceAnchor>, LabError> {
+    ) -> Result<ActiveFeedConsumerBoundary, LabError> {
+        let running_session_ids = self.active_running_paper_session_ids()?;
+        let mut strict_loaded_ids = BTreeSet::new();
+        let mut has_consumer = false;
         let mut candidates = Vec::new();
-        for checkpoint in self
-            .active_paper_checkpoints_for_feed()?
-            .into_iter()
-            .flat_map(|(_, checkpoints)| checkpoints)
-        {
-            if checkpoint.market != *market {
-                continue;
-            }
-            if checkpoint.plan.spec.decision_interval == interval
-                && let Some(anchor) = self.anchor_for_cursor(
-                    &checkpoint.market,
-                    interval,
-                    checkpoint.last_finalized_candle_at,
-                    checkpoint.last_finalized_candle_digest.as_ref(),
-                )?
+        for (sql_session_id, session_checkpoints) in self.active_paper_checkpoints_for_feed()? {
+            if let Some(running_session_id) = running_session_ids
+                .iter()
+                .find(|session_id| session_id.as_str() == sql_session_id.as_str())
+                && session_checkpoints
+                    .first()
+                    .is_some_and(|checkpoint| &checkpoint.session_id == running_session_id)
             {
-                candidates.push(anchor);
+                strict_loaded_ids.insert(running_session_id.clone());
             }
-            if let Some(cursor) = checkpoint.source_cursors.get(&interval)
-                && let Some(anchor) = self.anchor_for_cursor(
-                    &checkpoint.market,
-                    interval,
-                    cursor.last_bar_close_utc,
-                    cursor.last_bar_digest.as_ref(),
-                )?
-            {
-                candidates.push(anchor);
+            for checkpoint in session_checkpoints {
+                if checkpoint.market != *market {
+                    continue;
+                }
+                if checkpoint.plan.spec.decision_interval == interval {
+                    has_consumer = true;
+                    if let Some(anchor) = self.anchor_for_cursor(
+                        &checkpoint.market,
+                        interval,
+                        checkpoint.last_finalized_candle_at,
+                        checkpoint.last_finalized_candle_digest.as_ref(),
+                    )? {
+                        candidates.push(anchor);
+                    }
+                }
+                if let Some(cursor) = checkpoint.source_cursors.get(&interval) {
+                    has_consumer = true;
+                    if let Some(anchor) = self.anchor_for_cursor(
+                        &checkpoint.market,
+                        interval,
+                        cursor.last_bar_close_utc,
+                        cursor.last_bar_digest.as_ref(),
+                    )? {
+                        candidates.push(anchor);
+                    }
+                }
             }
+        }
+        if !has_consumer {
+            has_consumer = self
+                .active_running_paper_polls_for_ids(&running_session_ids, &strict_loaded_ids)
+                .into_iter()
+                .any(|poll| &poll.market == market && poll.interval == interval);
+        }
+        if !has_consumer {
+            has_consumer = self.has_active_automation_subscription(market, interval)?;
         }
         candidates.sort_by_key(|anchor| anchor.open_time_utc);
         if let Some(first) = candidates.first()
@@ -153,7 +183,51 @@ impl Store {
                 "active paper checkpoints disagree at one accepted candle boundary".into(),
             ));
         }
-        Ok(candidates.into_iter().next())
+        Ok(match candidates.into_iter().next() {
+            Some(oldest) => ActiveFeedConsumerBoundary::Accepted(oldest),
+            None if has_consumer => ActiveFeedConsumerBoundary::UnbootstrappedConsumers,
+            None => ActiveFeedConsumerBoundary::NoActiveConsumers,
+        })
+    }
+
+    fn has_active_automation_subscription(
+        &self,
+        market: &MarketId,
+        interval: CandleInterval,
+    ) -> Result<bool, LabError> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT decision_interval,frozen_policy_json FROM automation_sessions \
+                 WHERE state IN ('RUNNING','NEEDS_RECONCILIATION') AND market=?1 \
+                 ORDER BY session_id LIMIT ?2",
+            )
+            .map_err(sql_error)?;
+        let rows = statement
+            .query_map(params![market.code(), MAX_ACTIVE_SESSION_SCAN + 1], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(sql_error)?;
+        for (index, row) in rows.enumerate() {
+            if i64::try_from(index).unwrap_or(i64::MAX) >= MAX_ACTIVE_SESSION_SCAN {
+                return Err(LabError::ResourceLimit(
+                    "active automation subscription scan limit".into(),
+                ));
+            }
+            let (decision_interval, policy) = row.map_err(sql_error)?;
+            let decision_interval = CandleInterval::parse_code(&decision_interval)?;
+            let policy: FrozenPolicyRevision = serde_json::from_str(&policy).map_err(json_error)?;
+            policy.definition.validate()?;
+            if decision_interval == interval
+                || policy
+                    .definition
+                    .declared_source_intervals()
+                    .contains(&interval)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Load the immutable candle row behind one accepted cursor anchor. The live

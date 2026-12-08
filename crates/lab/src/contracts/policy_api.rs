@@ -1,11 +1,27 @@
 //! Bounded policy authoring and immutable execution-history JSON interfaces.
 use super::{
-    AttemptId, ContentHash, JobId, JobStatus, PlanId, PolicyDefinition, PolicyId, PolicyOrigin,
-    PolicyRevisionId, PolicyRevisionRef, RequestId, RunId, StrategyKind, StrategySpec,
-    UtcTimestamp,
+    AttemptId, CandleInterval, ContentHash, JobId, JobStatus, PlanId, PolicyDefinition, PolicyId,
+    PolicyOrigin, PolicyRevisionId, PolicyRevisionRef, RequestId, RunId, StrategyKind,
+    StrategySpec, UtcTimestamp,
+};
+pub use crate::policy_compiler::{
+    CompactIndicatorSpec, CompactPolicySpec, CompactRuleSpec, CompactStateSpec, CompiledAstMetrics,
+    CompiledSourceWarmup, PolicyCompilePreviewReport, PolicyStaticWarning,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+/// Pure compile-and-lint preview request for a compact policy DSL specification.
+///
+/// Kept as a standalone DTO until CLI/MCP `PolicyWrite::CompilePreview` routing
+/// is wired in `main.rs` and `mcp.rs`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyCompilePreviewRequest {
+    pub spec: CompactPolicySpec,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_interval: Option<CandleInterval>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -39,6 +55,14 @@ pub enum PolicyWrite {
         mode: super::ParameterSweepMode,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         research: Option<super::SweepResearchContext>,
+    },
+    /// Compile a compact human/AI-readable expression spec into a validated
+    /// canonical `PolicyDefinition`, compute per-stream required warmups, and
+    /// run static lints without writing to storage.
+    CompilePreview {
+        spec: CompactPolicySpec,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decision_interval: Option<CandleInterval>,
     },
 }
 

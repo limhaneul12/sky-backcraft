@@ -428,7 +428,9 @@ export function TelemetryFooterAndWsDrawer() {
                                 ? sub.blockers.join(', ')
                                 : sub.pending_rest_confirmation
                                   ? 'REST 확정봉 교차검증 대기'
-                                  : sub.provider_recovery_progress
+                                  : sub.provider_recovery_progress &&
+                                      (sub.provider_recovery_progress.next_page_to_utc != null ||
+                                        sub.provider_recovery_progress.pending_absence_confirmation)
                                     ? `복구 ${sub.provider_recovery_progress.pages_scanned}/${sub.provider_recovery_progress.page_limit}p`
                                     : `최신 봉 ${formatUtcShort(sub.latest_websocket_open_time_utc ?? sub.latest_rest_close_time_utc)}`}
                             </td>

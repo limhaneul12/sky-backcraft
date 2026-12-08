@@ -1175,6 +1175,150 @@ impl UpbitPrivateClient {
     }
 }
 
+impl From<ClientError> for crate::contracts::venue::VenueClientError {
+    fn from(error: ClientError) -> Self {
+        match error {
+            ClientError::LiveTradingDisabled => Self::LiveTradingDisabled,
+            ClientError::LiveOrderControlDenied => Self::LiveOrderControlDenied,
+            ClientError::PrivateAccountNotReady => Self::PrivateAccountNotReady,
+            ClientError::PrivateBaselineLimit { limit } => Self::PrivateBaselineLimit { limit },
+            ClientError::PrivateBaselineByteLimit { observed, limit } => {
+                Self::PrivateBaselineByteLimit { observed, limit }
+            }
+            ClientError::RateLimited {
+                retry_after_seconds,
+            } => Self::RateLimited {
+                retry_after_seconds,
+            },
+            ClientError::ProviderBlocked => Self::ProviderBlocked,
+            ClientError::Auth(error) => Self::Auth(error.to_string()),
+            ClientError::Network(message) => Self::Network(message),
+            ClientError::Api { status, body } => Self::Api { status, body },
+            ClientError::Json(error) => Self::Json(error.to_string()),
+            ClientError::InvalidParams(message) => Self::InvalidParams(message),
+            ClientError::ResponseTooLarge { observed, limit } => {
+                Self::ResponseTooLarge { observed, limit }
+            }
+        }
+    }
+}
+
+impl From<UpbitAccountBalance> for crate::contracts::venue::VenueAccountBalance {
+    fn from(value: UpbitAccountBalance) -> Self {
+        Self {
+            currency: value.currency,
+            balance: value.balance,
+            locked: value.locked,
+            avg_buy_price: value.avg_buy_price,
+            avg_buy_price_modified: value.avg_buy_price_modified,
+            unit_currency: value.unit_currency,
+        }
+    }
+}
+
+impl From<crate::contracts::venue::VenueAccountBalance> for UpbitAccountBalance {
+    fn from(value: crate::contracts::venue::VenueAccountBalance) -> Self {
+        Self {
+            currency: value.currency,
+            balance: value.balance,
+            locked: value.locked,
+            avg_buy_price: value.avg_buy_price,
+            avg_buy_price_modified: value.avg_buy_price_modified,
+            unit_currency: value.unit_currency,
+        }
+    }
+}
+
+impl From<UpbitOrderChance> for crate::contracts::venue::VenueOrderChance {
+    fn from(value: UpbitOrderChance) -> Self {
+        Self {
+            bid_fee: value.bid_fee,
+            ask_fee: value.ask_fee,
+            maker_bid_fee: value.maker_bid_fee,
+            maker_ask_fee: value.maker_ask_fee,
+            market: value.market,
+            bid_account: value.bid_account,
+            ask_account: value.ask_account,
+        }
+    }
+}
+
+impl From<crate::contracts::venue::VenueOrderChance> for UpbitOrderChance {
+    fn from(value: crate::contracts::venue::VenueOrderChance) -> Self {
+        Self {
+            bid_fee: value.bid_fee,
+            ask_fee: value.ask_fee,
+            maker_bid_fee: value.maker_bid_fee,
+            maker_ask_fee: value.maker_ask_fee,
+            market: value.market,
+            bid_account: value.bid_account,
+            ask_account: value.ask_account,
+        }
+    }
+}
+
+impl From<UpbitOrderDetail> for crate::contracts::venue::VenueOrderDetail {
+    fn from(value: UpbitOrderDetail) -> Self {
+        Self {
+            uuid: value.uuid,
+            identifier: value.identifier,
+            side: value.side,
+            ord_type: value.ord_type,
+            price: value.price,
+            state: value.state,
+            market: value.market,
+            created_at: value.created_at,
+            volume: value.volume,
+            remaining_volume: value.remaining_volume,
+            reserved_fee: value.reserved_fee,
+            remaining_fee: value.remaining_fee,
+            paid_fee: value.paid_fee,
+            locked: value.locked,
+            executed_volume: value.executed_volume,
+            trades_count: value.trades_count,
+            trades: value.trades,
+        }
+    }
+}
+
+impl From<&UpbitOrderDetail> for crate::contracts::venue::VenueOrderDetail {
+    fn from(value: &UpbitOrderDetail) -> Self {
+        value.clone().into()
+    }
+}
+
+impl From<crate::contracts::venue::VenueOrderDetail> for UpbitOrderDetail {
+    fn from(value: crate::contracts::venue::VenueOrderDetail) -> Self {
+        Self {
+            uuid: value.uuid,
+            identifier: value.identifier,
+            side: value.side,
+            ord_type: value.ord_type,
+            price: value.price,
+            state: value.state,
+            market: value.market,
+            created_at: value.created_at,
+            volume: value.volume,
+            remaining_volume: value.remaining_volume,
+            reserved_fee: value.reserved_fee,
+            remaining_fee: value.remaining_fee,
+            paid_fee: value.paid_fee,
+            locked: value.locked,
+            executed_volume: value.executed_volume,
+            trades_count: value.trades_count,
+            trades: value.trades,
+        }
+    }
+}
+
+impl crate::contracts::venue::AsVenueOrderDetail for UpbitOrderDetail {
+    fn as_venue_order_detail(
+        &self,
+    ) -> std::borrow::Cow<'_, crate::contracts::venue::VenueOrderDetail> {
+        std::borrow::Cow::Owned(self.into())
+    }
+}
+
 impl crate::automation::VenueAdapter for UpbitPrivateClient {
     fn account_identity(&self) -> String {
         match &self.mode {
@@ -1191,15 +1335,27 @@ impl crate::automation::VenueAdapter for UpbitPrivateClient {
         Self::is_live(self)
     }
 
-    fn account_balances(&self) -> crate::automation::VenueFuture<'_, Vec<UpbitAccountBalance>> {
-        Box::pin(self.get_accounts())
+    fn account_balances(
+        &self,
+    ) -> crate::automation::VenueFuture<'_, Vec<crate::contracts::venue::VenueAccountBalance>> {
+        Box::pin(async move {
+            self.get_accounts()
+                .await
+                .map(|rows| rows.into_iter().map(Into::into).collect())
+                .map_err(Into::into)
+        })
     }
 
     fn order_chance<'a>(
         &'a self,
         market: &'a crate::contracts::MarketId,
-    ) -> crate::automation::VenueFuture<'a, UpbitOrderChance> {
-        Box::pin(async move { self.get_order_chance(&market.code()).await })
+    ) -> crate::automation::VenueFuture<'a, crate::contracts::venue::VenueOrderChance> {
+        Box::pin(async move {
+            self.get_order_chance(&market.code())
+                .await
+                .map(Into::into)
+                .map_err(Into::into)
+        })
     }
 
     fn submit_order<'a>(
@@ -1207,22 +1363,37 @@ impl crate::automation::VenueAdapter for UpbitPrivateClient {
         request: &'a AutomationOrderRequest,
         _decision_mark: crate::contracts::PriceKrw,
         send_generation: Option<u64>,
-    ) -> crate::automation::VenueFuture<'a, UpbitOrderDetail> {
-        Box::pin(self.submit_automation_order_with_generation(request, send_generation))
+    ) -> crate::automation::VenueFuture<'a, crate::contracts::venue::VenueOrderDetail> {
+        Box::pin(async move {
+            self.submit_automation_order_with_generation(request, send_generation)
+                .await
+                .map(Into::into)
+                .map_err(Into::into)
+        })
     }
 
     fn order_by_identifier<'a>(
         &'a self,
         identifier: &'a AutomationOrderIdentifier,
-    ) -> crate::automation::VenueFuture<'a, Option<UpbitOrderDetail>> {
-        Box::pin(self.automation_order_by_identifier(identifier))
+    ) -> crate::automation::VenueFuture<'a, Option<crate::contracts::venue::VenueOrderDetail>> {
+        Box::pin(async move {
+            self.automation_order_by_identifier(identifier)
+                .await
+                .map(|detail| detail.map(Into::into))
+                .map_err(Into::into)
+        })
     }
 
     fn cancel_order<'a>(
         &'a self,
         uuid: &'a str,
-    ) -> crate::automation::VenueFuture<'a, UpbitOrderDetail> {
-        Box::pin(self.cancel_automation_order(uuid))
+    ) -> crate::automation::VenueFuture<'a, crate::contracts::venue::VenueOrderDetail> {
+        Box::pin(async move {
+            self.cancel_automation_order(uuid)
+                .await
+                .map(Into::into)
+                .map_err(Into::into)
+        })
     }
 }
 

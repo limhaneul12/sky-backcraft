@@ -1,7 +1,9 @@
 //! Causal position pricing, stop-loss trigger derivation, and breach evaluation.
+//!
+//! Pure pricing and breach math is delegated to [`crate::engine::protection`]
+//! as the single mathematical authority shared by live automation and backtests.
 
 use crate::contracts::{AssetQuantity, PositionProtectionState, PriceKrw};
-use rust_decimal::Decimal;
 
 /// Computes the exact `PositionProtectionState` adhering to all pricing invariants.
 ///
@@ -20,37 +22,13 @@ pub fn compute_position_protection(
     hard_stop_loss_bps: Option<u32>,
     estimated_liquidation_price: Option<PriceKrw>,
 ) -> PositionProtectionState {
-    let has_holding = actual_qty.get() > Decimal::ZERO;
-    let valid_ref = match strategy_reference_price {
-        Some(price) if price.get() > Decimal::ZERO => Some(price),
-        _ => None,
-    };
-
-    let (trigger_price, protection_active) = match (has_holding, valid_ref, hard_stop_loss_bps) {
-        (true, Some(ref_price), Some(bps)) if bps > 0 && bps <= 10_000 => {
-            let bps_dec = Decimal::from(bps);
-            let ten_k = Decimal::from(10_000);
-            let trigger = bps_dec
-                .checked_div(ten_k)
-                .and_then(|ratio| Decimal::ONE.checked_sub(ratio))
-                .and_then(|factor| ref_price.get().checked_mul(factor))
-                .map(|product| product.round_dp(8))
-                .map(PriceKrw::new);
-            match trigger {
-                Some(Ok(trigger)) if trigger.get() > Decimal::ZERO => (Some(trigger), true),
-                _ => (None, false),
-            }
-        }
-        _ => (None, false),
-    };
-
-    PositionProtectionState {
+    crate::engine::protection::compute_position_protection(
+        actual_qty,
         average_fill_price,
-        strategy_reference_price: valid_ref,
-        stop_loss_trigger_price: trigger_price,
+        strategy_reference_price,
+        hard_stop_loss_bps,
         estimated_liquidation_price,
-        protection_active,
-    }
+    )
 }
 
 /// Evaluates whether current market action has breached the stop-loss trigger.
@@ -62,22 +40,13 @@ pub fn evaluate_protection_breached(
     candle_low: PriceKrw,
     candle_close: PriceKrw,
 ) -> bool {
-    if !protection.protection_active {
-        return false;
-    }
-    let Some(trigger_price) = protection.stop_loss_trigger_price else {
-        return false;
-    };
-    if trigger_price.get() <= Decimal::ZERO {
-        return false;
-    }
-    let worst_price = candle_low.get().min(candle_close.get());
-    worst_price <= trigger_price.get()
+    crate::engine::protection::evaluate_protection_breached(protection, candle_low, candle_close)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rust_decimal::Decimal;
 
     fn dec(s: &str) -> Decimal {
         Decimal::from_str_exact(s).unwrap()

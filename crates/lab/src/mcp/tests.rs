@@ -2294,3 +2294,120 @@ fn paper_query_diagnostics_correlate_and_redact_over_http() -> Result<(), Box<dy
     removed?;
     Ok(())
 }
+
+#[test]
+fn actionable_error_hint_attaches_to_mcp_tool_error_structured_content()
+-> Result<(), Box<dyn std::error::Error>> {
+    let err_res = tool_error(&LabError::Conflict(
+        "expected parent revision mismatch".into(),
+    ))?;
+    assert_eq!(err_res.is_error, Some(true));
+    assert!(
+        err_res.meta.is_none(),
+        "_meta must remain reserved for OAuth challenges"
+    );
+    let hint = err_res
+        .structured_content
+        .as_ref()
+        .ok_or("expected structured_content error hint on tool error")?;
+    assert_eq!(hint["error_code"], "CONFLICT");
+    assert!(
+        hint["minimal_fix_hint"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    Ok(())
+}
+
+#[test]
+fn compile_preview_and_actionable_error_hint_work_over_mcp()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!(
+        "spot-lab-mcp-compile-preview-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root)?;
+    let database = crate::database::DatabaseOwner::open(root.clone())?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let outcome = runtime.block_on(async {
+        let upbit = UpbitClient::new()?;
+        let jobs =
+            crate::jobs::JobRuntime::start(database.handle(), upbit.clone(), root.clone(), None)
+                .await?;
+        let service = LabMcpService::new(
+            database.handle(),
+            upbit,
+            jobs.service(),
+            McpExposure::PublicNoAuth,
+        );
+        let preview = service
+            .policy_write(object(serde_json::json!({
+                "action": "compile_preview",
+                "decision_interval": "m15",
+                "spec": {
+                    "name": "BTC-Gated Scalper",
+                    "description": "Exit first, cross-market BTC filter",
+                    "indicators": [
+                        {"id": "ema_fast", "expr": "ema(close, 12)"},
+                        {"id": "ema_slow", "expr": "ema(close, 26)"},
+                        {"id": "btc_ema", "expr": "ema(close, 50, interval=h1, market=KRW-BTC)"}
+                    ],
+                    "states": [],
+                    "rules": [
+                        {
+                            "id": "stop_exit",
+                            "role": "EXIT",
+                            "when": "position == LONG and liquidation_net_return_bps <= -120",
+                            "target": "0.0"
+                        },
+                        {
+                            "id": "trend_enter",
+                            "role": "ENTRY",
+                            "when": "position == CASH and btc_ema > 0 and crosses_above(ema_fast, ema_slow)",
+                            "target": "0.9"
+                        }
+                    ],
+                    "fallback": "HOLD"
+                }
+            })))
+            .await?;
+        let preview_is_error = preview.is_error;
+        let preview_text = result_text(preview);
+        assert_ne!(preview_is_error, Some(true), "{preview_text}");
+        let report: serde_json::Value = serde_json::from_str(&preview_text)?;
+        assert_eq!(report["definition"]["name"], "BTC-Gated Scalper");
+        assert_eq!(
+            report["definition"]["program"]["program"]["indicators"][2]["source_market"],
+            "KRW-BTC"
+        );
+        assert!(report["definition_digest"].as_str().is_some_and(|d| d.len() == 64));
+
+        let missing_diag = service
+            .result_query(object(serde_json::json!({
+                "action": "diagnostic_digest",
+                "run_id": "run-does-not-exist",
+                "trial_count": 8
+            })))
+            .await?;
+        assert_eq!(missing_diag.is_error, Some(true));
+        let diag_hint = missing_diag
+            .structured_content
+            .as_ref()
+            .ok_or("missing structured_content")?;
+        assert_eq!(diag_hint["error_code"], "INVALID_CONFIG");
+
+        jobs.shutdown().await?;
+        Ok::<(), Box<dyn std::error::Error>>(())
+    });
+    drop(runtime);
+    let closed = database.shutdown();
+    let _ = std::fs::remove_dir_all(root);
+    outcome?;
+    closed?;
+    Ok(())
+}

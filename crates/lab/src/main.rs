@@ -541,6 +541,12 @@ fn write_policy_cli(
                 research.as_ref(),
             )?,
         )?),
+        PolicyWrite::CompilePreview {
+            spec,
+            decision_interval,
+        } => Ok(serde_json::to_value(
+            spot_lab::policy_compiler::compile_compact_policy(&spec, decision_interval)?,
+        )?),
         write @ (PolicyWrite::Create { .. } | PolicyWrite::Revise { .. }) => {
             Ok(serde_json::to_value(store.write_policy(&write, now)?)?)
         }
@@ -3215,6 +3221,24 @@ fn run_schemas(args: &[String]) -> Result<(), LabError> {
                 spot_lab::upbit::control::TradingControlStatus
             ))?,
         ),
+        (
+            "policy-compile-preview-report",
+            schema_json(&schemars::schema_for!(
+                spot_lab::contracts::PolicyCompilePreviewReport
+            ))?,
+        ),
+        (
+            "run-diagnostic-digest",
+            schema_json(&schemars::schema_for!(
+                spot_lab::reporting::diagnostic_digest::RunDiagnosticDigest
+            ))?,
+        ),
+        (
+            "actionable-error-hint",
+            schema_json(&schemars::schema_for!(
+                spot_lab::contracts::ActionableErrorHint
+            ))?,
+        ),
     ];
     for (name, text) in &schemas {
         std::fs::write(out.join(format!("{name}.json")), format!("{text}\n"))
@@ -3333,111 +3357,60 @@ mod tests {
 
     #[test]
     fn public_origin_middleware_exempts_only_get_authorize_and_guards_approve_post() {
+        use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, header};
         let allowed_hosts = vec!["skybackcraft.store".to_owned(), "127.0.0.1:8130".to_owned()];
         let allowed_origins = vec![
             "https://skybackcraft.store".to_owned(),
             "http://127.0.0.1:8130".to_owned(),
         ];
+        let check = |method: Method, path: &str, headers: &HeaderMap| {
+            public_host_origin_allowed(&method, path, headers, &allowed_hosts, &allowed_origins)
+        };
 
-        let mut foreign = axum::http::HeaderMap::new();
+        let mut foreign = HeaderMap::new();
+        foreign.insert(header::HOST, HeaderValue::from_static("skybackcraft.store"));
         foreign.insert(
-            axum::http::header::HOST,
-            axum::http::HeaderValue::from_static("skybackcraft.store"),
+            header::ORIGIN,
+            HeaderValue::from_static("https://evil.example"),
         );
-        foreign.insert(
-            axum::http::header::ORIGIN,
-            axum::http::HeaderValue::from_static("https://evil.example"),
-        );
-        assert!(public_host_origin_allowed(
-            &axum::http::Method::GET,
-            "/authorize",
-            &foreign,
-            &allowed_hosts,
-            &allowed_origins,
-        ));
-        assert!(!public_host_origin_allowed(
-            &axum::http::Method::POST,
-            "/authorize/approve",
-            &foreign,
-            &allowed_hosts,
-            &allowed_origins,
-        ));
-        assert!(!public_host_origin_allowed(
-            &axum::http::Method::POST,
-            "/authorize",
-            &foreign,
-            &allowed_hosts,
-            &allowed_origins,
-        ));
+        assert!(check(Method::GET, "/authorize", &foreign));
+        assert!(!check(Method::POST, "/authorize/approve", &foreign));
+        assert!(!check(Method::POST, "/authorize", &foreign));
 
-        let mut matching = axum::http::HeaderMap::new();
+        let mut matching = HeaderMap::new();
+        matching.insert(header::HOST, HeaderValue::from_static("skybackcraft.store"));
         matching.insert(
-            axum::http::header::HOST,
-            axum::http::HeaderValue::from_static("skybackcraft.store"),
+            header::ORIGIN,
+            HeaderValue::from_static("https://skybackcraft.store"),
         );
-        matching.insert(
-            axum::http::header::ORIGIN,
-            axum::http::HeaderValue::from_static("https://skybackcraft.store"),
-        );
-        assert!(public_host_origin_allowed(
-            &axum::http::Method::POST,
-            "/authorize/approve",
-            &matching,
-            &allowed_hosts,
-            &allowed_origins,
-        ));
+        assert!(check(Method::POST, "/authorize/approve", &matching));
 
-        let mut absent = axum::http::HeaderMap::new();
-        absent.insert(
-            axum::http::header::HOST,
-            axum::http::HeaderValue::from_static("skybackcraft.store"),
-        );
-        assert!(public_host_origin_allowed(
-            &axum::http::Method::POST,
-            "/authorize/approve",
-            &absent,
-            &allowed_hosts,
-            &allowed_origins,
-        ));
+        let mut absent = HeaderMap::new();
+        absent.insert(header::HOST, HeaderValue::from_static("skybackcraft.store"));
+        assert!(check(Method::POST, "/authorize/approve", &absent));
 
-        let mut null_same_origin = axum::http::HeaderMap::new();
-        null_same_origin.insert(
-            axum::http::header::HOST,
-            axum::http::HeaderValue::from_static("skybackcraft.store"),
-        );
-        null_same_origin.insert(
-            axum::http::header::ORIGIN,
-            axum::http::HeaderValue::from_static("null"),
-        );
-        assert!(!public_host_origin_allowed(
-            &axum::http::Method::POST,
+        let mut null_same_origin = HeaderMap::new();
+        null_same_origin.insert(header::HOST, HeaderValue::from_static("skybackcraft.store"));
+        null_same_origin.insert(header::ORIGIN, HeaderValue::from_static("null"));
+        assert!(!check(
+            Method::POST,
             "/authorize/approve",
-            &null_same_origin,
-            &allowed_hosts,
-            &allowed_origins,
+            &null_same_origin
         ));
         null_same_origin.insert(
-            axum::http::HeaderName::from_static("sec-fetch-site"),
-            axum::http::HeaderValue::from_static("cross-site"),
+            HeaderName::from_static("sec-fetch-site"),
+            HeaderValue::from_static("cross-site"),
         );
-        assert!(!public_host_origin_allowed(
-            &axum::http::Method::POST,
+        assert!(!check(
+            Method::POST,
             "/authorize/approve",
-            &null_same_origin,
-            &allowed_hosts,
-            &allowed_origins,
+            &null_same_origin
         ));
         null_same_origin.insert(
-            axum::http::HeaderName::from_static("sec-fetch-site"),
-            axum::http::HeaderValue::from_static("same-origin"),
+            HeaderName::from_static("sec-fetch-site"),
+            HeaderValue::from_static("same-origin"),
         );
-        assert!(public_host_origin_allowed(
-            &axum::http::Method::POST,
-            "/authorize/approve",
-            &null_same_origin,
-            &allowed_hosts,
-            &allowed_origins,
-        ));
+        assert!(check(Method::POST, "/authorize/approve", &null_same_origin));
     }
 
     #[test]

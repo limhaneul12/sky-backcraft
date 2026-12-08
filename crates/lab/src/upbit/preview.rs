@@ -648,7 +648,8 @@ mod tests {
             }
             crate::contracts::PolicyWrite::Revise { .. }
             | crate::contracts::PolicyWrite::Sweep { .. }
-            | crate::contracts::PolicyWrite::Preflight { .. } => {
+            | crate::contracts::PolicyWrite::Preflight { .. }
+            | crate::contracts::PolicyWrite::CompilePreview { .. } => {
                 panic!("expected PolicyWrite::Create in policy-create-daytrader-rules.json");
             }
         }

@@ -1,0 +1,420 @@
+//! Structured, agent-actionable recovery hints derived from [`LabError`].
+
+use super::{LabError, LimitItem, LimitReport};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// Machine-readable error remediation payload for CLI, MCP, and agent callers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ActionableErrorHint {
+    /// Stable domain error code matching [`LabError`] taxonomy.
+    pub error_code: String,
+    /// Whether retrying without mutating request parameters may succeed after backoff.
+    pub retryable: bool,
+    /// Best-effort offending request field or resource axis when identifiable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offending_field: Option<String>,
+    /// Requested value or size that violated a constraint, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested: Option<String>,
+    /// Allowed ceiling or valid shape for the violated constraint, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed: Option<String>,
+    /// Concrete minimal remediation step an operator or agent can execute next.
+    pub minimal_fix_hint: String,
+}
+
+impl LabError {
+    /// Convert this error into a structured, agent-actionable recovery hint.
+    #[must_use]
+    pub fn actionable_hint(&self) -> ActionableErrorHint {
+        actionable_error_hint(self)
+    }
+}
+
+struct HintTemplate {
+    error_code: &'static str,
+    retryable: bool,
+    offending_field: Option<&'static str>,
+    guidance: &'static str,
+}
+
+impl HintTemplate {
+    fn instantiate(self, detail: &str) -> ActionableErrorHint {
+        ActionableErrorHint {
+            error_code: self.error_code.to_owned(),
+            retryable: self.retryable,
+            offending_field: self.offending_field.map(str::to_owned),
+            requested: None,
+            allowed: None,
+            minimal_fix_hint: format!("{} ({detail}).", self.guidance),
+        }
+    }
+}
+
+const HINT_INSUFFICIENT_WARMUP: HintTemplate = HintTemplate {
+    error_code: "INSUFFICIENT_WARMUP",
+    retryable: false,
+    offending_field: Some("range"),
+    guidance: "Collect earlier completed candles via `collect_data` before the evaluation start or shorten indicator windows",
+};
+const HINT_DATA_GAP: HintTemplate = HintTemplate {
+    error_code: "DATA_GAP",
+    retryable: false,
+    offending_field: Some("dataset_ids"),
+    guidance: "Inspect dataset continuity with `dataset_query(get)`, backfill missing candles via `collect_data`, or narrow `range` to contiguous completed bars",
+};
+const HINT_INPUT_HASH_MISMATCH: HintTemplate = HintTemplate {
+    error_code: "INPUT_HASH_MISMATCH",
+    retryable: false,
+    offending_field: Some("input_digest"),
+    guidance: "Re-read the canonical digest via `dataset_query` or `policy_query(get)` and resubmit referencing the exact immutable digest",
+};
+const HINT_BLOCKED_EVIDENCE: HintTemplate = HintTemplate {
+    error_code: "BLOCKED_EVIDENCE",
+    retryable: false,
+    offending_field: Some("evidence_snapshot_id"),
+    guidance: "Attach a point-in-time eligible evidence snapshot published before the decision boundary or select a policy that does not require evidence",
+};
+const HINT_NETWORK_UNAVAILABLE: HintTemplate = HintTemplate {
+    error_code: "NETWORK_UNAVAILABLE",
+    retryable: true,
+    offending_field: None,
+    guidance: "Upstream network is unreachable; retry after exponential backoff, reusing the same idempotent `request_id` if no durable outcome was recorded",
+};
+const HINT_RATE_LIMITED: HintTemplate = HintTemplate {
+    error_code: "RATE_LIMITED",
+    retryable: true,
+    offending_field: None,
+    guidance: "Wait for the upstream rate-limit window to reset, then retry with lower concurrency or smaller batch sizes",
+};
+const HINT_TEMPORARILY_BLOCKED: HintTemplate = HintTemplate {
+    error_code: "TEMPORARILY_BLOCKED",
+    retryable: true,
+    offending_field: None,
+    guidance: "Wait for the temporary cooldown to expire and verify readiness via `lab_status` or `realtime_status` before retrying",
+};
+const HINT_CAPACITY_EXCEEDED: HintTemplate = HintTemplate {
+    error_code: "CAPACITY_EXCEEDED",
+    retryable: true,
+    offending_field: None,
+    guidance: "Wait for running jobs to finish (`history_query(jobs)`), cancel unneeded queued jobs with `job_control(cancel)`, or reduce concurrent submissions",
+};
+const HINT_DATA_CORRUPT: HintTemplate = HintTemplate {
+    error_code: "DATA_CORRUPT",
+    retryable: false,
+    offending_field: None,
+    guidance: "Do not retry blindly; audit persisted records with `verify_run` or `storage_maintenance` and re-collect or restore from a verified backup",
+};
+const HINT_CANCELLED: HintTemplate = HintTemplate {
+    error_code: "CANCELLED",
+    retryable: true,
+    offending_field: None,
+    guidance: "Inspect final job state via `job_control(get)` and resubmit with a fresh `request_id` if execution is still required",
+};
+const HINT_UNVERIFIED_MARKET_RULES: HintTemplate = HintTemplate {
+    error_code: "UNVERIFIED_MARKET_RULES",
+    retryable: false,
+    offending_field: Some("market"),
+    guidance: "Refresh verified exchange market rules via `probe_upbit` or `collect_data` before planning or submitting orders",
+};
+const HINT_ACCOUNTING_INVARIANT: HintTemplate = HintTemplate {
+    error_code: "ACCOUNTING_INVARIANT_FAILURE",
+    retryable: false,
+    offending_field: None,
+    guidance: "Stop further mutations and audit ledger consistency via `verify_run` or `upbit_order_reconcile`",
+};
+const HINT_OUTCOME_UNKNOWN: HintTemplate = HintTemplate {
+    error_code: "OUTCOME_UNKNOWN",
+    retryable: false,
+    offending_field: Some("request_id"),
+    guidance: "Do not blindly re-submit; reconcile the existing `request_id`/`job_id` or exchange order via `job_control(get)`, `history_query(jobs)`, or `upbit_order_reconcile` before retrying",
+};
+const HINT_CONTRACT_PARSE: HintTemplate = HintTemplate {
+    error_code: "CONTRACT_PARSE",
+    retryable: false,
+    offending_field: None,
+    guidance: "Fix the JSON payload shape, remove unknown fields, and ensure timestamps (RFC 3339), decimal strings, and digests match the tool schema",
+};
+const HINT_INTERNAL: HintTemplate = HintTemplate {
+    error_code: "INTERNAL",
+    retryable: false,
+    offending_field: None,
+    guidance: "Check daemon health via `lab_status` and reconcile any in-flight job before repeating side-effecting calls",
+};
+
+/// Map every [`LabError`] variant exhaustively to an [`ActionableErrorHint`].
+#[must_use]
+pub fn actionable_error_hint(error: &LabError) -> ActionableErrorHint {
+    match error {
+        LabError::InvalidConfig(m) => invalid_config_hint(m),
+        LabError::InsufficientWarmup(m) => HINT_INSUFFICIENT_WARMUP.instantiate(m),
+        LabError::DataGap(m) => HINT_DATA_GAP.instantiate(m),
+        LabError::InputHashMismatch(m) => HINT_INPUT_HASH_MISMATCH.instantiate(m),
+        LabError::BlockedEvidence(m) => HINT_BLOCKED_EVIDENCE.instantiate(m),
+        LabError::NetworkUnavailable(m) => HINT_NETWORK_UNAVAILABLE.instantiate(m),
+        LabError::RateLimited(m) => HINT_RATE_LIMITED.instantiate(m),
+        LabError::TemporarilyBlocked(m) => HINT_TEMPORARILY_BLOCKED.instantiate(m),
+        LabError::CapacityExceeded(m) => HINT_CAPACITY_EXCEEDED.instantiate(m),
+        LabError::Conflict(m) => conflict_hint(m),
+        LabError::DataCorrupt(m) => HINT_DATA_CORRUPT.instantiate(m),
+        LabError::ResourceLimit(m) => resource_limit_hint(m),
+        LabError::StoragePressure(m) => storage_pressure_hint(m),
+        LabError::RequestLimit(report) => request_limit_hint(report),
+        LabError::Cancelled(m) => HINT_CANCELLED.instantiate(m),
+        LabError::UnverifiedMarketRules(m) => HINT_UNVERIFIED_MARKET_RULES.instantiate(m),
+        LabError::AccountingInvariant(m) => HINT_ACCOUNTING_INVARIANT.instantiate(m),
+        LabError::OutcomeUnknown(m) => HINT_OUTCOME_UNKNOWN.instantiate(m),
+        LabError::ContractParse(m) => HINT_CONTRACT_PARSE.instantiate(m),
+        LabError::Internal(m) => HINT_INTERNAL.instantiate(m),
+    }
+}
+
+fn storage_pressure_hint(message: &str) -> ActionableErrorHint {
+    let field = if message.contains("WAL") {
+        "wal_storage"
+    } else {
+        "db_storage"
+    };
+    HintTemplate {
+        error_code: "STORAGE_PRESSURE",
+        retryable: false,
+        offending_field: Some(field),
+        guidance: "Run explicit `storage_maintenance` (WAL checkpoint or bounded cleanup) to relieve storage pressure before submitting further writes",
+    }
+    .instantiate(message)
+}
+
+fn invalid_config_hint(message: &str) -> ActionableErrorHint {
+    let lower = message.to_ascii_lowercase();
+    let (offending_field, allowed) = if lower.contains("candle interval") {
+        (Some("interval".into()), Some("m1|m5|m15|h1|h4|d1".into()))
+    } else if lower.contains("market code") || lower.contains("asset symbol") {
+        (Some("market".into()), Some("KRW-<ASSET>".into()))
+    } else if lower.contains("indicator window") {
+        (Some("indicators".into()), Some("1..=5000".into()))
+    } else if lower.contains("z_score") {
+        (Some("indicators".into()), Some("2..=5000".into()))
+    } else if lower.contains("bollinger multiplier") {
+        (Some("indicators".into()), Some("(0, 100]".into()))
+    } else if lower.contains("condition role") || lower.contains("entry_quota") {
+        (Some("condition_roles".into()), None)
+    } else if lower.contains("expiry") {
+        (Some("signal_expiry".into()), Some("1..=5000".into()))
+    } else if lower.contains("count must be in 1..=199") {
+        (Some("count".into()), Some("1..=199".into()))
+    } else if lower.contains("policy") {
+        (Some("definition".into()), None)
+    } else {
+        (None, None)
+    };
+
+    ActionableErrorHint {
+        error_code: "INVALID_CONFIG".into(),
+        retryable: false,
+        offending_field,
+        requested: None,
+        allowed,
+        minimal_fix_hint: format!(
+            "Correct the invalid parameter according to the schema constraints and resubmit ({message})."
+        ),
+    }
+}
+
+fn conflict_hint(message: &str) -> ActionableErrorHint {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("public_no_auth") {
+        return ActionableErrorHint {
+            error_code: "CONFLICT".into(),
+            retryable: false,
+            offending_field: Some("auth".into()),
+            requested: None,
+            allowed: Some("authenticated local or bearer access".into()),
+            minimal_fix_hint: format!(
+                "Use an authenticated local or bearer session before invoking write tools ({message})."
+            ),
+        };
+    }
+
+    let offending_field = if lower.contains("parent") || lower.contains("revision") {
+        Some("expected_parent_revision_id".into())
+    } else if lower.contains("request_id") || lower.contains("idempot") {
+        Some("request_id".into())
+    } else {
+        None
+    };
+
+    ActionableErrorHint {
+        error_code: "CONFLICT".into(),
+        retryable: false,
+        offending_field,
+        requested: None,
+        allowed: None,
+        minimal_fix_hint: format!(
+            "Re-read the latest head revision via `policy_query(get)` (or check existing state for the conflicting `request_id`), update `expected_parent_revision_id`, and retry with a new `request_id` ({message})."
+        ),
+    }
+}
+
+fn resource_limit_hint(message: &str) -> ActionableErrorHint {
+    let lower = message.to_ascii_lowercase();
+    let (offending_field, allowed) = if lower.contains("ast") || lower.contains("depth") {
+        (Some("rules".into()), Some("nodes<=128, depth<=12".into()))
+    } else if lower.contains("window slots") {
+        (
+            Some("indicators".into()),
+            Some("window_slots<=20000".into()),
+        )
+    } else if lower.contains("16 indicators") {
+        (
+            Some("program".into()),
+            Some("indicators<=16, rules<=16, states<=8".into()),
+        )
+    } else if lower.contains("64 kib") {
+        (Some("definition".into()), Some("bytes<=65536".into()))
+    } else if lower.contains("token") {
+        (Some("expression".into()), Some("tokens<=512".into()))
+    } else {
+        (None, None)
+    };
+
+    ActionableErrorHint {
+        error_code: "RESOURCE_LIMIT".into(),
+        retryable: false,
+        offending_field,
+        requested: None,
+        allowed,
+        minimal_fix_hint: format!(
+            "Reduce expression size, indicator windows, rule count, or request scope below the documented ceiling ({message})."
+        ),
+    }
+}
+
+fn request_limit_hint(report: &LimitReport) -> ActionableErrorHint {
+    let exceeded = &report.exceeded;
+    let offending_field = match exceeded.item {
+        LimitItem::CollectionEvaluationSeconds => "range",
+        LimitItem::CollectionRows => "collection_rows",
+        LimitItem::ModelEvents => "model_events",
+        LimitItem::RunEvents => "run_events",
+    };
+    let item_code = exceeded.item.as_str();
+    let reductions = if exceeded.reduction_conditions.is_empty() {
+        "shorten the evaluation range, choose a coarser interval, or reduce model count".to_owned()
+    } else {
+        exceeded.reduction_conditions.join("; ")
+    };
+
+    ActionableErrorHint {
+        error_code: "RESOURCE_LIMIT".into(),
+        retryable: false,
+        offending_field: Some(offending_field.into()),
+        requested: Some(format!("{item_code}={}", exceeded.requested)),
+        allowed: Some(format!("{item_code}={}", exceeded.allowed)),
+        minimal_fix_hint: format!(
+            "{item_code} exceeded by {} (requested {}, allowed {}). Reduce via: {reductions}; validate sizing with `preflight_backtest` before submitting.",
+            exceeded.excess, exceeded.requested, exceeded.allowed
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contracts::{RequestSize, active_limits};
+
+    #[test]
+    fn request_limit_extracts_exact_bounds_and_reductions() -> Result<(), LabError> {
+        let limits = active_limits();
+        let report = LimitReport::exceeded(
+            RequestSize {
+                run_events: Some(limits.run_events + 50_000),
+                ..RequestSize::default()
+            },
+            LimitItem::RunEvents,
+            limits.run_events + 50_000,
+            limits.run_events,
+            &["split markets across separate runs", "shorten date range"],
+        );
+        let error = LabError::RequestLimit(Box::new(report));
+        let hint = error.actionable_hint();
+
+        assert_eq!(hint.error_code, "RESOURCE_LIMIT");
+        assert!(!hint.retryable);
+        assert_eq!(hint.offending_field.as_deref(), Some("run_events"));
+        assert_eq!(hint.requested.as_deref(), Some("RUN_EVENTS=450000"));
+        assert_eq!(hint.allowed.as_deref(), Some("RUN_EVENTS=400000"));
+        assert!(hint.minimal_fix_hint.contains("exceeded by 50000"));
+        assert!(
+            hint.minimal_fix_hint
+                .contains("split markets across separate runs")
+        );
+        assert!(hint.minimal_fix_hint.contains("preflight_backtest"));
+
+        let round_trip: ActionableErrorHint = serde_json::from_str(&serde_json::to_string(&hint)?)?;
+        assert_eq!(round_trip, hint);
+        Ok(())
+    }
+
+    #[test]
+    fn conflict_and_outcome_unknown_give_concrete_recovery_instructions() {
+        let cas =
+            LabError::Conflict("expected_parent_revision_id does not match current head".into());
+        let cas_hint = actionable_error_hint(&cas);
+        assert_eq!(cas_hint.error_code, "CONFLICT");
+        assert!(!cas_hint.retryable);
+        assert_eq!(
+            cas_hint.offending_field.as_deref(),
+            Some("expected_parent_revision_id")
+        );
+        assert!(cas_hint.minimal_fix_hint.contains("policy_query(get)"));
+        assert!(cas_hint.minimal_fix_hint.contains("new `request_id`"));
+
+        let unknown = LabError::OutcomeUnknown("transport closed after order submission".into());
+        let unknown_hint = unknown.actionable_hint();
+        assert_eq!(unknown_hint.error_code, "OUTCOME_UNKNOWN");
+        assert!(!unknown_hint.retryable);
+        assert_eq!(unknown_hint.offending_field.as_deref(), Some("request_id"));
+        assert!(unknown_hint.minimal_fix_hint.contains("reconcile"));
+        assert!(unknown_hint.minimal_fix_hint.contains("job_control(get)"));
+    }
+
+    #[test]
+    fn transient_errors_mark_retryable_and_all_variants_have_non_empty_hints() {
+        let transient = [
+            LabError::NetworkUnavailable("dns failed".into()),
+            LabError::RateLimited("429".into()),
+            LabError::TemporarilyBlocked("cooldown".into()),
+            LabError::CapacityExceeded("queue full".into()),
+            LabError::Cancelled("user requested".into()),
+        ];
+        for error in transient {
+            let hint = error.actionable_hint();
+            assert!(hint.retryable, "expected retryable for {error}");
+            assert!(!hint.error_code.is_empty());
+            assert!(!hint.minimal_fix_hint.is_empty());
+        }
+
+        let non_retryable = [
+            LabError::InvalidConfig("unsupported candle interval: s1".into()),
+            LabError::InsufficientWarmup("need 200 bars".into()),
+            LabError::DataGap("gap at 12:00Z".into()),
+            LabError::InputHashMismatch("digest mismatch".into()),
+            LabError::BlockedEvidence("missing snapshot".into()),
+            LabError::DataCorrupt("checksum mismatch".into()),
+            LabError::ResourceLimit("policy AST exceeds 128 nodes or depth 12".into()),
+            LabError::StoragePressure("WAL_STORAGE_PRESSURE".into()),
+            LabError::UnverifiedMarketRules("missing tick size".into()),
+            LabError::AccountingInvariant("cash negative".into()),
+            LabError::ContractParse("unknown field `foo`".into()),
+            LabError::Internal("unexpected state".into()),
+        ];
+        for error in non_retryable {
+            let hint = error.actionable_hint();
+            assert!(!hint.retryable, "expected non-retryable for {error}");
+            assert!(!hint.error_code.is_empty());
+            assert!(!hint.minimal_fix_hint.is_empty());
+        }
+    }
+}

@@ -144,13 +144,19 @@ pub fn resolve_with_policies(
                     &config_digest,
                 ))?),
             };
-            let mut reasons = data_reasons(
-                spec,
-                selection.warmup,
-                market,
-                datasets,
-                &selection.source_requirements,
-            )?;
+            let warmup = match selection.policy {
+                Some(policy) => policy
+                    .definition
+                    .decision_warmup_bars_for_market(market, spec.decision_interval)?,
+                None => selection.legacy_warmup,
+            };
+            let source_requirements = match selection.policy {
+                Some(policy) => policy
+                    .definition
+                    .source_requirements_for_market(market, spec.decision_interval),
+                None => Vec::new(),
+            };
+            let mut reasons = data_reasons(spec, warmup, market, datasets, &source_requirements)?;
             let evidence_strategy = selection.requires_evidence;
             let mut status = if reasons.is_empty() {
                 AdmissionStatus::Eligible
@@ -380,11 +386,10 @@ fn request_size(
 struct PlanningSelection<'a> {
     family: StrategyKind,
     reference: Option<&'a PolicyRevisionRef>,
+    policy: Option<&'a FrozenPolicyRevision>,
     legacy: Option<&'a StrategySpec>,
-    warmup: usize,
+    legacy_warmup: usize,
     requires_evidence: bool,
-    /// Declared cross-interval sources and their exact indicator warmups.
-    source_requirements: Vec<(CandleInterval, usize)>,
 }
 
 fn planning_selections<'a>(
@@ -398,13 +403,13 @@ fn planning_selections<'a>(
                 Ok(PlanningSelection {
                     family: strategy.kind(),
                     reference: None,
+                    policy: None,
                     legacy: Some(strategy),
-                    warmup: strategy.warmup_bars()?,
+                    legacy_warmup: strategy.warmup_bars()?,
                     requires_evidence: matches!(
                         strategy,
                         StrategySpec::S5 { .. } | StrategySpec::S1CoverageControl { .. }
                     ),
-                    source_requirements: Vec::new(),
                 })
             })
             .collect()
@@ -412,17 +417,14 @@ fn planning_selections<'a>(
         policies
             .iter()
             .map(|policy| {
+                policy.definition.validate()?;
                 Ok(PlanningSelection {
                     family: policy.family,
                     reference: Some(&policy.reference),
+                    policy: Some(policy),
                     legacy: None,
-                    warmup: policy
-                        .definition
-                        .decision_warmup_bars(spec.decision_interval)?,
+                    legacy_warmup: 0,
                     requires_evidence: policy.definition.requires_evidence(),
-                    source_requirements: policy
-                        .definition
-                        .source_requirements(spec.decision_interval),
                 })
             })
             .collect()
@@ -501,7 +503,7 @@ fn data_reasons(
     warmup: usize,
     market: &MarketId,
     datasets: &[DatasetSnapshot],
-    source_requirements: &[(CandleInterval, usize)],
+    source_requirements: &[(MarketId, CandleInterval, usize)],
 ) -> Result<Vec<String>, LabError> {
     let mut reasons = Vec::new();
     let warmup = u32::try_from(warmup)
@@ -527,18 +529,18 @@ fn data_reasons(
         &mut reasons,
     );
 
-    // Check cross-interval indicator sources
-    for (source, source_warmup) in source_requirements {
+    // Check cross-interval and cross-market indicator sources
+    for (source_market, source_interval, source_warmup) in source_requirements {
         let source_needed = crate::policy_engine::source_causal_range(
             spec.range,
             spec.decision_interval,
-            *source,
+            *source_interval,
             *source_warmup,
         )?;
         check_prepared_stream(
             datasets,
-            market,
-            *source,
+            source_market,
+            *source_interval,
             crate::policy_engine::SourceWindow::declared_warmup(source_needed, spec.range.start()),
             &mut reasons,
         );
@@ -657,6 +659,7 @@ mod tests {
             execution: ExecutionPolicy::NextBarOpen {
                 participation_cap: Weight::new(Decimal::ONE).expect("weight"),
             },
+            protection: None,
             market_rules,
             market_rules_history: Vec::new(),
             terminal_policy: TerminalPolicy::LiquidateScenario,

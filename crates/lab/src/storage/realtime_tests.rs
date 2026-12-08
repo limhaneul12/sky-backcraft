@@ -125,6 +125,7 @@ fn write_feed_observer_policy(
                         id: "source-close".into(),
                         indicator: PolicyIndicatorKind::Close,
                         source_interval: Some(source_interval),
+                        source_market: None,
                     })
                     .collect(),
                 states: Vec::new(),

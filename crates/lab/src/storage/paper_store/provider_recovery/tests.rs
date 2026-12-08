@@ -733,6 +733,7 @@ fn h1_provider_recovery_clips_to_loaded_m5_sources_then_completes_at_h1_boundary
                     id: "m5_sma".into(),
                     indicator: crate::contracts::PolicyIndicatorKind::Sma { window: 2 },
                     source_interval: Some(source_interval),
+                    source_market: None,
                 }],
                 states: Vec::new(),
                 rules: Vec::new(),

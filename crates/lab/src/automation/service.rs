@@ -10,6 +10,7 @@ use crate::automation::{
     AutomationPendingIntent, AutomationPendingOrder, AutomationRuntimeRecord, VenueAdapter,
     VerifiedMarketRules, validate_submit_ack_identity, verify_market_rules,
 };
+use crate::contracts::venue::{VenueClientError, VenueOrderChance, VenueOrderDetail};
 use crate::contracts::{
     AssetQuantity, AutomationCommandOutcome, AutomationIntentId, AutomationOrderIdentifier,
     AutomationOrderKind, AutomationOrderRequest, AutomationOrderState,
@@ -20,7 +21,7 @@ use crate::contracts::{
     RawWebSocketTransport, RequestId, UtcTimestamp, Weight,
 };
 use crate::strategy::StrategyEvaluation;
-use crate::upbit::client::{ClientError, UpbitOrderDetail};
+use crate::upbit::client::UpbitOrderDetail;
 use crate::upbit::realtime::{
     PrivateAccountBaseline, PrivateAccountEvent, PrivateAssetObservation,
     PrivateOrderEventIdentity, PrivateOrderHistoryScope, PrivateOrderObservation,
@@ -379,7 +380,7 @@ impl JobService {
         if !eligible {
             return Ok(false);
         }
-        let balances = venue.account_balances().await.map_err(client_error)?;
+        let balances = to_upbit_balances(venue.account_balances().await.map_err(client_error)?);
         let account_identity = record.account_identity.clone();
         let session_id = record.view.session_id.clone();
         let live_execution_policy = self.live_execution_policy();
@@ -1640,6 +1641,7 @@ impl JobService {
                 request_id.as_str()
             )));
         };
+        let detail: UpbitOrderDetail = detail.into();
         let request_id = request_id.clone();
         let finalize = self
             .inner
@@ -1714,6 +1716,7 @@ impl JobService {
         let detail = venue.order_by_identifier(client_identifier).await;
         match detail {
             Ok(Some(detail)) if pending.claimed => {
+                let detail: UpbitOrderDetail = detail.into();
                 let id = request_id.clone();
                 let result = self
                     .inner
@@ -1728,6 +1731,7 @@ impl JobService {
                 // A pre-claim request is proven never to have crossed DELETE.
                 // Read its current order fact, then close the stale request so
                 // a new explicit sequence can authorize any later cancel.
+                let detail: UpbitOrderDetail = detail.into();
                 let identifier = client_identifier.clone();
                 let _readback = self
                     .inner
@@ -2609,7 +2613,7 @@ impl JobService {
         &self,
         order: &AutomationPendingOrder,
         mode: AutomationSessionMode,
-        cached_chance: Option<crate::upbit::client::UpbitOrderChance>,
+        cached_chance: Option<VenueOrderChance>,
     ) -> Result<(), LabError> {
         if order.state != AutomationOrderState::Reserved {
             return Err(LabError::Conflict(
@@ -2862,14 +2866,14 @@ impl JobService {
                 // reconcile; the durable claim remains UNKNOWN until then.
                 self.readback_pending_order(order, mode).await.map(|_| ())
             }
-            Err(ClientError::LiveOrderControlDenied) => {
+            Err(VenueClientError::LiveOrderControlDenied) => {
                 self.reject_claimed_order_before_send(
                     &dispatch.request.client_identifier,
                     "LIVE_ORDER_SENDING_DISABLED",
                 )
                 .await
             }
-            Err(ClientError::PrivateAccountNotReady) => {
+            Err(VenueClientError::PrivateAccountNotReady) => {
                 self.reject_claimed_order_before_send(
                     &dispatch.request.client_identifier,
                     "PRIVATE_ACCOUNT_RECOVERY_REQUIRED",
@@ -3000,10 +3004,11 @@ impl JobService {
     async fn reconcile_venue_detail(
         &self,
         identifier: &AutomationOrderIdentifier,
-        detail: crate::upbit::client::UpbitOrderDetail,
+        detail: VenueOrderDetail,
         mode: AutomationSessionMode,
         account_identity: &str,
     ) -> Result<(), LabError> {
+        let detail: UpbitOrderDetail = detail.into();
         let id = identifier.clone();
         let now = UtcTimestamp::now();
         match self
@@ -3057,7 +3062,7 @@ impl JobService {
         identifier: &AutomationOrderIdentifier,
         mode: AutomationSessionMode,
         session_id: &crate::contracts::AutomationSessionId,
-        cached_chance: Option<crate::upbit::client::UpbitOrderChance>,
+        cached_chance: Option<VenueOrderChance>,
     ) -> Result<(), LabError> {
         if !automation_mode_enabled(mode, self.live_execution_policy()) {
             return Err(LabError::BlockedEvidence(
@@ -3560,12 +3565,11 @@ impl JobService {
         &self,
         record: &AutomationRuntimeRecord,
     ) -> Result<bool, LabError> {
-        if !record
+        if record
             .frozen_policy
             .definition
-            .declared_source_intervals()
-            .iter()
-            .any(|interval| *interval != record.view.decision_interval)
+            .source_requirements_for_market(&record.view.market, record.view.decision_interval)
+            .is_empty()
         {
             return Ok(true);
         }
@@ -3586,9 +3590,9 @@ impl JobService {
             Ok::<bool, LabError>(
                 checkpoint
                     .evaluator
-                    .source_indicators()
+                    .cross_source_indicators()
                     .iter()
-                    .all(|(id, _, _)| cursors.contains_key(id)),
+                    .all(|(id, _, _, _)| cursors.contains_key(id)),
             )
         }
         .await;
@@ -3621,7 +3625,7 @@ impl JobService {
                 "account refresh adapter identity differs from the durable session scope".into(),
             ));
         }
-        let balances = venue.account_balances().await.map_err(client_error)?;
+        let balances = to_upbit_balances(venue.account_balances().await.map_err(client_error)?);
         // Private account responses do not carry an authoritative historical
         // as-of clock; bind the local observation to when the response arrived.
         let observed_at = UtcTimestamp::now();
@@ -3722,30 +3726,21 @@ impl JobService {
     async fn load_cross_interval_bars(
         &self,
         checkpoint: &AutomationCheckpoint,
-        market: &crate::contracts::MarketId,
+        _market: &crate::contracts::MarketId,
         now: UtcTimestamp,
-    ) -> Result<BTreeMap<CandleInterval, Vec<CandleObservation>>, LabError> {
-        let indicators = checkpoint.evaluator.source_indicators();
-        let mut intervals = Vec::<(CandleInterval, usize)>::new();
-        for (_, interval, warmup) in indicators {
-            if let Some((_, current)) = intervals
-                .iter_mut()
-                .find(|(candidate, _)| *candidate == interval)
-            {
-                *current = (*current).max(warmup);
-            } else {
-                intervals.push((interval, warmup));
-            }
-        }
-        intervals.sort_by_key(|(interval, _)| interval.duration().num_seconds());
+    ) -> Result<
+        BTreeMap<(crate::contracts::MarketId, CandleInterval), Vec<CandleObservation>>,
+        LabError,
+    > {
+        let requirements = checkpoint.evaluator.cross_source_requirements();
         let cursors = checkpoint.evaluator.cross_last_close();
-        let indicators = checkpoint.evaluator.source_indicators();
+        let indicators = checkpoint.evaluator.cross_source_indicators();
         let mut batches = BTreeMap::new();
-        for (interval, warmup) in intervals {
+        for (source_market, interval, warmup) in requirements {
             let mut oldest = None;
             let mut missing_cursor = false;
-            for (id, candidate, _) in &indicators {
-                if *candidate != interval {
+            for (id, candidate_market, candidate_interval, _) in &indicators {
+                if *candidate_market != source_market || *candidate_interval != interval {
                     continue;
                 }
                 match cursors.get(id) {
@@ -3781,11 +3776,14 @@ impl JobService {
             })?;
             if count > AUTOMATION_MAX_CANDLES {
                 return Err(LabError::DataGap(format!(
-                    "policy source {interval:?} needs {count} bars; bounded feed history is {AUTOMATION_MAX_CANDLES}"
+                    "policy source {} {interval:?} needs {count} bars; bounded feed history is {AUTOMATION_MAX_CANDLES}",
+                    source_market.code()
                 )));
             }
-            let batch = self.poll_observations(market, interval, count).await?;
-            batches.insert(interval, batch);
+            let batch = self
+                .poll_observations(&source_market, interval, count)
+                .await?;
+            batches.insert((source_market, interval), batch);
         }
         Ok(batches)
     }
@@ -4135,13 +4133,15 @@ fn decision_fetch_count(
 
 fn feed_causal_sources(
     checkpoint: &mut AutomationCheckpoint,
-    sources: &BTreeMap<CandleInterval, Vec<CandleObservation>>,
+    sources: &BTreeMap<(crate::contracts::MarketId, CandleInterval), Vec<CandleObservation>>,
     decision_close: UtcTimestamp,
 ) -> Result<(), LabError> {
-    let indicators = checkpoint.evaluator.source_indicators();
+    let indicators = checkpoint.evaluator.cross_source_indicators();
     let prior_closes = checkpoint.evaluator.cross_last_close();
-    for (indicator_id, interval, _) in indicators {
-        let bars = sources.get(&interval).map_or(&[][..], Vec::as_slice);
+    for (indicator_id, source_market, interval, _) in indicators {
+        let bars = sources
+            .get(&(source_market, interval))
+            .map_or(&[][..], Vec::as_slice);
         let mut last_fed = prior_closes.get(&indicator_id).copied();
         for bar in bars {
             if !bar.candle.completed || bar.candle.close_time_utc > decision_close {
@@ -4481,42 +4481,48 @@ fn replayed_automation_response(
     response
 }
 
-fn client_error(error: ClientError) -> LabError {
-    match error {
-        ClientError::LiveTradingDisabled => {
+fn to_upbit_balances(
+    balances: Vec<crate::contracts::venue::VenueAccountBalance>,
+) -> Vec<crate::upbit::client::UpbitAccountBalance> {
+    balances.into_iter().map(Into::into).collect()
+}
+
+fn client_error(error: impl Into<VenueClientError>) -> LabError {
+    match error.into() {
+        VenueClientError::LiveTradingDisabled => {
             LabError::BlockedEvidence("LIVE_TRADING_DISABLED".into())
         }
-        ClientError::LiveOrderControlDenied => {
+        VenueClientError::LiveOrderControlDenied => {
             LabError::BlockedEvidence("LIVE_ORDER_SENDING_DISABLED".into())
         }
-        ClientError::PrivateAccountNotReady => {
+        VenueClientError::PrivateAccountNotReady => {
             LabError::BlockedEvidence("PRIVATE_ACCOUNT_RECOVERY_REQUIRED".into())
         }
-        ClientError::PrivateBaselineLimit { limit } => LabError::ResourceLimit(format!(
+        VenueClientError::PrivateBaselineLimit { limit } => LabError::ResourceLimit(format!(
             "private REST baseline exceeds the {limit} order limit"
         )),
-        ClientError::PrivateBaselineByteLimit { observed, limit } => LabError::ResourceLimit(
+        VenueClientError::PrivateBaselineByteLimit { observed, limit } => LabError::ResourceLimit(
             format!("private REST baseline size {observed} exceeds {limit} bytes"),
         ),
-        ClientError::RateLimited {
+        VenueClientError::RateLimited {
             retry_after_seconds,
         } => LabError::RateLimited(format!(
             "UPBIT_RATE_LIMITED_RETRY_AFTER_SECONDS:{retry_after_seconds}"
         )),
-        ClientError::ProviderBlocked => LabError::TemporarilyBlocked(
+        VenueClientError::ProviderBlocked => LabError::TemporarilyBlocked(
             "UPBIT_PROVIDER_BLOCKED_WITHOUT_VERIFIED_RETRY_TIME".into(),
         ),
-        ClientError::Network(message) => LabError::NetworkUnavailable(message),
-        ClientError::Api { status, body } => LabError::NetworkUnavailable(format!(
+        VenueClientError::Network(message) => LabError::NetworkUnavailable(message),
+        VenueClientError::Api { status, body } => LabError::NetworkUnavailable(format!(
             "Upbit API HTTP {status}; body length {}",
             body.len()
         )),
-        ClientError::Auth(error) => {
+        VenueClientError::Auth(error) => {
             LabError::NetworkUnavailable(format!("private adapter auth: {error}"))
         }
-        ClientError::Json(error) => LabError::DataCorrupt(format!("venue JSON: {error}")),
-        ClientError::InvalidParams(message) => LabError::InvalidConfig(message),
-        ClientError::ResponseTooLarge { observed, limit } => {
+        VenueClientError::Json(error) => LabError::DataCorrupt(format!("venue JSON: {error}")),
+        VenueClientError::InvalidParams(message) => LabError::InvalidConfig(message),
+        VenueClientError::ResponseTooLarge { observed, limit } => {
             LabError::ResourceLimit(format!("venue response size {observed} exceeds {limit}"))
         }
     }

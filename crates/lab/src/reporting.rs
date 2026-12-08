@@ -9,6 +9,7 @@ pub mod comparison;
 pub(crate) mod debrief;
 pub(crate) mod decision_analysis;
 pub(crate) mod decision_explanation;
+pub mod diagnostic_digest;
 pub mod export;
 pub mod metrics;
 pub(crate) mod operational_entry;

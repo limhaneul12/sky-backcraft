@@ -52,6 +52,7 @@ pub(crate) use public_feed_recovery::{
 pub use query_read::{
     JobQueueStatus, ModelCostSummary, ModelResultSummary, RunResultSummary, ValidationResultSummary,
 };
+pub(crate) use realtime_store::ActiveFeedConsumerBoundary;
 pub use run_store::{ModelFactBatch, ResultPage};
 
 use crate::contracts::{

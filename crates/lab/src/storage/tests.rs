@@ -303,6 +303,7 @@ pub(super) fn save_portfolio_plan_fixture(
         execution: ExecutionPolicy::NextBarOpen {
             participation_cap: Weight::new(Decimal::ONE)?,
         },
+        protection: None,
         market_rules: MarketRuleSnapshot {
             id: RuleSnapshotId::new("portfolio-projection-rules")?,
             provenance: RuleProvenance::ExplicitScenario,
@@ -419,6 +420,7 @@ pub(super) fn save_v2_policy_plan_fixture(store: &mut Store, policy: &PolicyRevi
         execution: ExecutionPolicy::NextBarOpen {
             participation_cap: Weight::new(Decimal::ONE).expect("weight"),
         },
+        protection: None,
         market_rules: MarketRuleSnapshot {
             id: RuleSnapshotId::new("policy-rule").expect("rule id"),
             provenance: RuleProvenance::ExplicitScenario,

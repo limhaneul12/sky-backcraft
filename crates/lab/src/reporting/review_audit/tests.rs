@@ -103,6 +103,7 @@ fn simple_rules_program(
             id: "close".into(),
             indicator: PolicyIndicatorKind::Close,
             source_interval: indicator_interval,
+            source_market: None,
         }],
         states,
         rules: vec![PolicyRule {
@@ -125,6 +126,7 @@ fn indicator(
         id: id.into(),
         indicator: kind,
         source_interval,
+        source_market: None,
     }
 }
 

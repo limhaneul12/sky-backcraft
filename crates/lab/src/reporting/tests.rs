@@ -1418,6 +1418,7 @@ fn fixture() -> RunBundle {
         execution: ExecutionPolicy::NextBarOpen {
             participation_cap: weight("1"),
         },
+        protection: None,
         market_rules: MarketRuleSnapshot {
             id: rule_id.clone(),
             provenance: RuleProvenance::ExplicitScenario,

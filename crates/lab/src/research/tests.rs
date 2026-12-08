@@ -584,6 +584,7 @@ fn fixture_request() -> (ResearchSuiteRequest, Vec<FrozenPolicyRevision>) {
         execution: ExecutionPolicy::NextBarOpen {
             participation_cap: Weight::new(Decimal::ONE).expect("weight"),
         },
+        protection: None,
         market_rules: MarketRuleSnapshot {
             id: RuleSnapshotId::new("suite-rules").expect("rules"),
             provenance: RuleProvenance::ExplicitScenario,
@@ -911,6 +912,7 @@ fn plan_request(
         execution: ExecutionPolicy::NextBarOpen {
             participation_cap: Weight::new(Decimal::ONE).expect("weight"),
         },
+        protection: None,
         market_rules: crate::contracts::MarketRuleSnapshot {
             id: RuleSnapshotId::new("planner-rules").expect("rules"),
             provenance: RuleProvenance::ExplicitScenario,

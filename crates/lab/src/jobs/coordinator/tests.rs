@@ -331,6 +331,7 @@ async fn shared_public_feed_drives_paper_and_mock_from_one_confirmed_candle()
                     id: "close".into(),
                     indicator: PolicyIndicatorKind::Close,
                     source_interval: None,
+                    source_market: None,
                 }],
                 states: Vec::new(),
                 rules: vec![PolicyRule {
@@ -676,6 +677,7 @@ async fn coordinator_bootstraps_cold_mtf_feed_keys_when_durable_candles_are_alre
                     id: "h1_close".into(),
                     indicator: PolicyIndicatorKind::Close,
                     source_interval: Some(CandleInterval::H1),
+                    source_market: None,
                 }],
                 states: Vec::new(),
                 rules: vec![PolicyRule {
@@ -1364,6 +1366,7 @@ fn suite_request(
             execution: ExecutionPolicy::NextBarOpen {
                 participation_cap: Weight::new(Decimal::ONE).expect("weight"),
             },
+            protection: None,
             market_rules: MarketRuleSnapshot {
                 id: RuleSnapshotId::new("runtime-rules").expect("rule ID"),
                 provenance: RuleProvenance::ExplicitScenario,
@@ -1624,6 +1627,7 @@ async fn real_runtime_runs_shared_capital_portfolio_and_publishes_ledger()
         execution: ExecutionPolicy::NextBarOpen {
             participation_cap: Weight::new(Decimal::ONE)?,
         },
+        protection: None,
         market_rules: crate::contracts::MarketRuleSnapshot {
             id: crate::contracts::RuleSnapshotId::new("runtime-portfolio-rules")?,
             provenance: crate::contracts::RuleProvenance::ExplicitScenario,

@@ -83,7 +83,7 @@ tuples의 wire 형식은 `{"kind":"tuples","tuples":[{"entry_length":{"integer":
      `risk{max_gross_exposure, min_cash_weight, drawdown_stop}`,
      `arbitration`(기본 PRIORITY, PRO_RATA/SCORE_RANKED 선택)
    - 선택 `split_at_utc`: 공유 `decision_interval` 격자의 **interior close**(`range.start() < split_at_utc < range.end() - decision_interval`, `decision_interval`·`execution_resolution` 모두 정렬)여야 한다. 첫 구간이 경계 판단을 평가하고 두 번째 구간이 미체결 의도를 정산하며 공유 현금·전략·regime 상태를 이어 실행한다. 요약에 `split_at_utc`가 기록되며 내부 분할이 단일 run 이벤트 한도를 높이지는 않는다(독립 `BACKTEST`의 `execution_resolution` interior open과 구분).
-   - 제약: gross + reserve ≤ 1, `latency_ms` 0, 수동(passive) 체결 정책 미지원
+   - 제약: gross + reserve ≤ 1, `latency_ms` 0, 수동(passive) 체결 정책(`PASSIVE_BUY`/`PASSIVE_LIMIT`) 미지원. 단, `ExperimentSpec.protection`(`PositionProtectionPolicy`: `hard_stop_loss_bps`, `take_profit_bps`, `trailing_stop_bps`, `intrabar_path`)은 독립 백테스트와 동일한 OCO 보호 규칙으로 지원된다.
 3. 선택으로 `regime` 게이트를 넣는다: `classifier`(revision 문자열,
    sma_long/sma_mid/sma_short, slope/vol/atr lookback, 선택적
    high/low_vol_annualized)와 `rules`(trend_up/trend_down/chop/unknown 각각
@@ -101,7 +101,7 @@ tuples의 wire 형식은 `{"kind":"tuples","tuples":[{"entry_length":{"integer":
 ## 4. 해석 수칙
 
 - **total return 하나로 성공 판단 금지.** MDD 감소, turnover, rejected
-  signal 이유 분포, benchmark 대비 excess를 함께 본다.
+  signal 이유 분포, benchmark 대비 excess를 함께 본다. 후보 스윕이나 반복 탐색 후에는 `result_query({action:"diagnostic_digest", run_id, model_id?, trial_count})`에 누적 시도 후보 수(`trial_count`)를 넣어 다중 가설 검정 보정 지표인 **Probabilistic Sharpe Ratio (`psr`)**·**Deflated Sharpe Ratio (`dsr`)** 및 `overfit_risk`를 함께 점검한다.
 - 거절된 신호는 실패가 아니라 자본 제약의 기록이다. `rejection` facts의
   이유(INSUFFICIENT_CASH, GROSS_EXPOSURE_CAP 등)로 자본 배분 병목을 읽는다.
 - regime 게이팅 비교는 always-on vs 게이팅을 같은 기간·비용으로 나란히
