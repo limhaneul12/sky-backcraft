@@ -41,7 +41,7 @@ pub(super) struct DesktopApiState {
         dead_code,
         reason = "retained in DesktopApiState for desktop runtime handlers"
     )]
-    pub(super) exchange: Option<crate::upbit::UpbitExchangeService>,
+    pub(super) exchange: Option<backcraft_upbit::upbit::UpbitExchangeService>,
 }
 
 /// Request payload for `POST /desktop/ui/oauth-revoke`.
@@ -106,8 +106,8 @@ pub fn router_with_runtime(
     database: DatabaseHandle,
     oauth: Option<OAuthState>,
     jobs: crate::jobs::JobService,
-    exchange: crate::upbit::UpbitExchangeService,
-    controllers: &crate::upbit::ExchangeControllers,
+    exchange: backcraft_upbit::upbit::UpbitExchangeService,
+    controllers: &backcraft_upbit::upbit::ExchangeControllers,
 ) -> Router {
     let priority_database = database.with_priority_default();
     let mut trading_control =

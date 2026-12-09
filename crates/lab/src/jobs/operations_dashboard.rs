@@ -7,8 +7,8 @@ use crate::contracts::{
     DebriefEquityObservation, LabError, ProbeCount, RealtimeStatus, UtcTimestamp,
 };
 use crate::storage::Store;
-use crate::upbit::execution::LiveExecutionPolicy;
 use backcraft_reporting::reporting::{metrics, operational_regime};
+use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
 use serde_json::Value;
 
 impl JobService {

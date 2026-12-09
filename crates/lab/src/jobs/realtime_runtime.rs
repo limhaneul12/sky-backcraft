@@ -1,14 +1,14 @@
 use super::JobService;
 use crate::contracts::{RealtimeConnectionState, RealtimeFeedStatus, RealtimeStatus, UtcTimestamp};
 use crate::realtime::{PublicMarketFeed, PublicMarketFeedConfig, PublicMarketFeedRuntime};
-use crate::upbit::client::UpbitPrivateClient;
-use crate::upbit::realtime::{
+use crate::{contracts::LabError, storage::owner::DatabaseHandle};
+use backcraft_market::market_data::UpbitClient;
+use backcraft_upbit::upbit::client::UpbitPrivateClient;
+use backcraft_upbit::upbit::realtime::{
     PrivateRealtimeConsumer, PrivateRealtimeError, PrivateRealtimeProducer,
     private_account_realtime_channels, run_private_account_stream,
     run_private_account_stream_for_generation,
 };
-use crate::{contracts::LabError, storage::owner::DatabaseHandle};
-use backcraft_market::market_data::UpbitClient;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
@@ -271,10 +271,10 @@ pub(super) async fn run_owned_runtime(
                         .automation_live_venue
                         .private_readiness_fence();
                     let health = readiness.snapshot();
-                    if health.state != crate::upbit::realtime::PrivateRealtimeState::Error {
+                    if health.state != backcraft_upbit::upbit::realtime::PrivateRealtimeState::Error {
                         readiness.mark_owner_failure(
                             health.generation,
-                            crate::upbit::realtime::PrivateRealtimeFailure::InternalState,
+                            backcraft_upbit::upbit::realtime::PrivateRealtimeFailure::InternalState,
                         );
                     }
                     tracing::error!(
@@ -460,16 +460,24 @@ fn realtime_status_after_join(service: &JobService) {
 fn private_status(client: &UpbitPrivateClient) -> RealtimeFeedStatus {
     let health = client.private_readiness_fence().snapshot();
     let state = match health.state {
-        crate::upbit::realtime::PrivateRealtimeState::Idle => RealtimeConnectionState::Idle,
-        crate::upbit::realtime::PrivateRealtimeState::Connecting => {
+        backcraft_upbit::upbit::realtime::PrivateRealtimeState::Idle => {
+            RealtimeConnectionState::Idle
+        }
+        backcraft_upbit::upbit::realtime::PrivateRealtimeState::Connecting => {
             RealtimeConnectionState::Connecting
         }
-        crate::upbit::realtime::PrivateRealtimeState::Recovering => {
+        backcraft_upbit::upbit::realtime::PrivateRealtimeState::Recovering => {
             RealtimeConnectionState::Recovering
         }
-        crate::upbit::realtime::PrivateRealtimeState::Ready => RealtimeConnectionState::Ready,
-        crate::upbit::realtime::PrivateRealtimeState::Stopped => RealtimeConnectionState::Stopped,
-        crate::upbit::realtime::PrivateRealtimeState::Error => RealtimeConnectionState::Error,
+        backcraft_upbit::upbit::realtime::PrivateRealtimeState::Ready => {
+            RealtimeConnectionState::Ready
+        }
+        backcraft_upbit::upbit::realtime::PrivateRealtimeState::Stopped => {
+            RealtimeConnectionState::Stopped
+        }
+        backcraft_upbit::upbit::realtime::PrivateRealtimeState::Error => {
+            RealtimeConnectionState::Error
+        }
     };
     RealtimeFeedStatus {
         state,

@@ -1152,7 +1152,7 @@ struct McpServeConfig {
     desktop_access_token: Option<String>,
     trading_mcp: bool,
     live_order_control: bool,
-    live_policy: spot_lab::upbit::execution::LiveExecutionPolicy,
+    live_policy: backcraft_upbit::upbit::execution::LiveExecutionPolicy,
 }
 
 impl McpServeConfig {
@@ -1196,9 +1196,9 @@ impl McpServeConfig {
             return Err(LabError::InvalidConfig("--trading-mcp requires OAuth; anonymous and legacy bearer transports cannot gain trading access".into()));
         }
         let live_policy = if live_order_control {
-            spot_lab::upbit::execution::LiveExecutionPolicy::OperatorEnabled
+            backcraft_upbit::upbit::execution::LiveExecutionPolicy::OperatorEnabled
         } else {
-            spot_lab::upbit::execution::LiveExecutionPolicy::Disabled
+            backcraft_upbit::upbit::execution::LiveExecutionPolicy::Disabled
         };
         let auth = server_auth_config(args)?;
         let desktop_access_token = desktop_access_token_from_env()?;
@@ -1848,7 +1848,8 @@ async fn run_mcp_serve(
     } else {
         None
     };
-    let public_upbit_exchange = spot_lab::upbit::UpbitExchangeService::credential_free_mock();
+    let public_upbit_exchange =
+        backcraft_upbit::upbit::UpbitExchangeService::credential_free_mock();
     let desktop_upbit_exchange: Option<ControlledExchange> = if desktop_access_token.is_some()
         || trading_mcp
     {
@@ -1856,18 +1857,18 @@ async fn run_mcp_serve(
         // controller; start-up hands it to the control services below.
         let (exchange, controllers) = if live_order_control {
             if trading_mcp {
-                spot_lab::upbit::UpbitExchangeService::init_from_env_with_policy_and_send_gate(
+                backcraft_upbit::upbit::UpbitExchangeService::init_from_env_with_policy_and_send_gate(
                     Some(&data_root), live_policy,
                 )
             } else {
-                spot_lab::upbit::UpbitExchangeService::init_from_env_or_mock_with_policy_and_send_gate(
+                backcraft_upbit::upbit::UpbitExchangeService::init_from_env_or_mock_with_policy_and_send_gate(
                     Some(&data_root), live_policy,
                 )
             }
         } else if trading_mcp {
-            spot_lab::upbit::UpbitExchangeService::init_from_env_with_policy(Some(&data_root), live_policy)
+            backcraft_upbit::upbit::UpbitExchangeService::init_from_env_with_policy(Some(&data_root), live_policy)
         } else {
-            spot_lab::upbit::UpbitExchangeService::init_from_env_or_mock(Some(&data_root))
+            backcraft_upbit::upbit::UpbitExchangeService::init_from_env_or_mock(Some(&data_root))
         }
         .map_err(|error| {
             LabError::InvalidConfig(format!("initialize private Upbit service: {error}"))
@@ -1913,7 +1914,7 @@ async fn run_mcp_serve(
             .map_err(LabError::InvalidConfig)?;
     }
     let automation_private_venue = desktop_upbit_exchange.as_ref().map_or_else(
-        spot_lab::upbit::client::UpbitPrivateClient::new_mock,
+        backcraft_upbit::upbit::client::UpbitPrivateClient::new_mock,
         |(exchange, _)| exchange.client().clone(),
     );
     let automation_risk_control = desktop_upbit_exchange.as_ref().map_or_else(
@@ -2191,8 +2192,8 @@ async fn run_mcp_serve(
 
 /// An exchange service with the control capabilities its constructor returned.
 type ControlledExchange = (
-    spot_lab::upbit::UpbitExchangeService,
-    spot_lab::upbit::ExchangeControllers,
+    backcraft_upbit::upbit::UpbitExchangeService,
+    backcraft_upbit::upbit::ExchangeControllers,
 );
 type DedicatedLaneHandle = tokio::task::JoinHandle<std::io::Result<()>>;
 type DedicatedLaneOutcome = Result<std::io::Result<()>, tokio::task::JoinError>;
@@ -3130,13 +3131,13 @@ fn run_schemas(args: &[String]) -> Result<(), LabError> {
         (
             "live-order-control-request",
             schema_json(&schemars::schema_for!(
-                spot_lab::upbit::live_order_control::LiveOrderControlRequest
+                backcraft_upbit::upbit::live_order_control::LiveOrderControlRequest
             ))?,
         ),
         (
             "live-order-control-response",
             schema_json(&schemars::schema_for!(
-                spot_lab::upbit::live_order_control::LiveOrderControlResponse
+                backcraft_upbit::upbit::live_order_control::LiveOrderControlResponse
             ))?,
         ),
         (
@@ -3641,13 +3642,13 @@ fn run_schemas(args: &[String]) -> Result<(), LabError> {
         (
             "mcp-trading-control-request",
             schema_json(&schemars::schema_for!(
-                spot_lab::upbit::control::TradingControlRequest
+                backcraft_upbit::upbit::control::TradingControlRequest
             ))?,
         ),
         (
             "mcp-trading-control-status",
             schema_json(&schemars::schema_for!(
-                spot_lab::upbit::control::TradingControlStatus
+                backcraft_upbit::upbit::control::TradingControlStatus
             ))?,
         ),
         (
@@ -4584,7 +4585,7 @@ mod tests {
         let jobs =
             spot_lab::jobs::JobRuntime::start(owner.handle(), upbit.clone(), root.0.clone(), None)
                 .await?;
-        let public_exchange = spot_lab::upbit::UpbitExchangeService::credential_free_mock();
+        let public_exchange = backcraft_upbit::upbit::UpbitExchangeService::credential_free_mock();
         let oauth = spot_lab::oauth::OAuthState::new(
             "https://skybackcraft.store",
             "owner-code-1234567890".into(),
@@ -4669,7 +4670,7 @@ mod tests {
         let jobs =
             spot_lab::jobs::JobRuntime::start(owner.handle(), upbit.clone(), root.0.clone(), None)
                 .await?;
-        let exchange = spot_lab::upbit::UpbitExchangeService::credential_free_mock();
+        let exchange = backcraft_upbit::upbit::UpbitExchangeService::credential_free_mock();
         let token = "b".repeat(64);
         let cancellation = tokio_util::sync::CancellationToken::new();
         let realtime_tasks = RealtimeEventTasks::default();

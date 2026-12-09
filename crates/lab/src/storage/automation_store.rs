@@ -19,16 +19,16 @@ use crate::contracts::{
     QuoteAmount, RequestId, UtcTimestamp, observation_digest, parse_day_start_utc,
     validate_frozen_policy,
 };
-#[cfg(test)]
-use crate::upbit::client::UpbitOrderChance;
-use crate::upbit::client::{UpbitAccountBalance, UpbitOrderDetail};
-use crate::upbit::execution::LiveExecutionPolicy;
 use backcraft_engine::automation::{
     AutomationCancelPreparation, AutomationDueSessionCursor, AutomationDueSessionPage,
     AutomationOrderAdmission, AutomationOrderDispatch, AutomationPendingCancelRequest,
     AutomationPendingIntent, AutomationPendingLifecycleRequest, AutomationPendingOrder,
     AutomationRuntimeRecord, VerifiedMarketRules, validate_order_update,
 };
+#[cfg(test)]
+use backcraft_upbit::upbit::client::UpbitOrderChance;
+use backcraft_upbit::upbit::client::{UpbitAccountBalance, UpbitOrderDetail};
+use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -2525,7 +2525,7 @@ impl Store {
             if latest_fill_recorded_at.is_some_and(|fill_at| fill_at >= observed_at) {
                 return Ok((orders, None, None));
             }
-            let balances: Vec<crate::upbit::client::UpbitAccountBalance> =
+            let balances: Vec<backcraft_upbit::upbit::client::UpbitAccountBalance> =
                 serde_json::from_str(&json).map_err(json_error)?;
             Some(
                 match balances.iter().find(|b| b.currency == market.base.code()) {

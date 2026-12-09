@@ -238,11 +238,11 @@ async fn test_auth_and_reconciliation() {
 
 #[tokio::test]
 async fn test_venue_adapter_neutral_conversions_preserve_exact_fields() {
-    use crate::contracts::MarketId;
-    use crate::contracts::venue::{
+    use crate::upbit::client::{ClientError, UpbitAccountBalance};
+    use backcraft_contracts::MarketId;
+    use backcraft_contracts::venue::{
         VenueAccountBalance, VenueClientError, VenueOrderChance, VenueOrderDetail,
     };
-    use crate::upbit::client::{ClientError, UpbitAccountBalance};
     use backcraft_engine::automation::VenueAdapter;
 
     let client = UpbitPrivateClient::new_mock();

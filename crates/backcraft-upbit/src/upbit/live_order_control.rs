@@ -1,7 +1,7 @@
 //! Runtime order-send control and its shared provider-boundary lease.
 
-use crate::contracts::LabError;
 use crate::upbit::control::ExchangeReadMode;
+use backcraft_contracts::LabError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
@@ -59,12 +59,12 @@ impl LiveOrderSendGate {
     }
 
     #[must_use]
-    pub(crate) fn is_enabled(&self) -> bool {
+    pub fn is_enabled(&self) -> bool {
         self.inner.state.lock().is_ok_and(|state| state.enabled)
     }
 
     #[must_use]
-    pub(crate) fn generation(&self) -> u64 {
+    pub fn generation(&self) -> u64 {
         match self.inner.state.lock() {
             Ok(state) => state.generation,
             Err(poisoned) => poisoned.into_inner().generation,
@@ -100,7 +100,11 @@ impl LiveOrderSendController {
     }
 
     /// Close admission synchronously and invalidate every pre-close token.
-    pub(crate) fn close(&self) -> Result<u64, LabError> {
+    ///
+    /// # Errors
+    /// Fails, leaving the gate closed, when its lock was poisoned, and when the
+    /// send generation is exhausted.
+    pub fn close(&self) -> Result<u64, LabError> {
         let mut state = match self.gate.inner.state.lock() {
             Ok(state) => state,
             Err(poisoned) => {
@@ -119,7 +123,11 @@ impl LiveOrderSendController {
     }
 
     /// Open only if no disable or other transition superseded the caller.
-    pub(crate) fn open_if_current(&self, expected_generation: u64) -> Result<bool, LabError> {
+    ///
+    /// # Errors
+    /// Fails, leaving the gate closed, when its lock was poisoned, and when the
+    /// send generation is exhausted.
+    pub fn open_if_current(&self, expected_generation: u64) -> Result<bool, LabError> {
         let mut state = match self.gate.inner.state.lock() {
             Ok(state) => state,
             Err(poisoned) => {
@@ -146,7 +154,7 @@ impl LiveOrderSendController {
         Ok(true)
     }
 
-    pub(crate) async fn drain(&self) {
+    pub async fn drain(&self) {
         loop {
             let notified = self.gate.inner.drained.notified();
             tokio::pin!(notified);
@@ -166,7 +174,7 @@ impl LiveOrderSendController {
         }
     }
 
-    pub(crate) async fn lock_transition(&self) -> tokio::sync::MutexGuard<'_, ()> {
+    pub async fn lock_transition(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.gate.inner.transition.lock().await
     }
 }
@@ -255,7 +263,7 @@ pub struct LiveOrderControlResponse {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct PersistedLiveOrderControlSnapshot {
+pub struct PersistedLiveOrderControlSnapshot {
     pub boot_epoch: String,
     pub sequence: u64,
     pub live_trading_enabled: bool,
@@ -263,13 +271,13 @@ pub(crate) struct PersistedLiveOrderControlSnapshot {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct PersistedLiveOrderControlOutcome {
+pub struct PersistedLiveOrderControlOutcome {
     pub snapshot: PersistedLiveOrderControlSnapshot,
     pub receipt: LiveOrderControlReceipt,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) enum LiveOrderControlBegin {
+pub enum LiveOrderControlBegin {
     Pending(PersistedLiveOrderControlSnapshot),
     ExistingPending(PersistedLiveOrderControlSnapshot),
     Complete(PersistedLiveOrderControlOutcome),

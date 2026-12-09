@@ -95,7 +95,7 @@ pub struct TradingControlStatus {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Eq, PartialEq)]
-pub(crate) struct PersistedControlSnapshot {
+pub struct PersistedControlSnapshot {
     pub state: TradingControlState,
     pub sequence: u64,
     pub observed_at_utc: String,
@@ -104,19 +104,19 @@ pub(crate) struct PersistedControlSnapshot {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Eq, PartialEq)]
-pub(crate) struct PersistedControlOutcome {
+pub struct PersistedControlOutcome {
     pub snapshot: PersistedControlSnapshot,
     pub receipt: TradingControlReceipt,
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct ControlDecisionContext {
+pub struct ControlDecisionContext {
     pub live_trading_enabled: bool,
     pub approval_valid: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct ControlDecision {
+pub struct ControlDecision {
     pub state: TradingControlState,
     pub order_admission_blocked: bool,
     pub emergency_latched: bool,
@@ -125,7 +125,7 @@ pub(crate) struct ControlDecision {
 }
 
 #[must_use]
-pub(crate) fn decide_transition(
+pub fn decide_transition(
     action: TradingControlAction,
     current: &PersistedControlSnapshot,
     context: ControlDecisionContext,

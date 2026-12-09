@@ -1,13 +1,20 @@
 //! Loopback fixtures shared by the private-client tests and by the runtime
 //! control-service tests that drive the client against a local socket.
 
+#![expect(
+    clippy::unwrap_used,
+    clippy::missing_panics_doc,
+    clippy::must_use_candidate,
+    reason = "test fixtures fail loudly on malformed literals"
+)]
+
 use super::{
     AutomationOrderIdentifier, AutomationOrderKind, AutomationOrderRequest, AutomationSide,
 };
-use crate::contracts::MarketId;
+use backcraft_contracts::MarketId;
 use tokio::io::AsyncReadExt as _;
 
-pub(crate) fn intent(side: AutomationSide, order: AutomationOrderKind) -> AutomationOrderRequest {
+pub fn intent(side: AutomationSide, order: AutomationOrderKind) -> AutomationOrderRequest {
     AutomationOrderRequest {
         client_identifier: AutomationOrderIdentifier::try_from("automation-wire-1".to_owned())
             .unwrap(),
@@ -17,7 +24,7 @@ pub(crate) fn intent(side: AutomationSide, order: AutomationOrderKind) -> Automa
     }
 }
 
-pub(crate) fn response(identifier: &str, state: &str) -> Vec<u8> {
+pub fn response(identifier: &str, state: &str) -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({
         "uuid":"order-wire-1", "identifier":identifier, "side":"bid", "ord_type":"price",
         "price":"100", "state":state, "market":"KRW-BTC", "created_at":"2026-10-14T00:00:00Z",
@@ -29,7 +36,7 @@ pub(crate) fn response(identifier: &str, state: &str) -> Vec<u8> {
     .unwrap()
 }
 
-pub(crate) async fn read_bounded_request(stream: &mut tokio::net::TcpStream) -> Vec<u8> {
+pub async fn read_bounded_request(stream: &mut tokio::net::TcpStream) -> Vec<u8> {
     let mut request = Vec::new();
     loop {
         let mut bytes = [0_u8; 2048];

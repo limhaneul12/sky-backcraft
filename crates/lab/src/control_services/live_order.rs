@@ -4,9 +4,9 @@
 
 use crate::contracts::LabError;
 use crate::storage::owner::DatabaseHandle;
-use crate::upbit::control::ExchangeReadMode;
-use crate::upbit::execution::LiveExecutionPolicy;
-use crate::upbit::live_order_control::{
+use backcraft_upbit::upbit::control::ExchangeReadMode;
+use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
+use backcraft_upbit::upbit::live_order_control::{
     LiveOrderControlAction, LiveOrderControlBegin, LiveOrderControlReceipt,
     LiveOrderControlRequest, LiveOrderControlResponse, LiveOrderSendController,
     PersistedLiveOrderControlOutcome, PersistedLiveOrderControlSnapshot,
@@ -456,7 +456,7 @@ fn validate_request_id(request_id: Option<&str>) -> Result<(), LabError> {
 mod tests {
     use super::*;
     use crate::storage::owner::DatabaseOwner;
-    use crate::upbit::live_order_control::{LiveOrderControlOutcome, LiveOrderSendGate};
+    use backcraft_upbit::upbit::live_order_control::{LiveOrderControlOutcome, LiveOrderSendGate};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 

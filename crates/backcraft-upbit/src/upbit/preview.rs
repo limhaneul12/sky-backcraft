@@ -118,7 +118,7 @@ impl OrderPreview {
     pub fn build(req: OrderPreviewRequest, now: DateTime<Utc>) -> Result<Self, PreviewError> {
         // 1. Canonical Upbit KRW market check (KRW-<SYMBOL>)
         let market = req.market.to_uppercase();
-        if crate::contracts::MarketId::parse_upbit(&market).is_err() {
+        if backcraft_contracts::MarketId::parse_upbit(&market).is_err() {
             return Err(PreviewError::DisallowedMarket(req.market));
         }
 
@@ -641,15 +641,15 @@ mod tests {
                 "docs/examples/policy-create-daytrader-rules.json drifted from committed CI fixture"
             );
         }
-        let write: crate::contracts::PolicyWrite = serde_json::from_str(FIXTURE_RAW).unwrap();
+        let write: backcraft_contracts::PolicyWrite = serde_json::from_str(FIXTURE_RAW).unwrap();
         match write {
-            crate::contracts::PolicyWrite::Create { definition, .. } => {
+            backcraft_contracts::PolicyWrite::Create { definition, .. } => {
                 definition.validate().unwrap();
             }
-            crate::contracts::PolicyWrite::Revise { .. }
-            | crate::contracts::PolicyWrite::Sweep { .. }
-            | crate::contracts::PolicyWrite::Preflight { .. }
-            | crate::contracts::PolicyWrite::CompilePreview { .. } => {
+            backcraft_contracts::PolicyWrite::Revise { .. }
+            | backcraft_contracts::PolicyWrite::Sweep { .. }
+            | backcraft_contracts::PolicyWrite::Preflight { .. }
+            | backcraft_contracts::PolicyWrite::CompilePreview { .. } => {
                 panic!("expected PolicyWrite::Create in policy-create-daytrader-rules.json");
             }
         }

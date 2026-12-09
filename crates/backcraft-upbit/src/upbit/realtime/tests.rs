@@ -1,11 +1,11 @@
 use super::*;
-use crate::contracts::automation::{
-    AutomationOrderIdentifier, AutomationOrderKind, AutomationOrderRequest, AutomationSide,
-};
-use crate::contracts::{MarketId, QuoteAmount};
 use crate::upbit::auth::{UpbitCredentials, base64url_encode, hmac_sha256};
 use crate::upbit::client::{ClientError, UpbitPrivateClient};
 use crate::upbit::execution::LiveExecutionPolicy;
+use backcraft_contracts::automation::{
+    AutomationOrderIdentifier, AutomationOrderKind, AutomationOrderRequest, AutomationSide,
+};
+use backcraft_contracts::{MarketId, QuoteAmount};
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};

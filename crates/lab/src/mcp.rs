@@ -24,13 +24,13 @@ use crate::jobs::JobService;
 use crate::oauth::OAuthPermissions;
 use crate::storage::owner::DatabaseHandle;
 use crate::storage::{PolicyDeleteAdmission, ResultPage};
-use crate::upbit::client::{UpbitOrderDetail, UpbitTestOrderRequest};
-use crate::upbit::control::TradingControlRequest;
-use crate::upbit::live_order_control::LiveOrderControlRequest;
-use crate::upbit::preview::{OrderPreview, OrderPreviewRequest};
-use crate::upbit::reconciliation::reconcile_order_detail;
-use crate::upbit::{ExchangeControllers, UpbitExchangeService};
 use backcraft_market::market_data::UpbitClient;
+use backcraft_upbit::upbit::client::{UpbitOrderDetail, UpbitTestOrderRequest};
+use backcraft_upbit::upbit::control::TradingControlRequest;
+use backcraft_upbit::upbit::live_order_control::LiveOrderControlRequest;
+use backcraft_upbit::upbit::preview::{OrderPreview, OrderPreviewRequest};
+use backcraft_upbit::upbit::reconciliation::reconcile_order_detail;
+use backcraft_upbit::upbit::{ExchangeControllers, UpbitExchangeService};
 use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler,
     handler::server::router::tool::ToolRouter,
@@ -604,9 +604,11 @@ fn typed_tool_error(value: &impl Serialize) -> Result<CallToolResult, McpError> 
 
 /// Map Upbit exchange `ClientError` to a structured `McpDiagnosticError`.
 #[allow(clippy::too_many_lines)]
-fn client_error_to_diagnostic(err: &crate::upbit::client::ClientError) -> McpDiagnosticError {
+fn client_error_to_diagnostic(
+    err: &backcraft_upbit::upbit::client::ClientError,
+) -> McpDiagnosticError {
     match err {
-        crate::upbit::client::ClientError::RateLimited { retry_after_seconds } => {
+        backcraft_upbit::upbit::client::ClientError::RateLimited { retry_after_seconds } => {
             McpDiagnosticError {
                 error_code: McpDiagnosticErrorCode::RateLimitExceeded {
                     retry_after_secs: *retry_after_seconds,
@@ -622,7 +624,7 @@ fn client_error_to_diagnostic(err: &crate::upbit::client::ClientError) -> McpDia
                 required_scope: None,
             }
         }
-        crate::upbit::client::ClientError::ProviderBlocked => McpDiagnosticError {
+        backcraft_upbit::upbit::client::ClientError::ProviderBlocked => McpDiagnosticError {
             error_code: McpDiagnosticErrorCode::RateLimitExceeded { retry_after_secs: 60 },
             rfc_error: "slow_down".into(),
             error_description: "Upbit provider blocked requests without a retry header".into(),
@@ -630,7 +632,7 @@ fn client_error_to_diagnostic(err: &crate::upbit::client::ClientError) -> McpDia
             retry_after_secs: Some(60),
             required_scope: None,
         },
-        crate::upbit::client::ClientError::Auth(auth_err) => McpDiagnosticError {
+        backcraft_upbit::upbit::client::ClientError::Auth(auth_err) => McpDiagnosticError {
             error_code: McpDiagnosticErrorCode::AuthenticationFailed,
             rfc_error: "invalid_token".into(),
             error_description: format!("Upbit authentication error: {auth_err}"),
@@ -638,7 +640,7 @@ fn client_error_to_diagnostic(err: &crate::upbit::client::ClientError) -> McpDia
             retry_after_secs: None,
             required_scope: None,
         },
-        crate::upbit::client::ClientError::Api { status, body } => match *status {
+        backcraft_upbit::upbit::client::ClientError::Api { status, body } => match *status {
             401 => McpDiagnosticError {
                 error_code: McpDiagnosticErrorCode::AuthenticationFailed,
                 rfc_error: "invalid_token".into(),
@@ -680,7 +682,7 @@ fn client_error_to_diagnostic(err: &crate::upbit::client::ClientError) -> McpDia
                 required_scope: None,
             },
         },
-        crate::upbit::client::ClientError::Network(msg) => McpDiagnosticError {
+        backcraft_upbit::upbit::client::ClientError::Network(msg) => McpDiagnosticError {
             error_code: McpDiagnosticErrorCode::ServerOutage,
             rfc_error: "network_unavailable".into(),
             error_description: format!("Upbit network failure: {msg}"),
@@ -688,7 +690,7 @@ fn client_error_to_diagnostic(err: &crate::upbit::client::ClientError) -> McpDia
             retry_after_secs: Some(10),
             required_scope: None,
         },
-        crate::upbit::client::ClientError::PrivateAccountNotReady => McpDiagnosticError {
+        backcraft_upbit::upbit::client::ClientError::PrivateAccountNotReady => McpDiagnosticError {
             error_code: McpDiagnosticErrorCode::ReconnectNeeded,
             rfc_error: "session_sync_incomplete".into(),
             error_description: "Upbit private account baseline is incomplete or synchronization in progress".into(),
@@ -696,7 +698,7 @@ fn client_error_to_diagnostic(err: &crate::upbit::client::ClientError) -> McpDia
             retry_after_secs: Some(2),
             required_scope: None,
         },
-        crate::upbit::client::ClientError::LiveTradingDisabled => McpDiagnosticError {
+        backcraft_upbit::upbit::client::ClientError::LiveTradingDisabled => McpDiagnosticError {
             error_code: McpDiagnosticErrorCode::InsufficientPermissions,
             rfc_error: "access_denied".into(),
             error_description: "Production exchange trading effects are not authorized on this instance".into(),
@@ -704,7 +706,7 @@ fn client_error_to_diagnostic(err: &crate::upbit::client::ClientError) -> McpDia
             retry_after_secs: None,
             required_scope: Some("trading:control".into()),
         },
-        crate::upbit::client::ClientError::LiveOrderControlDenied => McpDiagnosticError {
+        backcraft_upbit::upbit::client::ClientError::LiveOrderControlDenied => McpDiagnosticError {
             error_code: McpDiagnosticErrorCode::InsufficientPermissions,
             rfc_error: "access_denied".into(),
             error_description: "Runtime order sending gate denied order before provider POST".into(),
@@ -712,7 +714,7 @@ fn client_error_to_diagnostic(err: &crate::upbit::client::ClientError) -> McpDia
             retry_after_secs: None,
             required_scope: Some("trading:control".into()),
         },
-        crate::upbit::client::ClientError::InvalidParams(msg) => McpDiagnosticError {
+        backcraft_upbit::upbit::client::ClientError::InvalidParams(msg) => McpDiagnosticError {
             error_code: McpDiagnosticErrorCode::ToolMismatch,
             rfc_error: "invalid_params".into(),
             error_description: format!("Invalid tool parameters: {msg}"),
@@ -720,7 +722,7 @@ fn client_error_to_diagnostic(err: &crate::upbit::client::ClientError) -> McpDia
             retry_after_secs: None,
             required_scope: None,
         },
-        crate::upbit::client::ClientError::ResponseTooLarge { observed, limit } => {
+        backcraft_upbit::upbit::client::ClientError::ResponseTooLarge { observed, limit } => {
             McpDiagnosticError {
                 error_code: McpDiagnosticErrorCode::ToolMismatch,
                 rfc_error: "response_too_large".into(),
@@ -741,7 +743,7 @@ fn client_error_to_diagnostic(err: &crate::upbit::client::ClientError) -> McpDia
     }
 }
 
-fn upbit_tool_error(err: &crate::upbit::client::ClientError) -> CallToolResult {
+fn upbit_tool_error(err: &backcraft_upbit::upbit::client::ClientError) -> CallToolResult {
     let diagnostic = client_error_to_diagnostic(err);
     let json_text = serde_json::to_string_pretty(&diagnostic).unwrap_or_else(|_| err.to_string());
     let mut meta = MetaObject::new();
@@ -752,7 +754,7 @@ fn upbit_tool_error(err: &crate::upbit::client::ClientError) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(json_text)]).with_meta(Some(meta))
 }
 
-fn preview_tool_error(err: &crate::upbit::preview::PreviewError) -> CallToolResult {
+fn preview_tool_error(err: &backcraft_upbit::upbit::preview::PreviewError) -> CallToolResult {
     let diagnostic = McpDiagnosticError {
         error_code: McpDiagnosticErrorCode::ToolMismatch,
         rfc_error: "invalid_preview".into(),

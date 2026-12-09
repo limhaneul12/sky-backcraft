@@ -29,6 +29,7 @@ SOURCE_CRATES = (
     "crates/backcraft-research",
     "crates/backcraft-reporting",
     "crates/backcraft-paper",
+    "crates/backcraft-upbit",
 )
 
 

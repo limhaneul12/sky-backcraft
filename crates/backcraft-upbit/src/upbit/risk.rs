@@ -8,7 +8,7 @@
 //! - Order submission rate limiting / minimum spacing.
 //! - Absolute independence from AI / LLM prompt manipulation.
 
-use crate::contracts::LabError;
+use backcraft_contracts::LabError;
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, HashSet};
@@ -106,11 +106,11 @@ struct AdmissionState {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct SafetyLatchToken(u64);
+pub struct SafetyLatchToken(u64);
 
 impl SafetyLatchToken {
     #[must_use]
-    pub(crate) const fn revision(self) -> u64 {
+    pub const fn revision(self) -> u64 {
         self.0
     }
 }
@@ -174,7 +174,7 @@ impl RiskGuard {
     /// # Errors
     /// Rejects while order admission is paused, emergency-stopped, or awaiting
     /// authoritative readback of a safety transition.
-    pub(crate) fn with_order_admission<T>(
+    pub fn with_order_admission<T>(
         &self,
         claim: impl FnOnce() -> Result<T, LabError>,
     ) -> Result<T, LabError> {
@@ -200,7 +200,11 @@ impl RiskGuard {
     ///
     /// Emergency transitions still fence the closure at the same linearization
     /// point as `with_order_admission`; ordinary Pause transitions do not.
-    pub(crate) fn with_mock_order_admission<T>(
+    ///
+    /// # Errors
+    /// Rejects while an Emergency Stop is active or pending readback, and
+    /// propagates the closure's error.
+    pub fn with_mock_order_admission<T>(
         &self,
         claim: impl FnOnce() -> Result<T, LabError>,
     ) -> Result<T, LabError> {
@@ -228,7 +232,7 @@ impl RiskGuard {
     /// # Errors
     /// Rejects while order admission is paused, emergency-stopped, or awaiting
     /// authoritative readback of a safety transition.
-    pub(crate) fn authorize_order_effect(&self) -> Result<(), LabError> {
+    pub fn authorize_order_effect(&self) -> Result<(), LabError> {
         self.with_order_admission(|| Ok(()))
     }
 
@@ -265,7 +269,7 @@ impl RiskGuard {
         }
 
         // 2. Market allowlist check
-        if crate::contracts::MarketId::parse_upbit(market).is_err()
+        if backcraft_contracts::MarketId::parse_upbit(market).is_err()
             || (!self.config.allowed_markets.is_empty()
                 && !self.config.allowed_markets.contains(market))
         {
@@ -348,7 +352,7 @@ impl RiskGuardController {
 
     /// Close new-order admission before publishing a durable safety command.
     #[must_use]
-    pub(crate) fn latch_order_admission(&self, emergency: bool) -> SafetyLatchToken {
+    pub fn latch_order_admission(&self, emergency: bool) -> SafetyLatchToken {
         let mut admission = self
             .guard
             .admission
@@ -396,7 +400,7 @@ impl RiskGuardController {
 
     /// Resolve the exact safety latch after its durable command is read back.
     #[must_use]
-    pub(crate) fn resolve_safety_latch(
+    pub fn resolve_safety_latch(
         &self,
         token: SafetyLatchToken,
         blocked: bool,

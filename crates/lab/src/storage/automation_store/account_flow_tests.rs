@@ -79,10 +79,10 @@ impl Fixture {
         let account = format!("live:upbit:{}", "a".repeat(64));
         let start = UtcTimestamp::parse_rfc3339("2026-10-15T12:00:00Z")?;
         store.apply_trading_control(
-            crate::upbit::control::TradingControlAction::Start,
+            backcraft_upbit::upbit::control::TradingControlAction::Start,
             "account-flow-control-start",
             0,
-            crate::upbit::control::ControlDecisionContext {
+            backcraft_upbit::upbit::control::ControlDecisionContext {
                 live_trading_enabled: true,
                 approval_valid: true,
             },
@@ -595,10 +595,10 @@ fn acknowledgement_refuses_reserved_orders_and_the_emergency_latch() -> Result<(
     )
     .map_err(|_| LabError::DataCorrupt("control sequence".into()))?;
     latched.store.apply_trading_control(
-        crate::upbit::control::TradingControlAction::EmergencyStop,
+        backcraft_upbit::upbit::control::TradingControlAction::EmergencyStop,
         "account-flow-emergency",
         control_sequence,
-        crate::upbit::control::ControlDecisionContext {
+        backcraft_upbit::upbit::control::ControlDecisionContext {
             live_trading_enabled: true,
             approval_valid: true,
         },

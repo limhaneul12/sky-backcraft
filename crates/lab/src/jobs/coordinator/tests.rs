@@ -170,7 +170,7 @@ async fn shared_public_feed_drives_paper_and_mock_from_one_confirmed_candle()
         PolicySignalExpiry, PolicyTarget, PolicyWrite, QuoteAmount, RequestId, RulesProgram,
         TickBand, UtcTimestamp, Weight,
     };
-    use crate::upbit::execution::LiveExecutionPolicy;
+    use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
 
     let root = TempRoot::new("shared-public-feed-paper-mock");
     let owner = DatabaseOwner::open(root.0.clone())?;
@@ -336,9 +336,12 @@ async fn shared_public_feed_drives_paper_and_mock_from_one_confirmed_candle()
     let runtime = JobRuntime::start_with_test_market_feed_config(
         database.clone(),
         UpbitClient::synthetic_local(&format!("http://{rest_address}"))?,
-        crate::upbit::client::UpbitPrivateClient::new_mock(),
+        backcraft_upbit::upbit::client::UpbitPrivateClient::new_mock(),
         std::sync::Arc::new(
-            crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default()).1,
+            backcraft_upbit::upbit::risk::RiskGuard::new(
+                backcraft_upbit::upbit::risk::RiskConfig::default(),
+            )
+            .1,
         ),
         root.0.clone(),
         Some("shared-feed-test".into()),
@@ -889,9 +892,12 @@ async fn coordinator_bootstraps_cold_mtf_feed_keys_when_durable_candles_are_alre
     let runtime = JobRuntime::start_with_test_market_feed_config(
         database.clone(),
         rest_client,
-        crate::upbit::client::UpbitPrivateClient::new_mock(),
+        backcraft_upbit::upbit::client::UpbitPrivateClient::new_mock(),
         std::sync::Arc::new(
-            crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default()).1,
+            backcraft_upbit::upbit::risk::RiskGuard::new(
+                backcraft_upbit::upbit::risk::RiskConfig::default(),
+            )
+            .1,
         ),
         root.0.clone(),
         Some("cold-mtf-feed-cache-test".into()),

@@ -15,7 +15,7 @@ use crate::contracts::{
     CandleObservation, ContentHash, LabError, MarketId, ObservationId, PriceKrw, QuoteAmount,
     RequestId, UtcTimestamp, observation_digest, parse_day_start_utc,
 };
-use crate::upbit::client::UpbitAccountBalance;
+use backcraft_upbit::upbit::client::UpbitAccountBalance;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, BTreeSet};

@@ -8,15 +8,15 @@
 //! - No withdrawal/transfer endpoint.
 //! - Mock mode support for hermetic offline testing and verification.
 
-use crate::contracts::automation::{
-    AutomationOrderIdentifier, AutomationOrderKind, AutomationOrderRequest, AutomationSide,
-};
 use crate::upbit::auth::{
     AuthError, UPBIT_PRODUCTION_HOST, UpbitCredentials, verify_host_allowlist,
 };
 use crate::upbit::execution::LiveExecutionPolicy;
 use crate::upbit::live_order_control::LiveOrderSendGate;
 use crate::upbit::realtime::PrivateReadinessFence;
+use backcraft_contracts::automation::{
+    AutomationOrderIdentifier, AutomationOrderKind, AutomationOrderRequest, AutomationSide,
+};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -208,7 +208,7 @@ pub struct UpbitPrivateClient {
     live_order_send_gate: Option<LiveOrderSendGate>,
     rate_limit: Arc<Mutex<RateLimitState>>,
     private_readiness: Arc<OnceLock<PrivateReadinessFence>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     effect_fixture: bool,
 }
 
@@ -244,7 +244,7 @@ impl UpbitPrivateClient {
             live_order_send_gate: None,
             rate_limit: Arc::new(Mutex::new(RateLimitState::new())),
             private_readiness: Arc::new(OnceLock::new()),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             effect_fixture: false,
         })
     }
@@ -277,7 +277,7 @@ impl UpbitPrivateClient {
             live_order_send_gate: None,
             rate_limit: Arc::new(Mutex::new(RateLimitState::new())),
             private_readiness: Arc::new(OnceLock::new()),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             effect_fixture: false,
         }
     }
@@ -309,8 +309,12 @@ impl UpbitPrivateClient {
 
     /// Construct a test-only authenticated client pinned to an exact loopback
     /// HTTP origin. Production clients cannot override Upbit's host.
-    #[cfg(test)]
-    pub(crate) fn loopback_fixture(
+    ///
+    /// # Errors
+    /// Rejects a base URL that is not an exact `http://127.0.0.1:<port>` origin
+    /// and reports HTTP client construction failures.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn loopback_fixture(
         base_url: &str,
         live_execution_policy: LiveExecutionPolicy,
     ) -> Result<Self, ClientError> {
@@ -323,8 +327,12 @@ impl UpbitPrivateClient {
 
     /// Test-only loopback client whose final order POST shares `live_order_send_gate`,
     /// as `new_live_with_policy_and_send_gate` does for the production host.
-    #[cfg(test)]
-    pub(crate) fn loopback_fixture_with_send_gate(
+    ///
+    /// # Errors
+    /// Rejects a base URL that is not an exact `http://127.0.0.1:<port>` origin
+    /// and reports HTTP client construction failures.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn loopback_fixture_with_send_gate(
         base_url: &str,
         live_execution_policy: LiveExecutionPolicy,
         live_order_send_gate: LiveOrderSendGate,
@@ -335,8 +343,12 @@ impl UpbitPrivateClient {
     }
 
     /// Construct an isolated loopback client with explicitly supplied test credentials.
-    #[cfg(test)]
-    pub(crate) fn loopback_fixture_with_credentials(
+    ///
+    /// # Errors
+    /// Rejects a base URL that is not an exact `http://127.0.0.1:<port>` origin
+    /// and reports HTTP client construction failures.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn loopback_fixture_with_credentials(
         base_url: &str,
         live_execution_policy: LiveExecutionPolicy,
         credentials: UpbitCredentials,
@@ -390,7 +402,7 @@ impl UpbitPrivateClient {
     /// Install or retrieve this client's shared private-stream fence.
     /// Every clone of this client observes the same readiness generation.
     #[must_use]
-    pub(crate) fn private_readiness_fence(&self) -> PrivateReadinessFence {
+    pub fn private_readiness_fence(&self) -> PrivateReadinessFence {
         self.private_readiness
             .get_or_init(PrivateReadinessFence::new)
             .clone()
@@ -783,14 +795,14 @@ impl UpbitPrivateClient {
     }
 
     #[cfg_attr(
-        not(test),
+        not(any(test, feature = "test-support")),
         expect(
             clippy::unused_self,
             reason = "production cancellation is denied; test builds inspect the per-client loopback fixture"
         )
     )]
     fn check_cancellation_gate(&self) -> Result<(), ClientError> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if self.effect_fixture {
             return Ok(());
         }
@@ -806,7 +818,7 @@ impl UpbitPrivateClient {
         reason = "test builds use the per-client loopback fixture; production checks the fixed allowlist"
     )]
     fn verify_request_host(&self, url: &str) -> Result<(), ClientError> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if self.effect_fixture {
             let parsed = reqwest::Url::parse(url)
                 .map_err(|error| ClientError::InvalidParams(error.to_string()))?;
@@ -932,7 +944,7 @@ impl UpbitPrivateClient {
         }
         let mut params = Vec::new();
         if let Some(market) = market {
-            let market = crate::contracts::MarketId::parse_upbit(market)
+            let market = backcraft_contracts::MarketId::parse_upbit(market)
                 .map_err(|error| ClientError::InvalidParams(error.to_string()))?;
             params.push(format!("market={}", market.code()));
         }
@@ -1012,7 +1024,7 @@ impl UpbitPrivateClient {
         }
         let mut params = Vec::new();
         if let Some(market) = market {
-            let market = crate::contracts::MarketId::parse_upbit(market)
+            let market = backcraft_contracts::MarketId::parse_upbit(market)
                 .map_err(|error| ClientError::InvalidParams(error.to_string()))?;
             params.push(format!("market={}", market.code()));
         }
@@ -1192,7 +1204,7 @@ impl UpbitPrivateClient {
     }
 }
 
-impl From<ClientError> for crate::contracts::venue::VenueClientError {
+impl From<ClientError> for backcraft_contracts::venue::VenueClientError {
     fn from(error: ClientError) -> Self {
         match error {
             ClientError::LiveTradingDisabled => Self::LiveTradingDisabled,
@@ -1220,7 +1232,7 @@ impl From<ClientError> for crate::contracts::venue::VenueClientError {
     }
 }
 
-impl From<UpbitAccountBalance> for crate::contracts::venue::VenueAccountBalance {
+impl From<UpbitAccountBalance> for backcraft_contracts::venue::VenueAccountBalance {
     fn from(value: UpbitAccountBalance) -> Self {
         Self {
             currency: value.currency,
@@ -1233,8 +1245,8 @@ impl From<UpbitAccountBalance> for crate::contracts::venue::VenueAccountBalance 
     }
 }
 
-impl From<crate::contracts::venue::VenueAccountBalance> for UpbitAccountBalance {
-    fn from(value: crate::contracts::venue::VenueAccountBalance) -> Self {
+impl From<backcraft_contracts::venue::VenueAccountBalance> for UpbitAccountBalance {
+    fn from(value: backcraft_contracts::venue::VenueAccountBalance) -> Self {
         Self {
             currency: value.currency,
             balance: value.balance,
@@ -1246,7 +1258,7 @@ impl From<crate::contracts::venue::VenueAccountBalance> for UpbitAccountBalance 
     }
 }
 
-impl From<UpbitOrderChance> for crate::contracts::venue::VenueOrderChance {
+impl From<UpbitOrderChance> for backcraft_contracts::venue::VenueOrderChance {
     fn from(value: UpbitOrderChance) -> Self {
         Self {
             bid_fee: value.bid_fee,
@@ -1260,8 +1272,8 @@ impl From<UpbitOrderChance> for crate::contracts::venue::VenueOrderChance {
     }
 }
 
-impl From<crate::contracts::venue::VenueOrderChance> for UpbitOrderChance {
-    fn from(value: crate::contracts::venue::VenueOrderChance) -> Self {
+impl From<backcraft_contracts::venue::VenueOrderChance> for UpbitOrderChance {
+    fn from(value: backcraft_contracts::venue::VenueOrderChance) -> Self {
         Self {
             bid_fee: value.bid_fee,
             ask_fee: value.ask_fee,
@@ -1274,7 +1286,7 @@ impl From<crate::contracts::venue::VenueOrderChance> for UpbitOrderChance {
     }
 }
 
-impl From<UpbitOrderDetail> for crate::contracts::venue::VenueOrderDetail {
+impl From<UpbitOrderDetail> for backcraft_contracts::venue::VenueOrderDetail {
     fn from(value: UpbitOrderDetail) -> Self {
         Self {
             uuid: value.uuid,
@@ -1298,14 +1310,14 @@ impl From<UpbitOrderDetail> for crate::contracts::venue::VenueOrderDetail {
     }
 }
 
-impl From<&UpbitOrderDetail> for crate::contracts::venue::VenueOrderDetail {
+impl From<&UpbitOrderDetail> for backcraft_contracts::venue::VenueOrderDetail {
     fn from(value: &UpbitOrderDetail) -> Self {
         value.clone().into()
     }
 }
 
-impl From<crate::contracts::venue::VenueOrderDetail> for UpbitOrderDetail {
-    fn from(value: crate::contracts::venue::VenueOrderDetail) -> Self {
+impl From<backcraft_contracts::venue::VenueOrderDetail> for UpbitOrderDetail {
+    fn from(value: backcraft_contracts::venue::VenueOrderDetail) -> Self {
         Self {
             uuid: value.uuid,
             identifier: value.identifier,
@@ -1328,10 +1340,10 @@ impl From<crate::contracts::venue::VenueOrderDetail> for UpbitOrderDetail {
     }
 }
 
-impl crate::contracts::venue::AsVenueOrderDetail for UpbitOrderDetail {
+impl backcraft_contracts::venue::AsVenueOrderDetail for UpbitOrderDetail {
     fn as_venue_order_detail(
         &self,
-    ) -> std::borrow::Cow<'_, crate::contracts::venue::VenueOrderDetail> {
+    ) -> std::borrow::Cow<'_, backcraft_contracts::venue::VenueOrderDetail> {
         std::borrow::Cow::Owned(self.into())
     }
 }
@@ -1341,7 +1353,7 @@ impl backcraft_engine::automation::VenueAdapter for UpbitPrivateClient {
         match &self.mode {
             TransportMode::Live(credentials) => format!(
                 "live:upbit:{}",
-                crate::contracts::ContentHash::of_bytes(credentials.access_key().as_bytes())
+                backcraft_contracts::ContentHash::of_bytes(credentials.access_key().as_bytes())
                     .as_str()
             ),
             TransportMode::Mock => "mock:upbit-default".to_owned(),
@@ -1356,7 +1368,7 @@ impl backcraft_engine::automation::VenueAdapter for UpbitPrivateClient {
         &self,
     ) -> backcraft_engine::automation::VenueFuture<
         '_,
-        Vec<crate::contracts::venue::VenueAccountBalance>,
+        Vec<backcraft_contracts::venue::VenueAccountBalance>,
     > {
         Box::pin(async move {
             self.get_accounts()
@@ -1368,8 +1380,8 @@ impl backcraft_engine::automation::VenueAdapter for UpbitPrivateClient {
 
     fn order_chance<'a>(
         &'a self,
-        market: &'a crate::contracts::MarketId,
-    ) -> backcraft_engine::automation::VenueFuture<'a, crate::contracts::venue::VenueOrderChance>
+        market: &'a backcraft_contracts::MarketId,
+    ) -> backcraft_engine::automation::VenueFuture<'a, backcraft_contracts::venue::VenueOrderChance>
     {
         Box::pin(async move {
             self.get_order_chance(&market.code())
@@ -1382,9 +1394,9 @@ impl backcraft_engine::automation::VenueAdapter for UpbitPrivateClient {
     fn submit_order<'a>(
         &'a self,
         request: &'a AutomationOrderRequest,
-        _decision_mark: crate::contracts::PriceKrw,
+        _decision_mark: backcraft_contracts::PriceKrw,
         send_generation: Option<u64>,
-    ) -> backcraft_engine::automation::VenueFuture<'a, crate::contracts::venue::VenueOrderDetail>
+    ) -> backcraft_engine::automation::VenueFuture<'a, backcraft_contracts::venue::VenueOrderDetail>
     {
         Box::pin(async move {
             self.submit_automation_order_with_generation(request, send_generation)
@@ -1399,7 +1411,7 @@ impl backcraft_engine::automation::VenueAdapter for UpbitPrivateClient {
         identifier: &'a AutomationOrderIdentifier,
     ) -> backcraft_engine::automation::VenueFuture<
         'a,
-        Option<crate::contracts::venue::VenueOrderDetail>,
+        Option<backcraft_contracts::venue::VenueOrderDetail>,
     > {
         Box::pin(async move {
             self.automation_order_by_identifier(identifier)
@@ -1412,7 +1424,7 @@ impl backcraft_engine::automation::VenueAdapter for UpbitPrivateClient {
     fn cancel_order<'a>(
         &'a self,
         uuid: &'a str,
-    ) -> backcraft_engine::automation::VenueFuture<'a, crate::contracts::venue::VenueOrderDetail>
+    ) -> backcraft_engine::automation::VenueFuture<'a, backcraft_contracts::venue::VenueOrderDetail>
     {
         Box::pin(async move {
             self.cancel_automation_order(uuid)
@@ -1571,8 +1583,8 @@ async fn process_response(mut res: reqwest::Response) -> Result<(u16, Vec<u8>), 
 
 #[cfg(test)]
 mod automation_adapter_tests;
-#[cfg(test)]
-pub(crate) mod test_support;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 
 #[cfg(test)]
 mod response_tests {

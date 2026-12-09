@@ -14,11 +14,6 @@ use crate::contracts::{
     LabError, PriceKrw, PrivateStreamObservation, PrivateStreamObservationKind, QuoteAmount,
     RawWebSocketTransport, RequestId, UtcTimestamp, VerifiedProviderCoverage, Weight,
 };
-use crate::upbit::client::UpbitOrderDetail;
-use crate::upbit::realtime::{
-    PrivateAccountBaseline, PrivateAccountEvent, PrivateAssetObservation,
-    PrivateOrderEventIdentity, PrivateOrderHistoryScope, PrivateOrderObservation,
-};
 use backcraft_engine::automation::{
     AutomationAccountPosition, AutomationCancelPreparation, AutomationCheckpoint,
     AutomationCursorGap, AutomationOrderAdmission, AutomationOrderDispatch,
@@ -27,6 +22,11 @@ use backcraft_engine::automation::{
     validate_submit_ack_identity, verify_market_rules,
 };
 use backcraft_engine::strategy::StrategyEvaluation;
+use backcraft_upbit::upbit::client::UpbitOrderDetail;
+use backcraft_upbit::upbit::realtime::{
+    PrivateAccountBaseline, PrivateAccountEvent, PrivateAssetObservation,
+    PrivateOrderEventIdentity, PrivateOrderHistoryScope, PrivateOrderObservation,
+};
 use rust_decimal::Decimal;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -104,7 +104,7 @@ fn private_closed_order_windows(
 
 fn automation_mode_enabled(
     mode: AutomationSessionMode,
-    live_execution_policy: crate::upbit::execution::LiveExecutionPolicy,
+    live_execution_policy: backcraft_upbit::upbit::execution::LiveExecutionPolicy,
 ) -> bool {
     match mode {
         #[cfg(test)]
@@ -1032,7 +1032,7 @@ impl JobService {
         &self,
         account_identity: &str,
         observed_at: UtcTimestamp,
-        balances: Vec<crate::upbit::client::UpbitAccountBalance>,
+        balances: Vec<backcraft_upbit::upbit::client::UpbitAccountBalance>,
     ) -> Result<(), LabError> {
         let identity = account_identity.to_owned();
         let received_at = UtcTimestamp::now();
@@ -2504,7 +2504,7 @@ impl JobService {
             .flatten();
         let admission_generation = admission_gate
             .as_ref()
-            .map(crate::upbit::live_order_control::LiveOrderSendGate::generation);
+            .map(backcraft_upbit::upbit::live_order_control::LiveOrderSendGate::generation);
         if admission_gate
             .as_ref()
             .is_some_and(|gate| !gate.is_enabled())
@@ -3625,7 +3625,10 @@ impl JobService {
         evaluation_json: &Value,
         received_at: UtcTimestamp,
         restart_replay: bool,
-        decision_guard: Option<(crate::upbit::live_order_control::LiveOrderSendGate, u64)>,
+        decision_guard: Option<(
+            backcraft_upbit::upbit::live_order_control::LiveOrderSendGate,
+            u64,
+        )>,
     ) -> Result<(), LabError> {
         let replay_guard = decision_guard.clone();
         let session = session_id.clone();
@@ -4083,7 +4086,7 @@ fn private_account_event_generation(event: &PrivateAccountEvent) -> u64 {
 }
 
 fn ensure_private_stream_generation(
-    client: &crate::upbit::client::UpbitPrivateClient,
+    client: &backcraft_upbit::upbit::client::UpbitPrivateClient,
     generation: u64,
 ) -> Result<(), LabError> {
     if client.private_readiness_fence().generation() == generation {
@@ -4152,8 +4155,8 @@ fn private_order_stream_observation(
         "client_identifier": value.client_identifier,
         "market": value.market.code(),
         "side": match value.side {
-            crate::upbit::realtime::PrivateOrderSide::Bid => "BID",
-            crate::upbit::realtime::PrivateOrderSide::Ask => "ASK",
+            backcraft_upbit::upbit::realtime::PrivateOrderSide::Bid => "BID",
+            backcraft_upbit::upbit::realtime::PrivateOrderSide::Ask => "ASK",
         },
         "order_type": value.order_type,
         "state": private_order_state_name(value.state),
@@ -4223,7 +4226,7 @@ fn private_asset_stream_observation(
     }
 }
 
-fn account_balance_payload(value: &crate::upbit::client::UpbitAccountBalance) -> Value {
+fn account_balance_payload(value: &backcraft_upbit::upbit::client::UpbitAccountBalance) -> Value {
     serde_json::json!({
         "currency": value.currency,
         "balance": value.balance.to_string(),
@@ -4261,15 +4264,15 @@ fn decimal_value(value: Option<Decimal>) -> Value {
 }
 
 const fn private_order_state_name(
-    state: crate::upbit::realtime::PrivateOrderState,
+    state: backcraft_upbit::upbit::realtime::PrivateOrderState,
 ) -> &'static str {
     match state {
-        crate::upbit::realtime::PrivateOrderState::Wait => "wait",
-        crate::upbit::realtime::PrivateOrderState::Watch => "watch",
-        crate::upbit::realtime::PrivateOrderState::Trade => "trade",
-        crate::upbit::realtime::PrivateOrderState::Done => "done",
-        crate::upbit::realtime::PrivateOrderState::Cancel => "cancel",
-        crate::upbit::realtime::PrivateOrderState::Prevented => "prevented",
+        backcraft_upbit::upbit::realtime::PrivateOrderState::Wait => "wait",
+        backcraft_upbit::upbit::realtime::PrivateOrderState::Watch => "watch",
+        backcraft_upbit::upbit::realtime::PrivateOrderState::Trade => "trade",
+        backcraft_upbit::upbit::realtime::PrivateOrderState::Done => "done",
+        backcraft_upbit::upbit::realtime::PrivateOrderState::Cancel => "cancel",
+        backcraft_upbit::upbit::realtime::PrivateOrderState::Prevented => "prevented",
     }
 }
 
@@ -4863,7 +4866,7 @@ fn replayed_automation_response(
 
 fn to_upbit_balances(
     balances: Vec<crate::contracts::venue::VenueAccountBalance>,
-) -> Vec<crate::upbit::client::UpbitAccountBalance> {
+) -> Vec<backcraft_upbit::upbit::client::UpbitAccountBalance> {
     balances.into_iter().map(Into::into).collect()
 }
 

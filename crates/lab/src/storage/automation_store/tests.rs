@@ -265,10 +265,10 @@ fn live_activation_reference_is_immutable_and_blocks_unreconciled_balance_change
         let account_identity = format!("live:upbit:{}", "d".repeat(64));
         let now = UtcTimestamp::parse_rfc3339("2026-10-15T12:00:00Z")?;
         let control = store.apply_trading_control(
-            crate::upbit::control::TradingControlAction::Start,
+            backcraft_upbit::upbit::control::TradingControlAction::Start,
             "live-activation-test-control-start",
             0,
-            crate::upbit::control::ControlDecisionContext {
+            backcraft_upbit::upbit::control::ControlDecisionContext {
                 live_trading_enabled: true,
                 approval_valid: true,
             },
@@ -276,7 +276,7 @@ fn live_activation_reference_is_immutable_and_blocks_unreconciled_balance_change
         )?;
         assert_eq!(
             control.snapshot.state,
-            crate::upbit::control::TradingControlState::Running
+            backcraft_upbit::upbit::control::TradingControlState::Running
         );
         let mut risk = baseline_test_risk_policy()?;
         risk.activation_loss_limit_krw = Some(QuoteAmount::new(Decimal::from(1_000))?);
@@ -575,10 +575,10 @@ fn activation_reference_values_existing_coin_at_its_own_time_after_late_mark_ing
         let reference_at = UtcTimestamp::parse_rfc3339("2026-10-15T11:30:00Z")?;
         let received_at = UtcTimestamp::parse_rfc3339("2026-10-15T12:00:00Z")?;
         store.apply_trading_control(
-            crate::upbit::control::TradingControlAction::Start,
+            backcraft_upbit::upbit::control::TradingControlAction::Start,
             "activation-held-coin-control",
             0,
-            crate::upbit::control::ControlDecisionContext {
+            backcraft_upbit::upbit::control::ControlDecisionContext {
                 live_trading_enabled: true,
                 approval_valid: true,
             },

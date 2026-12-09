@@ -13,13 +13,13 @@ use crate::contracts::{
 use crate::jobs::mock_venue::PersistentMockVenue;
 use crate::jobs::{Inner, JobService};
 use crate::storage::owner::DatabaseOwner;
-use crate::upbit::client::{UpbitAccountBalance, UpbitOrderDetail, UpbitPrivateClient};
-use crate::upbit::risk::{RiskConfig, RiskGuard, RiskGuardController};
 use backcraft_engine::automation::{
     AutomationOrderAdmission, AutomationOrderDispatch, VenueAdapter, VenueFuture,
     VerifiedMarketRules,
 };
 use backcraft_market::market_data::UpbitClient;
+use backcraft_upbit::upbit::client::{UpbitAccountBalance, UpbitOrderDetail, UpbitPrivateClient};
+use backcraft_upbit::upbit::risk::{RiskConfig, RiskGuard, RiskGuardController};
 use rust_decimal::Decimal;
 use std::sync::{
     Arc, Mutex,
@@ -203,10 +203,10 @@ fn frozen_policy_fills_through_mock_venue_and_restart_does_not_duplicate_it()
         AutomationOrderState, AutomationSessionState, AutomationSide, MarketId, UtcTimestamp,
     };
     use crate::control_services::TradingControlService;
-    use crate::upbit::control::{
+    use axum::http::StatusCode;
+    use backcraft_upbit::upbit::control::{
         ExchangeReadMode, TradingControlAction, TradingControlRequest, TradingControlState,
     };
-    use axum::http::StatusCode;
 
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
@@ -1455,9 +1455,9 @@ async fn seed_reserved_mock_order(
 async fn live_order_disable_preserves_reserved_mock_orders()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::control_services::LiveOrderControlService;
-    use crate::upbit::control::ExchangeReadMode;
-    use crate::upbit::execution::LiveExecutionPolicy;
-    use crate::upbit::live_order_control::{
+    use backcraft_upbit::upbit::control::ExchangeReadMode;
+    use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
+    use backcraft_upbit::upbit::live_order_control::{
         LiveOrderControlAction, LiveOrderControlRequest, LiveOrderSendGate,
     };
 
@@ -2252,7 +2252,7 @@ fn joined_runtime_applies_pending_stop_before_restart_fence_on_two_starts()
         let started = JobRuntime::start_with_venue(
             database.clone(),
             UpbitClient::synthetic_local("http://127.0.0.1:1")?,
-            crate::upbit::client::UpbitPrivateClient::new_mock(),
+            backcraft_upbit::upbit::client::UpbitPrivateClient::new_mock(),
             root.clone(),
             None,
         )
@@ -2312,7 +2312,7 @@ fn joined_runtime_applies_pending_stop_before_restart_fence_on_two_starts()
         let started = JobRuntime::start_with_venue(
             database.clone(),
             UpbitClient::synthetic_local("http://127.0.0.1:1")?,
-            crate::upbit::client::UpbitPrivateClient::new_mock(),
+            backcraft_upbit::upbit::client::UpbitPrivateClient::new_mock(),
             root.clone(),
             None,
         )
@@ -2604,7 +2604,7 @@ fn live_midnight_baseline_rollover_watchdog_rolls_over_exact_ledger_and_fails_cl
         CandleObservation, CandleRecord, ContentHash, MarketId, ObservationId, UtcTimestamp,
         observation_digest,
     };
-    use crate::upbit::execution::LiveExecutionPolicy;
+    use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
 
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?

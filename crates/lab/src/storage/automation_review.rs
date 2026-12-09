@@ -1002,7 +1002,7 @@ fn find_opening_snapshot(
 fn load_opening_balances(
     connection: &Connection,
     metadata: &OpeningSnapshotMetadata,
-) -> Result<Vec<crate::upbit::client::UpbitAccountBalance>, LabError> {
+) -> Result<Vec<backcraft_upbit::upbit::client::UpbitAccountBalance>, LabError> {
     let raw_sequence = i64::try_from(metadata.sequence)
         .map_err(|_| LabError::ResourceLimit("account snapshot sequence exceeds SQLite".into()))?;
     let balances_json: String = connection
@@ -1017,7 +1017,7 @@ fn load_opening_balances(
             "opening account snapshot payload changed inside its read transaction".into(),
         ));
     }
-    let balances: Vec<crate::upbit::client::UpbitAccountBalance> =
+    let balances: Vec<backcraft_upbit::upbit::client::UpbitAccountBalance> =
         serde_json::from_str(&balances_json).map_err(super::json_error)?;
     if ContentHash::of_value(&balances)? != metadata.balances_digest {
         return Err(LabError::DataCorrupt(
@@ -1028,7 +1028,7 @@ fn load_opening_balances(
 }
 
 fn opening_base_quantity(
-    balances: &[crate::upbit::client::UpbitAccountBalance],
+    balances: &[backcraft_upbit::upbit::client::UpbitAccountBalance],
     base_currency: &str,
 ) -> Result<AssetQuantity, LabError> {
     let mut seen = BTreeSet::new();

@@ -3,9 +3,9 @@
 //! against a loopback socket.
 
 use crate::contracts::{AutomationOrderKind, AutomationSide, QuoteAmount};
-use crate::upbit::client::test_support::{intent, read_bounded_request, response};
-use crate::upbit::client::{ClientError, UpbitPrivateClient};
-use crate::upbit::execution::LiveExecutionPolicy;
+use backcraft_upbit::upbit::client::test_support::{intent, read_bounded_request, response};
+use backcraft_upbit::upbit::client::{ClientError, UpbitPrivateClient};
+use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
 use rust_decimal::Decimal;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt as _;
@@ -18,8 +18,8 @@ use tokio::io::AsyncWriteExt as _;
 async fn managed_disable_waits_for_actual_loopback_post_and_blocks_a_new_one() {
     use crate::control_services::LiveOrderControlService;
     use crate::storage::owner::DatabaseOwner;
-    use crate::upbit::control::ExchangeReadMode;
-    use crate::upbit::live_order_control::{
+    use backcraft_upbit::upbit::control::ExchangeReadMode;
+    use backcraft_upbit::upbit::live_order_control::{
         LiveOrderControlAction, LiveOrderControlRequest, LiveOrderSendGate,
     };
     use std::future::Future as _;
@@ -138,7 +138,7 @@ async fn managed_disable_waits_for_actual_loopback_post_and_blocks_a_new_one() {
     assert!(!off.live_trading_enabled);
     assert_eq!(
         off.receipt.unwrap().outcome,
-        crate::upbit::live_order_control::LiveOrderControlOutcome::Acknowledged
+        backcraft_upbit::upbit::live_order_control::LiveOrderControlOutcome::Acknowledged
     );
     server.await.unwrap();
     owner.shutdown().unwrap();

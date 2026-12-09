@@ -10,14 +10,14 @@
 use crate::control_services::LiveOrderControlService;
 use crate::storage::owner::DatabaseHandle;
 use crate::storage::{NewOAuthClientRecord, NewOAuthRefreshGrantRecord, StoredOAuthClientRecord};
-use crate::upbit::live_order_control::{
-    LiveOrderControlAction, LiveOrderControlOutcome, LiveOrderControlRequest,
-};
 use axum::Router;
 use axum::extract::{RawForm, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
+use backcraft_upbit::upbit::live_order_control::{
+    LiveOrderControlAction, LiveOrderControlOutcome, LiveOrderControlRequest,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -1072,7 +1072,7 @@ fn consent_live_order_request_id(client_id: &str, code: &str, resource: &str) ->
     digest.update(code.as_bytes());
     format!(
         "oauth-consent-{}",
-        crate::upbit::auth::base64url_encode(&digest.finalize())
+        backcraft_upbit::upbit::auth::base64url_encode(&digest.finalize())
     )
 }
 
@@ -2138,7 +2138,8 @@ async fn token(State(state): State<OAuthState>, RawForm(body): RawForm) -> Respo
     if !(43..=128).contains(&verifier.len()) || !verifier.bytes().all(is_pkce_verifier_byte) {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_grant");
     }
-    let challenge = crate::upbit::auth::base64url_encode(&Sha256::digest(verifier.as_bytes()));
+    let challenge =
+        backcraft_upbit::upbit::auth::base64url_encode(&Sha256::digest(verifier.as_bytes()));
     let Ok(access_token) = random_token(32) else {
         return oauth_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error");
     };
@@ -2789,7 +2790,7 @@ fn random_token(byte_count: usize) -> Result<String, ()> {
     std::fs::File::open("/dev/urandom")
         .and_then(|mut file| file.read_exact(&mut bytes))
         .map_err(|_| ())?;
-    Ok(crate::upbit::auth::base64url_encode(&bytes))
+    Ok(backcraft_upbit::upbit::auth::base64url_encode(&bytes))
 }
 
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
@@ -2858,7 +2859,7 @@ mod tests {
     fn base64url_matches_pkce_reference_vector() {
         let digest = Sha256::digest(b"dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk");
         assert_eq!(
-            crate::upbit::auth::base64url_encode(&digest),
+            backcraft_upbit::upbit::auth::base64url_encode(&digest),
             "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
         );
     }

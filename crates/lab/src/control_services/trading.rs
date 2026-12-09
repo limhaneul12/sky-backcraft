@@ -6,14 +6,14 @@
 
 use crate::contracts::LabError;
 use crate::storage::owner::DatabaseHandle;
-use crate::upbit::control::{
+use backcraft_upbit::upbit::control::{
     ControlDecisionContext, ExchangeReadMode, PersistedControlSnapshot, TradingControlAction,
     TradingControlDeniedCode, TradingControlOutcome, TradingControlReceipt, TradingControlRequest,
     TradingControlState, TradingControlStatus,
 };
-use crate::upbit::execution::LiveExecutionPolicy;
-use crate::upbit::live_order_control::LiveOrderSendGate;
-use crate::upbit::risk::{RiskGuardController, SafetyLatchToken};
+use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
+use backcraft_upbit::upbit::live_order_control::LiveOrderSendGate;
+use backcraft_upbit::upbit::risk::{RiskGuardController, SafetyLatchToken};
 use std::sync::Arc;
 
 const MAX_REQUEST_ID_BYTES: usize = 128;
@@ -422,7 +422,7 @@ fn validate_request(request: &TradingControlRequest) -> Result<(), LabError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::upbit::risk::{RiskConfig, RiskGuard};
+    use backcraft_upbit::upbit::risk::{RiskConfig, RiskGuard};
 
     #[test]
     fn stale_status_snapshot_refreshes_after_newer_emergency_admission()

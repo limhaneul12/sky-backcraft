@@ -3,12 +3,12 @@
 //! isolated mock.
 
 use crate::control_services::TradingControlService;
-use crate::upbit::control::{
+use backcraft_upbit::upbit::control::{
     ExchangeReadMode, TradingControlAction, TradingControlDeniedCode, TradingControlOutcome,
     TradingControlRequest, TradingControlState,
 };
-use crate::upbit::preview::{OrderPreview, OrderPreviewRequest};
-use crate::upbit::risk::{RiskConfig, RiskGuard};
+use backcraft_upbit::upbit::preview::{OrderPreview, OrderPreviewRequest};
+use backcraft_upbit::upbit::risk::{RiskConfig, RiskGuard};
 use chrono::Utc;
 use rust_decimal::Decimal;
 
@@ -249,7 +249,7 @@ fn cancelled_emergency_reply_still_commits_and_blocks_execution()
             .await;
         assert!(matches!(
             risk_outcome,
-            Err(crate::upbit::risk::RiskError::EmergencyStopActive)
+            Err(backcraft_upbit::upbit::risk::RiskError::EmergencyStopActive)
         ));
         Ok::<(), Box<dyn std::error::Error>>(())
     })?;
@@ -387,7 +387,7 @@ fn isolated_mock_control_exercises_approval_and_transitions()
             .await;
         assert!(matches!(
             risk_outcome,
-            Err(crate::upbit::risk::RiskError::EmergencyStopActive)
+            Err(backcraft_upbit::upbit::risk::RiskError::EmergencyStopActive)
         ));
         Ok::<(), crate::contracts::LabError>(())
     })?;

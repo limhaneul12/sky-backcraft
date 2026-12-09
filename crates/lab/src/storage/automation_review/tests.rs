@@ -3,7 +3,7 @@ use crate::contracts::{
     AssetQuantity, CandleRecord, PolicyDefinition, PolicyId, PolicyOrigin, PolicyRevisionId,
     StrategyKind,
 };
-use crate::upbit::client::UpbitAccountBalance;
+use backcraft_upbit::upbit::client::UpbitAccountBalance;
 use rusqlite::params;
 use rust_decimal::Decimal;
 use std::fs;

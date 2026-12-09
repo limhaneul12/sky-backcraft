@@ -14,5 +14,4 @@ pub mod realtime;
 pub mod realtime_events;
 pub mod storage;
 pub mod transport;
-pub mod upbit;
 mod verification;

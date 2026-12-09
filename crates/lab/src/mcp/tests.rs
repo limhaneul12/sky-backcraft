@@ -804,9 +804,9 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
         .build()?;
     let result = runtime.block_on(async {
         let upbit = UpbitClient::new(crate::identity::UPBIT_PUBLIC_USER_AGENT)?;
-        let live_fixture_venue = crate::upbit::client::UpbitPrivateClient::loopback_fixture(
+        let live_fixture_venue = backcraft_upbit::upbit::client::UpbitPrivateClient::loopback_fixture(
             "http://127.0.0.1:9",
-            crate::upbit::execution::LiveExecutionPolicy::Disabled,
+            backcraft_upbit::upbit::execution::LiveExecutionPolicy::Disabled,
         )
         .map_err(|error| LabError::Internal(error.to_string()))?;
         let jobs = crate::jobs::JobRuntime::start_with_venue(

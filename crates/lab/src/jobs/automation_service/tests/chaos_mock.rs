@@ -22,13 +22,13 @@ use crate::contracts::{
 };
 use crate::jobs::mock_venue::PersistentMockVenue;
 use crate::storage::owner::DatabaseOwner;
-use crate::upbit::client::{UpbitAccountBalance, UpbitOrderDetail};
-use crate::upbit::risk::{RiskConfig, RiskGuard};
 use backcraft_engine::automation::{
     AutomationOrderAdmission, AutomationOrderDispatch, VenueAdapter, VenueFuture,
     VerifiedMarketRules,
 };
 use backcraft_market::market_data::UpbitClient;
+use backcraft_upbit::upbit::client::{UpbitAccountBalance, UpbitOrderDetail};
+use backcraft_upbit::upbit::risk::{RiskConfig, RiskGuard};
 use rusqlite::params;
 use rust_decimal::Decimal;
 use std::str::FromStr;

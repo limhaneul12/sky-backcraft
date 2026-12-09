@@ -902,10 +902,10 @@ impl LiveDesk {
         let identity = format!("live:upbit:{}", "c".repeat(64));
         let start = at(0, 0);
         store.apply_trading_control(
-            crate::upbit::control::TradingControlAction::Start,
+            backcraft_upbit::upbit::control::TradingControlAction::Start,
             &format!("{label}-control"),
             0,
-            crate::upbit::control::ControlDecisionContext {
+            backcraft_upbit::upbit::control::ControlDecisionContext {
                 live_trading_enabled: true,
                 approval_valid: true,
             },

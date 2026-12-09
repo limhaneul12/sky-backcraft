@@ -78,7 +78,7 @@ impl UpbitCredentials {
     }
 
     /// Generate isolated credentials for a local authentication fixture.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn generated_for_test() -> Result<Self, AuthError> {
         Ok(Self::new(generate_nonce()?, generate_nonce()?))
     }

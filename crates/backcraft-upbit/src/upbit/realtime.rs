@@ -4,13 +4,15 @@
 //! observations only trigger Rust-side reconciliation and update private
 //! projections; the stream never applies fills or balances to financial state.
 
-use crate::contracts::{MarketId, RealtimeReconnectSample, RealtimeThroughputSample, UtcTimestamp};
 use crate::upbit::auth::{
     UPBIT_PRIVATE_WEBSOCKET_ENDPOINT, generate_nonce, verify_private_websocket_endpoint,
 };
 use crate::upbit::client::{
     ClientError, MAX_PRIVATE_BASELINE_BYTES, PrivateBaselineByteBudget, UpbitAccountBalance,
     UpbitOrderDetail, UpbitPrivateClient,
+};
+use backcraft_contracts::{
+    MarketId, RealtimeReconnectSample, RealtimeThroughputSample, UtcTimestamp,
 };
 use backcraft_market::telemetry::FeedTelemetry;
 use chrono::{DateTime, Utc};
@@ -60,7 +62,7 @@ type PrivateWebSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 /// State suitable for a bounded status projection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub(crate) enum PrivateRealtimeState {
+pub enum PrivateRealtimeState {
     Idle,
     Connecting,
     Recovering,
@@ -72,7 +74,7 @@ pub(crate) enum PrivateRealtimeState {
 /// Safe failure category; provider text and credentials are never retained.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub(crate) enum PrivateRealtimeFailure {
+pub enum PrivateRealtimeFailure {
     Connect,
     Authentication,
     Subscription,
@@ -111,26 +113,26 @@ impl PrivateRealtimeFailure {
 /// Immutable transport health view. Event receive clocks are local; provider
 /// event clocks live on each typed observation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct PrivateRealtimeHealth {
-    pub(crate) state: PrivateRealtimeState,
-    pub(crate) generation: u64,
-    pub(crate) connection_count: u32,
-    pub(crate) subscription_count: u32,
-    pub(crate) reconnect_count: u64,
-    pub(crate) dropped_messages: u64,
-    pub(crate) ready_for_decisions: bool,
-    pub(crate) received_event_count: u64,
-    pub(crate) events_last_60s: u64,
-    pub(crate) disconnect_count: u64,
-    pub(crate) last_disconnected_at_utc: Option<UtcTimestamp>,
-    pub(crate) last_reconnect_duration_ms: Option<u64>,
-    pub(crate) total_downtime_ms: u64,
-    pub(crate) recent_reconnects: Vec<RealtimeReconnectSample>,
-    pub(crate) throughput_history: Vec<RealtimeThroughputSample>,
-    pub(crate) last_received_at_utc: Option<UtcTimestamp>,
+pub struct PrivateRealtimeHealth {
+    pub state: PrivateRealtimeState,
+    pub generation: u64,
+    pub connection_count: u32,
+    pub subscription_count: u32,
+    pub reconnect_count: u64,
+    pub dropped_messages: u64,
+    pub ready_for_decisions: bool,
+    pub received_event_count: u64,
+    pub events_last_60s: u64,
+    pub disconnect_count: u64,
+    pub last_disconnected_at_utc: Option<UtcTimestamp>,
+    pub last_reconnect_duration_ms: Option<u64>,
+    pub total_downtime_ms: u64,
+    pub recent_reconnects: Vec<RealtimeReconnectSample>,
+    pub throughput_history: Vec<RealtimeThroughputSample>,
+    pub last_received_at_utc: Option<UtcTimestamp>,
     pub(crate) last_order_received_at_utc: Option<UtcTimestamp>,
     pub(crate) last_asset_received_at_utc: Option<UtcTimestamp>,
-    pub(crate) last_reconciled_at_utc: Option<UtcTimestamp>,
+    pub last_reconciled_at_utc: Option<UtcTimestamp>,
     pub(crate) last_pong_at_utc: Option<UtcTimestamp>,
     pub(crate) order_stream_seen: bool,
     pub(crate) asset_stream_seen: bool,
@@ -199,7 +201,7 @@ struct PrivateReadinessShared {
 /// The stream invalidates it before reconnect/resync; Main opens it only after
 /// durable baseline publication and exact readbacks for buffered orders.
 #[derive(Clone)]
-pub(crate) struct PrivateReadinessFence {
+pub struct PrivateReadinessFence {
     shared: Arc<PrivateReadinessShared>,
 }
 
@@ -225,7 +227,7 @@ impl PrivateReadinessFence {
 
     /// Fast fail-closed check used immediately before the final REST POST.
     #[must_use]
-    pub(crate) fn is_ready(&self) -> bool {
+    pub fn is_ready(&self) -> bool {
         !self.shared.health.is_poisoned()
             && self.shared.gate.load(Ordering::Acquire) & GATE_PHASE_MASK == GATE_READY
     }
@@ -248,13 +250,13 @@ impl PrivateReadinessFence {
     }
 
     #[must_use]
-    pub(crate) fn generation(&self) -> u64 {
+    pub fn generation(&self) -> u64 {
         self.shared.gate.load(Ordering::Acquire) >> GATE_GENERATION_SHIFT
     }
 
     /// Read the latest health snapshot without exposing mutable shared state.
     #[must_use]
-    pub(crate) fn snapshot(&self) -> PrivateRealtimeHealth {
+    pub fn snapshot(&self) -> PrivateRealtimeHealth {
         match self.shared.health.lock() {
             Ok(mut state) => {
                 state.sync_telemetry(UtcTimestamp::now());
@@ -279,7 +281,10 @@ impl PrivateReadinessFence {
     }
 
     /// Fence all observations in flight before the owner replaces the stream task.
-    pub(crate) fn prepare_manual_restart(&self) -> Result<u64, PrivateRealtimeError> {
+    ///
+    /// # Errors
+    /// Fails when the readiness state is poisoned or the generation is exhausted.
+    pub fn prepare_manual_restart(&self) -> Result<u64, PrivateRealtimeError> {
         self.advance_generation_with_origin(
             Some(self.generation()),
             PrivateRealtimeState::Connecting,
@@ -362,15 +367,16 @@ impl PrivateReadinessFence {
 
     /// Close the current fence after Main cannot complete REST/durable reconciliation.
     /// The producer observes the new generation and reconnects with a fresh baseline.
-    pub(crate) fn invalidate_for_recovery(
-        &self,
-        generation: u64,
-    ) -> Result<u64, PrivateRealtimeError> {
+    ///
+    /// # Errors
+    /// Fails when the readiness state is poisoned or the generation is exhausted.
+    pub fn invalidate_for_recovery(&self, generation: u64) -> Result<u64, PrivateRealtimeError> {
         self.begin_recovery(generation, PrivateRealtimeFailure::Reconciliation, false)
     }
 
     /// Admit decisions only for the exact generation whose recovery Main handled.
-    pub(crate) fn mark_ready(&self, generation: u64) -> bool {
+    #[must_use]
+    pub fn mark_ready(&self, generation: u64) -> bool {
         if self.shared.health.is_poisoned() {
             return false;
         }
@@ -424,7 +430,8 @@ impl PrivateReadinessFence {
     /// observation while the same generation remains admitted.
     /// This only refreshes the reconciliation clock; it cannot change the
     /// readiness phase or reopen a recovering/stale generation.
-    pub(crate) fn record_reconciled(&self, generation: u64) -> bool {
+    #[must_use]
+    pub fn record_reconciled(&self, generation: u64) -> bool {
         if self.shared.health.is_poisoned() {
             return false;
         }
@@ -450,17 +457,17 @@ impl PrivateReadinessFence {
         true
     }
 
-    pub(crate) fn mark_stopped(&self, generation: u64) {
+    pub fn mark_stopped(&self, generation: u64) {
         let _ = self.set_phase(generation, GATE_IDLE, PrivateRealtimeState::Stopped, None);
     }
 
     /// Close the exact failed generation after its supervised owner exits.
     /// Stale owners cannot overwrite a newer generation or reopen admission.
-    pub(crate) fn mark_owner_failure(
-        &self,
-        generation: u64,
-        failure: PrivateRealtimeFailure,
-    ) -> bool {
+    #[expect(
+        clippy::must_use_candidate,
+        reason = "owners close their failed generation whether or not it was still current"
+    )]
+    pub fn mark_owner_failure(&self, generation: u64, failure: PrivateRealtimeFailure) -> bool {
         self.mark_error(generation, failure)
     }
 
@@ -528,7 +535,7 @@ impl PrivateReadinessFence {
         Ok(state)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn mark_test_ready(&self) {
         let Ok(generation) = self.begin_initial() else {
             return;
@@ -715,7 +722,7 @@ fn encode_gate(generation: u64, phase: u64) -> u64 {
 /// Provider identity for one order/trade observation.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum PrivateOrderEventIdentity {
+pub enum PrivateOrderEventIdentity {
     Trade {
         trade_uuid: String,
     },
@@ -730,7 +737,7 @@ pub(crate) enum PrivateOrderEventIdentity {
 /// Normalized side from a private provider order event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub(crate) enum PrivateOrderSide {
+pub enum PrivateOrderSide {
     Bid,
     Ask,
 }
@@ -738,7 +745,7 @@ pub(crate) enum PrivateOrderSide {
 /// Provider order states accepted by the current Upbit private stream contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum PrivateOrderState {
+pub enum PrivateOrderState {
     Wait,
     Watch,
     Trade,
@@ -750,86 +757,86 @@ pub(crate) enum PrivateOrderState {
 /// Typed provider order observation. It is never a fill/accounting fact: Main
 /// exact-reads known identifiers before durable reconciliation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct PrivateOrderObservation {
-    pub(crate) generation: u64,
-    pub(crate) stream_sequence: u64,
-    pub(crate) identity: PrivateOrderEventIdentity,
-    pub(crate) order_uuid: String,
-    pub(crate) client_identifier: Option<String>,
-    pub(crate) market: MarketId,
-    pub(crate) side: PrivateOrderSide,
-    pub(crate) order_type: String,
-    pub(crate) state: PrivateOrderState,
-    pub(crate) price: Option<Decimal>,
-    pub(crate) average_price: Option<Decimal>,
-    pub(crate) volume: Option<Decimal>,
-    pub(crate) remaining_volume: Option<Decimal>,
-    pub(crate) executed_volume: Option<Decimal>,
-    pub(crate) trades_count: Option<u64>,
-    pub(crate) reserved_fee: Option<Decimal>,
-    pub(crate) remaining_fee: Option<Decimal>,
-    pub(crate) paid_fee: Option<Decimal>,
-    pub(crate) locked: Option<Decimal>,
-    pub(crate) executed_funds: Option<Decimal>,
-    pub(crate) trade_fee: Option<Decimal>,
-    pub(crate) is_maker: Option<bool>,
-    pub(crate) smp_type: Option<String>,
-    pub(crate) prevented_volume: Option<Decimal>,
-    pub(crate) prevented_locked: Option<Decimal>,
-    pub(crate) provider_order_at_utc: UtcTimestamp,
-    pub(crate) provider_trade_at_utc: Option<UtcTimestamp>,
-    pub(crate) provider_at_utc: UtcTimestamp,
-    pub(crate) received_at_utc: UtcTimestamp,
+pub struct PrivateOrderObservation {
+    pub generation: u64,
+    pub stream_sequence: u64,
+    pub identity: PrivateOrderEventIdentity,
+    pub order_uuid: String,
+    pub client_identifier: Option<String>,
+    pub market: MarketId,
+    pub side: PrivateOrderSide,
+    pub order_type: String,
+    pub state: PrivateOrderState,
+    pub price: Option<Decimal>,
+    pub average_price: Option<Decimal>,
+    pub volume: Option<Decimal>,
+    pub remaining_volume: Option<Decimal>,
+    pub executed_volume: Option<Decimal>,
+    pub trades_count: Option<u64>,
+    pub reserved_fee: Option<Decimal>,
+    pub remaining_fee: Option<Decimal>,
+    pub paid_fee: Option<Decimal>,
+    pub locked: Option<Decimal>,
+    pub executed_funds: Option<Decimal>,
+    pub trade_fee: Option<Decimal>,
+    pub is_maker: Option<bool>,
+    pub smp_type: Option<String>,
+    pub prevented_volume: Option<Decimal>,
+    pub prevented_locked: Option<Decimal>,
+    pub provider_order_at_utc: UtcTimestamp,
+    pub provider_trade_at_utc: Option<UtcTimestamp>,
+    pub provider_at_utc: UtcTimestamp,
+    pub received_at_utc: UtcTimestamp,
 }
 
 /// Exact-decimal balance observation carried by a myAsset update.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct PrivateAssetBalance {
-    pub(crate) currency: String,
-    pub(crate) balance: Decimal,
-    pub(crate) locked: Decimal,
+pub struct PrivateAssetBalance {
+    pub currency: String,
+    pub balance: Decimal,
+    pub locked: Decimal,
 }
 
 /// A myAsset event is a change signal; REST refresh supplies the authoritative balance.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct PrivateAssetObservation {
-    pub(crate) generation: u64,
-    pub(crate) stream_sequence: u64,
-    pub(crate) asset_uuid: String,
-    pub(crate) event_payload_hash: String,
-    pub(crate) assets: Vec<PrivateAssetBalance>,
-    pub(crate) provider_asset_at_utc: UtcTimestamp,
-    pub(crate) provider_at_utc: UtcTimestamp,
-    pub(crate) received_at_utc: UtcTimestamp,
+pub struct PrivateAssetObservation {
+    pub generation: u64,
+    pub stream_sequence: u64,
+    pub asset_uuid: String,
+    pub event_payload_hash: String,
+    pub assets: Vec<PrivateAssetBalance>,
+    pub provider_asset_at_utc: UtcTimestamp,
+    pub provider_at_utc: UtcTimestamp,
+    pub received_at_utc: UtcTimestamp,
 }
 
 /// Full bounded REST baseline sent before buffered private stream observations.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct PrivateAccountBaseline {
-    pub(crate) generation: u64,
-    pub(crate) observed_at_utc: UtcTimestamp,
+pub struct PrivateAccountBaseline {
+    pub generation: u64,
+    pub observed_at_utc: UtcTimestamp,
     pub(crate) rest_response_bytes: usize,
     pub(crate) buffered_event_bytes: usize,
     pub(crate) aggregate_bytes_used: usize,
     pub(crate) aggregate_byte_limit: usize,
-    pub(crate) open_orders_complete: bool,
-    pub(crate) closed_order_history_complete: bool,
-    pub(crate) gap_reconciliation_required: bool,
-    pub(crate) balances: Vec<UpbitAccountBalance>,
-    pub(crate) open_orders: Vec<UpbitOrderDetail>,
+    pub open_orders_complete: bool,
+    pub closed_order_history_complete: bool,
+    pub gap_reconciliation_required: bool,
+    pub balances: Vec<UpbitAccountBalance>,
+    pub open_orders: Vec<UpbitOrderDetail>,
 }
 
 /// The current REST snapshot proves the active open-order set only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum PrivateOrderHistoryScope {
+pub enum PrivateOrderHistoryScope {
     OpenOrdersOnly,
 }
 
 /// Immutable event ordering contract for the single configured live account.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum PrivateAccountEvent {
+pub enum PrivateAccountEvent {
     Baseline {
         baseline: PrivateAccountBaseline,
         history_scope: PrivateOrderHistoryScope,
@@ -847,20 +854,21 @@ pub(crate) enum PrivateAccountEvent {
 /// Caller-owned producer half. Main retains the async task and joins it through
 /// `JobRuntime`; this type owns only bounded channels and the shared fence.
 #[derive(Clone)]
-pub(crate) struct PrivateRealtimeProducer {
+pub struct PrivateRealtimeProducer {
     events: mpsc::Sender<PrivateAccountEvent>,
     readiness: PrivateReadinessFence,
 }
 
 /// Read-only projections consumed by Main and the durable owner.
-pub(crate) struct PrivateRealtimeConsumer {
-    pub(crate) events: mpsc::Receiver<PrivateAccountEvent>,
-    pub(crate) health: watch::Receiver<PrivateRealtimeHealth>,
-    pub(crate) readiness: PrivateReadinessFence,
+pub struct PrivateRealtimeConsumer {
+    pub events: mpsc::Receiver<PrivateAccountEvent>,
+    pub health: watch::Receiver<PrivateRealtimeHealth>,
+    pub readiness: PrivateReadinessFence,
 }
 
 /// Create bounded event and latest-health channels for one Upbit client/account.
-pub(crate) fn private_account_realtime_channels(
+#[must_use]
+pub fn private_account_realtime_channels(
     client: &UpbitPrivateClient,
 ) -> (PrivateRealtimeProducer, PrivateRealtimeConsumer) {
     let (event_sender, events) = mpsc::channel(PRIVATE_EVENT_CAPACITY);
@@ -882,7 +890,7 @@ pub(crate) fn private_account_realtime_channels(
 /// Safe private stream failures. Provider response text, request headers and
 /// credentials are intentionally excluded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum PrivateRealtimeError {
+pub enum PrivateRealtimeError {
     #[error("private stream requires a configured LIVE account")]
     RequiresLiveAccount,
     #[error("private stream endpoint is outside the fixed allowlist")]
@@ -936,7 +944,7 @@ impl Drop for PrivateStreamLease {
 /// # Errors
 /// Returns only for a fatal authentication/state error or a closed consumer;
 /// transient transport and REST failures are retried with bounded backoff.
-pub(crate) async fn run_private_account_stream(
+pub async fn run_private_account_stream(
     client: UpbitPrivateClient,
     cancellation: CancellationToken,
     producer: PrivateRealtimeProducer,
@@ -951,7 +959,12 @@ pub(crate) async fn run_private_account_stream(
     .await
 }
 
-pub(crate) async fn run_private_account_stream_for_generation(
+/// Run the production private stream starting from an already fenced
+/// `generation` (an owner restart).
+///
+/// # Errors
+/// Reports the session failure that ended the stream.
+pub async fn run_private_account_stream_for_generation(
     client: UpbitPrivateClient,
     cancellation: CancellationToken,
     producer: PrivateRealtimeProducer,
@@ -968,8 +981,12 @@ pub(crate) async fn run_private_account_stream_for_generation(
     .await
 }
 
-#[cfg(test)]
-pub(crate) async fn run_private_account_stream_for_test(
+/// Run the private stream against a loopback `endpoint` with test timing.
+///
+/// # Errors
+/// Reports the session failure that ended the stream.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn run_private_account_stream_for_test(
     client: UpbitPrivateClient,
     cancellation: CancellationToken,
     producer: PrivateRealtimeProducer,
@@ -1282,7 +1299,7 @@ async fn run_private_account_stream_at_with_generation(
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct SessionTiming {
+pub struct SessionTiming {
     connect_timeout: Duration,
     baseline_timeout: Duration,
     ping_interval: Duration,
@@ -1301,8 +1318,9 @@ impl SessionTiming {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) const fn test() -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub const fn test() -> Self {
         Self {
             connect_timeout: Duration::from_secs(2),
             baseline_timeout: Duration::from_secs(2),
@@ -1423,7 +1441,7 @@ fn validate_endpoint(endpoint: &str) -> Result<(), PrivateRealtimeError> {
         return verify_private_websocket_endpoint(endpoint)
             .map_err(|_| PrivateRealtimeError::EndpointRejected);
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         let parsed =
             reqwest::Url::parse(endpoint).map_err(|_| PrivateRealtimeError::EndpointRejected)?;

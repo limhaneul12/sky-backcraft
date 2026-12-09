@@ -20,7 +20,7 @@ use crate::contracts::{
     AutomationOrderIdentifier, AutomationOrderKind, AutomationOrderRequest, AutomationSide,
     LabError, MarketId,
 };
-use crate::upbit::client::UpbitAccountBalance;
+use backcraft_upbit::upbit::client::UpbitAccountBalance;
 use rusqlite::{Connection, params};
 use rust_decimal::Decimal;
 

@@ -167,9 +167,9 @@ impl UpbitExchangeService {
         )
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
-    pub(crate) fn new_mock() -> (Self, ExchangeControllers) {
+    pub fn new_mock() -> (Self, ExchangeControllers) {
         Self::credential_free_mock()
     }
 
@@ -193,8 +193,9 @@ impl UpbitExchangeService {
 
     /// A service around a test client; `send_control` controls the gate the
     /// client was built with, if any.
-    #[cfg(test)]
-    pub(crate) fn from_fixture_client(
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn from_fixture_client(
         client: UpbitPrivateClient,
         send_control: Option<LiveOrderSendController>,
     ) -> (Self, ExchangeControllers) {

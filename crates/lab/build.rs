@@ -19,6 +19,7 @@ const SOURCE_CRATES: &[&str] = &[
     "crates/backcraft-research",
     "crates/backcraft-reporting",
     "crates/backcraft-paper",
+    "crates/backcraft-upbit",
 ];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

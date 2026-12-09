@@ -1,6 +1,6 @@
 use super::test_support::{intent, read_bounded_request, response};
 use super::*;
-use crate::contracts::{AssetQuantity, PriceKrw, QuoteAmount};
+use backcraft_contracts::{AssetQuantity, PriceKrw, QuoteAmount};
 use tokio::io::AsyncWriteExt as _;
 
 #[test]

@@ -180,7 +180,7 @@ async fn automation_session_count(
                     0,
                     1,
                     crate::contracts::UtcTimestamp::now(),
-                    crate::upbit::execution::LiveExecutionPolicy::Disabled,
+                    backcraft_upbit::upbit::execution::LiveExecutionPolicy::Disabled,
                 )
                 .map(|page| page.total_count)
         })
@@ -987,8 +987,8 @@ async fn production_full_consent_requires_owner_and_pkce_and_refreshes_full_scop
 )]
 async fn managed_oauth_consent_opens_shared_mock_gate_without_orders_or_sessions() -> TestResult {
     use crate::storage::owner::DatabaseOwner;
-    use crate::upbit::execution::LiveExecutionPolicy;
-    use crate::upbit::live_order_control::{
+    use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
+    use backcraft_upbit::upbit::live_order_control::{
         LiveOrderControlAction, LiveOrderControlOutcome, LiveOrderControlRequest,
     };
 
@@ -996,7 +996,7 @@ async fn managed_oauth_consent_opens_shared_mock_gate_without_orders_or_sessions
     let owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
     let database = owner.handle();
     let (exchange, exchange_controllers) =
-        crate::upbit::UpbitExchangeService::new_mock_with_policy_and_send_gate(
+        backcraft_upbit::upbit::UpbitExchangeService::new_mock_with_policy_and_send_gate(
             LiveExecutionPolicy::OperatorEnabled,
         );
     let gate = exchange.live_order_send_gate().ok_or("no send gate")?;
@@ -1283,7 +1283,7 @@ async fn managed_oauth_consent_opens_shared_mock_gate_without_orders_or_sessions
     let restarted_owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
     let restarted_database = restarted_owner.handle();
     let (restarted_exchange, restarted_exchange_controllers) =
-        crate::upbit::UpbitExchangeService::new_mock_with_policy_and_send_gate(
+        backcraft_upbit::upbit::UpbitExchangeService::new_mock_with_policy_and_send_gate(
             LiveExecutionPolicy::OperatorEnabled,
         );
     let restarted_gate = restarted_exchange
@@ -1345,15 +1345,15 @@ async fn managed_oauth_consent_opens_shared_mock_gate_without_orders_or_sessions
 #[tokio::test]
 async fn managed_consent_gate_failure_withholds_tokens_without_retry() -> TestResult {
     use crate::storage::owner::DatabaseOwner;
-    use crate::upbit::execution::LiveExecutionPolicy;
-    use crate::upbit::live_order_control::{
+    use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
+    use backcraft_upbit::upbit::live_order_control::{
         LiveOrderControlAction, LiveOrderControlOutcome, LiveOrderControlRequest,
     };
 
     let root = OAuthTempRoot::new()?;
     let owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
     let (exchange, exchange_controllers) =
-        crate::upbit::UpbitExchangeService::new_mock_with_policy_and_send_gate(
+        backcraft_upbit::upbit::UpbitExchangeService::new_mock_with_policy_and_send_gate(
             LiveExecutionPolicy::Disabled,
         );
     let gate = exchange.live_order_send_gate().ok_or("no send gate")?;
@@ -1718,7 +1718,7 @@ async fn realtime_sse_oauth_expiry_releases_admission_without_body_reads() -> Te
 async fn persistent_refresh_grant_survives_database_owner_restart_without_reopening_live_gate()
 -> TestResult {
     use crate::storage::owner::DatabaseOwner;
-    use crate::upbit::execution::LiveExecutionPolicy;
+    use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
 
     let root = OAuthTempRoot::new()?;
     let first_owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
@@ -1752,7 +1752,7 @@ async fn persistent_refresh_grant_survives_database_owner_restart_without_reopen
 
     let second_owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
     let (exchange, exchange_controllers) =
-        crate::upbit::UpbitExchangeService::new_mock_with_policy_and_send_gate(
+        backcraft_upbit::upbit::UpbitExchangeService::new_mock_with_policy_and_send_gate(
             LiveExecutionPolicy::OperatorEnabled,
         );
     let gate = exchange.live_order_send_gate().ok_or("no send gate")?;

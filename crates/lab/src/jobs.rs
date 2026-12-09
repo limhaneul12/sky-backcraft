@@ -25,12 +25,12 @@ use crate::contracts::{
 use crate::control_services::TradingControlService;
 use crate::storage::owner::DatabaseHandle;
 use crate::storage::{AttemptPublication, ModelFactBatch, RootReservation};
-use crate::upbit::client::UpbitPrivateClient;
-use crate::upbit::control::ExchangeReadMode;
-use crate::upbit::execution::LiveExecutionPolicy;
-use crate::upbit::risk::{RiskConfig, RiskGuard, RiskGuardController};
 use backcraft_engine::automation::{AutomationDueSessionCursor, VenueAdapter};
 use backcraft_market::market_data::UpbitClient;
+use backcraft_upbit::upbit::client::UpbitPrivateClient;
+use backcraft_upbit::upbit::control::ExchangeReadMode;
+use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
+use backcraft_upbit::upbit::risk::{RiskConfig, RiskGuard, RiskGuardController};
 #[cfg(test)]
 use mock_venue::PersistentMockVenue;
 use std::path::PathBuf;

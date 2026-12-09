@@ -9,8 +9,8 @@ use crate::contracts::{
     SuiteCase, SuiteCaseStatus, SuiteId, SuitePhase, SuiteRecord, SuiteStatus, UtcTimestamp,
 };
 use crate::realtime::PublicMarketSubscription;
-use crate::upbit::realtime::{PrivateAccountEvent, PrivateRealtimeConsumer};
 use backcraft_engine::scheduling::ScheduleTick;
+use backcraft_upbit::upbit::realtime::{PrivateAccountEvent, PrivateRealtimeConsumer};
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 
@@ -34,12 +34,12 @@ fn private_event_generation(event: &PrivateAccountEvent) -> u64 {
 }
 
 fn invalidate_private_generation(
-    readiness: &crate::upbit::realtime::PrivateReadinessFence,
+    readiness: &backcraft_upbit::upbit::realtime::PrivateReadinessFence,
     generation: u64,
 ) -> Result<Option<u64>, LabError> {
     match readiness.invalidate_for_recovery(generation) {
         Ok(next_generation) => Ok(Some(next_generation)),
-        Err(crate::upbit::realtime::PrivateRealtimeError::StaleGeneration) => Ok(None),
+        Err(backcraft_upbit::upbit::realtime::PrivateRealtimeError::StaleGeneration) => Ok(None),
         Err(error) => Err(LabError::Internal(format!(
             "private readiness invalidation failed: {error}"
         ))),
@@ -81,9 +81,9 @@ fn handle_reconcile_outcome(outcome: Result<(), LabError>) -> Result<(), LabErro
 }
 
 fn disable_private_lane(
-    readiness: &crate::upbit::realtime::PrivateReadinessFence,
+    readiness: &backcraft_upbit::upbit::realtime::PrivateReadinessFence,
     generation: u64,
-    failure: crate::upbit::realtime::PrivateRealtimeFailure,
+    failure: backcraft_upbit::upbit::realtime::PrivateRealtimeFailure,
     baseline_sequence: &mut Option<(u64, u64)>,
 ) {
     readiness.mark_owner_failure(generation, failure);
@@ -190,7 +190,7 @@ impl JobService {
                         disable_private_lane(
                             readiness,
                             generation,
-                            crate::upbit::realtime::PrivateRealtimeFailure::ConsumerClosed,
+                            backcraft_upbit::upbit::realtime::PrivateRealtimeFailure::ConsumerClosed,
                             &mut private_baseline_sequence,
                         );
                         private_health = None;
@@ -208,7 +208,7 @@ impl JobService {
                         ));
                     };
                     if readiness.snapshot().state
-                        == crate::upbit::realtime::PrivateRealtimeState::Error
+                        == backcraft_upbit::upbit::realtime::PrivateRealtimeState::Error
                     {
                         continue;
                     }
@@ -270,7 +270,7 @@ impl JobService {
     async fn handle_private_event(
         &self,
         event: PrivateAccountEvent,
-        readiness: &crate::upbit::realtime::PrivateReadinessFence,
+        readiness: &backcraft_upbit::upbit::realtime::PrivateReadinessFence,
         baseline_sequence: &mut Option<(u64, u64)>,
         active_subscriptions: &mut BTreeSet<(MarketId, CandleInterval)>,
     ) -> Result<(), LabError> {
@@ -296,7 +296,7 @@ impl JobService {
                     disable_private_lane(
                         readiness,
                         recovery_generation,
-                        crate::upbit::realtime::PrivateRealtimeFailure::Reconciliation,
+                        backcraft_upbit::upbit::realtime::PrivateRealtimeFailure::Reconciliation,
                         baseline_sequence,
                     );
                 }
@@ -335,7 +335,7 @@ impl JobService {
                 disable_private_lane(
                     readiness,
                     recovery_generation,
-                    crate::upbit::realtime::PrivateRealtimeFailure::Reconciliation,
+                    backcraft_upbit::upbit::realtime::PrivateRealtimeFailure::Reconciliation,
                     baseline_sequence,
                 );
             }
@@ -355,7 +355,7 @@ impl JobService {
         known_order_readbacks_required: bool,
         closed_order_history_complete: bool,
         baseline_sequence: &mut Option<(u64, u64)>,
-        readiness: &crate::upbit::realtime::PrivateReadinessFence,
+        readiness: &backcraft_upbit::upbit::realtime::PrivateReadinessFence,
     ) -> Result<(), LabError> {
         let Some((baseline_generation, sequence)) = *baseline_sequence else {
             return Err(LabError::DataCorrupt(

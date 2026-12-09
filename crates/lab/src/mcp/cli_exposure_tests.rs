@@ -5,8 +5,8 @@ use super::{
 use crate::contracts::LabError;
 use crate::jobs::JobRuntime;
 use crate::storage::owner::DatabaseOwner;
-use crate::upbit::UpbitExchangeService;
 use backcraft_market::market_data::UpbitClient;
+use backcraft_upbit::upbit::UpbitExchangeService;
 use rmcp::model::{CallToolRequestParams, ErrorCode, object};
 use rmcp::{ServiceError, ServiceExt};
 use std::collections::BTreeSet;
