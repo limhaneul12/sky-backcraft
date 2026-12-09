@@ -78,6 +78,79 @@ impl LiveOpsGlyphDto {
     }
 }
 
+/// Whether live orders are being sent, as the control services report it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum LiveSendStateDto {
+    On,
+    Off,
+    /// No control service answered; neither ON nor OFF may be shown.
+    Unknown,
+}
+
+/// Live-send state with the control read it came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiveSendStatusDto {
+    pub state: LiveSendStateDto,
+    /// Why the state is `UNKNOWN`; absent when a control answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The control that answered: `LIVE_ORDER_CONTROL` or `TRADING_CONTROL`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// When that control read was taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_at_utc: Option<String>,
+}
+
+/// Reason given when no control service is running in this process.
+const LIVE_SEND_UNKNOWN_REASON: &str =
+    "CONTROL_UNAVAILABLE: no trading or live-order control service answered in this process";
+
+/// The live-send state from the live-order control, else the trading control.
+/// A missing read is `UNKNOWN`, never `OFF`.
+fn live_send_status(
+    live_order_control: Option<&LiveOrderControlResponse>,
+    trading_control: Option<&TradingControlStatus>,
+) -> LiveSendStatusDto {
+    let read = live_order_control
+        .map(|control| {
+            (
+                control.live_trading_enabled,
+                "LIVE_ORDER_CONTROL",
+                &control.observed_at_utc,
+            )
+        })
+        .or_else(|| {
+            trading_control.map(|control| {
+                (
+                    control.live_trading_enabled,
+                    "TRADING_CONTROL",
+                    &control.observed_at_utc,
+                )
+            })
+        });
+    match read {
+        Some((enabled, source, observed_at)) => LiveSendStatusDto {
+            state: if enabled {
+                LiveSendStateDto::On
+            } else {
+                LiveSendStateDto::Off
+            },
+            reason: None,
+            source: Some(source.to_owned()),
+            observed_at_utc: Some(observed_at.clone()),
+        },
+        None => LiveSendStatusDto {
+            state: LiveSendStateDto::Unknown,
+            reason: Some(LIVE_SEND_UNKNOWN_REASON.to_owned()),
+            source: None,
+            observed_at_utc: None,
+        },
+    }
+}
+
 /// 6-state x mode presentation view for one `LiveOps` roster row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -232,7 +305,10 @@ pub struct SelectedDecisionBundleDto {
 pub struct LiveOpsBundleResponse {
     pub server_kst_date: String,
     pub server_utc_date: String,
+    /// True only when a control read says ON; also false when the state is
+    /// unknown. Read `live_send_state` to tell OFF from unknown.
     pub live_send_enabled: bool,
+    pub live_send_state: LiveSendStatusDto,
     pub emergency_latched: bool,
     pub trading_control: Option<TradingControlStatus>,
     pub live_order_control: Option<LiveOrderControlResponse>,
@@ -345,15 +421,8 @@ pub(super) async fn live_ops_bundle(
         None => None,
     };
 
-    let live_send_enabled = live_order_control
-        .as_ref()
-        .map(|control| control.live_trading_enabled)
-        .or_else(|| {
-            trading_control
-                .as_ref()
-                .map(|control| control.live_trading_enabled)
-        })
-        .unwrap_or(false);
+    let live_send_state = live_send_status(live_order_control.as_ref(), trading_control.as_ref());
+    let live_send_enabled = live_send_state.state == LiveSendStateDto::On;
 
     let realtime_status = state.jobs.as_ref().map(JobService::realtime_status);
 
@@ -377,7 +446,7 @@ pub(super) async fn live_ops_bundle(
         Err(error) => return super::lab_error_response(&error),
     };
 
-    let roster = build_live_roster(&sessions_page.items, &policy_names, live_send_enabled);
+    let roster = build_live_roster(&sessions_page.items, &policy_names, live_send_state.state);
 
     let selected_row = select_active_roster_row(&roster, request.selected_session_id.as_deref());
     let active_strategy_name = selected_row.map(|row| row.strategy_name.clone());
@@ -469,6 +538,7 @@ pub(super) async fn live_ops_bundle(
         server_kst_date,
         server_utc_date,
         live_send_enabled,
+        live_send_state,
         emergency_latched,
         trading_control,
         live_order_control,
@@ -851,11 +921,16 @@ fn detect_session_row_warning(session: &AutomationSessionView) -> bool {
 
 fn session_status_view(
     session: &AutomationSessionView,
-    live_send_enabled: bool,
+    live_send: LiveSendStateDto,
 ) -> LiveRosterStatusViewDto {
-    let mode_label = label_of_session_mode(session.mode, live_send_enabled);
-    let mode_glyph = (session.mode == AutomationSessionMode::Live && live_send_enabled)
-        .then_some(LiveOpsGlyphDto::Live);
+    let mode_label = label_of_session_mode(session.mode, live_send);
+    let mode_glyph = match (session.mode, live_send) {
+        (AutomationSessionMode::Live, LiveSendStateDto::On) => Some(LiveOpsGlyphDto::Live),
+        (AutomationSessionMode::Live, LiveSendStateDto::Unknown) => Some(LiveOpsGlyphDto::Unknown),
+        (AutomationSessionMode::Live, LiveSendStateDto::Off) | (AutomationSessionMode::Mock, _) => {
+            None
+        }
+    };
 
     let has_error = matches!(
         session.state,
@@ -940,13 +1015,13 @@ const fn compute_sort_rank(
 fn build_live_roster(
     sessions: &[AutomationSessionView],
     policy_names: &HashMap<String, String>,
-    live_send_enabled: bool,
+    live_send: LiveSendStateDto,
 ) -> Vec<LiveRosterRowDto> {
     let mut rows = sessions
         .iter()
         .filter(|session| session.mode == AutomationSessionMode::Live)
         .map(|session| {
-            let status_view = session_status_view(session, live_send_enabled);
+            let status_view = session_status_view(session, live_send);
             let sort_rank = compute_sort_rank(session, &status_view);
             let strategy_name = policy_names
                 .get(session.policy_ref.policy_id.as_str())
@@ -1052,13 +1127,22 @@ fn build_gate_model(
 
     let emergency_latched =
         is_emergency_latched(session, dashboard, trading_control, live_order_control);
-    let live_send_enabled = live_order_control
-        .map(|control| control.live_trading_enabled)
-        .or_else(|| trading_control.map(|control| control.live_trading_enabled))
-        .unwrap_or_else(|| {
-            session.is_some_and(|value| value.mode == AutomationSessionMode::Live)
-                && entry_readiness.is_some_and(|readiness| readiness.transmission_permitted)
-        });
+    // Without a control read, the session's own readiness (read under the
+    // runtime's live execution policy) decides; with neither it stays UNKNOWN.
+    let live_send = match live_send_status(live_order_control, trading_control).state {
+        LiveSendStateDto::Unknown => {
+            entry_readiness.map_or(LiveSendStateDto::Unknown, |readiness| {
+                if session.is_some_and(|value| value.mode == AutomationSessionMode::Live)
+                    && readiness.transmission_permitted
+                {
+                    LiveSendStateDto::On
+                } else {
+                    LiveSendStateDto::Off
+                }
+            })
+        }
+        read => read,
+    };
 
     let mut raw_reasons = entry_readiness
         .map(|readiness| {
@@ -1095,12 +1179,7 @@ fn build_gate_model(
         &deduped_reasons,
     );
 
-    let control_cell = build_control_cell(
-        session,
-        entry_readiness,
-        emergency_latched,
-        live_send_enabled,
-    );
+    let control_cell = build_control_cell(session, entry_readiness, emergency_latched, live_send);
     let market_cell = build_market_cell(
         entry_readiness,
         account_risk.map(|ar| &ar.feed),
@@ -1208,18 +1287,22 @@ fn build_control_cell(
     session: Option<&AutomationSessionView>,
     entry_readiness: Option<&crate::contracts::TradableReadinessBreakdown>,
     emergency_latched: bool,
-    live_send_enabled: bool,
+    live_send: LiveSendStateDto,
 ) -> GateCellDto {
     let mode = session.map_or(AutomationSessionMode::Live, |value| value.mode);
     let trading_active = entry_readiness.map_or(!emergency_latched, |readiness| {
         readiness.trading_control_active
     });
     let transmission_permitted = entry_readiness.map_or(
-        mode == AutomationSessionMode::Mock || live_send_enabled,
+        mode == AutomationSessionMode::Mock || live_send == LiveSendStateDto::On,
         |readiness| readiness.transmission_permitted,
     );
-    let freshness_label = "확인됨";
-    let mode_label = label_of_session_mode(mode, live_send_enabled);
+    let freshness_label = if live_send == LiveSendStateDto::Unknown {
+        "미확인"
+    } else {
+        "확인됨"
+    };
+    let mode_label = label_of_session_mode(mode, live_send);
 
     let (glyph, headline, detail) = if emergency_latched {
         (
@@ -1234,7 +1317,13 @@ fn build_control_cell(
             format!("{mode_label} · {freshness_label}"),
         )
     } else if mode == AutomationSessionMode::Live {
-        if transmission_permitted && live_send_enabled {
+        if live_send == LiveSendStateDto::Unknown {
+            (
+                LiveOpsGlyphDto::Unknown,
+                "LIVE · 전송 미확인".to_owned(),
+                "실주문 전송 상태 미확인 · 제어 서비스 응답 없음".to_owned(),
+            )
+        } else if transmission_permitted && live_send == LiveSendStateDto::On {
             (
                 LiveOpsGlyphDto::Live,
                 "LIVE · 전송 ON".to_owned(),
@@ -2536,12 +2625,13 @@ const fn label_of_session_state(state: AutomationSessionState) -> &'static str {
 
 const fn label_of_session_mode(
     mode: AutomationSessionMode,
-    live_send_enabled: bool,
+    live_send: LiveSendStateDto,
 ) -> &'static str {
-    match mode {
-        AutomationSessionMode::Mock => "MOCK",
-        AutomationSessionMode::Live if live_send_enabled => "LIVE · 전송 ON",
-        AutomationSessionMode::Live => "LIVE · 전송 OFF",
+    match (mode, live_send) {
+        (AutomationSessionMode::Mock, _) => "MOCK",
+        (AutomationSessionMode::Live, LiveSendStateDto::On) => "LIVE · 전송 ON",
+        (AutomationSessionMode::Live, LiveSendStateDto::Off) => "LIVE · 전송 OFF",
+        (AutomationSessionMode::Live, LiveSendStateDto::Unknown) => "LIVE · 전송 미확인",
     }
 }
 
@@ -2795,6 +2885,9 @@ fn ratio_percent_u32(used: Option<u32>, limit: Option<u32>) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
+    #[path = "../desktop_liveops_live_send_tests.rs"]
+    mod live_send;
+
     use super::{
         ConditionOutcomeStatusDto, ConditionOutcomeToneDto, GateCellIdDto, GateRawReasonDto,
         InequalityNotationMode, LiveOpsGlyphDto, build_gate_model, build_live_roster,
@@ -3470,7 +3563,7 @@ mod tests {
                 recon,
             ],
             &policy_names,
-            false,
+            super::LiveSendStateDto::Off,
         );
 
         let ids = roster
@@ -3511,7 +3604,7 @@ mod tests {
         assert_eq!(roster[4].status_view.glyph, None);
         assert_eq!(roster[4].status_view.state_label, "종료됨");
 
-        let live_on = session_status_view(&running_global_off, true);
+        let live_on = session_status_view(&running_global_off, super::LiveSendStateDto::On);
         assert_eq!(live_on.mode_label, "LIVE · 전송 ON");
         assert_eq!(live_on.mode_glyph, Some(LiveOpsGlyphDto::Live));
     }

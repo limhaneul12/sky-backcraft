@@ -1,0 +1,103 @@
+//! Live-send state is ON, OFF or UNKNOWN; a missing control read is never
+//! worded or glyphed as OFF anywhere in the live-ops projection.
+
+use super::super::{
+    LiveSendStateDto, build_control_cell, build_live_roster, live_send_status, session_status_view,
+};
+use super::{LiveOpsTempRoot, make_session, post_live_ops};
+use crate::contracts::{AutomationSessionMode, AutomationSessionState};
+use crate::storage::owner::DatabaseOwner;
+use crate::upbit::control::{ExchangeReadMode, TradingControlState, TradingControlStatus};
+use axum::http::StatusCode;
+use std::collections::HashMap;
+
+fn trading_control(live_trading_enabled: bool) -> TradingControlStatus {
+    TradingControlStatus {
+        exchange_read_mode: ExchangeReadMode::LiveRead,
+        live_trading_enabled,
+        state: TradingControlState::Running,
+        sequence: 3,
+        observed_at_utc: "2026-12-09T10:00:00Z".to_owned(),
+        order_admission_blocked: false,
+        emergency_latched: false,
+        denied_code: None,
+        receipt: None,
+    }
+}
+
+fn live_session() -> crate::contracts::AutomationSessionView {
+    make_session(
+        "sess-live-send",
+        AutomationSessionMode::Live,
+        AutomationSessionState::Running,
+    )
+}
+
+#[test]
+fn no_control_read_is_unknown_and_never_worded_off() {
+    let status = live_send_status(None, None);
+    assert_eq!(status.state, LiveSendStateDto::Unknown);
+    assert!(
+        status
+            .reason
+            .as_deref()
+            .is_some_and(|reason| !reason.is_empty())
+    );
+    assert_eq!(status.source, None);
+    assert_eq!(status.observed_at_utc, None);
+
+    let view = session_status_view(&live_session(), status.state);
+    assert_eq!(view.mode_label, "LIVE · 전송 미확인");
+    assert_eq!(
+        view.mode_glyph,
+        Some(super::super::LiveOpsGlyphDto::Unknown)
+    );
+    assert!(
+        !view.combined_label.contains("OFF"),
+        "{}",
+        view.combined_label
+    );
+
+    let roster = build_live_roster(&[live_session()], &HashMap::new(), status.state);
+    assert_eq!(roster[0].status_view.mode_label, "LIVE · 전송 미확인");
+
+    // Without a session readiness read the control cell cannot say OFF either.
+    let cell = build_control_cell(Some(&live_session()), None, false, status.state);
+    assert_eq!(cell.glyph, Some(super::super::LiveOpsGlyphDto::Unknown));
+    assert_eq!(cell.headline, "LIVE · 전송 미확인");
+    assert!(!cell.detail.contains("꺼짐"), "{}", cell.detail);
+    assert!(!cell.detail.contains("확인됨"), "{}", cell.detail);
+}
+
+#[test]
+fn a_control_read_of_disabled_is_off_and_enabled_is_on() {
+    let off = live_send_status(None, Some(&trading_control(false)));
+    assert_eq!(off.state, LiveSendStateDto::Off);
+    assert_eq!(off.reason, None);
+    assert_eq!(off.source.as_deref(), Some("TRADING_CONTROL"));
+    assert_eq!(off.observed_at_utc.as_deref(), Some("2026-12-09T10:00:00Z"));
+    assert_eq!(
+        session_status_view(&live_session(), off.state).mode_label,
+        "LIVE · 전송 OFF"
+    );
+
+    let on = live_send_status(None, Some(&trading_control(true)));
+    assert_eq!(on.state, LiveSendStateDto::On);
+    assert_eq!(
+        session_status_view(&live_session(), on.state).mode_label,
+        "LIVE · 전송 ON"
+    );
+}
+
+#[tokio::test]
+async fn bundle_without_control_services_reports_unknown_live_send() {
+    let root = LiveOpsTempRoot::new("live-send-unknown");
+    let owner = DatabaseOwner::open(root.0.clone()).expect("open db");
+    let app = super::super::super::router(owner.handle(), None);
+    let (status, body) = post_live_ops(app, b"{}").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["live_send_state"]["state"], "UNKNOWN");
+    assert!(body["live_send_state"]["reason"].as_str().is_some());
+    assert_eq!(body["live_send_enabled"], false);
+    owner.shutdown().expect("shutdown owner");
+}
