@@ -1541,12 +1541,15 @@ impl JobService {
                 )));
             }
             let venue = self.automation_venue(AutomationSessionMode::Live);
-            if let Err(LabError::BlockedEvidence(message)) =
-                verify_venue_mode(venue, AutomationSessionMode::Live)
-            {
-                return Ok(Some(LabError::BlockedEvidence(
-                    RefusalReasonCode::VenueModeMismatch.message(message),
-                )));
+            // Every failure refuses; only the mode mismatch has its own code.
+            match verify_venue_mode(venue, AutomationSessionMode::Live) {
+                Ok(()) => {}
+                Err(LabError::BlockedEvidence(message)) => {
+                    return Ok(Some(LabError::BlockedEvidence(
+                        RefusalReasonCode::VenueModeMismatch.message(message),
+                    )));
+                }
+                Err(error) => return Ok(Some(error)),
             }
             Ok(
                 (venue.account_identity() != view.account_identity).then(|| {

@@ -101,6 +101,8 @@ struct SyntheticVenueState {
     failing_account_reads: usize,
     order: Option<SyntheticOrder>,
     held_account_read: Option<HeldAccountRead>,
+    /// The adapter reports itself as a MOCK venue.
+    reports_mock: bool,
 }
 
 /// One account read that computes its balances, reports that, and returns
@@ -124,6 +126,7 @@ impl SyntheticVenueState {
             failing_account_reads: 0,
             order: None,
             held_account_read: None,
+            reports_mock: false,
         }
     }
 }
@@ -149,7 +152,11 @@ impl SyntheticLiveVenue {
 
 impl VenueAdapter for SyntheticLiveVenue {
     fn is_live(&self) -> bool {
-        true
+        !self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .reports_mock
     }
 
     fn account_identity(&self) -> String {
@@ -3055,4 +3062,65 @@ async fn account_read_ahead_of_our_own_fill_readback_fences_then_pauses() -> Tes
         AutomationSessionState::Paused
     );
     fixture.finish()
+}
+
+#[tokio::test]
+async fn acknowledgement_refuses_a_venue_that_serves_another_mode() -> TestResult {
+    let root = TestRoot::new()?;
+    let owner = DatabaseOwner::open(root.0.clone())?;
+    let database = owner.handle();
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
+        backcraft_upbit::upbit::risk::RiskConfig::default(),
+    );
+    let control = start_live_control(database.clone(), Arc::new(risk_guard_control)).await?;
+    let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
+    let service = live_service(
+        database.clone(),
+        root.0.clone(),
+        venue_state.clone(),
+        risk_guard,
+    )?;
+    let started_at = UtcTimestamp::now();
+    let policy = create_policy(&database, started_at).await?;
+    let (session_id, _) = start_live_session_fixture(&database, &policy, started_at).await?;
+    service
+        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+        .await?;
+    let session = read_session(&service, &session_id).await?;
+    venue_state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .reports_mock = true;
+    let refused = service
+        .automation_session_write(service_acknowledgement(
+            "service-ack-mock-venue",
+            &session_id,
+            session.sequence,
+            250_000,
+        )?)
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(crate::contracts::LabError::BlockedEvidence(_))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused
+            .err()
+            .and_then(|error| error.actionable_hint().reason_code),
+        Some(crate::contracts::RefusalReasonCode::VenueModeMismatch)
+    );
+    let readback = service
+        .automation_session_query(AutomationSessionQuery::Request {
+            request_id: RequestId::new("service-ack-mock-venue")?,
+        })
+        .await?;
+    assert_eq!(readback["state"], "REJECTED");
+    drop(service);
+    drop(control);
+    drop(database);
+    owner.shutdown()?;
+    Ok(())
 }
