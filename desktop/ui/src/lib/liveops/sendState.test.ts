@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { LiveOpsBundleResponse } from '@/lib/contracts';
 import { classifyControl } from './controlFreshness';
 import { labelOfSessionMode } from './labels';
+import { withResolvedSend, type RosterRowModel } from './roster';
 import {
   bundleSendReading,
   bundleSendValue,
@@ -45,8 +46,8 @@ describe('the live-send badge', () => {
     const failed = deriveSendBadge({ latched: false, bundle: reading({ why: 'failed' }), shell: reading({ why: 'failed' }), nowMs: NOW });
     expect(failed.detail).toBe('상단 조회 실패 · 이 화면 조회 실패');
     // Each read is named: a failed shell read is not hidden behind a bundle that never said.
-    const unanswered = deriveSendBadge({ latched: false, bundle: reading({ why: 'unanswered' }), shell: reading({ why: 'failed' }), nowMs: NOW });
-    expect(unanswered.detail).toBe('상단 조회 실패 · 이 화면 서버가 알지 못함');
+    const unanswered = deriveSendBadge({ latched: false, bundle: reading({ why: 'notsent' }), shell: reading({ why: 'failed' }), nowMs: NOW });
+    expect(unanswered.detail).toBe('상단 조회 실패 · 이 화면 서버가 알려 주지 않음');
   });
 
   it('keeps a last known value, with its age, once it can no longer be verified', () => {
@@ -124,8 +125,9 @@ describe('the bundle as a reading of the switch', () => {
   it('reads a bundle from an older server, with no answer, as unanswered and never off', () => {
     const old = { live_send_enabled: false } as unknown as LiveOpsBundleResponse;
     expect(bundleSendValue(old.live_send_state)).toBeNull();
-    expect(bundleSendReading(old, fresh(), NOW - 1_000)).toMatchObject({ value: null, usable: false, why: 'unanswered' });
-    expect(bundleSendReading({ live_send_state: null }, fresh(), NOW - 1_000)).toMatchObject({ value: null, why: 'unanswered' });
+    expect(bundleSendReading(old, fresh(), NOW - 1_000)).toMatchObject({ value: null, usable: false, why: 'notsent' });
+    expect(bundleSendReading({ live_send_state: null }, fresh(), NOW - 1_000)).toMatchObject({ value: null, why: 'notsent' });
+    expect(bundleSendReading(answer('SOMETHING_NEW'), fresh(), NOW - 1_000)).toMatchObject({ value: null, why: 'notsent' });
   });
 
   it('is an unanswered reading, not an off one, when the server says UNKNOWN', () => {
@@ -161,8 +163,9 @@ describe('the evidence line', () => {
 
   it('gives the code of an unknown answer, and says an older server sent nothing', () => {
     const unknown = sendEvidence(status({ state: 'UNKNOWN', source: null, reason: 'CONTROL_UNAVAILABLE: no service' }));
-    expect(unknown?.text).toBe('서버가 알지 못함 · CONTROL_UNAVAILABLE');
+    expect(unknown?.text).toBe('서버가 확인하지 못함 · CONTROL_UNAVAILABLE');
     expect(sendEvidence({ live_send_state: undefined })?.text).toContain('이전 버전의 서버');
+    expect(sendEvidence(status({ state: 'SOMETHING_NEW', source: null }))?.text).toBe('서버가 알려 주지 않음 · 알 수 없는 상태 SOMETHING_NEW');
     expect(sendEvidence(null)).toBeNull();
   });
 });
@@ -174,5 +177,58 @@ describe('the session mode label', () => {
     expect(labelOfSessionMode('LIVE', true)).toBe('LIVE · 전송 ON');
     expect(labelOfSessionMode('LIVE', false)).toBe('LIVE · 전송 OFF');
     expect(labelOfSessionMode('MOCK', null)).toBe('MOCK');
+  });
+});
+
+describe('two reads that differ while they are read again', () => {
+  it('is ambient (확인 중), not a disagreement, until the difference survives a fresh read', () => {
+    const input = { latched: false, bundle: current(false, 3_000), shell: current(true, 1_000), nowMs: NOW };
+    const settling = deriveSendBadge({ ...input, reconciling: true });
+    expect(settling).toMatchObject({ kind: 'settling', send: 'settling', tone: 'unknown', label: '전송 상태 확인 중' });
+    expect(settling.detail).toContain('상단 켜짐');
+    expect(settling.detail).toContain('이 화면 꺼짐');
+    expect(sendValueOf(settling)).toBeNull();
+    expect(deriveSendBadge({ ...input, reconciling: false })).toMatchObject({ kind: 'disagree', send: 'disagree', tone: 'warn' });
+  });
+
+  it('keeps the switch the rows may word under the latch', () => {
+    expect(deriveSendBadge({ latched: true, bundle: current(true), shell: current(true), nowMs: NOW })).toMatchObject({ kind: 'latched', send: 'on' });
+    expect(deriveSendBadge({ latched: true, bundle: reading({}), shell: reading({}), nowMs: NOW })).toMatchObject({ kind: 'latched', send: 'unknown' });
+  });
+});
+
+describe('a roster row worded from the resolved state', () => {
+  const row = (mode: 'LIVE' | 'MOCK', modeLabel: string): RosterRowModel =>
+    ({
+      session: { mode } as never,
+      strategyName: 's',
+      sortRank: 2,
+      statusView: { glyph: 'ok', stateLabel: '실행 중', modeGlyph: null, modeLabel, combinedLabel: `${modeLabel} · 실행 중`, stopOnly: false, hasRowWarning: false, hasError: false },
+    }) as RosterRowModel;
+
+  it.each([
+    ['on', 'LIVE · 전송 ON', 'live'],
+    ['off', 'LIVE · 전송 OFF', null],
+    ['unknown', 'LIVE · 전송 미확인', null],
+    ['disagree', 'LIVE · 전송 미확인', null],
+    ['settling', 'LIVE · 전송 확인 중', null],
+  ] as const)('words a LIVE row as %s from the typed mode, whatever the server wrote', (send, word, glyph) => {
+    // The server's label says the opposite of every state but OFF.
+    const out = withResolvedSend(row('LIVE', 'LIVE · 전송 OFF'), send);
+    expect(out.statusView.modeLabel).toBe(word);
+    expect(out.statusView.combinedLabel).toBe(`${word} · 실행 중`);
+    expect(out.statusView.modeGlyph).toBe(glyph);
+    expect(out.statusView.sendState).toBe(send);
+  });
+
+  it('does not word the label of a row whose server text is not in the usual shape', () => {
+    const out = withResolvedSend(row('LIVE', '서버가 바꾼 문구'), 'on');
+    expect(out.statusView.modeLabel).toBe('LIVE · 전송 ON');
+  });
+
+  it('leaves a MOCK row saying only MOCK', () => {
+    const out = withResolvedSend(row('MOCK', 'MOCK'), 'unknown');
+    expect(out.statusView.modeLabel).toBe('MOCK');
+    expect(out.statusView.sendState).toBeUndefined();
   });
 });

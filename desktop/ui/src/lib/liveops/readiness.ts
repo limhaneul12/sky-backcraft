@@ -7,6 +7,7 @@ import type {
 import { formatKrw } from '@/lib/decimal';
 import type { ControlFreshnessView } from './controlFreshness';
 import type { LiveOpsGlyph } from './labels';
+import type { SendResolved } from './sendState';
 
 export type GateCellId = GateCellIdDto;
 
@@ -45,6 +46,8 @@ export interface GatePresentationOverlay {
   balanceMasked?: boolean;
   authExpired?: boolean;
   controlFreshness?: ControlFreshnessView | null;
+  /** The screen's one resolved send state; the 제어·전송 cell follows it, not the server's wording. */
+  send?: SendResolved;
 }
 
 const GLYPH_CHAR: Record<LiveOpsGlyph, string> = {
@@ -155,6 +158,7 @@ export function adaptGateModel(
     balanceMasked = true,
     authExpired = false,
     controlFreshness = null,
+    send,
   } = overlay;
 
   let headline: GateHeadlineModel = dto
@@ -247,6 +251,19 @@ export function adaptGateModel(
         detail: controlCell.detail.includes('확인됨')
           ? controlCell.detail.replace('확인됨', '재검증 중')
           : `${controlCell.detail} · 재검증 중`,
+      });
+    }
+  }
+
+  // The switch is unknown, disputed or being re-read: the cell says so instead of the server's
+  // ON/OFF word, which was derived from one of the reads.
+  if (!authExpired && (send === 'unknown' || send === 'disagree' || send === 'settling')) {
+    const controlCell = cells.find((c) => c.id === 'control_transmission');
+    if (controlCell && controlCell.glyph !== 'estop') {
+      cells = applyControlCellOverlay(cells, {
+        glyph: 'unknown',
+        headline: send === 'settling' ? 'LIVE · 전송 확인 중' : 'LIVE · 전송 미확인',
+        detail: send === 'settling' ? '전송 상태를 다시 읽는 중' : '전송 상태를 확인하지 못했거나 읽은 값이 서로 다름',
       });
     }
   }

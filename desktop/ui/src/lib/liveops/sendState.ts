@@ -17,15 +17,27 @@ export interface SendReading {
   /** The read is current: not failed and not older than the freshness bound. */
   usable: boolean;
   /** Why there is no usable value, when there is not. */
-  why: 'loading' | 'failed' | 'stale' | 'unanswered' | null;
+  why: 'loading' | 'failed' | 'stale' | 'unanswered' | 'notsent' | null;
 }
 
-export type SendBadge =
+/**
+ * What the switch resolves to, apart from the emergency latch: `settling` is two reads that differ
+ * while they are being read again (the ambient register), `disagree` is a difference that survived
+ * a fresh read (the Attention register).
+ */
+export type SendResolved = 'on' | 'off' | 'unknown' | 'disagree' | 'settling';
+
+export type SendBadge = (
   | { kind: 'latched'; label: string; detail: null; tone: 'err' }
   | { kind: 'on'; label: string; detail: null; tone: 'warn' }
   | { kind: 'off'; label: string; detail: null; tone: 'muted' }
   | { kind: 'unknown'; label: string; detail: string; tone: 'warn' | 'unknown' }
-  | { kind: 'disagree'; label: string; detail: string; tone: 'warn' };
+  | { kind: 'settling'; label: string; detail: string; tone: 'unknown' }
+  | { kind: 'disagree'; label: string; detail: string; tone: 'warn' }
+) & {
+  /** The switch the rows and the header may word, whatever the latch says. */
+  send: SendResolved;
+};
 
 const WORD = (value: boolean) => (value ? '켜짐' : '꺼짐');
 
@@ -33,7 +45,10 @@ const WHY: Record<NonNullable<SendReading['why']>, string> = {
   loading: '읽는 중',
   failed: '조회 실패',
   stale: '오래된 값',
-  unanswered: '서버가 알지 못함',
+  /** The server answered UNKNOWN. */
+  unanswered: '서버가 확인하지 못함',
+  /** No answer in the bundle, or a state this build does not know. */
+  notsent: '서버가 알려 주지 않음',
 };
 
 function ageOf(reading: SendReading, nowMs: number): string {
@@ -47,26 +62,39 @@ export function deriveSendBadge(input: {
   /** The shell's control read (what the top chip shows). */
   shell: SendReading;
   nowMs: number;
+  /** The two reads differ and are being read again; see `SendResolved`. */
+  reconciling?: boolean;
 }): SendBadge {
-  const { bundle, shell, nowMs } = input;
-  if (input.latched) return { kind: 'latched', label: '긴급 정지 발동', detail: null, tone: 'err' };
+  const resolved = resolveSend(input);
+  if (!input.latched) return resolved;
+  return { kind: 'latched', label: '긴급 정지 발동', detail: null, tone: 'err', send: resolved.send };
+}
 
-  // Two reads that both have a value and differ are shown as a disagreement with both values and
-  // their ages, whichever is older. Neither is picked, and neither is resolved toward OFF.
+/** True when both reads have a value and the values differ. */
+export function sendReadsDisagree(bundle: SendReading, shell: SendReading): boolean {
+  return bundle.value !== null && shell.value !== null && bundle.value !== shell.value;
+}
+
+function resolveSend(input: { bundle: SendReading; shell: SendReading; nowMs: number; reconciling?: boolean }): SendBadge {
+  const { bundle, shell, nowMs } = input;
+
+  // Two reads that both have a value and differ are shown with both values and their ages,
+  // whichever is older. Neither is picked, and neither is resolved toward OFF.
   if (bundle.value !== null && shell.value !== null && bundle.value !== shell.value) {
-    return {
-      kind: 'disagree',
-      label: '전송 상태 불일치',
-      detail: `상단 ${WORD(shell.value)} (${ageOf(shell, nowMs)}) · 이 화면 ${WORD(bundle.value)} (${ageOf(bundle, nowMs)})`,
-      tone: 'warn',
-    };
+    const both = `상단 ${WORD(shell.value)} (${ageOf(shell, nowMs)}) · 이 화면 ${WORD(bundle.value)} (${ageOf(bundle, nowMs)})`;
+    // Right after a change one read is older than the other. While they are read again this is
+    // ambient; only a difference that survives a fresh read is a disagreement.
+    if (input.reconciling) {
+      return { kind: 'settling', label: '전송 상태 확인 중', detail: `${both} · 다시 읽는 중`, tone: 'unknown', send: 'settling' };
+    }
+    return { kind: 'disagree', label: '전송 상태 불일치', detail: both, tone: 'warn', send: 'disagree' };
   }
 
   const current = [bundle, shell].find((reading) => reading.value !== null && reading.usable);
   if (current && current.value !== null) {
     return current.value
-      ? { kind: 'on', label: 'LIVE · 실주문 전송 ON', detail: null, tone: 'warn' }
-      : { kind: 'off', label: 'LIVE · 실주문 전송 OFF', detail: null, tone: 'muted' };
+      ? { kind: 'on', label: 'LIVE · 실주문 전송 ON', detail: null, tone: 'warn', send: 'on' }
+      : { kind: 'off', label: 'LIVE · 실주문 전송 OFF', detail: null, tone: 'muted', send: 'off' };
   }
 
   // No current value. A value that was read earlier is shown as the last known one, with its age.
@@ -78,11 +106,12 @@ export function deriveSendBadge(input: {
       label: '전송 상태 미확인',
       detail: `마지막 확인 ${WORD(last.value)} (${ageOf(last, nowMs)}) · ${why}`,
       tone: last.value ? 'warn' : 'unknown',
+      send: 'unknown',
     };
   }
   // Both reads are named, so a failed shell read is not hidden behind a bundle that never said.
   const parts = [`상단 ${WHY[shell.why ?? 'loading']}`, `이 화면 ${WHY[bundle.why ?? 'loading']}`];
-  return { kind: 'unknown', label: '전송 상태 미확인', detail: parts.join(' · '), tone: 'unknown' };
+  return { kind: 'unknown', label: '전송 상태 미확인', detail: parts.join(' · '), tone: 'unknown', send: 'unknown' };
 }
 
 /**
@@ -109,10 +138,20 @@ export function bundleSendReading(
       ? 'stale'
       : value === null
         ? bundle
-          ? 'unanswered'
+          ? bundle.live_send_state?.state === 'UNKNOWN'
+            ? 'unanswered'
+            : 'notsent'
           : 'loading'
         : null;
-  return { value, atMs: value === null ? null : receivedAtMs, usable: value !== null && why === null, why };
+  // The control read's own clock orders two answers better than when each was received.
+  const observed = parseObserved(bundle?.live_send_state?.observed_at_utc);
+  return { value, atMs: value === null ? null : (observed ?? receivedAtMs), usable: value !== null && why === null, why };
+}
+
+function parseObserved(iso: string | null | undefined): number | null {
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : null;
 }
 
 /** The code of an unknown answer's `reason`: the text before the first colon. */
@@ -139,14 +178,20 @@ export function sendEvidence(
   if (status.observed_at_utc) parts.push(`${formatClock(status.observed_at_utc)} KST 관측`);
   if (status.state === 'ON' || status.state === 'OFF') {
     if (parts.length === 0) parts.push('서버가 출처를 알리지 않음');
-  } else {
+  } else if (status.state === 'UNKNOWN') {
     const code = reasonCode(status.reason);
-    parts.push(code ? `서버가 알지 못함 · ${code}` : '서버가 알지 못함');
+    parts.push(code ? `${WHY.unanswered} · ${code}` : WHY.unanswered);
+  } else {
+    parts.push(`${WHY.notsent} · 알 수 없는 상태 ${String(status.state)}`);
   }
   return { text: parts.join(' · '), inferred: false };
 }
 
-export function shellSendReading(control: Pick<ControlSnapshot, 'liveSendEnabled' | 'sendConfirmedAtMs' | 'sendFreshness' | 'sendUnverified'>): SendReading {
+export function shellSendReading(
+  control: Pick<ControlSnapshot, 'liveSendEnabled' | 'sendConfirmedAtMs' | 'sendFreshness' | 'sendUnverified'> & {
+    sendObservedAtMs?: number | null;
+  },
+): SendReading {
   const value = control.liveSendEnabled;
   const kind = control.sendFreshness.kind;
   const why: SendReading['why'] = control.sendUnverified
@@ -158,10 +203,10 @@ export function shellSendReading(control: Pick<ControlSnapshot, 'liveSendEnabled
         ? 'failed'
         : 'loading'
       : null;
-  return { value, atMs: control.sendConfirmedAtMs, usable: value !== null && why === null, why };
+  return { value, atMs: control.sendObservedAtMs ?? control.sendConfirmedAtMs, usable: value !== null && why === null, why };
 }
 
 /** The switch value a one-word label may state: only a current, undisputed read counts. */
 export function sendValueOf(badge: SendBadge): boolean | null {
-  return badge.kind === 'on' ? true : badge.kind === 'off' ? false : null;
+  return badge.send === 'on' ? true : badge.send === 'off' ? false : null;
 }

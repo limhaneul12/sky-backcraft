@@ -18,6 +18,8 @@ export interface ControlSnapshot {
   sendFreshness: ControlFreshnessView;
   /** When the live-order switch was last read successfully, epoch ms. */
   sendConfirmedAtMs: number | null;
+  /** The control's own observation clock for that read, epoch ms; `null` when it gave none. */
+  sendObservedAtMs: number | null;
   /**
    * The switch has a last known value but the latest read failed or went stale. The value is then
    * unverified: if it was on, the screen must still say on.
@@ -31,6 +33,11 @@ export interface ControlSnapshot {
  * Shared view of both control gates, backed by the shared query keys.
  * Pass a ticking `nowMs` only where `stale` is rendered.
  */
+function observedMs(iso: string | null | undefined): number | null {
+  const ms = iso ? Date.parse(iso) : Number.NaN;
+  return Number.isFinite(ms) ? ms : null;
+}
+
 export function useControlSnapshot(nowMs: number = Date.now()): ControlSnapshot {
   const { client } = useWorkbench();
   const trading = useQuery(tradingControlStatusQuery(client));
@@ -55,6 +62,7 @@ export function useControlSnapshot(nowMs: number = Date.now()): ControlSnapshot 
     confirmedAtMs: reads.length ? Math.min(...reads) : null,
     sendFreshness,
     sendConfirmedAtMs: live.dataUpdatedAt || null,
+    sendObservedAtMs: observedMs(live.data?.observed_at_utc),
     sendUnverified: live.data !== undefined && (sendFreshness.kind === 'FAILED' || sendFreshness.isStale),
     stale: tradingFreshness.isStale || sendFreshness.isStale,
     refetch: () => {

@@ -68,6 +68,9 @@ export function SessionHeader({
   const [pending, setPending] = useState<'resume' | 'stop' | null>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const liveSending = status.modeGlyph === 'live';
+  // A switch that is unknown, being re-read or disputed is not "off": a resumed session may send.
+  const sendUnsettled =
+    status.sendState === 'unknown' || status.sendState === 'disagree' || status.sendState === 'settling';
 
   const confirm = () => {
     if (pending === 'resume') onResume();
@@ -123,7 +126,9 @@ export function SessionHeader({
             {pending === 'resume'
               ? liveSending
                 ? '판단과 신규 주문 승인을 다시 시작합니다. 실주문 전송이 켜져 있어 신호가 업비트로 실제 주문 전송될 수 있습니다.'
-                : '판단과 신규 주문 승인을 다시 시작합니다.'
+                : sendUnsettled
+                  ? '판단과 신규 주문 승인을 다시 시작합니다. 실주문 전송이 켜져 있는지 확인하지 못했습니다. 켜져 있다면 신호가 업비트로 실제 주문 전송될 수 있습니다.'
+                  : '판단과 신규 주문 승인을 다시 시작합니다.'
               : '이 세션의 신규 주문 승인을 멈추고 세션을 끝냅니다. 미체결 주문과 보유 자산은 그대로 남습니다.'}
           </p>
           <div className="flex justify-end gap-2">

@@ -4,6 +4,7 @@ import type {
   LiveRosterStatusViewDto,
 } from '@/lib/contracts';
 import type { LiveOpsGlyph } from './labels';
+import type { SendResolved } from './sendState';
 
 export type RosterDensity = 'comfortable' | 'standard' | 'compact';
 
@@ -21,6 +22,8 @@ export interface SessionStatusViewModel {
   modeGlyph: LiveOpsGlyph | null;
   modeLabel: string;
   combinedLabel: string;
+  /** The resolved switch the row was worded from; absent while the server's own wording is used. */
+  sendState?: SendResolved;
   stopOnly: boolean;
   hasRowWarning: boolean;
   hasError: boolean;
@@ -91,4 +94,33 @@ export function rosterDensity(count: number): RosterDensityConfig {
     return { density: 'standard', lines: 2, rowHeightPx: 44 };
   }
   return { density: 'compact', lines: 1, rowHeightPx: 32 };
+}
+
+const SEND_WORD: Record<SendResolved, string> = {
+  on: 'ON',
+  off: 'OFF',
+  unknown: '미확인',
+  disagree: '미확인',
+  settling: '확인 중',
+};
+
+/**
+ * The row's mode and send wording from typed fields only: the mode (LIVE or MOCK) from the
+ * session, the send part from the screen's one resolved switch state. The server's pre-worded
+ * `mode_label` and `combined_label` are not used, so a row can never say OFF while the badge is
+ * ON, disagrees or is unknown; a MOCK row says nothing about sending.
+ */
+export function withResolvedSend(row: RosterRowModel, send: SendResolved): RosterRowModel {
+  const view = row.statusView;
+  const modeLabel = row.session.mode === 'MOCK' ? 'MOCK' : `LIVE · 전송 ${SEND_WORD[send]}`;
+  return {
+    ...row,
+    statusView: {
+      ...view,
+      modeLabel,
+      modeGlyph: row.session.mode === 'LIVE' && send === 'on' ? 'live' : null,
+      combinedLabel: `${modeLabel} · ${view.stateLabel}`,
+      sendState: row.session.mode === 'LIVE' ? send : undefined,
+    },
+  };
 }

@@ -393,6 +393,19 @@ describe('readiness.ts — thin GateModelDto presentation adapter (privacy maski
     expect(revalGate.headline.textWithGlyph).toBe('● 신규 진입 가능');
     expect(revalGate.cells[0]!.detail).toBe('거래 제어 정상 · 재검증 중');
 
+    // 4b. An unknown, disputed or re-read switch replaces the server's ON/OFF word on the cell
+    for (const [send, headline] of [
+      ['unknown', 'LIVE · 전송 미확인'],
+      ['disagree', 'LIVE · 전송 미확인'],
+      ['settling', 'LIVE · 전송 확인 중'],
+    ] as const) {
+      const cell = adaptGateModel(dto, { send }).cells[0]!;
+      expect(cell.headline).toBe(headline);
+      expect(cell.glyph).toBe('unknown');
+    }
+    expect(adaptGateModel(dto, { send: 'on' }).cells[0]!.headline).toBe('LIVE · 전송 ON');
+    expect(adaptGateModel(dto, { send: 'off' }).cells[0]!.headline).toBe('LIVE · 전송 ON');
+
     // 5. Null DTO placeholder before first server response
     const placeholder = adaptGateModel(null, {
       controlFreshness: {

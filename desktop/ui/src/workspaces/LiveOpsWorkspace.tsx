@@ -19,9 +19,8 @@ import {
 } from '@/lib/liveops/labels';
 import {
   LIVE_OPS_BUNDLE_QUERY_PREFIX,
-  LIVE_ORDER_CONTROL_STATUS_QUERY_PREFIX,
   SESSION_LIST_QUERY_PREFIX,
-  TRADING_CONTROL_STATUS_QUERY_PREFIX,
+  invalidateControlReads,
   liveOpsBundleQuery,
 } from '@/lib/liveops/queries';
 import {
@@ -29,8 +28,8 @@ import {
   derivePositionManagement,
 } from '@/lib/liveops/positionManagement';
 import { adaptGateModel } from '@/lib/liveops/readiness';
-import { adaptRoster } from '@/lib/liveops/roster';
-import { bundleSendReading, deriveSendBadge, sendEvidence, sendValueOf, shellSendReading } from '@/lib/liveops/sendState';
+import { adaptRoster, withResolvedSend } from '@/lib/liveops/roster';
+import { sendEvidence, sendValueOf } from '@/lib/liveops/sendState';
 import { adaptResolvedConditions } from '@/lib/liveops/trace';
 import { useWorkbench, type EvidenceDecisionData } from '@/state/workbench';
 import {
@@ -60,6 +59,7 @@ import {
 import { AccountFlowAckDialog, AccountFlowAckEntry } from './liveops/AccountFlowAcknowledge';
 import { TradingControlBlock, useTradingControlRead } from './liveops/TradingControlBlock';
 import { TradingControlDialog, type TradingControlDialogProps, type TradingControlReview } from './liveops/TradingControlDialog';
+import { useSendBadge } from './liveops/useSendBadge';
 import { AccountReconcileTab } from './liveops/AccountReconcileTab';
 import { BlotterTabs, type BlotterTabId } from './liveops/BlotterTabs';
 import { DailyReviewTab } from './liveops/DailyReviewTab';
@@ -199,16 +199,25 @@ export function LiveOpsWorkspace() {
   // (the top chip); when both have a value and differ the badge shows both. The plain
   // `live_send_enabled` is never read: it is false for both OFF and unknown.
   const shellControl = useControlSnapshot(nowMs);
-  const sendBadge = deriveSendBadge({
-    latched: bundle?.emergency_latched === true || shellControl.emergencyLatched,
-    bundle: bundleSendReading(bundle, controlFreshness, bundleQuery.dataUpdatedAt > 0 ? bundleQuery.dataUpdatedAt : null),
-    shell: shellSendReading(shellControl),
+  const sendBadge = useSendBadge({
+    bundle,
+    bundleFreshness: controlFreshness,
+    bundleReceivedAtMs: bundleQuery.dataUpdatedAt > 0 ? bundleQuery.dataUpdatedAt : null,
+    bundleFetching: bundleQuery.isFetching,
+    bundleFailed: bundleQuery.isError,
+    shell: shellControl,
     nowMs,
   });
   const liveSendEnabled = sendValueOf(sendBadge);
   const evidence = sendEvidence(bundle);
 
-  const rosterRows = useMemo(() => adaptRoster(bundle?.roster), [bundle?.roster]);
+  // Every row and the header word the switch from the same resolved state as the badge, never
+  // from the server's pre-worded label.
+  const resolvedSend = sendBadge.send;
+  const rosterRows = useMemo(
+    () => adaptRoster(bundle?.roster).map((row) => withResolvedSend(row, resolvedSend)),
+    [bundle?.roster, resolvedSend],
+  );
   const activeSession = bundle?.active_session ?? null;
 
   const activeRosterRow = useMemo(() => {
@@ -410,8 +419,9 @@ export function LiveOpsWorkspace() {
         balanceMasked,
         authExpired,
         controlFreshness,
+        send: sendBadge.send,
       }),
-    [authExpired, balanceMasked, bundle?.gate_model, controlFreshness],
+    [authExpired, balanceMasked, bundle?.gate_model, controlFreshness, sendBadge.send],
   );
 
   if (!client) {
@@ -517,10 +527,7 @@ export function LiveOpsWorkspace() {
         expected_sequence: activeSession.sequence,
       });
       setUnknownRequestId(null);
-      await queryClient.invalidateQueries({ queryKey: LIVE_OPS_BUNDLE_QUERY_PREFIX });
-      await queryClient.invalidateQueries({ queryKey: SESSION_LIST_QUERY_PREFIX });
-      await queryClient.invalidateQueries({ queryKey: TRADING_CONTROL_STATUS_QUERY_PREFIX });
-      await queryClient.invalidateQueries({ queryKey: LIVE_ORDER_CONTROL_STATUS_QUERY_PREFIX });
+      await invalidateControlReads(queryClient);
       inspectEvidence({
         kind: `세션 ${actionKo}`,
         title: `${activeSession.market} 세션 ${actionKo}`,
@@ -548,12 +555,7 @@ export function LiveOpsWorkspace() {
     }
   };
 
-  const invalidateLiveState = async () => {
-    await queryClient.invalidateQueries({ queryKey: LIVE_OPS_BUNDLE_QUERY_PREFIX });
-    await queryClient.invalidateQueries({ queryKey: SESSION_LIST_QUERY_PREFIX });
-    await queryClient.invalidateQueries({ queryKey: TRADING_CONTROL_STATUS_QUERY_PREFIX });
-    await queryClient.invalidateQueries({ queryKey: LIVE_ORDER_CONTROL_STATUS_QUERY_PREFIX });
-  };
+  const invalidateLiveState = () => invalidateControlReads(queryClient);
 
   // Acknowledging an external deposit/withdrawal. The request carries the sequence and amount of
   // the projection the dialog was opened with; nothing is applied locally, the next read shows it.
@@ -865,10 +867,10 @@ export function LiveOpsWorkspace() {
             <span data-testid="send-badge" data-kind={sendBadge.kind} className="inline-flex shrink-0 whitespace-nowrap">
             <StatusBadge
               tone={sendBadge.tone}
-              glyph={sendBadge.kind === 'unknown' || sendBadge.kind === 'disagree' ? 'unknown' : undefined}
+              glyph={sendBadge.kind === 'unknown' || sendBadge.kind === 'disagree' || sendBadge.kind === 'settling' ? 'unknown' : undefined}
               mono={false}
             >
-              {sendBadge.kind === 'unknown' || sendBadge.kind === 'disagree'
+              {sendBadge.kind === 'unknown' || sendBadge.kind === 'disagree' || sendBadge.kind === 'settling'
                 ? `LIVE · ${sendBadge.label}`
                 : sendBadge.label}
             </StatusBadge>

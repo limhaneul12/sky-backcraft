@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { RefreshCw, ShieldAlert } from 'lucide-react';
 import { formatClock, makeRequestId } from '@/lib/decimal';
+import { invalidateControlReads } from '@/lib/liveops/queries';
 import { useWorkbench } from '@/state/workbench';
 import { ErrorBanner, ModalShell, StatusBadge } from './ui/Primitives';
 
@@ -46,7 +47,7 @@ export function LiveSendModal() {
       });
       setUncertainRequestId(null);
       setConfirmationInput('');
-      await queryClient.invalidateQueries({ queryKey: ['live-order-control-status'] });
+      await invalidateControlReads(queryClient);
       inspectEvidence({
         kind: 'LIVE ORDER CONTROL',
         title: `live_order_control: ${target.toUpperCase()}`,
@@ -67,6 +68,8 @@ export function LiveSendModal() {
       const msg = err instanceof Error ? err.message : 'live_order_control 요청 실패';
       setErrorMsg(msg);
       setUncertainRequestId(requestId);
+      // The outcome is unknown: every screen re-reads rather than keeping the older answer.
+      void invalidateControlReads(queryClient);
     } finally {
       setBusy(false);
     }
@@ -81,7 +84,7 @@ export function LiveSendModal() {
         action: 'request',
         request_id: uncertainRequestId,
       });
-      await queryClient.invalidateQueries({ queryKey: ['live-order-control-status'] });
+      await invalidateControlReads(queryClient);
       inspectEvidence({
         kind: 'LIVE CONTROL READBACK',
         title: `요청 영수증 재조회: ${uncertainRequestId}`,

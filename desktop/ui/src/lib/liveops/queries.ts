@@ -1,4 +1,4 @@
-import { queryOptions } from '@tanstack/react-query';
+import { queryOptions, type QueryClient } from '@tanstack/react-query';
 import type { McpDesktopClient } from '@/lib/api';
 import type {
   AutomationSessionView,
@@ -18,6 +18,22 @@ export const TRADING_CONTROL_STATUS_QUERY_PREFIX = ['trading-control-status'] as
 export const LIVE_ORDER_CONTROL_STATUS_QUERY_PREFIX = ['live-order-control-status'] as const;
 export const POLICY_REVISION_QUERY_PREFIX = ['policy-revision'] as const;
 export const LIVE_OPS_BUNDLE_QUERY_PREFIX = ['live-ops-bundle'] as const;
+
+/**
+ * After any change to the send switch or trading control: re-reads the control statuses, the
+ * session list and the live-ops bundle together, so a screen never keeps an older answer for up to
+ * a poll interval while another has already moved.
+ */
+export async function invalidateControlReads(queryClient: QueryClient): Promise<void> {
+  await Promise.all(
+    [
+      LIVE_OPS_BUNDLE_QUERY_PREFIX,
+      SESSION_LIST_QUERY_PREFIX,
+      TRADING_CONTROL_STATUS_QUERY_PREFIX,
+      LIVE_ORDER_CONTROL_STATUS_QUERY_PREFIX,
+    ].map((queryKey) => queryClient.invalidateQueries({ queryKey })),
+  );
+}
 
 export function sessionListQueryKey(client: McpDesktopClient | null | undefined) {
   return [...SESSION_LIST_QUERY_PREFIX, client?.getBaseUrl() ?? null] as const;

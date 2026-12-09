@@ -1,7 +1,10 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, expect, it } from 'vitest';
+import { act } from '@testing-library/react';
 import { McpDesktopClient } from '@/lib/api';
+import type { AutomationSessionView } from '@/lib/contracts';
+import { heldSession } from '@/lib/liveops/positionManagement.fixture';
 import { WorkbenchProvider } from '@/state/workbench';
 import { LiveOpsWorkspace } from '../LiveOpsWorkspace';
 
@@ -24,7 +27,28 @@ interface Server {
   /** The answer comes from the session's readiness, not from a control read. */
   readiness?: boolean;
   rosterTruncated?: boolean;
+  /** A LIVE roster row and the active session, worded by the server as `rowWord` (a stale word is the point). */
+  rows?: { word: 'ON' | 'OFF' | '미확인' };
 }
+
+const SESSION = { ...heldSession({ state: 'RUNNING' as never }), session_id: 'sess-live-1', mode: 'LIVE' } as AutomationSessionView;
+
+/** The server's own pre-worded row, as it is on the wire: the send word is baked into the labels. */
+const rowOf = (word: string) => ({
+  session: SESSION,
+  strategy_name: 'S3 RSI',
+  sort_rank: 2,
+  status_view: {
+    glyph: 'ok',
+    state_label: '실행 중',
+    mode_glyph: word === 'ON' ? 'live' : null,
+    mode_label: `LIVE · 전송 ${word}`,
+    combined_label: `LIVE · 전송 ${word} · 실행 중`,
+    stop_only: false,
+    has_row_warning: false,
+    has_error: false,
+  },
+});
 
 const controlOf = (enabled: boolean, latched = false) => ({
   live_trading_enabled: enabled,
@@ -58,8 +82,8 @@ function bundleOf(server: Server) {
     emergency_latched: server.bundleOrder?.latched ?? false,
     trading_control: null,
     live_order_control: server.bundleOrder ? controlOf(server.bundleOrder.enabled, server.bundleOrder.latched) : null,
-    roster: [],
-    active_session: null,
+    roster: server.rows ? [rowOf(server.rows.word)] : [],
+    active_session: server.rows ? SESSION : null,
     active_strategy_name: null,
     dashboard: null,
     gate_model: null,
@@ -102,17 +126,23 @@ function clientFor(server: Server): McpDesktopClient {
 
 function mount(server: Server) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(
+  const { unmount } = render(
     <QueryClientProvider client={queryClient}>
       <WorkbenchProvider initialClient={clientFor(server)} initialTransportMode="TAURI_CONNECTED" initialWorkspace="live" disableAutoBootstrap>
         <LiveOpsWorkspace />
       </WorkbenchProvider>
     </QueryClientProvider>,
   );
+  return { queryClient, server, unmount };
 }
 
 const badge = () => screen.getByTestId('send-badge');
 const detail = () => screen.getByTestId('send-badge-detail');
+/** No element of the screen may word the switch as OFF; the header and the rows are checked too. */
+const nothingSaysOff = () => {
+  const text = document.body.textContent ?? '';
+  expect(text).not.toContain('전송 OFF');
+};
 const settled = (kind: string) => waitFor(() => expect(badge()).toHaveAttribute('data-kind', kind));
 
 describe('the LIVE workspace send badge', () => {
@@ -136,7 +166,7 @@ describe('the LIVE workspace send badge', () => {
 
   it('is unknown, saying the server did not answer, when neither read has a value', async () => {
     mount({ shell: undefined, bundleOrder: null, plain: false });
-    await waitFor(() => expect(detail()).toHaveTextContent('상단 조회 실패 · 이 화면 서버가 알지 못함'));
+    await waitFor(() => expect(detail()).toHaveTextContent('상단 조회 실패 · 이 화면 서버가 확인하지 못함'));
     expect(badge()).toHaveAttribute('data-kind', 'unknown');
     expect(badge()).not.toHaveTextContent('OFF');
   });
@@ -179,7 +209,88 @@ describe('the LIVE workspace send badge', () => {
   it('says more LIVE sessions exist when roster_truncated is true', async () => {
     mount({ shell: { enabled: true }, bundleOrder: { enabled: true }, rosterTruncated: true });
     const line = await screen.findByTestId('roster-truncated');
-    expect(line).toHaveTextContent('실거래 세션이 더 있습니다. 최근 100개만 표시합니다.');
+    expect(line).toHaveTextContent('실거래 세션이 더 있습니다. 진행 중인 세션을 먼저, 100개까지만 표시합니다.');
     expect(line.className).toContain('text-[var(--warn)]');
+  });
+
+  it('shows the roster count as 100+ when the roster was cut short', async () => {
+    mount({ shell: { enabled: true }, bundleOrder: { enabled: true }, rosterTruncated: true, rows: { word: 'ON' } });
+    await screen.findByTestId('roster-truncated');
+    expect(screen.getByRole('navigation', { name: '실투자 세션' })).toHaveTextContent('실투자 세션 1+');
+  });
+
+  it('says the roster completeness is unknown, and the answer unknown, for an older server', async () => {
+    mount({ shell: undefined, bundleOrder: null, older: true });
+    expect(await screen.findByTestId('roster-completeness-unknown')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('send-evidence')).toHaveTextContent('이전 버전의 서버'));
+    expect(detail()).toHaveTextContent('이 화면 서버가 알려 주지 않음');
+  });
+
+  it('separates an UNKNOWN answer ("확인하지 못함") from a missing one ("알려 주지 않음")', async () => {
+    mount({ shell: undefined, bundleOrder: null });
+    await waitFor(() => expect(detail()).toHaveTextContent('이 화면 서버가 확인하지 못함'));
+    expect(detail()).not.toHaveTextContent('알려 주지 않음');
+  });
+
+  it('names a value taken from the session readiness as inferred, beside a roster that follows the badge', async () => {
+    mount({ shell: undefined, bundleOrder: { enabled: true }, readiness: true, rows: { word: 'ON' } });
+    await settled('on');
+    expect(screen.getByTestId('send-evidence')).toHaveAttribute('data-inferred', 'true');
+    expect(screen.getByTestId('send-evidence')).toHaveTextContent('제어 조회가 아닙니다');
+  });
+});
+
+describe('rows and the header follow the resolved send state, never the server wording', () => {
+  const rowButton = () => screen.findByRole('button', { name: /KRW-BTC/ });
+
+  it('says nothing is OFF while the shell read says ON and the bundle still says OFF, then ON everywhere once the bundle says ON', async () => {
+    const { queryClient, server } = mount({ shell: { enabled: true }, bundleOrder: { enabled: false }, rows: { word: 'OFF' } });
+    const row = await rowButton();
+    // The server worded the row "전송 OFF"; the screen words it from its own resolved state.
+    nothingSaysOff();
+    expect(row.getAttribute('aria-label')).toMatch(/전송 (확인 중|미확인)/);
+    expect(document.body.textContent).not.toContain('전송 ON ·');
+
+    // The operator turned sending on: the bundle is re-read and now says ON.
+    server.bundleOrder = { enabled: true };
+    server.rows = { word: 'ON' };
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['live-ops-bundle'] });
+    });
+    await settled('on');
+    nothingSaysOff();
+    expect((await rowButton()).getAttribute('aria-label')).toContain('LIVE · 전송 ON');
+    expect(screen.getAllByText('LIVE · 전송 ON').length).toBeGreaterThanOrEqual(2);
+    expect(document.body.textContent).not.toContain('전송 미확인');
+    expect(document.body.textContent).not.toContain('전송 확인 중');
+  });
+
+  it('shows 불일치 only after the difference survives a fresh read, and the rows then say 미확인, not OFF', async () => {
+    mount({ shell: { enabled: true }, bundleOrder: { enabled: false }, rows: { word: 'OFF' } });
+    await settled('disagree');
+    nothingSaysOff();
+    expect((await rowButton()).getAttribute('aria-label')).toContain('전송 미확인');
+    expect(screen.getAllByText('LIVE · 전송 미확인').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('words the rows of an older server from the resolved state: ON from the shell read, 미확인 with none', async () => {
+    mount({ shell: { enabled: true }, bundleOrder: { enabled: false }, older: true, rows: { word: 'OFF' } });
+    await settled('on');
+    nothingSaysOff();
+    expect((await rowButton()).getAttribute('aria-label')).toContain('LIVE · 전송 ON');
+  });
+
+  it('says 미확인 on the rows and the header for an older server whose shell read also fails', async () => {
+    mount({ shell: undefined, bundleOrder: { enabled: false }, older: true, rows: { word: 'OFF' } });
+    await settled('unknown');
+    nothingSaysOff();
+    expect((await rowButton()).getAttribute('aria-label')).toContain('LIVE · 전송 미확인');
+  });
+
+  it('keeps the latch badge and still words the rows from the switch', async () => {
+    mount({ shell: { enabled: true, latched: true }, bundleOrder: { enabled: true }, rows: { word: 'OFF' } });
+    await settled('latched');
+    nothingSaysOff();
+    expect((await rowButton()).getAttribute('aria-label')).toContain('LIVE · 전송 ON');
   });
 });

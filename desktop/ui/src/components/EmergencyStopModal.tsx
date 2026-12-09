@@ -4,7 +4,7 @@ import { RefreshCw } from 'lucide-react';
 import { formatClock, formatQty, makeRequestId } from '@/lib/decimal';
 import { labelOfSessionState, labelOfTradingControlState } from '@/lib/liveops/labels';
 import { liveHeldPositions } from '@/lib/liveops/positionManagement';
-import { sessionListQuery, tradingControlStatusQuery } from '@/lib/liveops/queries';
+import { invalidateControlReads, sessionListQuery, tradingControlStatusQuery } from '@/lib/liveops/queries';
 import { useWorkbench } from '@/state/workbench';
 import { ErrorBanner, ModalShell, StatusBadge } from './ui/Primitives';
 import { StatusGlyph } from './ui/StatusGlyph';
@@ -73,8 +73,7 @@ export function EmergencyStopModal() {
         expected_sequence: status.sequence,
         approval_token: null,
       });
-      await queryClient.invalidateQueries({ queryKey: ['trading-control-status'] });
-      await queryClient.invalidateQueries({ queryKey: ['live-order-control-status'] });
+      await invalidateControlReads(queryClient);
       inspectEvidence({
         kind: 'TRADING CONTROL EMERGENCY STOP',
         title: `긴급 정지 실행: ${labelOfTradingControlState(result.state)}`,
@@ -98,6 +97,7 @@ export function EmergencyStopModal() {
         rawJson: { message: err instanceof Error ? err.message : String(err) },
       });
       void refetch();
+      void invalidateControlReads(queryClient);
     } finally {
       setBusy(false);
     }

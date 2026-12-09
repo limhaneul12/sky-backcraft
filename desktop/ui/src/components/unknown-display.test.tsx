@@ -3,6 +3,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { McpDesktopClient } from '@/lib/api';
+import type { AutomationSessionView } from '@/lib/contracts';
+import { heldSession } from '@/lib/liveops/positionManagement.fixture';
 import { WorkbenchProvider, type WorkbenchContextValue } from '@/state/workbench';
 import { LiveOpsWorkspace } from '@/workspaces/LiveOpsWorkspace';
 import { EmergencyStopModal } from './EmergencyStopModal';
@@ -56,17 +58,8 @@ async function renderWithReadMissing(node: React.ReactNode, how: Missing, contex
   return view;
 }
 
-/**
- * Copy that names a state without claiming it: the permit's action rows ("대기 → 정상 가동") and the
- * empty-state instruction to check that trading control is "정상 가동". Neither says anything is
- * normal, so they are taken out before the words are searched.
- */
-const NAMES_A_STATE_ONLY = '거래 제어가 정상 가동인지 확인하세요';
-
 function expectNothingReassuring(container: HTMLElement) {
-  const body = container.ownerDocument.body.cloneNode(true) as HTMLElement;
-  body.querySelectorAll('[data-testid^="control-row-"]').forEach((row) => row.remove());
-  const text = (body.textContent ?? '').split(NAMES_A_STATE_ONLY).join('');
+  const text = container.ownerDocument.body.textContent ?? '';
   for (const word of REASSURING) {
     expect(text, `"${word}" printed while the read is missing`).not.toContain(word);
   }
@@ -89,6 +82,23 @@ describe.each(['never', 'failing'] as const)('with every read %s answering', (ho
 });
 
 describe('a bundle whose live_send_state is UNKNOWN', () => {
+  const SESSION = { ...heldSession({ state: 'RUNNING' as never }), session_id: 'sess-live-1', mode: 'LIVE' } as AutomationSessionView;
+  /** A LIVE row worded the way an older server words it from its plain boolean: "전송 OFF". */
+  const liveRow = {
+    session: SESSION,
+    strategy_name: 'S3 RSI',
+    sort_rank: 2,
+    status_view: {
+      glyph: 'ok',
+      state_label: '실행 중',
+      mode_glyph: null,
+      mode_label: 'LIVE · 전송 OFF',
+      combined_label: 'LIVE · 전송 OFF · 실행 중',
+      stop_only: false,
+      has_row_warning: false,
+      has_error: false,
+    },
+  };
   const bundle = (over: Record<string, unknown>) => ({
     server_kst_date: '2026-12-10',
     server_utc_date: '2026-12-10',
@@ -96,9 +106,9 @@ describe('a bundle whose live_send_state is UNKNOWN', () => {
     emergency_latched: false,
     trading_control: null,
     live_order_control: null,
-    roster: [],
-    active_session: null,
-    active_strategy_name: null,
+    roster: [liveRow],
+    active_session: SESSION,
+    active_strategy_name: 'S3 RSI',
     dashboard: null,
     gate_model: null,
     orders: [],
@@ -122,6 +132,9 @@ describe('a bundle whose live_send_state is UNKNOWN', () => {
     });
     await waitFor(() => expect(screen.getByTestId('send-badge')).toHaveAttribute('data-kind', 'unknown'));
     expect(screen.getByTestId('send-badge')).toHaveTextContent('LIVE · 전송 상태 미확인');
+    // The LIVE row and the header say 미확인 too, whatever the server wrote on the row.
+    expect(screen.getByRole('button', { name: /KRW-BTC/ }).getAttribute('aria-label')).toContain('LIVE · 전송 미확인');
+    expect(screen.getAllByText('LIVE · 전송 미확인').length).toBeGreaterThanOrEqual(2);
     expectNothingReassuring(container);
   });
 });
