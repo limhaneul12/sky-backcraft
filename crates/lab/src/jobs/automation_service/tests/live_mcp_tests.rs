@@ -2816,9 +2816,10 @@ impl VenueAdapter for CancelCountingVenue {
     }
 }
 
-/// Cancelling an order of a LIVE session is refused by storage with
-/// `LIVE_CANCELLATION_UNSUPPORTED` before any venue call, and the refusal is
-/// recorded as the request's durable rejection.
+/// Cancelling a LIVE order that the venue holds open (it has a venue uuid and
+/// a partial fill) is refused by storage with `LIVE_CANCELLATION_UNSUPPORTED`
+/// before any venue call, and the refusal is recorded as the request's
+/// durable rejection.
 #[tokio::test]
 async fn live_cancellation_is_refused_durably_without_a_venue_call() -> TestResult {
     let root = TestRoot::new()?;
@@ -2828,9 +2829,26 @@ async fn live_cancellation_is_refused_durably_without_a_venue_call() -> TestResu
         backcraft_upbit::upbit::risk::RiskConfig::default(),
     );
     let control = start_live_control(database.clone(), Arc::new(risk_guard_control)).await?;
+    let (_, send_gate_control) = LiveOrderSendGate::new_disabled();
+    let send_control = LiveOrderControlService::new(
+        database.clone(),
+        LiveExecutionPolicy::OperatorEnabled,
+        Some(Arc::new(send_gate_control)),
+        ExchangeReadMode::Mock,
+    );
+    assert!(
+        set_live_order_sending(
+            &send_control,
+            LiveOrderControlAction::Enable,
+            "enable-live-cancel-test"
+        )
+        .await?
+        .live_trading_enabled
+    );
     let cancel_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
     let adapter: Arc<dyn VenueAdapter> = Arc::new(CancelCountingVenue {
-        inner: SyntheticLiveVenue::new(Arc::new(Mutex::new(SyntheticVenueState::new()))),
+        inner: SyntheticLiveVenue::new(Arc::clone(&venue_state)),
         cancel_calls: Arc::clone(&cancel_calls),
     });
     let mut service = make_service_with_live_override(
@@ -2847,11 +2865,28 @@ async fn live_cancellation_is_refused_durably_without_a_venue_call() -> TestResu
     )?;
     inner.risk_guard = risk_guard;
     let close_time = first_post_start_close(UtcTimestamp::now()).1;
-    let (session_id, _, _) =
+    let (session_id, policy, close_time) =
         seed_live_session_with_baseline(&database, &service, close_time).await?;
+    seed_causal_live_buy(&database, &policy, &session_id, close_time).await?;
+    // The submit reply is lost; the next pass reads the order back with its
+    // venue uuid and a partial fill, so it is open at the venue.
+    service
+        .process_due_automation_sessions(UtcTimestamp::now())
+        .await?;
+    service
+        .process_due_automation_sessions(UtcTimestamp::now())
+        .await?;
+    assert_eq!(venue_state_counts(&venue_state), (1, 1));
+    let open = read_ledger(&service, &session_id).await?;
+    assert_eq!(open["orders"].as_array().map(Vec::len), Some(1));
+    assert_eq!(open["orders"][0]["state"], "PARTIALLY_FILLED");
+    assert_eq!(
+        open["orders"][0]["venue_order_uuid"],
+        "synthetic-live-order-1"
+    );
     let session = read_session(&service, &session_id).await?;
     let request_id = RequestId::new("live-cancel-unsupported")?;
-    let intent_id = crate::contracts::AutomationIntentId::from_seed("live-cancel-unsupported");
+    let intent_id = crate::contracts::AutomationIntentId::from_seed("synthetic-live-buy-intent");
 
     let refused = service
         .automation_session_write(AutomationSessionWrite::CancelOrder {
@@ -2867,6 +2902,9 @@ async fn live_cancellation_is_refused_durably_without_a_venue_call() -> TestResu
     };
     assert_eq!(reason, "LIVE_CANCELLATION_UNSUPPORTED");
     assert_eq!(cancel_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(venue_state_counts(&venue_state), (1, 1));
+    let after = read_ledger(&service, &session_id).await?;
+    assert_eq!(after["orders"], open["orders"]);
     let readback = service
         .automation_session_query(AutomationSessionQuery::Request { request_id })
         .await?;
