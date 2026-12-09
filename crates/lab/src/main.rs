@@ -1408,13 +1408,17 @@ fn run_cli_client_command(args: &[String]) -> Result<(), LabError> {
             .ok_or_else(|| LabError::InvalidConfig(format!("{command} requires a tool name")))?;
         (Some(tool.as_str()), &args[2..])
     };
-    let value_flags: &[&str] = if command == "call" {
-        &["--request", "--data-root"]
-    } else {
-        &["--data-root"]
+    let (value_flags, switches): (&[&str], &[&str]) = match command {
+        "call" => (&["--request", "--data-root"], &["--pretty"]),
+        "tool-schema" => (&["--action", "--data-root"], &["--pretty"]),
+        _ => (&["--data-root"], &[]),
     };
-    validate_args(options, value_flags, &[], &[])?;
-    let root = data_root(options);
+    validate_args(options, value_flags, switches, &[])?;
+    let pretty = flag_flag(options, "--pretty");
+    let root = cli_data_root(
+        flag_value(options, "--data-root"),
+        std::env::var_os(CLI_DATA_ROOT_ENV),
+    );
     match (command, tool) {
         ("call", Some(tool)) => {
             let path = flag_value(options, "--request").ok_or_else(|| {
@@ -1431,9 +1435,11 @@ fn run_cli_client_command(args: &[String]) -> Result<(), LabError> {
                 ));
             };
             match runtime()?.block_on(client::call_tool(&root, tool, arguments))? {
-                client::CallOutcome::Success(value) => print_json(&value),
+                client::CallOutcome::Success(value) => {
+                    write_output(std::io::stdout().lock(), &render_json(&value, pretty)?)
+                }
                 client::CallOutcome::ToolError(payload) => {
-                    eprintln!("{}", serde_json::to_string_pretty(&payload)?);
+                    write_output(std::io::stderr().lock(), &render_json(&payload, pretty)?)?;
                     std::process::exit(1);
                 }
             }
@@ -1448,14 +1454,60 @@ fn run_cli_client_command(args: &[String]) -> Result<(), LabError> {
                         "tool {tool} is not available through the CLI endpoint; run `spot-lab tools` to list them"
                     ))
                 })?;
-            print_json(&*listed.input_schema)
+            let schema = match flag_value(options, "--action") {
+                Some(action) => client::action_schema(tool, &listed.input_schema, &action)?,
+                None => serde_json::Value::Object((*listed.input_schema).clone()),
+            };
+            write_output(std::io::stdout().lock(), &render_json(&schema, pretty)?)
         }
         _ => {
+            let mut lines = String::new();
             for listed in runtime()?.block_on(client::list_tools(&root))? {
-                println!("{}", client::tool_line(&listed));
+                lines.push_str(&client::tool_line(&listed));
+                lines.push('\n');
             }
-            Ok(())
+            write_output(std::io::stdout().lock(), &lines)
         }
+    }
+}
+
+/// Environment fallback for the thin-client data root, so repeated `spot-lab call`
+/// invocations need not repeat a long `--data-root` path.
+const CLI_DATA_ROOT_ENV: &str = "SPOT_LAB_DATA_ROOT";
+
+/// Thin-client data root: `--data-root`, else a non-empty `SPOT_LAB_DATA_ROOT`,
+/// else `data`. Only `call`, `tools` and `tool-schema` read the variable.
+fn cli_data_root(flag: Option<String>, environment: Option<std::ffi::OsString>) -> PathBuf {
+    flag.map(PathBuf::from)
+        .or_else(|| {
+            environment
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        })
+        .unwrap_or_else(|| PathBuf::from("data"))
+}
+
+/// JSON text plus newline: compact single-line by default, indented with `--pretty`.
+fn render_json(value: &impl serde::Serialize, pretty: bool) -> Result<String, LabError> {
+    let mut text = if pretty {
+        serde_json::to_string_pretty(value)?
+    } else {
+        serde_json::to_string(value)?
+    };
+    text.push('\n');
+    Ok(text)
+}
+
+/// One write to a locked stream. A reader that closed early (`BrokenPipe`, e.g.
+/// `| head`) ends the command normally and silently; other write errors are real.
+fn write_output(mut stream: impl std::io::Write, text: &str) -> Result<(), LabError> {
+    match stream
+        .write_all(text.as_bytes())
+        .and_then(|()| stream.flush())
+    {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        Err(error) => Err(LabError::Internal(format!("write command output: {error}"))),
     }
 }
 
@@ -1489,15 +1541,18 @@ fn print_help() {
         "spot-lab <probe|collect|derive-dataset|preflight|daily-debrief|daily-debrief-receipt|plan|job|job-control|evidence-register|verify-export|replay-export|metrics-review|reproduction-package|shadow-compare|backup|restore|mcp-serve|mcp-selfcheck|call|tools|tool-schema|schemas>"
     );
     println!(
-        "  call <tool> --request <json-or-toml-file | -> [--data-root data] # '-' reads JSON from stdin; result JSON on stdout"
+        "  call <tool> --request <json-or-toml-file | -> [--data-root data] [--pretty] # '-' reads JSON from stdin; one-line result JSON on stdout"
     );
     println!(
         "  tools [--data-root data]               # one line per tool: name, read|write|destructive, summary"
     );
-    println!("  tool-schema <tool> [--data-root data]  # that tool's input JSON Schema");
+    println!(
+        "  tool-schema <tool> [--action <name>] [--data-root data] [--pretty] # one-line input JSON Schema; --action keeps one variant"
+    );
     println!(
         "    call/tools/tool-schema talk to the running mcp-serve that owns the data root (via <data-root>/.cli-endpoint.json);"
     );
+    println!("    their data root is --data-root, else a non-empty SPOT_LAB_DATA_ROOT, else data");
     println!(
         "    commands below that take --data-root open storage directly and only work when no server owns that data root"
     );
@@ -2161,19 +2216,14 @@ fn apply_cli_access_layer(
         move |request: axum::http::Request<axum::body::Body>, next: axum::middleware::Next| {
             let expected_token = expected_token.clone();
             async move {
+                // Like the desktop gate, a rejection writes no per-request log line,
+                // so a local process without the token cannot flood the server log.
                 match cli_request_rejection(request.headers(), cli_port, &expected_token) {
                     None => next.run(request).await,
-                    Some(status) => {
-                        tracing::warn!(
-                            event = "cli_request_rejected",
-                            status = status.as_u16(),
-                            target = "spot_lab::security"
-                        );
-                        axum::http::Response::builder()
-                            .status(status)
-                            .body(axum::body::Body::empty())
-                            .unwrap_or_else(|_| axum::response::Response::default())
-                    }
+                    Some(status) => axum::http::Response::builder()
+                        .status(status)
+                        .body(axum::body::Body::empty())
+                        .unwrap_or_else(|_| axum::response::Response::default()),
                 }
             }
         },
@@ -4315,6 +4365,56 @@ mod tests {
             assert_eq!(cli_endpoint_enabled(auth.exposure()), enabled);
         }
         Ok(())
+    }
+
+    #[test]
+    fn thin_client_data_root_prefers_flag_then_non_empty_environment_then_default() {
+        let flag = || Some("/flag root".to_owned());
+        let env = || {
+            Some(std::ffi::OsString::from(
+                "/Users/a/Library/Application Support/x",
+            ))
+        };
+        assert_eq!(cli_data_root(flag(), env()), PathBuf::from("/flag root"));
+        assert_eq!(
+            cli_data_root(None, env()),
+            PathBuf::from("/Users/a/Library/Application Support/x")
+        );
+        assert_eq!(
+            cli_data_root(None, Some(std::ffi::OsString::new())),
+            PathBuf::from("data")
+        );
+        assert_eq!(cli_data_root(None, None), PathBuf::from("data"));
+        // Direct-open commands and mcp-serve keep their flag-or-default root.
+        assert_eq!(data_root(&[]), PathBuf::from("data"));
+    }
+
+    #[test]
+    fn thin_client_output_treats_a_closed_reader_as_a_normal_end() {
+        struct Failing(std::io::ErrorKind);
+        impl std::io::Write for Failing {
+            fn write(&mut self, _bytes: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::from(self.0))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        assert!(write_output(Failing(std::io::ErrorKind::BrokenPipe), "x\n").is_ok());
+        assert!(write_output(Failing(std::io::ErrorKind::PermissionDenied), "x\n").is_err());
+        let mut buffer = Vec::new();
+        write_output(&mut buffer, "line\n").expect("buffer write");
+        assert_eq!(buffer, b"line\n");
+        let value = serde_json::json!({"a": [1, 2]});
+        assert_eq!(
+            render_json(&value, false).expect("compact"),
+            "{\"a\":[1,2]}\n"
+        );
+        assert!(
+            render_json(&value, true)
+                .expect("pretty")
+                .contains("\n  \"a\"")
+        );
     }
 
     #[tokio::test]

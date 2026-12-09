@@ -22,6 +22,18 @@ const MAX_ENDPOINT_FILE_BYTES: u64 = 4_096;
 const TOKEN_BYTES: usize = 32;
 const LOOPBACK_URL_PREFIX: &str = "http://127.0.0.1:";
 const MCP_PATH: &str = "/mcp";
+// Open flags without a libc dependency, as in `upbit::auth`. Linux arm64 uses a
+// different fcntl ABI for O_NOFOLLOW; O_NONBLOCK is shared by generic Linux ABIs.
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const O_NOFOLLOW_FLAG: i32 = 1 << 15;
+#[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
+const O_NOFOLLOW_FLAG: i32 = 0o400_000;
+#[cfg(not(target_os = "linux"))]
+const O_NOFOLLOW_FLAG: i32 = 0x100;
+#[cfg(target_os = "linux")]
+const O_NONBLOCK_FLAG: i32 = 0o4_000;
+#[cfg(not(target_os = "linux"))]
+const O_NONBLOCK_FLAG: i32 = 0x4;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -142,7 +154,7 @@ impl CliEndpoint {
         if !link.is_file() {
             return Err(invalid_endpoint("descriptor must be a regular file"));
         }
-        let file = std::fs::File::open(&path)
+        let file = open_descriptor(&path)
             .map_err(|error| invalid_endpoint(&format!("open descriptor: {error}")))?;
         let opened = file
             .metadata()
@@ -287,6 +299,15 @@ fn write_private_atomically(path: &Path, bytes: &[u8]) -> Result<(), LabError> {
 }
 
 /// Create a new file that is 0600 from its first instant; never follows an existing path.
+/// Open without following a final symlink and without blocking on a FIFO swapped
+/// in after the type check; the caller still requires a regular file.
+fn open_descriptor(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW_FLAG | O_NONBLOCK_FLAG)
+        .open(path)
+}
+
 fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
     std::fs::OpenOptions::new()
         .write(true)

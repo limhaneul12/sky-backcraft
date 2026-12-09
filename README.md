@@ -82,6 +82,12 @@ observation and safety control**:
   historical backtests, shared-portfolio and walk-forward suites (`preflight_backtest`,
   `plan_backtest`, `run_backtests`, `portfolio_backtest`, `research_suite`), and
   starting paper or live sessions (`paper_session_write`, `automation_session_write`).
+  The authoring and maintenance tools `collection_schedule`, `paper_review_query`,
+  `paper_session_write`, `plan_backtest`, `policy_write`, `portfolio_backtest`,
+  `preflight_backtest`, `research_suite`, `resource_delete_preview`,
+  `resource_hard_delete` and `storage_maintenance` are not served on the Local,
+  public no-auth, Bearer or OAuth MCP endpoints; an agent on the server's machine
+  runs them with `spot-lab call <tool> --request <file>` (the desktop keeps them).
 - **Human Desktop Workstation (`Tauri v2 + React 19 / TypeScript`)**: Pure read-first
   observer and fail-closed safety switchboard. It contains zero manual policy
   authoring, candle collection, experiment/session launcher, or 2-step delete-token
@@ -298,7 +304,7 @@ local `job` submissions and retries retain the process until their current attem
 reaches a terminal state. MCP submissions return durable IDs and are polled with
 the typed job-control tool.
 
-Use `preflight_backtest` over MCP or `spot-lab preflight --request spec.json` to
+Use `spot-lab call preflight_backtest` or `spot-lab preflight --request spec.json` to
 size a proposed run assuming every selected model is eligible. For an independent
 `BACKTEST` job, optional `request.split_at_utc` must be an interior execution-grid
 open. The job keeps one ledger and one terminal accounting step across the split.
@@ -359,9 +365,9 @@ imported receipt.
 | `restore` | backup and explicit new data root | Restores under an exclusive root lock and revalidates stored data and finalized runs |
 | `mcp-serve` | bind, port, data root | Starts the bounded stateless JSON RMCP service and durable runner |
 | `mcp-selfcheck` | MCP URL plus probe options | Checks initialize, tool discovery and a bounded public probe |
-| `call <tool>` | tool arguments as JSON/TOML file or `-` (JSON on stdin), local data root | Calls one tool on the running server that owns the data root; result JSON on stdout, tool error on stderr with exit 1 |
+| `call <tool>` | tool arguments as JSON/TOML file or `-` (JSON on stdin), local data root, optional `--pretty` | Calls one tool on the running server that owns the data root; one-line result JSON on stdout, tool error JSON on stderr with exit 1 |
 | `tools` | local data root | Lists the tools reachable through `call`: name, read/write/destructive marker and summary |
-| `tool-schema <tool>` | tool name and local data root | Prints that tool's input JSON Schema |
+| `tool-schema <tool>` | tool name, local data root, optional `--action <name>` and `--pretty` | Prints that tool's one-line input JSON Schema; `--action` keeps one tagged variant and the `$defs` it uses |
 | `schemas` | output directory | Regenerates public DTO/MCP schemas; the current generator also emits policy/history contracts |
 
 All request files are bounded to 256 KiB. Unknown, malformed and duplicate CLI
@@ -370,8 +376,12 @@ contract requires it.
 
 `call`, `tools` and `tool-schema` are thin clients of the running `mcp-serve`: they
 read `<data-root>/.cli-endpoint.json` (a 0600 file naming a `127.0.0.1`-only listener
-and its per-process token) and never open storage. The commands above that take
-`--data-root` open storage directly and only work when no server owns that data root.
+and its per-process token) and never open storage. Their data root is `--data-root`,
+else a non-empty `SPOT_LAB_DATA_ROOT`, else `data`; for example
+`export SPOT_LAB_DATA_ROOT="$HOME/Library/Application Support/Sky Backcraft/research"`.
+Output closed early by the reader (`| head`) ends the command normally. The commands
+above that take `--data-root` open storage directly, ignore `SPOT_LAB_DATA_ROOT`, and
+only work when no server owns that data root.
 
 ## Research assumptions
 
@@ -436,7 +446,7 @@ The implementation defines these fixed ceilings:
 These values describe the source contract. Saturation, shutdown, RSS and public E2E
 claims require executed evidence and remain pending until recorded separately.
 
-Use `storage_maintenance` with `{"action":"growth"}` to capture storage usage.
+Use `storage_maintenance` (via `spot-lab call` or the desktop) with `{"action":"growth"}` to capture storage usage.
 Pass the returned sample as `earlier` in a later growth call against the same
 data root to get signed byte changes and rates in bytes per second. The caller
 keeps the sample. `health_diagnostics` reads WAL counters without checkpointing.

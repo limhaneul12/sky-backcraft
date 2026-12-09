@@ -16,6 +16,8 @@ import time
 import urllib.error
 import urllib.request
 
+from cli_endpoint import direct_opener, wait_for_cli_endpoint
+
 
 TERMINAL_JOBS = {"COMPLETED", "PARTIAL", "FAILED", "CANCELLED", "INTERRUPTED", "BLOCKED"}
 
@@ -37,8 +39,9 @@ def current_source_digest():
 
 
 class McpClient:
-    def __init__(self, url):
+    def __init__(self, url, bearer=None):
         self.url = url
+        self.bearer = bearer
         self.next_id = 1
 
     def rpc(self, method, params=None):
@@ -47,16 +50,17 @@ class McpClient:
         payload = {"jsonrpc": "2.0", "id": request_id, "method": method}
         if params is not None:
             payload["params"] = params
-        request = urllib.request.Request(
-            self.url,
-            json.dumps(payload).encode(),
-            {
-                "Content-Type": "application/json",
-                "Accept": "application/json, text/event-stream",
-                "User-Agent": "SkyBackcraft-Research-E2E/1.0",
-            },
-        )
-        with urllib.request.urlopen(request, timeout=30) as response:
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "User-Agent": "SkyBackcraft-Research-E2E/1.0",
+        }
+        if self.bearer is not None:
+            headers["Authorization"] = f"Bearer {self.bearer}"
+        request = urllib.request.Request(self.url, json.dumps(payload).encode(), headers)
+        # The CLI endpoint token must never be sent through an environment proxy.
+        opener = direct_opener() if self.bearer is not None else urllib.request.build_opener()
+        with opener.open(request, timeout=30) as response:
             body = json.load(response)
         if body.get("id") != request_id:
             raise RuntimeError(f"{method}: mismatched JSON-RPC response ID")
@@ -97,6 +101,7 @@ class IsolatedServer:
         self.process = None
         self.port = None
         self.log = None
+        self.main_client = None
 
     def start(self):
         if self.process is not None:
@@ -135,7 +140,23 @@ class IsolatedServer:
             client.initialize()
             return client
 
-        return wait_for("MCP server readiness", ready, 20)
+        self.main_client = wait_for("MCP server readiness", ready, 20)
+        return self.main_client
+
+    def cli_client(self):
+        """Client for the loopback CLI lane, which serves the authoring and
+        maintenance tools the main MCP endpoint no longer lists or routes."""
+        if self.public_no_auth:
+            raise RuntimeError("a --public-no-auth server publishes no CLI endpoint")
+        endpoint = wait_for_cli_endpoint(self.root)
+        client = McpClient(endpoint["url"], bearer=endpoint["token"])
+        client.initialize()
+        return client
+
+    def start_cli(self):
+        """Start the server and return its CLI-lane client."""
+        self.start()
+        return self.cli_client()
 
     def stop(self):
         if self.process is None:
@@ -326,14 +347,19 @@ def run(binary, evidence_root):
         root = scratch / "research"
         restored_root = scratch / "restored"
         try:
-            server = IsolatedServer(binary, root, log_path)
-            client = server.start()
+            # The research tools run on the loopback CLI lane, which a
+            # --public-no-auth server does not publish.
+            server = IsolatedServer(binary, root, log_path, public_no_auth=False)
+            client = server.start_cli()
             initialized = client.initialize()
             tools = client.rpc("tools/list")["tools"]
             names = {tool["name"] for tool in tools}
             required = {"research_suite", "collection_schedule", "storage_maintenance"}
             if len(tools) < 20 or not required.issubset(names):
                 raise RuntimeError(f"unexpected tool catalog ({len(tools)}): {sorted(names)}")
+            main_names = {tool["name"] for tool in server.main_client.rpc("tools/list")["tools"]}
+            if required & main_names:
+                raise RuntimeError(f"main MCP endpoint still lists {sorted(required & main_names)}")
             status = client.call("lab_status", {})
             source_digest = current_source_digest()
             if status["source_digest"] != source_digest:
@@ -486,7 +512,7 @@ def run(binary, evidence_root):
                 item["id"] for item in cases_before["records"] if item["status"] == "completed"
             }
             server.stop()
-            client = server.start()
+            client = server.start_cli()
             after_restart = client.call("research_suite", {"action": "get", "suite_id": walk_id})
             if after_restart["status"] != "paused" or after_restart["completed_runs"] < completed_before_restart:
                 raise RuntimeError("restart lost paused suite progress")
@@ -575,7 +601,7 @@ def run(binary, evidence_root):
             ):
                 raise RuntimeError(f"schedule freshness is incomplete: {freshness}")
             server.stop()
-            client = server.start()
+            client = server.start_cli()
             schedule_after_restart = client.call(
                 "collection_schedule", {"action": "get", "schedule_id": schedule_id}
             )
@@ -652,7 +678,7 @@ def run(binary, evidence_root):
                 public_no_auth=False,
             )
             server = restored_server
-            restored_client = server.start()
+            restored_client = server.start_cli()
             restored_suite = restored_client.call(
                 "research_suite", {"action": "get", "suite_id": walk_id}
             )

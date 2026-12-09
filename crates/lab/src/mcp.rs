@@ -59,6 +59,54 @@ const TRADING_CONTROL_TOOL_NAMES: &[&str] = &[
     "live_order_control",
     "trading_control",
 ];
+/// Explicit allow-list for the loopback CLI endpoint. It never names a private
+/// Upbit account, order or control tool; adding a tool here is a deliberate edit.
+const CLI_TOOL_NAMES: &[&str] = &[
+    "artifact_query",
+    "collect_data",
+    "collection_schedule",
+    "dataset_query",
+    "decision_analysis_query",
+    "export_report",
+    "history_query",
+    "job_control",
+    "lab_status",
+    "paper_review_query",
+    "paper_session_query",
+    "paper_session_write",
+    "plan_backtest",
+    "policy_delete_query",
+    "policy_delete_write",
+    "policy_query",
+    "policy_write",
+    "portfolio_backtest",
+    "preflight_backtest",
+    "probe_upbit",
+    "realtime_status",
+    "research_suite",
+    "resource_delete_preview",
+    "resource_hard_delete",
+    "result_query",
+    "run_backtests",
+    "storage_maintenance",
+    "verify_run",
+];
+/// Authoring and maintenance tools served only to the native desktop and the
+/// loopback CLI endpoint (`spot-lab call`); every other exposure removes them
+/// from the router, so they are neither listed nor callable there.
+const CLI_ONLY_TOOL_NAMES: &[&str] = &[
+    "collection_schedule",
+    "paper_review_query",
+    "paper_session_write",
+    "plan_backtest",
+    "policy_write",
+    "portfolio_backtest",
+    "preflight_backtest",
+    "research_suite",
+    "resource_delete_preview",
+    "resource_hard_delete",
+    "storage_maintenance",
+];
 const TRADING_ACCESS_DENIED_MESSAGE: &str = "private Upbit account, order and control tools require the native desktop capability or an explicitly scoped OAuth trading grant";
 const DESKTOP_TOOL_NAMES: &[&str] = &[
     "artifact_query",
@@ -1595,13 +1643,10 @@ pub struct LabMcpService {
     oauth_resource_metadata_url: Option<String>,
 }
 
-/// The CLI endpoint never carries private Upbit account, order or control tools:
-/// trading read/control tools, every `upbit_*` private tool and the private restart.
-fn cli_tool_allowed(name: &str) -> bool {
-    !(TRADING_READ_TOOL_NAMES.contains(&name)
-        || TRADING_CONTROL_TOOL_NAMES.contains(&name)
-        || name.starts_with("upbit_")
-        || name == "realtime_private_restart")
+/// Local, public no-auth, Bearer and OAuth exposures do not serve
+/// [`CLI_ONLY_TOOL_NAMES`]; the desktop and the CLI endpoint do.
+const fn removes_cli_only_tools(exposure: McpExposure) -> bool {
+    !matches!(exposure, McpExposure::Desktop | McpExposure::Cli)
 }
 
 fn apply_tool_exposure_policy(exposure: McpExposure, tool_router: &mut ToolRouter<LabMcpService>) {
@@ -1612,10 +1657,15 @@ fn apply_tool_exposure_policy(exposure: McpExposure, tool_router: &mut ToolRoute
     } else {
         tool_router.map.remove("realtime_private_restart");
     }
+    if removes_cli_only_tools(exposure) {
+        tool_router
+            .map
+            .retain(|name, _route| !CLI_ONLY_TOOL_NAMES.contains(&name.as_ref()));
+    }
     if matches!(exposure, McpExposure::Cli) {
         tool_router
             .map
-            .retain(|name, _route| cli_tool_allowed(name.as_ref()));
+            .retain(|name, _route| CLI_TOOL_NAMES.contains(&name.as_ref()));
     }
     if matches!(exposure, McpExposure::OAuth) {
         for route in tool_router.map.values_mut() {
@@ -1872,6 +1922,11 @@ impl LabMcpService {
         } else {
             "IMPLEMENTED_UNVERIFIED"
         };
+        let cli_only_tools: &[&str] = if removes_cli_only_tools(self.exposure) {
+            CLI_ONLY_TOOL_NAMES
+        } else {
+            &[]
+        };
         let status = serde_json::json!({
             "lab": "upbit-spot-lab",
             "package": env!("CARGO_PKG_NAME"),
@@ -1957,6 +2012,7 @@ impl LabMcpService {
                 "request_readback": true,
                 "confirmation_required": true,
             },
+            "cli_only_tools": cli_only_tools,
             "jobs": jobs,
             "storage": storage,
             "limits": {
@@ -2287,7 +2343,7 @@ impl LabMcpService {
     }
 
     #[tool(
-        description = "Delete only explicitly confirmed USER policies whose current policy and owned-revision scope is unreferenced; every submitted item is revalidated and durably read back",
+        description = "Delete only explicitly confirmed USER policies whose current policy and owned-revision scope is unreferenced; every submitted item is revalidated and durably read back. Each item echoes a resource_delete_preview taken on the desktop or via `spot-lab call`",
         input_schema = tagged_schema::<PolicyDeleteWriteRequest>(),
         annotations(
             title = "Policy Delete Write",
@@ -2464,7 +2520,7 @@ impl LabMcpService {
     }
 
     #[tool(
-        description = "Submit a durable backtest job for a frozen plan and exact input digest",
+        description = "Submit a durable backtest job for a frozen plan and exact input digest; plans come from plan_backtest on the desktop or via `spot-lab call`",
         input_schema = rmcp::handler::server::common::schema_for_type::<RunRequest>(),
         annotations(
             title = "Run Backtests",
@@ -3444,7 +3500,7 @@ impl LabMcpService {
     }
 
     #[tool(
-        description = "Start a frozen-policy LIVE strategy automation session (MOCK mode is retired; use paper_session_write for real-time paper trading), record/verify an account daily starting baseline, or pause, resume, stop, or cancel an owned automation order",
+        description = "Start a frozen-policy LIVE strategy automation session (MOCK mode is retired; real-time paper trading uses paper_session_write on the desktop or via `spot-lab call`), record/verify an account daily starting baseline, or pause, resume, stop, or cancel an owned automation order",
         input_schema = tagged_schema::<AutomationSessionWrite>(),
         annotations(
             title = "Strategy Automation Write",
@@ -3482,7 +3538,7 @@ impl LabMcpService {
             }
         ) {
             return tool_error(&LabError::InvalidConfig(
-                "MOCK automation mode is retired; use paper_session_write for real-time WebSocket + REST-backfill paper trading, and automation_session_write(mode=LIVE) for live Upbit execution".into(),
+                "MOCK automation mode is retired; use paper_session_write (desktop or `spot-lab call`) for real-time WebSocket + REST-backfill paper trading, and automation_session_write(mode=LIVE) for live Upbit execution".into(),
             ));
         }
         if let AutomationSessionWrite::Resume { session_id, .. } = &write {
@@ -3872,7 +3928,24 @@ impl ServerHandler for LabMcpService {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::from_build_env())
             .with_protocol_version(ProtocolVersion::V_2025_06_18)
-            .with_instructions(instructions.to_owned())
+            .with_instructions(server_instructions(self.exposure, instructions))
+    }
+}
+
+/// Append the CLI pointer for the authoring/maintenance tools this exposure removed.
+fn server_instructions(exposure: McpExposure, base: &str) -> String {
+    if !removes_cli_only_tools(exposure) {
+        return base.to_owned();
+    }
+    let tools = CLI_ONLY_TOOL_NAMES.join(", ");
+    if exposure.public_no_auth() {
+        format!(
+            "{base} Authoring and maintenance tools ({tools}) are not served on this public no-auth exposure; a server started without --public-no-auth runs them with `spot-lab call <tool> --request <file>` on its own machine, listed by `spot-lab tools` and described by `spot-lab tool-schema <tool>`."
+        )
+    } else {
+        format!(
+            "{base} Authoring and maintenance tools ({tools}) are not served over this MCP endpoint: run them with `spot-lab call <tool> --request <file>` on the machine that runs this server, list them with `spot-lab tools` and show a schema with `spot-lab tool-schema <tool>`."
+        )
     }
 }
 

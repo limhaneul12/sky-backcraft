@@ -24,6 +24,21 @@ const PROXY_VARIABLES: [&str; 8] = [
     "NO_PROXY",
     "no_proxy",
 ];
+const DATA_ROOT_ENV: &str = "SPOT_LAB_DATA_ROOT";
+/// Authoring/maintenance tools that only the desktop and CLI lanes serve.
+const CLI_ONLY_TOOLS: [&str; 11] = [
+    "collection_schedule",
+    "paper_review_query",
+    "paper_session_write",
+    "plan_backtest",
+    "policy_write",
+    "portfolio_backtest",
+    "preflight_backtest",
+    "research_suite",
+    "resource_delete_preview",
+    "resource_hard_delete",
+    "storage_maintenance",
+];
 const INITIALIZE_BODY: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"cli-endpoint-e2e","version":"0"}}}"#;
 
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -158,11 +173,25 @@ impl Drop for Server {
 }
 
 fn cli(root: &Path, args: &[&str], stdin: Option<&str>) -> Result<Output, Box<dyn Error>> {
+    let mut command = cli_command(args, &[]);
+    command.arg("--data-root").arg(root);
+    run_cli(command, stdin)
+}
+
+/// Thin-client command with proxy variables and `SPOT_LAB_DATA_ROOT` cleared,
+/// then `env` applied; no `--data-root` is added.
+fn cli_command(args: &[&str], env: &[(&str, &str)]) -> Command {
     let mut command = Command::new(BIN);
+    command.args(args).env_remove(DATA_ROOT_ENV);
+    for name in PROXY_VARIABLES {
+        command.env_remove(name);
+    }
+    command.envs(env.iter().copied());
     command
-        .args(args)
-        .arg("--data-root")
-        .arg(root)
+}
+
+fn run_cli(mut command: Command, stdin: Option<&str>) -> Result<Output, Box<dyn Error>> {
+    command
         .stdin(if stdin.is_some() {
             Stdio::piped()
         } else {
@@ -170,9 +199,6 @@ fn cli(root: &Path, args: &[&str], stdin: Option<&str>) -> Result<Output, Box<dy
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    for name in PROXY_VARIABLES {
-        command.env_remove(name);
-    }
     let mut child = command.spawn()?;
     if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
         pipe.write_all(input.as_bytes())?;
@@ -186,11 +212,21 @@ fn text(bytes: &[u8]) -> String {
 
 /// Raw HTTP/1.1 POST of an MCP initialize request; returns the status code.
 fn http_status(port: u16, host: &str, headers: &[(&str, String)]) -> Result<u16, Box<dyn Error>> {
+    Ok(http_post(port, host, headers, INITIALIZE_BODY)?.0)
+}
+
+/// Raw HTTP/1.1 POST to `/mcp`; returns the status and the de-chunked body.
+fn http_post(
+    port: u16,
+    host: &str,
+    headers: &[(&str, String)],
+    body: &str,
+) -> Result<(u16, String), Box<dyn Error>> {
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))?;
     stream.set_read_timeout(Some(Duration::from_secs(20)))?;
     let mut request = format!(
-        "POST /mcp HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n",
-        INITIALIZE_BODY.len()
+        "POST /mcp HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nMCP-Protocol-Version: 2025-06-18\r\nContent-Length: {}\r\nConnection: close\r\n",
+        body.len()
     );
     for (name, value) in headers {
         request.push_str(name);
@@ -199,7 +235,7 @@ fn http_status(port: u16, host: &str, headers: &[(&str, String)]) -> Result<u16,
         request.push_str("\r\n");
     }
     request.push_str("\r\n");
-    request.push_str(INITIALIZE_BODY);
+    request.push_str(body);
     stream.write_all(request.as_bytes())?;
     let mut response = Vec::new();
     stream.read_to_end(&mut response)?;
@@ -207,8 +243,56 @@ fn http_status(port: u16, host: &str, headers: &[(&str, String)]) -> Result<u16,
     let status = response
         .split_whitespace()
         .nth(1)
-        .ok_or("empty HTTP response")?;
-    Ok(status.parse()?)
+        .ok_or("empty HTTP response")?
+        .parse()?;
+    let (head, payload) = response.split_once("\r\n\r\n").unwrap_or((&response, ""));
+    let chunked = head
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked");
+    Ok((
+        status,
+        if chunked {
+            dechunk(payload)?
+        } else {
+            payload.to_owned()
+        },
+    ))
+}
+
+fn dechunk(mut payload: &str) -> Result<String, Box<dyn Error>> {
+    let mut body = String::new();
+    loop {
+        let (size, rest) = payload.split_once("\r\n").ok_or("truncated chunk header")?;
+        let size = usize::from_str_radix(size.trim(), 16)?;
+        if size == 0 {
+            return Ok(body);
+        }
+        body.push_str(rest.get(..size).ok_or("truncated chunk")?);
+        payload = rest.get(size + 2..).ok_or("truncated chunk trailer")?;
+    }
+}
+
+/// Names in a raw `tools/list` JSON-RPC response body.
+fn listed_names(body: &str) -> Result<Vec<String>, Box<dyn Error>> {
+    let listed: serde_json::Value = serde_json::from_str(body)?;
+    Ok(listed["result"]["tools"]
+        .as_array()
+        .ok_or("tools/list result")?
+        .iter()
+        .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+        .collect())
+}
+
+/// Exactly one line of JSON on a stream (the compact default output).
+fn single_json_line(bytes: &[u8]) -> Result<serde_json::Value, Box<dyn Error>> {
+    let output = text(bytes);
+    assert!(output.ends_with('\n'), "output must end with a newline");
+    assert_eq!(
+        output.trim_end().lines().count(),
+        1,
+        "not one line: {output}"
+    );
+    Ok(serde_json::from_str(&output)?)
 }
 
 fn descriptor_port(descriptor: &serde_json::Value) -> Result<u16, Box<dyn Error>> {
@@ -227,7 +311,9 @@ fn descriptor_port(descriptor: &serde_json::Value) -> Result<u16, Box<dyn Error>
 )]
 fn cli_commands_drive_a_running_server_through_the_loopback_endpoint() -> TestResult {
     let workspace = Workspace::new("local")?;
-    let root = workspace.0.join("data");
+    // Like the desktop's `~/Library/Application Support/Sky Backcraft/research`.
+    std::fs::create_dir_all(workspace.0.join("Sky Backcraft"))?;
+    let root = workspace.0.join("Sky Backcraft").join("research");
     let mut server = Server::spawn(&workspace, &root, &[], &[])?;
     let descriptor = server.wait_for_descriptor(&root)?;
     let token = descriptor["token"]
@@ -277,6 +363,14 @@ fn cli_commands_drive_a_running_server_through_the_loopback_endpoint() -> TestRe
             "listing must not carry schemas: {line}"
         );
     }
+    for moved in CLI_ONLY_TOOLS {
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with(&format!("{moved}\t"))),
+            "CLI listing omitted {moved}"
+        );
+    }
     for private in [
         "live_order_control",
         "trading_control",
@@ -290,19 +384,54 @@ fn cli_commands_drive_a_running_server_through_the_loopback_endpoint() -> TestRe
         );
     }
 
-    let schema = cli(&root, &["tool-schema", "policy_write"], None)?;
-    assert!(schema.status.success(), "{}", text(&schema.stderr));
-    let schema: serde_json::Value = serde_json::from_slice(&schema.stdout)?;
+    let schema_output = cli(&root, &["tool-schema", "policy_write"], None)?;
+    assert!(
+        schema_output.status.success(),
+        "{}",
+        text(&schema_output.stderr)
+    );
+    let schema = single_json_line(&schema_output.stdout)?;
     assert!(schema.is_object());
     assert!(schema.to_string().contains("properties"));
+    let pretty = cli(&root, &["tool-schema", "policy_write", "--pretty"], None)?;
+    assert!(pretty.status.success(), "{}", text(&pretty.stderr));
+    assert!(text(&pretty.stdout).lines().count() > 1);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&pretty.stdout)?,
+        schema
+    );
+    let create = cli(
+        &root,
+        &["tool-schema", "policy_write", "--action", "create"],
+        None,
+    )?;
+    assert!(create.status.success(), "{}", text(&create.stderr));
+    let create_schema = single_json_line(&create.stdout)?;
+    assert_eq!(create_schema["oneOf"].as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        create_schema["oneOf"][0]["properties"]["action"]["const"],
+        "create"
+    );
+    assert!(create.stdout.len() < schema_output.stdout.len());
+    let unknown_action = cli(
+        &root,
+        &["tool-schema", "policy_write", "--action", "not_an_action"],
+        None,
+    )?;
+    assert_eq!(unknown_action.status.code(), Some(1));
+    assert!(unknown_action.stdout.is_empty());
+    let message = text(&unknown_action.stderr);
+    assert!(message.contains("its actions are: "), "{message}");
+    assert!(message.contains("create"), "{message}");
     let hidden = cli(&root, &["tool-schema", "live_order_control"], None)?;
     assert_eq!(hidden.status.code(), Some(1));
     assert!(hidden.stdout.is_empty());
 
     let status = cli(&root, &["call", "lab_status", "--request", "-"], Some("{}"))?;
     assert_eq!(status.status.code(), Some(0), "{}", text(&status.stderr));
-    let status_json: serde_json::Value = serde_json::from_slice(&status.stdout)?;
+    let status_json = single_json_line(&status.stdout)?;
     assert_eq!(status_json["transport"]["auth"], "cli_bearer");
+    assert_eq!(status_json["cli_only_tools"], serde_json::json!([]));
     assert_eq!(
         status_json["scope"]["private_api"],
         "UNAVAILABLE_ON_THIS_EXPOSURE"
@@ -332,7 +461,120 @@ fn cli_commands_drive_a_running_server_through_the_loopback_endpoint() -> TestRe
     )?;
     assert_eq!(invalid.status.code(), Some(1));
     assert!(invalid.stdout.is_empty(), "{}", text(&invalid.stdout));
-    assert!(text(&invalid.stderr).contains("policy_query"));
+    assert!(
+        single_json_line(&invalid.stderr)?
+            .to_string()
+            .contains("policy_query")
+    );
+
+    // A moved authoring tool runs end to end through the CLI lane.
+    let created = cli(
+        &root,
+        &["call", "policy_write", "--request", "-"],
+        Some(
+            r#"{"action":"create","request_id":"cli-e2e-policy","definition":{"schema_version":"1.0","name":"CLI e2e policy","description":"loopback CLI authoring","program":{"kind":"BUILTIN","strategy":{"kind":"BUY_AND_HOLD"}}}}"#,
+        ),
+    )?;
+    assert_eq!(created.status.code(), Some(0), "{}", text(&created.stderr));
+    let created = single_json_line(&created.stdout)?;
+    assert!(
+        created["snapshot"]["reference"]["policy_id"].is_string(),
+        "{created}"
+    );
+
+    // The main Local MCP lane neither lists nor routes the authoring tools and
+    // tells clients where they went.
+    let main_host = format!("127.0.0.1:{}", server.port);
+    let (initialized_status, initialized) =
+        http_post(server.port, &main_host, &[], INITIALIZE_BODY)?;
+    assert_eq!(initialized_status, 200);
+    let initialized: serde_json::Value = serde_json::from_str(&initialized)?;
+    let instructions = initialized["result"]["instructions"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        instructions.contains("spot-lab call <tool> --request <file>"),
+        "{instructions}"
+    );
+    let (listed_status, listed) = http_post(
+        server.port,
+        &main_host,
+        &[],
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+    )?;
+    assert_eq!(listed_status, 200);
+    eprintln!("main Local tools/list body bytes: {}", listed.len());
+    let main_names = listed_names(&listed)?;
+    assert!(main_names.iter().any(|name| name == "lab_status"));
+    for moved in CLI_ONLY_TOOLS {
+        assert!(
+            !main_names.iter().any(|name| name == moved),
+            "main lane lists {moved}"
+        );
+    }
+    let (_, routed) = http_post(
+        server.port,
+        &main_host,
+        &[],
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"policy_write","arguments":{}}}"#,
+    )?;
+    assert!(routed.contains("tool not found"), "{routed}");
+
+    // The data root may come from SPOT_LAB_DATA_ROOT; --data-root still wins and
+    // an empty value falls back to `data` (absent in this working directory).
+    let root_text = root.display().to_string();
+    let mut from_env = cli_command(&["tools"], &[(DATA_ROOT_ENV, &root_text)]);
+    from_env.current_dir(&workspace.0);
+    let from_env = run_cli(from_env, None)?;
+    assert!(from_env.status.success(), "{}", text(&from_env.stderr));
+    assert_eq!(from_env.stdout, tools.stdout);
+    let elsewhere = workspace.0.join("elsewhere").display().to_string();
+    let mut flag_wins = cli_command(&["tools"], &[(DATA_ROOT_ENV, &elsewhere)]);
+    flag_wins
+        .current_dir(&workspace.0)
+        .arg("--data-root")
+        .arg(&root);
+    let flag_wins = run_cli(flag_wins, None)?;
+    assert!(flag_wins.status.success(), "{}", text(&flag_wins.stderr));
+    let mut empty_env = cli_command(&["tools"], &[(DATA_ROOT_ENV, "")]);
+    empty_env.current_dir(&workspace.0);
+    let empty_env = run_cli(empty_env, None)?;
+    assert_eq!(empty_env.status.code(), Some(1));
+    assert!(
+        text(&empty_env.stderr).contains("owns data root data"),
+        "{}",
+        text(&empty_env.stderr)
+    );
+
+    // A proxy in the environment never receives the request or the token:
+    // `NO_PROXY=*` does not exempt an IP host in the pinned matcher, so the
+    // client refuses; an exact loopback exemption goes direct.
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0")?;
+    proxy.set_nonblocking(true)?;
+    let proxy_url = format!("http://{}", proxy.local_addr()?);
+    for variable in ["HTTP_PROXY", "ALL_PROXY"] {
+        let mut proxied = cli_command(&["tools"], &[(variable, &proxy_url), ("NO_PROXY", "*")]);
+        proxied.arg("--data-root").arg(&root);
+        let proxied = run_cli(proxied, None)?;
+        assert_eq!(proxied.status.code(), Some(1), "{variable}");
+        assert!(proxied.stdout.is_empty());
+        assert!(
+            text(&proxied.stderr).contains("NO_PROXY"),
+            "{}",
+            text(&proxied.stderr)
+        );
+    }
+    let mut exempt = cli_command(
+        &["tools"],
+        &[("HTTP_PROXY", &proxy_url), ("NO_PROXY", "127.0.0.1")],
+    );
+    exempt.arg("--data-root").arg(&root);
+    let exempt = run_cli(exempt, None)?;
+    assert!(exempt.status.success(), "{}", text(&exempt.stderr));
+    assert!(
+        matches!(proxy.accept(), Err(ref error) if error.kind() == std::io::ErrorKind::WouldBlock),
+        "the proxy listener received a connection"
+    );
 
     let automation = cli(
         &root,
@@ -407,6 +649,8 @@ fn cli_commands_drive_a_running_server_through_the_loopback_endpoint() -> TestRe
 
     let log = server.stop_gracefully("-TERM")?;
     assert!(!log.contains(&token), "server log contains the CLI token");
+    // Gate rejections are not logged per request (as on the desktop gate).
+    assert!(!log.contains("cli_request_rejected"), "{log}");
     assert!(
         !root.join(DESCRIPTOR).exists(),
         "descriptor survived shutdown"
@@ -536,6 +780,54 @@ fn public_no_auth_server_never_publishes_a_cli_endpoint() -> TestResult {
     let tools = cli(&root, &["tools"], None)?;
     assert_eq!(tools.status.code(), Some(1));
     assert!(text(&tools.stderr).contains("no running spot-lab server owns data root"));
+    server.stop_gracefully("-TERM")?;
+    Ok(())
+}
+
+/// Output written after the reader closed (`spot-lab tools | head`) ends the
+/// command with status 0 and nothing on stderr.
+#[test]
+fn closed_output_reader_is_a_silent_normal_end() -> TestResult {
+    let workspace = Workspace::new("pipe")?;
+    let root = workspace.0.join("data");
+    let mut server = Server::spawn(&workspace, &root, &[], &[])?;
+    server.wait_for_descriptor(&root)?;
+    server.wait_for_main_http()?;
+    for (args, stdin) in [
+        (vec!["tools"], None),
+        (vec!["tool-schema", "policy_write", "--pretty"], None),
+        (vec!["call", "lab_status", "--request", "-"], Some("{}")),
+    ] {
+        let mut command = cli_command(&args, &[]);
+        command
+            .arg("--data-root")
+            .arg(&root)
+            .stdin(if stdin.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn()?;
+        // Close the read end before the command can write its output.
+        drop(child.stdout.take());
+        if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
+            pipe.write_all(input.as_bytes())?;
+        }
+        let output = child.wait_with_output()?;
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            text(&output.stderr)
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "{args:?}: {}",
+            text(&output.stderr)
+        );
+    }
     server.stop_gracefully("-TERM")?;
     Ok(())
 }

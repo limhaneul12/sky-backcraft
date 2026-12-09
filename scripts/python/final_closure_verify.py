@@ -134,12 +134,17 @@ def schemas_match(client, schema_root):
 
 def inspect_binary(binary, evidence, schema_root=None):
     with tempfile.TemporaryDirectory(prefix="sky-backcraft-identity-") as temporary:
-        server = IsolatedServer(binary, Path(temporary) / "data", evidence / "identity-server.log")
+        # Not --public-no-auth: the compared authoring tools are served only on
+        # the loopback CLI lane, which a public no-auth server never publishes.
+        server = IsolatedServer(
+            binary, Path(temporary) / "data", evidence / "identity-server.log",
+            public_no_auth=False,
+        )
         try:
             client = server.start()
             status = client.call("lab_status", {})
             if schema_root is not None:
-                compared = schemas_match(client, schema_root)
+                compared = schemas_match(server.cli_client(), schema_root)
                 compared["source_digest"] = status["source_digest"]
                 compared["code_revision"] = status["code_revision"]
                 (evidence / "public-schema.log").write_text(json.dumps(compared, sort_keys=True) + "\n")

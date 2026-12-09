@@ -100,6 +100,119 @@ pub async fn call_tool(
     finish(client, called).await
 }
 
+const DEFS_REF_PREFIX: &str = "#/$defs/";
+
+/// `tool-schema <tool> --action <name>`: the tool's input schema with `oneOf`
+/// narrowed to the one tagged variant whose `action` is `name`, only the `$defs`
+/// that variant can reach, and only the examples for that action. The root
+/// closure (`properties`, `additionalProperties`) is kept unchanged.
+///
+/// # Errors
+/// `INVALID_CONFIG` when the tool has no action variants or no such action;
+/// `INTERNAL` when the schema references a `$defs` entry it does not define.
+pub fn action_schema(
+    tool: &str,
+    schema: &JsonObject,
+    action: &str,
+) -> Result<serde_json::Value, LabError> {
+    let variants = schema
+        .get("oneOf")
+        .and_then(serde_json::Value::as_array)
+        .map(|variants| {
+            variants
+                .iter()
+                .filter_map(|variant| variant_action(variant).map(|name| (name, variant)))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if variants.is_empty() {
+        return Err(LabError::InvalidConfig(format!(
+            "tool {tool} has no action variants; run `spot-lab tool-schema {tool}` without --action"
+        )));
+    }
+    let Some((_, selected)) = variants.iter().find(|(name, _)| *name == action) else {
+        let known = variants
+            .iter()
+            .map(|(name, _)| *name)
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(LabError::InvalidConfig(format!(
+            "tool {tool} has no action {action}; its actions are: {known}"
+        )));
+    };
+    let mut narrowed = schema.clone();
+    let definitions = narrowed.remove("$defs");
+    narrowed.insert("oneOf".to_owned(), serde_json::json!([selected]));
+    if let Some(serde_json::Value::Array(examples)) = narrowed.remove("examples") {
+        let kept = examples
+            .into_iter()
+            .filter(|example| {
+                example.get("action").and_then(serde_json::Value::as_str) == Some(action)
+            })
+            .collect::<Vec<_>>();
+        if !kept.is_empty() {
+            narrowed.insert("examples".to_owned(), serde_json::Value::Array(kept));
+        }
+    }
+    let mut pending = Vec::new();
+    collect_definition_refs(&serde_json::Value::Object(narrowed.clone()), &mut pending);
+    let mut reachable = serde_json::Map::new();
+    while let Some(name) = pending.pop() {
+        if reachable.contains_key(&name) {
+            continue;
+        }
+        let definition = definitions
+            .as_ref()
+            .and_then(|definitions| definitions.get(&name))
+            .ok_or_else(|| {
+                LabError::Internal(format!(
+                    "tool {tool} schema references undefined $defs/{name}"
+                ))
+            })?;
+        collect_definition_refs(definition, &mut pending);
+        reachable.insert(name, definition.clone());
+    }
+    if !reachable.is_empty() {
+        narrowed.insert("$defs".to_owned(), serde_json::Value::Object(reachable));
+    }
+    Ok(serde_json::Value::Object(narrowed))
+}
+
+/// The `action` tag of one tagged-union variant (`const`, or a one-value `enum`).
+fn variant_action(variant: &serde_json::Value) -> Option<&str> {
+    let tag = variant.get("properties")?.get("action")?;
+    tag.get("const")
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| match tag.get("enum")?.as_array()?.as_slice() {
+            [only] => only.as_str(),
+            _ => None,
+        })
+}
+
+fn collect_definition_refs(value: &serde_json::Value, names: &mut Vec<String>) {
+    match value {
+        serde_json::Value::Object(object) => {
+            for (key, nested) in object {
+                if key == "$ref"
+                    && let Some(name) = nested
+                        .as_str()
+                        .and_then(|reference| reference.strip_prefix(DEFS_REF_PREFIX))
+                {
+                    names.push(name.split('/').next().unwrap_or(name).to_owned());
+                } else {
+                    collect_definition_refs(nested, names);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_definition_refs(item, names);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// One `tools` listing line: name, read/write/destructive marker, first sentence.
 #[must_use]
 pub fn tool_line(tool: &Tool) -> String {
@@ -188,13 +301,25 @@ async fn connect_endpoint(endpoint: &CliEndpoint) -> Result<McpClient, LabError>
     }
 }
 
+/// rmcp 3.4.1 reports a non-JSON-RPC HTTP rejection as
+/// `StreamableHttpError::UnexpectedServerResponse("HTTP <status>: <body>")`,
+/// displayed with this prefix inside the initialize/send error chain.
+const RMCP_UNEXPECTED_STATUS_PREFIX: &str = "unexpected server response: HTTP ";
+
+/// Whether rmcp's first rejection marker carries status 429; text inside the
+/// response body that follows it is never inspected.
+fn rejected_as_too_many_requests(detail: &str) -> bool {
+    detail
+        .split_once(RMCP_UNEXPECTED_STATUS_PREFIX)
+        .is_some_and(|(_, status)| status.starts_with("429 "))
+}
+
 /// A server that answered but refused a request. HTTP 429 is the CLI listener's
-/// transport admission limit; rmcp reports non-JSON-RPC rejections as
-/// `HTTP <status>: <body>`, which is the only shape available without naming
-/// rmcp's private reqwest version.
+/// transport admission limit; the rmcp rejection text is the only shape
+/// available without naming rmcp's private reqwest version.
 fn transport_failure(operation: &str, detail: &str, endpoint: &CliEndpoint) -> LabError {
     let root = endpoint.data_root().display();
-    if detail.contains("HTTP 429") {
+    if rejected_as_too_many_requests(detail) {
         let limits = crate::transport::TransportLimits::cli_loopback();
         return LabError::RateLimited(format!(
             "the spot-lab server owning data root {root} refused {operation}: the CLI endpoint request limit ({} requests/second, {} in flight) was reached; retry shortly",
@@ -236,6 +361,14 @@ fn redact(message: &str, endpoint: &CliEndpoint) -> String {
 
 /// Whether the HTTP client would route a `127.0.0.1` request through a proxy,
 /// which would hand the bearer token to that proxy.
+///
+/// rmcp builds its own reqwest 0.13 client and that type cannot be named here
+/// without a second reqwest dependency, so a proxy-free client cannot be
+/// injected; this guard mirrors the matcher in `Cargo.lock` instead (reqwest
+/// 0.13.5 without `system-proxy`, hyper-util 0.1.21 `NoProxy`). That matcher
+/// checks an IP host only against IP and CIDR entries: `*` and host names are
+/// domain entries and never exempt `127.0.0.1`, so only exact loopback entries
+/// count here.
 fn proxy_intercepts_loopback(lookup: impl Fn(&str) -> Option<String>) -> bool {
     let proxied = PROXY_VARIABLES
         .iter()
@@ -250,7 +383,7 @@ fn proxy_intercepts_loopback(lookup: impl Fn(&str) -> Option<String>) -> bool {
     !exempt
         .split(',')
         .map(str::trim)
-        .any(|entry| matches!(entry, "*" | "127.0.0.1" | "127.0.0.1/32" | "127.0.0.0/8"))
+        .any(|entry| matches!(entry, "127.0.0.1" | "127.0.0.1/32" | "127.0.0.0/8"))
 }
 
 #[cfg(test)]
@@ -347,10 +480,97 @@ mod tests {
             ("http_proxy", "http://proxy:3128"),
             ("no_proxy", "localhost, 127.0.0.1"),
         ])));
-        assert!(!proxy_intercepts_loopback(env(&[
+        // hyper-util files `*` under domains, which never match an IP host.
+        assert!(proxy_intercepts_loopback(env(&[
             ("HTTP_PROXY", "http://proxy:3128"),
             ("NO_PROXY", "*"),
         ])));
+        assert!(!proxy_intercepts_loopback(env(&[
+            ("ALL_PROXY", "http://proxy:3128"),
+            ("NO_PROXY", "127.0.0.0/8"),
+        ])));
+    }
+
+    #[test]
+    fn action_schema_keeps_one_variant_its_reachable_defs_and_its_examples() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": {"action": {}, "id": {}, "spec": {}},
+            "additionalProperties": false,
+            "oneOf": [
+                {"properties": {"action": {"const": "get"}, "id": {"$ref": "#/$defs/Id"}},
+                 "required": ["action", "id"], "not": {"anyOf": [{"required": ["spec"]}]}},
+                {"properties": {"action": {"type": "string", "enum": ["create"]}, "spec": {"$ref": "#/$defs/Spec"}},
+                 "required": ["action", "spec"]}
+            ],
+            "$defs": {
+                "Id": {"type": "string"},
+                "Spec": {"type": "object", "properties": {"leg": {"$ref": "#/$defs/Leg"}}},
+                "Leg": {"type": "object", "properties": {"next": {"$ref": "#/$defs/Spec"}}},
+                "Unused": {"type": "null"}
+            },
+            "examples": [{"action": "get", "id": "x"}, {"action": "create", "spec": {}}]
+        });
+        let serde_json::Value::Object(schema) = schema else {
+            panic!("fixture is an object");
+        };
+        let get = action_schema("fixture", &schema, "get").expect("get variant");
+        assert_eq!(get["oneOf"].as_array().map(Vec::len), Some(1));
+        assert_eq!(get["oneOf"][0]["properties"]["action"]["const"], "get");
+        assert_eq!(get["$defs"], serde_json::json!({"Id": {"type": "string"}}));
+        assert_eq!(
+            get["examples"],
+            serde_json::json!([{"action": "get", "id": "x"}])
+        );
+        assert_eq!(get["additionalProperties"], false);
+        assert_eq!(get["properties"], schema["properties"]);
+
+        let create = action_schema("fixture", &schema, "create").expect("create variant");
+        let defs = create["$defs"].as_object().expect("defs");
+        assert_eq!(
+            defs.keys()
+                .map(String::as_str)
+                .collect::<std::collections::BTreeSet<_>>(),
+            ["Leg", "Spec"].into_iter().collect()
+        );
+
+        let unknown =
+            action_schema("fixture", &schema, "delete").expect_err("unknown action must fail");
+        assert!(matches!(unknown, LabError::InvalidConfig(_)));
+        assert!(
+            unknown.to_string().contains("its actions are: get, create"),
+            "{unknown}"
+        );
+
+        let plain = serde_json::Map::from_iter([("type".to_owned(), serde_json::json!("object"))]);
+        let untagged = action_schema("plain", &plain, "get").expect_err("no variants");
+        assert!(
+            untagged.to_string().contains("has no action variants"),
+            "{untagged}"
+        );
+
+        let mut dangling = schema.clone();
+        dangling.remove("$defs");
+        assert!(matches!(
+            action_schema("fixture", &dangling, "get"),
+            Err(LabError::Internal(_))
+        ));
+    }
+
+    #[test]
+    fn only_the_rmcp_status_marker_identifies_a_rate_limit() {
+        assert!(rejected_as_too_many_requests(
+            "Send message error Transport [rmcp::transport::worker::WorkerTransport] error: unexpected server response: HTTP 429 Too Many Requests: {\"error\":\"rate\"}, when send initialize request"
+        ));
+        assert!(!rejected_as_too_many_requests(
+            "unexpected server response: HTTP 500 Internal Server Error: upstream said HTTP 429 Too Many Requests"
+        ));
+        assert!(!rejected_as_too_many_requests(
+            "unexpected server response: HTTP 500 Internal Server Error: unexpected server response: HTTP 429 x"
+        ));
+        assert!(!rejected_as_too_many_requests(
+            "tool said HTTP 429 Too Many Requests"
+        ));
     }
 
     #[test]

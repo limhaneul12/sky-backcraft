@@ -1,4 +1,4 @@
-use super::{LabMcpService, McpExposure, result_text};
+use super::{CLI_ONLY_TOOL_NAMES, LabMcpService, McpExposure, result_text};
 use crate::contracts::LabError;
 use crate::database::DatabaseOwner;
 use crate::jobs::JobRuntime;
@@ -169,6 +169,7 @@ async fn start_mcp(
     database: crate::database::DatabaseHandle,
     upbit: UpbitClient,
     jobs: crate::jobs::JobService,
+    exposure: McpExposure,
 ) -> Result<McpServer, std::io::Error> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
@@ -183,7 +184,7 @@ async fn start_mcp(
                 database.clone(),
                 upbit.clone(),
                 jobs.clone(),
-                McpExposure::Local,
+                exposure,
             ))
         },
         LocalSessionManager::default().into(),
@@ -460,10 +461,56 @@ async fn real_http_mcp_closes_research_runtime_contracts() -> Result<(), Box<dyn
         Some("runtime-fallback-must-not-win".into()),
     )
     .await?;
-    let mcp = start_mcp(database.clone(), upbit, runtime.service()).await?;
+    // The research journey runs on the loopback CLI exposure, which serves the
+    // authoring/maintenance tools; the Local exposure shares the same store but
+    // no longer lists or routes them.
+    let mcp = start_mcp(
+        database.clone(),
+        upbit.clone(),
+        runtime.service(),
+        McpExposure::Cli,
+    )
+    .await?;
     let client = ().serve(StreamableHttpClientTransport::from_uri(mcp.url.clone())).await?;
+    let public_mcp = start_mcp(
+        database.clone(),
+        upbit,
+        runtime.service(),
+        McpExposure::Local,
+    )
+    .await?;
+    let public_client = ()
+        .serve(StreamableHttpClientTransport::from_uri(
+            public_mcp.url.clone(),
+        ))
+        .await?;
 
     let outcome = async {
+    let public_tools = public_client.list_all_tools().await?;
+    let public_names = public_tools
+        .iter()
+        .map(|tool| tool.name.as_ref())
+        .collect::<std::collections::BTreeSet<_>>();
+    for expected in [
+        "lab_status",
+        "collect_data",
+        "run_backtests",
+        "result_query",
+        "policy_query",
+        "policy_delete_write",
+        "policy_delete_query",
+    ] {
+        assert!(
+            public_names.contains(expected),
+            "public catalog omitted {expected}"
+        );
+    }
+    for cli_only in CLI_ONLY_TOOL_NAMES {
+        assert!(
+            !public_names.contains(cli_only),
+            "public catalog still lists CLI-only {cli_only}"
+        );
+    }
     let tools = client.list_all_tools().await?;
     let names = tools
         .iter()
@@ -481,7 +528,7 @@ async fn real_http_mcp_closes_research_runtime_contracts() -> Result<(), Box<dyn
     ] {
         assert!(
             names.contains(expected),
-            "public catalog omitted {expected}"
+            "CLI catalog omitted {expected}"
         );
     }
     assert!(names.contains("policy_delete_write"));
@@ -558,6 +605,19 @@ async fn real_http_mcp_closes_research_runtime_contracts() -> Result<(), Box<dyn
     .await?;
     let policy_ref = policy["snapshot"]["reference"].clone();
     let expected_policy_ref = policy_ref.clone();
+    let public_read = call(
+        &public_client,
+        "policy_query",
+        serde_json::json!({"action":"get", "reference":policy_ref.clone()}),
+    )
+    .await?;
+    let written_policy_id = policy_ref["policy_id"]
+        .as_str()
+        .ok_or("policy reference omitted policy_id")?;
+    assert!(
+        public_read.to_string().contains(written_policy_id),
+        "the public lane reads the revision the CLI lane wrote"
+    );
 
     let collection = call(
         &client,
@@ -1035,15 +1095,20 @@ async fn real_http_mcp_closes_research_runtime_contracts() -> Result<(), Box<dyn
     .await;
 
     let client_result = client.cancel().await;
+    let public_client_result = public_client.cancel().await;
     mcp.stop.cancel();
+    public_mcp.stop.cancel();
     let mcp_result = mcp.task.await;
+    let public_mcp_result = public_mcp.task.await;
     let runtime_result = runtime.shutdown().await;
     let _ignored = fixture.stop.send(());
     let fixture_result = fixture.task.await;
     let owner_result = owner.shutdown();
     outcome?;
     client_result?;
+    public_client_result?;
     mcp_result??;
+    public_mcp_result??;
     runtime_result?;
     fixture_result??;
     owner_result?;

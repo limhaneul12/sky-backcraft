@@ -212,3 +212,57 @@ fn client_refuses_unsafe_or_foreign_endpoint_files() -> Result<(), Box<dyn std::
     assert!(CliEndpoint::load(&root.0).is_err());
     Ok(())
 }
+
+/// Run `load` on another thread so a blocking open fails the test instead of hanging it.
+fn load_within(root: &Path) -> Result<Result<CliEndpoint, LabError>, String> {
+    let root = root.to_path_buf();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ignored = sender.send(CliEndpoint::load(&root));
+    });
+    receiver
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .map_err(|_| "descriptor load blocked".to_owned())
+}
+
+#[test]
+fn fifo_or_symlink_descriptor_fails_fast_without_blocking() -> Result<(), Box<dyn std::error::Error>>
+{
+    let root = TempRoot::new("fifo")?;
+    let made = std::process::Command::new("mkfifo")
+        .arg(root.descriptor())
+        .status()?;
+    assert!(made.success(), "mkfifo failed");
+    let refused = load_within(&root.0)?
+        .err()
+        .ok_or("a FIFO descriptor must be refused")?;
+    assert!(refused.to_string().contains("regular file"), "{refused}");
+
+    // The opener itself never blocks on a FIFO, so a FIFO swapped in after the
+    // type check cannot hang the client either.
+    let fifo = root.descriptor();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ignored = sender.send(open_descriptor(&fifo).and_then(|file| file.metadata()));
+    });
+    let opened = receiver.recv_timeout(std::time::Duration::from_secs(5))??;
+    assert!(!opened.is_file());
+    std::fs::remove_file(root.descriptor())?;
+
+    let target = root.0.join("target.json");
+    write_mode(
+        &target,
+        &record("http://127.0.0.1:43210/mcp", &"a".repeat(64)),
+        0o600,
+    )?;
+    symlink(&target, root.descriptor())?;
+    assert!(
+        open_descriptor(&root.descriptor()).is_err(),
+        "O_NOFOLLOW must refuse a symlink"
+    );
+    let refused = load_within(&root.0)?
+        .err()
+        .ok_or("a symlinked descriptor must be refused")?;
+    assert!(refused.to_string().contains("symlink"), "{refused}");
+    Ok(())
+}

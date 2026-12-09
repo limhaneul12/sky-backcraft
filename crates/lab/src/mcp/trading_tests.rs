@@ -1,4 +1,4 @@
-use super::{LabMcpService, McpExposure, result_text};
+use super::{CLI_ONLY_TOOL_NAMES, LabMcpService, McpExposure, result_text};
 use crate::contracts::{
     AssetQuantity, AutomationAccountDayBaselineInput, AutomationAssetValuationBasis,
     AutomationBaselineAssetInput, AutomationBaselineSource, AutomationOrderIdentifier,
@@ -565,6 +565,13 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
                 .as_ref()
                 .is_some_and(|meta| meta.0.contains_key("securitySchemes"))),
             "every OAuth tool must declare its security scheme in the compatibility metadata"
+        );
+        assert!(
+            catalog
+                .tools
+                .iter()
+                .all(|tool| !CLI_ONLY_TOOL_NAMES.contains(&tool.name.as_ref())),
+            "scoped OAuth trading catalogs never carry the CLI-only authoring tools"
         );
         assert_tool_security_schemes(&catalog, "probe_upbit", &["mcp"]);
         assert_tool_security_schemes(&catalog, "upbit_account_balances", &["mcp", "trading:read"]);

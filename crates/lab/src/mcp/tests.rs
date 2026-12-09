@@ -837,6 +837,28 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             .serve(client_transport)
             .await
             .map_err(|error| LabError::Internal(format!("start MCP regression client: {error}")))?;
+        // The CLI-only authoring/maintenance tools are exercised through the
+        // loopback CLI exposure; the Local client above no longer serves them.
+        let cli_service = LabMcpService::new_with_exchange(
+            service.database.clone(),
+            service.upbit.clone(),
+            service.jobs.clone(),
+            McpExposure::Cli,
+            UpbitExchangeService::credential_free_mock(),
+        );
+        let (cli_server_transport, cli_client_transport) = tokio::io::duplex(16_384);
+        let cli_server_handle = tokio::spawn(async move {
+            let server = cli_service
+                .serve(cli_server_transport)
+                .await
+                .map_err(|error| error.to_string())?;
+            server.waiting().await.map_err(|error| error.to_string())?;
+            Ok::<(), String>(())
+        });
+        let cli_client = ()
+            .serve(cli_client_transport)
+            .await
+            .map_err(|error| LabError::Internal(format!("start MCP CLI regression client: {error}")))?;
 
         let peer = peer_rx.await.map_err(|error| LabError::Internal(error.to_string()))?;
         let context = || RequestContext::new(rmcp::model::RequestId::Number(1), peer.clone());
@@ -846,6 +868,7 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             (McpExposure::PublicNoAuth, "none", true),
             (McpExposure::Bearer, "bearer", false),
             (McpExposure::OAuth, "oauth", false),
+            (McpExposure::Cli, "cli_bearer", false),
         ] {
             let mut projection = service.clone();
             projection.exposure = exposure;
@@ -876,6 +899,13 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             };
             assert_eq!(status["deletion"]["mode"], expected_deletion);
             assert_eq!(status["deletion"]["shared_by_all_callers"], false);
+            let expected_cli_only: &[&str] =
+                if matches!(exposure, McpExposure::Desktop | McpExposure::Cli) {
+                    &[]
+                } else {
+                    CLI_ONLY_TOOL_NAMES
+                };
+            assert_eq!(status["cli_only_tools"], serde_json::json!(expected_cli_only));
             assert_eq!(
                 status["policy_deletion"],
                 serde_json::json!({
@@ -897,7 +927,7 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             tool_minimal_invocation_example("preflight_backtest")
                 .ok_or_else(|| LabError::Internal("preflight example is missing".into()))?,
         ));
-        let preflight = client
+        let preflight = cli_client
             .peer()
             .call_tool(preflight_request)
             .await
@@ -1245,7 +1275,6 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
                 "automation_session_query",
                 "automation_session_write",
                 "collect_data",
-                "collection_schedule",
                 "dataset_query",
                 "decision_analysis_query",
                 "export_report",
@@ -1253,24 +1282,14 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
                 "job_control",
                 "lab_status",
                 "live_order_control",
-                "paper_review_query",
                 "paper_session_query",
-                "paper_session_write",
-                "plan_backtest",
                 "policy_delete_query",
                 "policy_delete_write",
                 "policy_query",
-                "policy_write",
-                "portfolio_backtest",
-                "preflight_backtest",
                 "probe_upbit",
                 "realtime_status",
-                "research_suite",
-                "resource_delete_preview",
-                "resource_hard_delete",
                 "result_query",
                 "run_backtests",
-                "storage_maintenance",
                 "trading_control",
                 "upbit_account_balances",
                 "upbit_order_chance",
@@ -1283,6 +1302,16 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
                 "verify_run",
             ]
         );
+        let cli_tools = cli_client
+            .list_all_tools()
+            .await
+            .map_err(|error| LabError::Internal(format!("list CLI MCP tools: {error}")))?;
+        for name in CLI_ONLY_TOOL_NAMES {
+            assert!(
+                cli_tools.iter().any(|tool| tool.name.as_ref() == *name),
+                "CLI exposure serves {name}"
+            );
+        }
         let analysis_tool = tools
             .iter()
             .find(|tool| tool.name.as_ref() == "decision_analysis_query")
@@ -1316,7 +1345,7 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             assert_eq!(denied.is_error, Some(true));
             assert!(result_text(denied).contains("require the native desktop capability"));
         }
-        let review_tool = tools
+        let review_tool = cli_tools
             .iter()
             .find(|tool| tool.name.as_ref() == "paper_review_query")
             .expect("paper review tool is in the catalog");
@@ -1420,7 +1449,11 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
                 Some(serde_json::Value::Bool(false))
             ));
         }
-        for tool in &tools {
+        for tool in tools.iter().chain(
+            cli_tools
+                .iter()
+                .filter(|tool| CLI_ONLY_TOOL_NAMES.contains(&tool.name.as_ref())),
+        ) {
             let annotations = tool
                 .annotations
                 .as_ref()
@@ -1571,7 +1604,11 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             let mut request = CallToolRequestParams::default();
             request.name = tool_name.into();
             request.arguments = Some(object(arguments));
-            let result = client.call_tool(request).await;
+            let result = if CLI_ONLY_TOOL_NAMES.contains(&tool_name) {
+                cli_client.call_tool(request).await
+            } else {
+                client.call_tool(request).await
+            };
             let Err(ServiceError::McpError(error)) = result else {
                 return Err(LabError::Internal(format!(
                     "malformed {tool_name} arguments did not return an MCP error"
@@ -1599,7 +1636,7 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
                 }
             }
         })));
-        let created = client
+        let created = cli_client
             .call_tool(create)
             .await
             .map_err(|error| LabError::Internal(format!("create policy through MCP: {error}")))?;
@@ -1685,6 +1722,13 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             .await
             .map_err(|error| LabError::Internal(format!("join MCP regression server: {error}")))?
             .map_err(|error| LabError::Internal(format!("MCP regression server: {error}")))?;
+        cli_client.cancel().await.map_err(|error| {
+            LabError::Internal(format!("cancel MCP CLI regression client: {error}"))
+        })?;
+        cli_server_handle
+            .await
+            .map_err(|error| LabError::Internal(format!("join MCP CLI regression server: {error}")))?
+            .map_err(|error| LabError::Internal(format!("MCP CLI regression server: {error}")))?;
         jobs.shutdown().await?;
         Ok::<(), LabError>(())
     });
@@ -1726,6 +1770,9 @@ fn public_no_auth_blocks_mutations_and_permits_reads() -> Result<(), Box<dyn std
             jobs.service(),
             McpExposure::PublicNoAuth,
         );
+        // CLI-only tools are absent from the public no-auth router; their
+        // handler-level public_no_auth guards stay covered by direct calls.
+        let direct = service.clone();
 
         let (server_transport, client_transport) = tokio::io::duplex(16_384);
         let server_handle = tokio::spawn(async move {
@@ -1741,46 +1788,51 @@ fn public_no_auth_blocks_mutations_and_permits_reads() -> Result<(), Box<dyn std
             .await
             .map_err(|error| LabError::Internal(format!("start MCP noauth client: {error}")))?;
 
+        // CLI-only mutations are not routed on public no-auth at all.
+        for tool_name in ["policy_write", "paper_session_write", "storage_maintenance"] {
+            let mut request = CallToolRequestParams::default();
+            request.name = tool_name.into();
+            request.arguments = Some(object(serde_json::json!({})));
+            let Err(ServiceError::McpError(error)) = client.call_tool(request).await else {
+                return Err(LabError::Internal(format!(
+                    "{tool_name} must not be routed on public no-auth"
+                )));
+            };
+            assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
+            assert_eq!(error.message, "tool not found");
+        }
+
         // Mutations must be blocked
-        let mut policy_params = CallToolRequestParams::default();
-        policy_params.name = "policy_write".into();
-        policy_params.arguments = Some(object(serde_json::json!({
-            "action": "create",
-            "request_id": "req-blocked",
-            "definition": {
-                "schema_version": "1.0",
-                "name": "blocked",
-                "description": "test",
-                "program": { "kind": "BUILTIN", "strategy": { "kind": "BUY_AND_HOLD" } }
-            }
-        })));
-        let policy_output = client
-            .call_tool(policy_params)
+        let policy_output = direct
+            .policy_write(object(serde_json::json!({
+                "action": "create",
+                "request_id": "req-blocked",
+                "definition": {
+                    "schema_version": "1.0",
+                    "name": "blocked",
+                    "description": "test",
+                    "program": { "kind": "BUILTIN", "strategy": { "kind": "BUY_AND_HOLD" } }
+                }
+            })))
             .await
             .map_err(|e| LabError::Internal(e.to_string()))?;
         assert_eq!(policy_output.is_error, Some(true));
         assert!(result_text(policy_output).contains("policy mutation is disabled"));
 
-        let mut paper_write_params = CallToolRequestParams::default();
-        paper_write_params.name = "paper_session_write".into();
-        paper_write_params.arguments = Some(object(serde_json::json!({
-            "action": "stop",
-            "request_id": "req-paper-blocked",
-            "session_id": "00000000-0000-0000-0000-000000000001",
-            "expected_sequence": 1
-        })));
-        let paper_write_output = client
-            .call_tool(paper_write_params)
+        let paper_write_output = direct
+            .paper_session_write(object(serde_json::json!({
+                "action": "stop",
+                "request_id": "req-paper-blocked",
+                "session_id": "00000000-0000-0000-0000-000000000001",
+                "expected_sequence": 1
+            })))
             .await
             .map_err(|e| LabError::Internal(e.to_string()))?;
         assert_eq!(paper_write_output.is_error, Some(true));
         assert!(result_text(paper_write_output).contains("paper session mutation is disabled"));
 
-        let mut compact_params = CallToolRequestParams::default();
-        compact_params.name = "storage_maintenance".into();
-        compact_params.arguments = Some(object(serde_json::json!({ "action": "compact" })));
-        let compact_output = client
-            .call_tool(compact_params)
+        let compact_output = direct
+            .storage_maintenance(object(serde_json::json!({ "action": "compact" })))
             .await
             .map_err(|e| LabError::Internal(e.to_string()))?;
         assert_eq!(compact_output.is_error, Some(true));
@@ -1811,13 +1863,20 @@ fn public_no_auth_blocks_mutations_and_permits_reads() -> Result<(), Box<dyn std
                 }),
             ),
         ] {
-            let mut request = CallToolRequestParams::default();
-            request.name = tool_name.into();
-            request.arguments = Some(object(arguments));
-            let output = client
-                .call_tool(request)
-                .await
-                .map_err(|error| LabError::Internal(error.to_string()))?;
+            let output = if tool_name == "storage_maintenance" {
+                direct
+                    .storage_maintenance(object(arguments))
+                    .await
+                    .map_err(|error| LabError::Internal(error.to_string()))?
+            } else {
+                let mut request = CallToolRequestParams::default();
+                request.name = tool_name.into();
+                request.arguments = Some(object(arguments));
+                client
+                    .call_tool(request)
+                    .await
+                    .map_err(|error| LabError::Internal(error.to_string()))?
+            };
             assert_eq!(output.is_error, Some(true), "{tool_name} must be denied");
             assert!(
                 result_text(output).contains("disabled when public_no_auth is enabled"),
@@ -1837,13 +1896,10 @@ fn public_no_auth_blocks_mutations_and_permits_reads() -> Result<(), Box<dyn std
 
         let mut earlier = None;
         for _ in 0..2 {
-            let mut growth_params = CallToolRequestParams::default();
-            growth_params.name = "storage_maintenance".into();
-            growth_params.arguments = Some(object(serde_json::json!({
-                "action": "growth", "earlier": earlier
-            })));
-            let growth_output = client
-                .call_tool(growth_params)
+            let growth_output = direct
+                .storage_maintenance(object(serde_json::json!({
+                    "action": "growth", "earlier": earlier
+                })))
                 .await
                 .map_err(|error| LabError::Internal(error.to_string()))?;
             assert_ne!(growth_output.is_error, Some(true), "{growth_output:?}");
@@ -2047,8 +2103,9 @@ fn paper_query_diagnostics_correlate_and_redact_over_http() -> Result<(), Box<dy
                 None,
             )
             .await?;
+            // paper_review_query is CLI-only; the CLI lane shares this HTTP stack.
             let mcp_service =
-                LabMcpService::new(database.handle(), upbit, jobs.service(), McpExposure::Local);
+                LabMcpService::new(database.handle(), upbit, jobs.service(), McpExposure::Cli);
 
             let shutdown = CancellationToken::new();
             let config = StreamableHttpServerConfig::default()
