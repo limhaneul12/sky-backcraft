@@ -502,6 +502,48 @@ describe('LiveOpsWorkspace — 1-trip /desktop/ui/live-ops-bundle binding & lazy
     await waitFor(() => expect(screen.getByText('KRW')).toBeInTheDocument());
   });
 
+  function renderLive(client: McpDesktopClient) {
+    return render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <WorkbenchProvider
+          initialClient={client}
+          initialTransportMode="TAURI_CONNECTED"
+          initialWorkspace="live"
+          disableAutoBootstrap
+        >
+          <LiveOpsWorkspace />
+        </WorkbenchProvider>
+      </QueryClientProvider>,
+    );
+  }
+
+  it('shows one failure in the roster and the main pane, never "no sessions" beside "failed to load"', async () => {
+    renderLive(
+      makeMockClient(() => {
+        throw new Error('sqlite busy');
+      }),
+    );
+    await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2));
+    for (const alert of screen.getAllByRole('alert')) {
+      expect(alert).toHaveTextContent('불러오지 못했습니다');
+    }
+    expect(screen.queryByText('활성 실투자(LIVE) 전략 세션이 없습니다')).not.toBeInTheDocument();
+    expect(screen.queryByText('등록된 실투자(LIVE) 세션이 없습니다.')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: '재조회' }).length).toBeGreaterThan(0);
+  });
+
+  it('shows skeletons while the first read is pending, not the empty copy', () => {
+    const hang = new Promise<Response>(() => {});
+    const never = new McpDesktopClient({
+      baseUrl: 'http://127.0.0.1:49999',
+      token: 'a'.repeat(64),
+      fetchFn: () => hang,
+    });
+    renderLive(never);
+    expect(screen.getAllByRole('status', { name: /조회 중/ }).length).toBeGreaterThan(0);
+    expect(screen.queryByText('활성 실투자(LIVE) 전략 세션이 없습니다')).not.toBeInTheDocument();
+  });
+
   it('renders active LIVE session, 6-cell gate_model, resolved_conditions, server KST date, and lazy Upbit tab from 1 bundle request', async () => {
     const bundleRequests: Array<Record<string, unknown>> = [];
     let balanceCalls = 0;
@@ -822,6 +864,12 @@ describe('LiveOpsWorkspace — 1-trip /desktop/ui/live-ops-bundle binding & lazy
 
     // 1. 1-trip bundle request sent with kst_date: null (no client clock override)
     await waitFor(() => expect(screen.getByText('2 / 3회')).toBeInTheDocument());
+    // The evidence line names the session and policy revision and prints received time in KST.
+    const evidence = screen.getByTestId('evidence-line');
+    expect(evidence).toHaveTextContent(session.session_id);
+    expect(evidence).toHaveTextContent(`${session.policy_ref.policy_id}@${session.policy_ref.revision_id}`);
+    expect(within(evidence).getAllByTitle(/ UTC$/).length).toBeGreaterThan(0);
+    expect(evidence.textContent).not.toMatch(/\d{2}:\d{2}:\d{2}Z/);
     expect(bundleRequests).toHaveLength(1);
     expect(bundleRequests[0]).toEqual({
       selected_session_id: null,

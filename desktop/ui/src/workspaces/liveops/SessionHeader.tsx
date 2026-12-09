@@ -17,7 +17,7 @@ export function ModeBadge({ status }: { status: SessionStatusViewModel }) {
   const dashed = status.modeLabel === 'MOCK';
   return (
     <span
-      className={`inline-flex items-center px-1 rounded border text-[11px] whitespace-nowrap ${
+      className={`inline-flex items-center px-1 rounded border text-caption whitespace-nowrap ${
         dashed ? 'border-dashed' : ''
       } ${status.modeGlyph === 'live' ? 'border-[var(--foreground)] font-semibold' : 'border-[var(--border-strong)]'}`}
     >
@@ -51,7 +51,7 @@ export interface SessionHeaderProps {
 }
 
 const BUTTON =
-  'h-7 px-2.5 rounded border border-[var(--border-strong)] bg-[var(--background)] text-[13px] whitespace-nowrap hover:border-[var(--primary)] disabled:opacity-40';
+  'h-7 px-2.5 rounded border border-[var(--border-strong)] bg-[var(--background)] text-body whitespace-nowrap hover:border-[var(--primary)] disabled:opacity-40';
 
 export function SessionHeader({
   market,
@@ -77,11 +77,11 @@ export function SessionHeader({
 
   return (
     <header className="h-11 shrink-0 px-3 flex items-center justify-between gap-3 border-b border-[var(--border)] bg-[var(--card)]">
-      <div className="flex items-center gap-2 min-w-0 text-[13px]">
-        <h2 className="text-sm font-semibold num whitespace-nowrap">{market}</h2>
+      <div className="flex items-center gap-2 min-w-0 text-body">
+        <h2 className="text-section font-semibold num whitespace-nowrap">{market}</h2>
         <span className="text-[var(--muted-foreground)] whitespace-nowrap">{intervalLabel(interval)}</span>
         {strategyName ? (
-          <span className="truncate text-[12px] text-[var(--muted-foreground)]" title={strategyName}>
+          <span className="truncate text-caption text-[var(--muted-foreground)]" title={strategyName}>
             · {strategyName}
           </span>
         ) : null}
@@ -118,7 +118,7 @@ export function SessionHeader({
         title={pending === 'resume' ? `${market} 세션 재개` : `${market} 세션 종료`}
         initialFocusRef={cancelRef}
       >
-        <div className="space-y-3 text-[13px]">
+        <div className="space-y-3 text-body">
           <p className="leading-relaxed">
             {pending === 'resume'
               ? liveSending

@@ -181,11 +181,11 @@ export function QueryState({
         data-testid="query-error"
         className="rounded-md border border-[var(--error)] bg-[var(--err-tint)] p-3 space-y-2 shadow-[inset_3px_0_0_0_var(--error)]"
       >
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
           <StatusGlyph
             kind="error"
             label={`${subject} · 불러오지 못했습니다${errorKind ? ` · ${ERROR_KIND_LABEL[errorKind]}` : ''}`}
-            className="text-section font-semibold text-[var(--foreground)]"
+            className="text-section font-semibold text-[var(--foreground)] items-start [&>span:last-child]:overflow-visible [&>span:last-child]:whitespace-normal"
           />
           {onRetry ? <RetryButton onRetry={onRetry} label="재조회" /> : null}
         </div>

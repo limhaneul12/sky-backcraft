@@ -35,6 +35,8 @@ import {
   OfflineGuardBanner,
   StatusBadge,
 } from '@/components/ui/Primitives';
+import { EvidenceLine } from '@/components/ui/EvidenceLine';
+import { deriveQueryStatus, QueryState } from '@/components/ui/QueryState';
 import { useNow } from '@/components/ui/RelativeTime';
 import { AccountReconcileTab } from './liveops/AccountReconcileTab';
 import { BlotterTabs, type BlotterTabId } from './liveops/BlotterTabs';
@@ -627,6 +629,16 @@ export function LiveOpsWorkspace() {
   const liveAccountFailed =
     balancesQuery.isError || openOrdersQuery.isError || closedOrdersQuery.isError;
 
+  // One read feeds the roster and the main pane, so one status feeds both: a failed read is
+  // never shown as "no sessions" beside a roster that says it failed.
+  const bundleStatus = deriveQueryStatus({
+    isPending: bundleQuery.isPending,
+    isError: bundleQuery.isError,
+    hasData: bundle !== null,
+    isEmpty: bundle !== null && bundle.active_session === null,
+  });
+  const retryBundle = () => void bundleQuery.refetch();
+
   const decisionLoading = bundleQuery.isLoading || (bundleQuery.isFetching && !decisionDetail);
   const decisionFailed = bundleQuery.isError;
   const policyUnavailable =
@@ -634,22 +646,23 @@ export function LiveOpsWorkspace() {
     !selectedDecisionPolicyRevision;
 
   return (
-    <section className="flex-1 flex min-h-0 min-w-0 overflow-hidden text-[13px]">
+    <section className="flex-1 flex min-h-0 min-w-0 overflow-hidden text-body">
       <SessionRoster
         rows={rosterRows}
         selectedSessionId={activeSession?.session_id ?? null}
         onSelect={handleSelectSession}
         collapsed={inspectorOpen}
-        loading={bundleQuery.isLoading}
-        failed={bundleQuery.isError}
+        loading={bundleStatus === 'loading'}
+        failed={bundleStatus === 'error'}
+        onRetry={retryBundle}
       />
 
       <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
         {/* Workspace Identity Header: Strictly LIVE Real-Investment & Upbit Account */}
-        <div className="shrink-0 h-10 px-3 bg-[var(--content)] border-b border-[var(--border)] flex items-center justify-between gap-2 text-xs">
+        <div className="shrink-0 h-11 px-3 bg-[var(--content)] border-b border-[var(--border)] flex items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-2 min-w-0">
             <ShieldCheck className="w-4 h-4 text-[var(--primary)] shrink-0" />
-            <h1 className="text-[13px] font-semibold truncate">실투자 (Upbit 실계좌 LIVE)</h1>
+            <h1 className="text-section font-semibold truncate">실투자 (Upbit 실계좌 LIVE)</h1>
             <StatusBadge
               tone={emergencyLatched ? 'err' : liveSendEnabled ? 'warn' : 'muted'}
               mono={false}
@@ -666,7 +679,7 @@ export function LiveOpsWorkspace() {
               <button
                 type="button"
                 onClick={() => setActiveTab('account')}
-                className="h-6 px-2 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] text-[11px]"
+                className="h-7 px-2 rounded border border-[var(--border-strong)] bg-[var(--background)] hover:border-[var(--primary)] text-caption"
               >
                 Upbit 실계좌 조회
               </button>
@@ -674,7 +687,7 @@ export function LiveOpsWorkspace() {
             <button
               type="button"
               onClick={handleRefreshLiveState}
-              className="h-6 px-2 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] inline-flex items-center gap-1 text-[11px]"
+              className="h-7 px-2 rounded border border-[var(--border-strong)] bg-[var(--background)] hover:border-[var(--primary)] inline-flex items-center gap-1 text-caption"
               title="실투자 세션 새로고침"
             >
               <RefreshCw className="w-3 h-3" />
@@ -690,7 +703,7 @@ export function LiveOpsWorkspace() {
               type="button"
               disabled={busy}
               onClick={() => void handleReadbackRecovery()}
-              className="h-6 px-2.5 rounded border border-[var(--border-strong)] bg-[var(--card)] text-[var(--foreground)] shrink-0"
+              className="h-7 px-2.5 rounded border border-[var(--border-strong)] bg-[var(--card)] text-[var(--foreground)] shrink-0"
             >
               영수증 재조회
             </button>
@@ -705,13 +718,19 @@ export function LiveOpsWorkspace() {
 
         {!activeSession || !activeStatusView ? (
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            <div className="shrink-0 px-4 py-3 border-b border-[var(--border)] bg-[var(--card)] space-y-1 text-xs">
-              <div className="font-semibold text-[var(--foreground)]">
-                활성 실투자(LIVE) 전략 세션이 없습니다
-              </div>
-              <p className="text-[var(--muted-foreground)] leading-relaxed">
-                AI 에이전트(MCP)에게 실투자 세션을 등록하도록 요청하면 이 화면에서 판단 근거·위험 한도·주문 상태를 실시간으로 관제하고 일시정지·재개·종료 및 상단 실주문 전송 스위치와 긴급 정지(E-STOP)를 제어할 수 있습니다.
-              </p>
+            <div className="shrink-0 p-3 border-b border-[var(--border)]">
+              <QueryState
+                status={bundleStatus === 'ready' ? 'empty' : bundleStatus}
+                subject="실투자 세션"
+                error={bundleQuery.error}
+                onRetry={retryBundle}
+                skeletonRows={3}
+                empty={{
+                  title: '활성 실투자(LIVE) 전략 세션이 없습니다',
+                  description:
+                    'AI 에이전트(MCP)에게 실투자 세션을 등록하도록 요청하면 이 화면에서 판단 근거·위험 한도·주문 상태를 관제하고, 일시정지·재개·종료와 상단의 실주문 전송 스위치·긴급 정지(E-STOP)를 사용할 수 있습니다.',
+                }}
+              />
             </div>
 
             <section
@@ -719,8 +738,8 @@ export function LiveOpsWorkspace() {
               className="flex-1 min-h-0 flex flex-col overflow-hidden"
             >
               <div className="shrink-0 px-3 py-2 bg-[var(--content)] border-b border-[var(--border)] flex items-center justify-between gap-2">
-                <h2 className="text-[13px] font-semibold">Upbit 실계좌 조회·대조</h2>
-                <span className="text-[11px] text-[var(--muted-foreground)]">
+                <h2 className="text-section font-semibold">Upbit 실계좌 조회·대조</h2>
+                <span className="text-caption text-[var(--meta)]">
                   잔고·평균 매수가·미체결/종결 주문 (금액 숨김 설정 반영)
                 </span>
               </div>
@@ -756,6 +775,36 @@ export function LiveOpsWorkspace() {
               onStop={() => void handleLifecycle('stop')}
               onInspect={handleInspectSession}
             />
+
+            {/* The run model is not in the live session projection yet (backend request B5). */}
+            <div className="shrink-0 px-3 py-1 border-b border-[var(--border)] bg-[var(--card)]">
+              <EvidenceLine
+                stale={controlFreshness.isStale || bundleQuery.isError}
+                fields={[
+                  { label: '세션', value: activeSession.session_id, mono: true },
+                  {
+                    label: '정책',
+                    value: `${activeSession.policy_ref.policy_id}@${activeSession.policy_ref.revision_id}`,
+                    mono: true,
+                  },
+                  { label: '마지막 확정 봉', at: activeSession.last_finalized_candle_at },
+                  { label: '잔고 관측', at: activeSession.last_balance_observed_at },
+                ]}
+                observedAt={bundle?.live_order_control?.observed_at_utc ?? bundle?.trading_control?.observed_at_utc ?? null}
+                receivedAt={bundleQuery.dataUpdatedAt > 0 ? new Date(bundleQuery.dataUpdatedAt).toISOString() : null}
+              />
+            </div>
+
+            {bundleStatus === 'error' ? (
+              <QueryState
+                status="error"
+                hasData
+                subject="실투자 세션"
+                error={bundleQuery.error}
+                lastKnownAtMs={bundleQuery.dataUpdatedAt || null}
+                onRetry={retryBundle}
+              />
+            ) : null}
 
             {positionManagement ? (
               <PositionManagementBanner management={positionManagement} nowMs={nowMs} />

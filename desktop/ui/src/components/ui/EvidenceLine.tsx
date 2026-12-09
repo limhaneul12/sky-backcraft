@@ -5,7 +5,9 @@ import { StatusGlyph } from './StatusGlyph';
 export interface EvidenceField {
   label: string;
   /** Missing values render as "—" with the title "미수신", never as an empty string or zero. */
-  value: string | null | undefined;
+  value?: string | null;
+  /** An instant: shown in KST with UTC on hover. `null` means the projection did not supply it. */
+  at?: string | null;
   /** Full value for hover when `value` is shortened. */
   title?: string;
   /** Render the value in the tabular mono face (ids, revisions, digests). */
@@ -33,19 +35,24 @@ export function EvidenceLine({
   className?: string;
 }) {
   const items: EvidenceField[] = [...fields];
-  if (observedAt !== undefined) {
-    items.push({ label: '관측', value: observedAt === null ? null : formatClock(observedAt), title: observedAt ? formatUtcDetail(observedAt) : undefined, mono: true });
-  }
-  if (receivedAt !== undefined) {
-    items.push({ label: '수신', value: receivedAt === null ? null : formatClock(receivedAt), title: receivedAt ? formatUtcDetail(receivedAt) : undefined, mono: true });
-  }
+  if (observedAt !== undefined) items.push({ label: '관측', at: observedAt, mono: true });
+  if (receivedAt !== undefined) items.push({ label: '수신', at: receivedAt, mono: true });
+  const shown = items.map((item): EvidenceField => {
+    if (item.at === undefined) return item;
+    return {
+      ...item,
+      value: item.at ? formatClock(item.at) : null,
+      title: item.at ? formatUtcDetail(item.at) : undefined,
+      mono: true,
+    };
+  });
   return (
     <div
       data-testid="evidence-line"
       className={`flex flex-wrap items-center gap-x-2 gap-y-0 text-caption text-[var(--meta)] ${className}`}
     >
       {stale ? <StatusGlyph kind="stale" label="마지막 값" className="text-[var(--warn)]" /> : null}
-      {items.map((item, index) => {
+      {shown.map((item, index) => {
         const missing = item.value === null || item.value === undefined || item.value === '';
         return (
           <Fragment key={`${item.label}-${index}`}>
