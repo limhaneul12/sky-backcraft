@@ -378,7 +378,11 @@ impl Store {
     ///
     /// # Errors
     /// Rejections are durable and terminal for the request id; a request id
-    /// reused with another payload is a conflict.
+    /// reused with another payload is a conflict. A refusal for one of the
+    /// [`RefusalReasonCode`] causes carries that code. Two rejections carry
+    /// none, so an absent code means unclassified: the reused request id
+    /// (`CONFLICT`), and a read the ledger cannot judge because a recorded
+    /// fill, fee or baseline is later than it (`BLOCKED_EVIDENCE`).
     pub fn automation_acknowledge_account_flow_with_policy(
         &mut self,
         write: &AutomationSessionWrite,

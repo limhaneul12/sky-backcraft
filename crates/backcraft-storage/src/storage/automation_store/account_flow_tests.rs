@@ -614,8 +614,16 @@ fn acknowledgement_refuses_reserved_orders_and_the_emergency_latch() -> Result<(
         },
         &latched.at(5).to_rfc3339(),
     )?;
+    let refused = latched.acknowledge("ack-latched", 10, "50000", &[krw(150_000)]);
+    assert_eq!(
+        refused
+            .as_ref()
+            .err()
+            .and_then(|error| error.actionable_hint().reason_code),
+        Some(RefusalReasonCode::EmergencyLatched)
+    );
     assert!(matches!(
-        plain(latched.acknowledge("ack-latched", 10, "50000", &[krw(150_000)])),
+        plain(refused),
         Err(LabError::BlockedEvidence(reason)) if reason.starts_with("EMERGENCY_LATCHED")
     ));
     assert_eq!(
@@ -655,7 +663,15 @@ fn acknowledgement_requires_a_verified_live_reference_and_a_live_session() -> Re
         "50000",
         ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION,
     )?;
-    let refused = plain(mock.acknowledge_write(&write, 10, &[krw(150_000)]));
+    let refused = mock.acknowledge_write(&write, 10, &[krw(150_000)]);
+    assert_eq!(
+        refused
+            .as_ref()
+            .err()
+            .and_then(|error| error.actionable_hint().reason_code),
+        Some(RefusalReasonCode::NotLiveSession)
+    );
+    let refused = plain(refused);
     assert!(
         matches!(&refused, Err(LabError::InvalidConfig(reason)) if reason.contains("only to LIVE sessions")),
         "{refused:?}"
@@ -1317,6 +1333,79 @@ fn every_acknowledgement_refusal_carries_its_reason_code() -> Result<(), LabErro
             .get("reason_code")
             .is_none()
     );
+    Ok(())
+}
+
+#[test]
+fn disabled_live_trading_and_a_session_changed_mid_write_refuse_with_their_codes()
+-> Result<(), LabError> {
+    let mut disabled = Fixture::new("disabled", &[krw(100_000)], None)?;
+    let deposited = [krw(150_000)];
+    assert!(disabled.record(5, &deposited).is_err());
+    let sequence = disabled.view(5)?.sequence;
+    let write = disabled.write(
+        "ack-disabled",
+        sequence,
+        "50000",
+        ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION,
+    )?;
+    let at = disabled.at(10);
+    let refused = disabled
+        .store
+        .automation_acknowledge_account_flow_with_policy(
+            &write,
+            at,
+            &deposited,
+            LiveExecutionPolicy::Disabled,
+        );
+    assert!(
+        matches!(&refused, Err(error) if error.to_string() == "BLOCKED_EVIDENCE: LIVE_TRADING_DISABLED"),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refusal_code(refused),
+        Some(RefusalReasonCode::LiveTradingDisabled)
+    );
+
+    // The session row refuses the guarded update, as a concurrent change would.
+    let mut changed = Fixture::new("changed", &[krw(100_000)], None)?;
+    assert!(changed.record(5, &deposited).is_err());
+    changed
+        .store
+        .connection
+        .execute_batch(
+            "CREATE TEMP TRIGGER hold_session BEFORE UPDATE ON automation_sessions \
+             BEGIN SELECT RAISE(IGNORE); END;",
+        )
+        .map_err(sql_error)?;
+    let refused = changed.acknowledge("ack-changed", 10, "50000", &deposited);
+    assert!(
+        matches!(&refused, Err(error) if error.to_string().starts_with("CONFLICT: SESSION_CHANGED: ")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refusal_code(refused),
+        Some(RefusalReasonCode::SessionChanged)
+    );
+    assert_eq!(
+        changed.request_state("ack-changed")?,
+        AutomationRequestReadbackState::Rejected
+    );
+
+    // Unclassified rejections carry no code: a request id reused with
+    // another payload, and a read the ledger cannot judge yet.
+    let other_payload = changed.write(
+        "ack-changed",
+        changed.view(10)?.sequence,
+        "40000",
+        ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION,
+    )?;
+    let refused = changed.acknowledge_write(&other_payload, 10, &deposited);
+    assert!(
+        matches!(&refused, Err(LabError::Conflict(reason)) if reason.contains("was reused")),
+        "{refused:?}"
+    );
+    assert_eq!(refusal_code(refused), None);
     Ok(())
 }
 
