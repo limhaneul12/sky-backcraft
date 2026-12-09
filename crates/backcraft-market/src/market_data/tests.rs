@@ -105,3 +105,43 @@ async fn probe_page_holds_the_slot_until_consumed() -> Result<(), Box<dyn std::e
     assert!(client.next_probe.try_lock().is_ok());
     Ok(())
 }
+
+/// The test-support constructor accepts only plain HTTP to a literal loopback
+/// IP; every other form, including names that resolve through DNS, is refused.
+#[test]
+fn synthetic_local_accepts_only_literal_loopback_http() {
+    for accepted in [
+        "http://127.0.0.1:8080",
+        "http://127.0.0.1:8080/",
+        "http://127.0.0.1",
+        "http://[::1]:8080",
+    ] {
+        assert!(UpbitClient::synthetic_local(accepted).is_ok(), "{accepted}");
+    }
+    for rejected in [
+        "http://localhost:8080",
+        "http://localhost.:8080",
+        "https://127.0.0.1:8080",
+        "http://10.0.0.1:8080",
+        "http://127.0.0.2:8080",
+        "http://0.0.0.0:8080",
+        "http://api.upbit.com",
+        "http://user@127.0.0.1:8080",
+        "http://user:secret@127.0.0.1:8080",
+        "http://127.0.0.1:8080/v1",
+        "http://127.0.0.1:8080/?market=KRW-BTC",
+        "http://127.0.0.1:8080/#fragment",
+        "http://[::2]:8080",
+        "ftp://127.0.0.1",
+        "127.0.0.1:8080",
+        "",
+    ] {
+        assert!(
+            matches!(
+                UpbitClient::synthetic_local(rejected),
+                Err(LabError::InvalidConfig(_))
+            ),
+            "{rejected}"
+        );
+    }
+}

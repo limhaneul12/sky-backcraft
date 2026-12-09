@@ -133,19 +133,27 @@ impl UpbitClient {
     }
 
     /// Test-only client for a loopback HTTP server. Its responses are marked
-    /// `SYNTHETIC_TEST_ONLY`, and it rejects any origin other than loopback HTTP.
+    /// `SYNTHETIC_TEST_ONLY`. The base URL must be plain `http` to a literal
+    /// loopback IP (`127.0.0.1` or `[::1]`, as the parsed URL reports its host;
+    /// never a name that needs DNS), with an optional port and nothing else:
+    /// no userinfo, no path beyond `/`, no query and no fragment.
     ///
     /// # Errors
-    /// Rejects a non-loopback or non-HTTP base URL and HTTP client build failures.
+    /// Rejects any other base URL and HTTP client build failures.
     #[cfg(any(test, feature = "test-support"))]
     pub fn synthetic_local(base_url: &str) -> Result<Self, LabError> {
         let parsed = reqwest::Url::parse(base_url)
             .map_err(|error| LabError::InvalidConfig(format!("test base URL: {error}")))?;
         if parsed.scheme() != "http"
-            || !matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "::1"))
+            || !matches!(parsed.host_str(), Some("127.0.0.1" | "[::1]"))
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.path() != "/"
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
         {
             return Err(LabError::InvalidConfig(
-                "test base URL must be loopback HTTP".into(),
+                "test base URL must be http to a literal loopback IP with no path".into(),
             ));
         }
         let http = reqwest::Client::builder()
@@ -161,8 +169,8 @@ impl UpbitClient {
     }
 
     /// Request one probe page of `completed_count + 1` candles. The returned page
-    /// holds the single in-flight probe slot until it is dropped, so the caller
-    /// keeps it for the whole probe.
+    /// holds the single in-flight probe slot until [`ProbePage::consume`] has
+    /// finished, so the slot covers the whole probe.
     ///
     /// # Errors
     /// Rejects a concurrent or too-early probe without sending, and reports
