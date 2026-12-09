@@ -4,11 +4,12 @@ use super::auth::{UpbitCredentials, verify_host_allowlist};
 use super::client::{UpbitOrderDetail, UpbitPrivateClient, UpbitTestOrderRequest};
 use super::control::{
     ExchangeReadMode, TradingControlAction, TradingControlDeniedCode, TradingControlOutcome,
-    TradingControlRequest, TradingControlService, TradingControlState,
+    TradingControlRequest, TradingControlState,
 };
 use super::preview::{OrderPreview, OrderPreviewRequest};
 use super::reconciliation::{NormalizedOrderState, reconcile_order_detail};
 use super::risk::{RiskConfig, RiskGuard};
+use crate::control_services::TradingControlService;
 use chrono::Utc;
 use rust_decimal::Decimal;
 

@@ -23,11 +23,12 @@ use crate::contracts::{
     RealtimeStatus, ResolvedPlan, RunBundle, RunHeader, RunId, RunManifest, RunRequest,
     SCHEMA_VERSION, SignalRecord, UtcTimestamp, ValidationStatus,
 };
+use crate::control_services::TradingControlService;
 use crate::market_data::UpbitClient;
 use crate::storage::owner::DatabaseHandle;
 use crate::storage::{AttemptPublication, ModelFactBatch, RootReservation};
 use crate::upbit::client::UpbitPrivateClient;
-use crate::upbit::control::{ExchangeReadMode, TradingControlService};
+use crate::upbit::control::ExchangeReadMode;
 use crate::upbit::execution::LiveExecutionPolicy;
 use crate::upbit::risk::{RiskConfig, RiskGuard};
 use std::path::PathBuf;

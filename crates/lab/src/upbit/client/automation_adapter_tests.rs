@@ -221,10 +221,11 @@ async fn live_post_waiting_for_throttle_cannot_survive_private_generation_recove
     reason = "one barrier-controlled loopback POST proves real provider lease drain and denial without actual Upbit access"
 )]
 async fn managed_disable_waits_for_actual_loopback_post_and_blocks_a_new_one() {
+    use crate::control_services::LiveOrderControlService;
     use crate::storage::owner::DatabaseOwner;
     use crate::upbit::control::ExchangeReadMode;
     use crate::upbit::live_order_control::{
-        LiveOrderControlAction, LiveOrderControlRequest, LiveOrderControlService, LiveOrderSendGate,
+        LiveOrderControlAction, LiveOrderControlRequest, LiveOrderSendGate,
     };
     use std::future::Future as _;
     use std::task::Poll;

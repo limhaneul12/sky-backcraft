@@ -203,9 +203,9 @@ fn frozen_policy_fills_through_mock_venue_and_restart_does_not_duplicate_it()
     use crate::contracts::{
         AutomationOrderState, AutomationSessionState, AutomationSide, MarketId, UtcTimestamp,
     };
+    use crate::control_services::TradingControlService;
     use crate::upbit::control::{
-        ExchangeReadMode, TradingControlAction, TradingControlRequest, TradingControlService,
-        TradingControlState,
+        ExchangeReadMode, TradingControlAction, TradingControlRequest, TradingControlState,
     };
     use axum::http::StatusCode;
 
@@ -1453,10 +1453,11 @@ async fn seed_reserved_mock_order(
 #[tokio::test]
 async fn live_order_disable_preserves_reserved_mock_orders()
 -> Result<(), Box<dyn std::error::Error>> {
+    use crate::control_services::LiveOrderControlService;
     use crate::upbit::control::ExchangeReadMode;
     use crate::upbit::execution::LiveExecutionPolicy;
     use crate::upbit::live_order_control::{
-        LiveOrderControlAction, LiveOrderControlRequest, LiveOrderControlService, LiveOrderSendGate,
+        LiveOrderControlAction, LiveOrderControlRequest, LiveOrderSendGate,
     };
 
     let nonce = std::time::SystemTime::now()

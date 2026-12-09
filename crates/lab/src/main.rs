@@ -1850,7 +1850,7 @@ async fn run_mcp_serve(
         .map_err(|error| {
             LabError::InvalidConfig(format!("initialize private Upbit service: {error}"))
         })?;
-        let mut control = spot_lab::upbit::control::TradingControlService::production_with_policy(
+        let mut control = spot_lab::control_services::TradingControlService::production_with_policy(
             database.with_priority_default(),
             exchange.risk_guard().clone(),
             exchange.exchange_read_mode(),
@@ -1880,7 +1880,7 @@ async fn run_mcp_serve(
                 "managed OAuth trading requires the shared live-order send gate".into(),
             )
         })?;
-        let live_order_control = spot_lab::upbit::live_order_control::LiveOrderControlService::new(
+        let live_order_control = spot_lab::control_services::LiveOrderControlService::new(
             database.with_priority_default(),
             exchange.live_execution_policy(),
             Some(gate),

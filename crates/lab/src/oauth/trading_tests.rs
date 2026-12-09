@@ -989,8 +989,7 @@ async fn managed_oauth_consent_opens_shared_mock_gate_without_orders_or_sessions
     use crate::storage::owner::DatabaseOwner;
     use crate::upbit::execution::LiveExecutionPolicy;
     use crate::upbit::live_order_control::{
-        LiveOrderControlAction, LiveOrderControlOutcome, LiveOrderControlRequest,
-        LiveOrderControlService, LiveOrderSendGate,
+        LiveOrderControlAction, LiveOrderControlOutcome, LiveOrderControlRequest, LiveOrderSendGate,
     };
 
     let root = OAuthTempRoot::new()?;
@@ -1346,8 +1345,7 @@ async fn managed_consent_gate_failure_withholds_tokens_without_retry() -> TestRe
     use crate::storage::owner::DatabaseOwner;
     use crate::upbit::execution::LiveExecutionPolicy;
     use crate::upbit::live_order_control::{
-        LiveOrderControlAction, LiveOrderControlOutcome, LiveOrderControlRequest,
-        LiveOrderControlService, LiveOrderSendGate,
+        LiveOrderControlAction, LiveOrderControlOutcome, LiveOrderControlRequest, LiveOrderSendGate,
     };
 
     let root = OAuthTempRoot::new()?;
@@ -1719,7 +1717,7 @@ async fn persistent_refresh_grant_survives_database_owner_restart_without_reopen
 -> TestResult {
     use crate::storage::owner::DatabaseOwner;
     use crate::upbit::execution::LiveExecutionPolicy;
-    use crate::upbit::live_order_control::{LiveOrderControlService, LiveOrderSendGate};
+    use crate::upbit::live_order_control::LiveOrderSendGate;
 
     let root = OAuthTempRoot::new()?;
     let first_owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;

@@ -3,6 +3,7 @@
 pub mod automation;
 pub mod cli_endpoint;
 pub mod collection;
+pub mod control_services;
 pub use backcraft_contracts as contracts;
 pub mod engine;
 pub mod evidence;

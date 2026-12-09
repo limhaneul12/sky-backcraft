@@ -35,9 +35,8 @@ pub(super) struct DesktopApiState {
     pub(super) database: DatabaseHandle,
     pub(super) oauth: Option<OAuthState>,
     pub(super) jobs: Option<crate::jobs::JobService>,
-    pub(super) trading_control: Option<crate::upbit::control::TradingControlService>,
-    pub(super) live_order_control:
-        Option<crate::upbit::live_order_control::LiveOrderControlService>,
+    pub(super) trading_control: Option<crate::control_services::TradingControlService>,
+    pub(super) live_order_control: Option<crate::control_services::LiveOrderControlService>,
     #[expect(
         dead_code,
         reason = "retained in DesktopApiState for desktop runtime handlers"
@@ -110,16 +109,17 @@ pub fn router_with_runtime(
     exchange: crate::upbit::UpbitExchangeService,
 ) -> Router {
     let priority_database = database.with_priority_default();
-    let mut trading_control = crate::upbit::control::TradingControlService::production_with_policy(
-        priority_database.clone(),
-        exchange.risk_guard().clone(),
-        exchange.exchange_read_mode(),
-        exchange.live_execution_policy(),
-    );
+    let mut trading_control =
+        crate::control_services::TradingControlService::production_with_policy(
+            priority_database.clone(),
+            exchange.risk_guard().clone(),
+            exchange.exchange_read_mode(),
+            exchange.live_execution_policy(),
+        );
     if let Some(gate) = exchange.live_order_send_gate() {
         trading_control = trading_control.with_live_order_send_gate(gate);
     }
-    let live_order_control = crate::upbit::live_order_control::LiveOrderControlService::new(
+    let live_order_control = crate::control_services::LiveOrderControlService::new(
         priority_database,
         exchange.live_execution_policy(),
         exchange.live_order_send_gate(),
