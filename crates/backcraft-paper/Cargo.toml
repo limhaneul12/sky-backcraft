@@ -21,5 +21,6 @@ serde = { workspace = true }
 serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
+backcraft-engine = { workspace = true, features = ["test-support"] }
 backcraft-research = { workspace = true }
 serde_json = { workspace = true }
