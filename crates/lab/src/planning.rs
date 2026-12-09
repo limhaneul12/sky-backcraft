@@ -150,38 +150,33 @@ fn base_plan_warnings(spec: &ExperimentSpec) -> Vec<String> {
             ));
         }
     }
-    warnings.extend(execution_delay_note(spec));
     warnings
 }
 
-/// The effective order delay in execution bars for a nonzero latency.
+/// Response-only warning for a latency that is not a whole number of
+/// execution bars.
 ///
-/// Orders fill at the first execution open at or after `decision + latency_ms`
-/// and never inside a bar, so a latency that is not a whole number of
-/// execution bars waits until the next whole bar. Zero latency adds nothing,
-/// which keeps every zero-latency plan unchanged.
-fn execution_delay_note(spec: &ExperimentSpec) -> Option<String> {
+/// An order becomes eligible at the first execution open at or after
+/// `decision + latency_ms` and never inside a bar, so such a latency is
+/// rounded up to whole bars. The note is a lower bound that always holds; it
+/// is derived from the spec when a plan is returned and is never stored, so
+/// stored plan bytes and plan identity are unchanged.
+#[must_use]
+pub fn latency_rounding_warning(spec: &ExperimentSpec) -> Option<String> {
     let latency = spec.latency_ms;
     let bar_ms = u64::try_from(spec.execution_resolution.duration().num_milliseconds())
         .ok()
         .filter(|bar_ms| *bar_ms > 0)?;
-    if latency == 0 {
+    if latency.is_multiple_of(bar_ms) {
         return None;
     }
     let bars = latency.div_ceil(bar_ms);
-    Some(if latency.is_multiple_of(bar_ms) {
-        format!(
-            "EXECUTION_DELAY: latency_ms {latency} is {bars} execution bar(s) ({bar_ms} ms each); \
-             every order fills at the execution open {bars} bar(s) after its decision"
-        )
-    } else {
-        let delay_ms = bars.saturating_mul(bar_ms);
-        format!(
-            "LATENCY_ROUNDED_UP: latency_ms {latency} is not a whole number of execution bars \
-             ({bar_ms} ms each); every order fills at the execution open {bars} bar(s) \
-             ({delay_ms} ms) after its decision, never inside a bar"
-        )
-    })
+    let delay_ms = bars.saturating_mul(bar_ms);
+    Some(format!(
+        "LATENCY_ROUNDED_UP: requested latency_ms {latency} is not a whole number of \
+         execution bars ({bar_ms} ms each); effective delay is at least {delay_ms} ms: \
+         no order can fill before the execution bar that opens {bars} bar(s) after its decision"
+    ))
 }
 
 const MODEL_EVENT_REDUCTIONS: &[&str] = &[

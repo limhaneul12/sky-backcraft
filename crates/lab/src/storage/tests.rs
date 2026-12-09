@@ -1,6 +1,8 @@
 use super::*;
 #[path = "realtime_tests.rs"]
 mod realtime;
+#[path = "replan_latency_tests.rs"]
+mod replan_latency;
 use crate::contracts::{
     AdmissionStatus, AssetQuantity, AttemptState, BasisPoints, CandleInterval, CandleRecord,
     CostPolicy, DatasetManifest, DatasetStatus, DeleteBlockerClass, DeleteEntryKind, DeletePreview,

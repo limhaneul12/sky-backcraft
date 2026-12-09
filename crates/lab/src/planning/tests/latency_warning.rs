@@ -1,49 +1,46 @@
-//! Requested latency executes on whole execution bars; the plan says so.
+//! A latency that is not a whole number of execution bars is rounded up; the
+//! plan response says so, and the stored plan warnings never change.
 
-use super::{base_plan_warnings, sample_spec};
+use super::{base_plan_warnings, latency_rounding_warning, sample_spec};
 use crate::contracts::CandleInterval;
 
-fn latency_notes(execution_resolution: CandleInterval, latency_ms: u64) -> Vec<String> {
+fn rounding(execution_resolution: CandleInterval, latency_ms: u64) -> Option<String> {
     let mut spec = sample_spec(None);
     spec.execution_resolution = execution_resolution;
     spec.latency_ms = latency_ms;
-    base_plan_warnings(&spec)
-        .into_iter()
-        .filter(|warning| warning.contains("latency_ms"))
-        .collect()
+    latency_rounding_warning(&spec)
 }
 
 #[test]
-fn sub_bar_latency_on_daily_bars_warns_that_it_waits_one_whole_bar() {
+fn sub_bar_latency_is_reported_as_a_lower_bound_in_whole_bars() {
     assert_eq!(
-        latency_notes(CandleInterval::D1, 60_000),
-        vec![
-            "LATENCY_ROUNDED_UP: latency_ms 60000 is not a whole number of execution bars \
-             (86400000 ms each); every order fills at the execution open 1 bar(s) \
-             (86400000 ms) after its decision, never inside a bar"
-                .to_owned()
-        ]
+        rounding(CandleInterval::D1, 60_000).as_deref(),
+        Some(
+            "LATENCY_ROUNDED_UP: requested latency_ms 60000 is not a whole number of \
+             execution bars (86400000 ms each); effective delay is at least 86400000 ms: \
+             no order can fill before the execution bar that opens 1 bar(s) after its decision"
+        )
     );
     assert_eq!(
-        latency_notes(CandleInterval::H1, 5_400_000),
-        vec![
-            "LATENCY_ROUNDED_UP: latency_ms 5400000 is not a whole number of execution bars \
-             (3600000 ms each); every order fills at the execution open 2 bar(s) \
-             (7200000 ms) after its decision, never inside a bar"
-                .to_owned()
-        ]
+        rounding(CandleInterval::H1, 5_400_000).as_deref(),
+        Some(
+            "LATENCY_ROUNDED_UP: requested latency_ms 5400000 is not a whole number of \
+             execution bars (3600000 ms each); effective delay is at least 7200000 ms: \
+             no order can fill before the execution bar that opens 2 bar(s) after its decision"
+        )
     );
 }
 
 #[test]
-fn whole_bar_latency_states_its_delay_and_zero_latency_adds_nothing() {
-    assert_eq!(
-        latency_notes(CandleInterval::H1, 3_600_000),
-        vec![
-            "EXECUTION_DELAY: latency_ms 3600000 is 1 execution bar(s) (3600000 ms each); \
-             every order fills at the execution open 1 bar(s) after its decision"
-                .to_owned()
-        ]
+fn whole_bar_or_zero_latency_is_not_rounded_and_stored_warnings_never_mention_latency() {
+    assert_eq!(rounding(CandleInterval::H1, 3_600_000), None);
+    assert_eq!(rounding(CandleInterval::D1, 0), None);
+    let mut spec = sample_spec(None);
+    spec.execution_resolution = CandleInterval::D1;
+    spec.latency_ms = 60_000;
+    assert!(
+        base_plan_warnings(&spec)
+            .iter()
+            .all(|warning| !warning.contains("latency_ms"))
     );
-    assert!(latency_notes(CandleInterval::D1, 0).is_empty());
 }

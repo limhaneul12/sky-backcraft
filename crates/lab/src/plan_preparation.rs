@@ -10,13 +10,19 @@ use crate::planning::resolve_with_policies;
 use crate::storage::owner::DatabaseHandle;
 
 /// Read and verify frozen input objects before exposing an executable plan.
+///
+/// The returned plan is the response copy: its `warnings` also carry the
+/// response-only latency rounding note, which the stored plan never holds.
 /// # Errors
 /// Rejects missing/corrupt snapshots or invalid configuration without altering inputs.
 pub async fn prepare(
     database: &DatabaseHandle,
     request: PlanRequest,
 ) -> Result<ResolvedPlan, LabError> {
-    Ok(prepare_with_causal_digest(database, request).await?.0)
+    let mut plan = prepare_with_causal_digest(database, request).await?.0;
+    plan.warnings
+        .extend(crate::planning::latency_rounding_warning(&plan.spec));
+    Ok(plan)
 }
 
 /// Freeze the plan and its actual causal-use witness from one verified input load.
