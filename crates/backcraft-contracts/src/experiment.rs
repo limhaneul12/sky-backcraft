@@ -882,16 +882,19 @@ impl ExperimentSpec {
                 ));
             }
         };
-        if self.dataset_ids.is_empty()
-            || self.dataset_ids.len() > 6
-            || self.markets.is_empty()
-            || self.markets.len() > 3
-            || selections == 0
-            || selections > 7
-        {
-            return Err(LabError::InvalidConfig(
-                "invalid experiment schema, input or model cardinality".into(),
-            ));
+        let selection_field = if self.schema_version == "1.0" {
+            "strategies"
+        } else {
+            "policy_selections"
+        };
+        for (field, count, max) in [
+            ("dataset_ids", self.dataset_ids.len(), 6),
+            ("markets", self.markets.len(), 3),
+            (selection_field, selections, 7),
+        ] {
+            if count == 0 || count > max {
+                return Err(super::cardinality_limit_error(field, count, max));
+            }
         }
         if self
             .markets
@@ -1192,6 +1195,8 @@ pub(super) fn finite_statistic<'de, D: serde::Deserializer<'de>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod cardinality;
 
     #[test]
     fn tagged_strategy_numeric_inputs_roundtrip_without_loss_of_decimal_token()

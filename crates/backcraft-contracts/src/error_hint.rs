@@ -50,6 +50,28 @@ impl LabError {
     }
 }
 
+/// The prefix of `LabError::InvalidConfig` messages for a request list whose
+/// length is outside its bounds; the actionable hint keys on it.
+const CARDINALITY_LIMIT_PREFIX: &str = "cardinality limit exceeded: ";
+
+/// A request list `field` holding `count` entries outside `1..=max`. The text
+/// names the field, the count and the bound; the hint carries them as
+/// `offending_field`, `requested` and `allowed`.
+pub(crate) fn cardinality_limit_error(field: &str, count: usize, max: usize) -> LabError {
+    LabError::InvalidConfig(format!(
+        "{CARDINALITY_LIMIT_PREFIX}{field} has {count} entries, allowed 1..={max}"
+    ))
+}
+
+/// The field, count and bound of a [`cardinality_limit_error`] message.
+fn cardinality_limit_parts(message: &str) -> Option<(&str, &str, &str)> {
+    let (field, rest) = message
+        .strip_prefix(CARDINALITY_LIMIT_PREFIX)?
+        .split_once(" has ")?;
+    let (count, allowed) = rest.split_once(" entries, allowed ")?;
+    Some((field, count, allowed))
+}
+
 struct HintTemplate {
     error_code: &'static str,
     retryable: bool,
@@ -214,6 +236,19 @@ fn storage_pressure_hint(message: &str) -> ActionableErrorHint {
 }
 
 fn invalid_config_hint(message: &str) -> ActionableErrorHint {
+    if let Some((field, count, allowed)) = cardinality_limit_parts(message) {
+        return ActionableErrorHint {
+            error_code: "INVALID_CONFIG".into(),
+            retryable: false,
+            offending_field: Some(field.into()),
+            requested: Some(count.into()),
+            allowed: Some(allowed.into()),
+            minimal_fix_hint: format!(
+                "Give {field} between {allowed} entries (it has {count}); split the work into \
+                 several plans if needed, then resubmit ({message})."
+            ),
+        };
+    }
     let lower = message.to_ascii_lowercase();
     let (offending_field, allowed) = if lower.contains("candle interval") {
         (Some("interval".into()), Some("m1|m5|m15|h1|h4|d1".into()))
