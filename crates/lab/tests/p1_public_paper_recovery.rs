@@ -10,9 +10,9 @@ use spot_lab::contracts::{
     PaperEventKind, PaperFreshness, PaperSessionEvent, PaperSessionId, PaperSessionMode,
     PaperSessionState, PaperVerificationStatus, ProbeCount, RawObjectRef, UtcTimestamp,
 };
-use spot_lab::database::{DatabaseHandle, DatabaseOwner};
 use spot_lab::market_data::UpbitClient;
 use spot_lab::realtime::{PublicMarketFeed, PublicMarketFeedConfig, PublicMarketSubscription};
+use spot_lab::storage::owner::{DatabaseHandle, DatabaseOwner};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::io;

@@ -357,9 +357,9 @@ mod journey {
         PolicySignalExpiry, PolicyTarget, PolicyWrite, QuoteAmount, RequestId, RulesProgram,
         UtcTimestamp, observation_digest,
     };
-    use crate::database::{DatabaseHandle, DatabaseOwner};
     use crate::market_data::UpbitClient;
     use crate::storage::RawObjectInput;
+    use crate::storage::owner::{DatabaseHandle, DatabaseOwner};
     use rust_decimal::Decimal;
     use std::sync::{Arc, Mutex};
 

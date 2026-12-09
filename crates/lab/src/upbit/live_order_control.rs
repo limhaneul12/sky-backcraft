@@ -1,7 +1,7 @@
 //! Runtime order-send control and its shared provider-boundary lease.
 
 use crate::contracts::LabError;
-use crate::database::DatabaseHandle;
+use crate::storage::owner::DatabaseHandle;
 use crate::upbit::control::ExchangeReadMode;
 use crate::upbit::execution::LiveExecutionPolicy;
 use schemars::JsonSchema;
@@ -698,7 +698,7 @@ fn validate_request_id(request_id: Option<&str>) -> Result<(), LabError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::database::DatabaseOwner;
+    use crate::storage::owner::DatabaseOwner;
     use crate::upbit::control::ExchangeReadMode;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};

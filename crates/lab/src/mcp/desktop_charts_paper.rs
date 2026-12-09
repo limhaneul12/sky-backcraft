@@ -1179,7 +1179,7 @@ mod tests {
         PlanId, PlanRequest, PolicyWrite, PriceKrw, QuoteAmount, RealtimeSubscriptionReadiness,
         RequestId, RunHeader, RunRequest, SignedAmount, TickBand, Weight, experiment_config_digest,
     };
-    use crate::database::DatabaseOwner;
+    use crate::storage::owner::DatabaseOwner;
     use crate::storage::{
         AttemptPublication, ModelFactBatch, RawObjectInput, Store, dataset_digests, dataset_id,
     };

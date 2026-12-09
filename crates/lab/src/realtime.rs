@@ -22,9 +22,9 @@ use crate::contracts::{
     RealtimeFeedStatus, RealtimeReadinessBlocker, RealtimeSubscriptionReadiness, UtcTimestamp,
     observation_digest,
 };
-use crate::database::DatabaseHandle;
 use crate::market::telemetry::FeedTelemetry;
 use crate::market_data::UpbitClient;
+use crate::storage::owner::DatabaseHandle;
 use crate::storage::{PersistedProviderRecoveryPage, ProviderFeedRecoveryCursor, RawObjectInput};
 
 use runtime::run_feed;

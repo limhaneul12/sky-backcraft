@@ -5,8 +5,8 @@ use crate::contracts::{
     PaperMarketStart, PaperSessionState, PaperSessionWrite, QuoteAmount, RequestId, StrategyKind,
     TickBand, Weight,
 };
-use crate::database::{DatabaseHandle, DatabaseOwner};
 use crate::storage::RawObjectInput;
+use crate::storage::owner::{DatabaseHandle, DatabaseOwner};
 use rust_decimal::Decimal;
 
 #[test]

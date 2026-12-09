@@ -6,9 +6,9 @@ use crate::contracts::{
     ResearchSuiteRequest, RuleProvenance, RuleSnapshotId, SuiteSummary, TerminalPolicy, TickBand,
     UtcRange, Weight,
 };
-use crate::database::{DatabaseHandle, DatabaseOwner};
 use crate::jobs::JobRuntime;
 use crate::market_data::UpbitClient;
+use crate::storage::owner::{DatabaseHandle, DatabaseOwner};
 use axum::extract::State;
 use axum::http::{StatusCode, Uri};
 use futures_util::{SinkExt, StreamExt};
@@ -1323,7 +1323,7 @@ async fn wait_suite(service: &JobService, id: SuiteId) -> Result<SuiteSummary, L
 }
 
 async fn builtin_policy(
-    database: &crate::database::DatabaseHandle,
+    database: &crate::storage::owner::DatabaseHandle,
     id: &str,
 ) -> Result<crate::contracts::PolicyRevisionRef, LabError> {
     let id = id.to_owned();

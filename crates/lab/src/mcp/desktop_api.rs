@@ -18,8 +18,8 @@ pub use desktop_charts_paper::{
 };
 
 use crate::contracts::{LabError, UtcTimestamp};
-use crate::database::DatabaseHandle;
 use crate::oauth::{OAuthGrantsSnapshot, OAuthState};
+use crate::storage::owner::DatabaseHandle;
 use axum::{
     Router,
     body::Bytes,
@@ -437,7 +437,7 @@ pub(super) fn lab_error_response(error: &LabError) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::database::DatabaseOwner;
+    use crate::storage::owner::DatabaseOwner;
     use axum::body::to_bytes;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};

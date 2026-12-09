@@ -23,8 +23,8 @@ use crate::contracts::{
     RealtimeStatus, ResolvedPlan, RunBundle, RunHeader, RunId, RunManifest, RunRequest,
     SCHEMA_VERSION, SignalRecord, UtcTimestamp, ValidationStatus,
 };
-use crate::database::DatabaseHandle;
 use crate::market_data::UpbitClient;
+use crate::storage::owner::DatabaseHandle;
 use crate::storage::{AttemptPublication, ModelFactBatch, RootReservation};
 use crate::upbit::client::UpbitPrivateClient;
 use crate::upbit::control::{ExchangeReadMode, TradingControlService};
@@ -748,7 +748,7 @@ impl JobService {
                 .await
             {
                 Ok(attempt) => attempt,
-                Err(error) if crate::database::is_command_queue_full(&error) => {
+                Err(error) if crate::storage::owner::is_command_queue_full(&error) => {
                     tracing::warn!(event = "job_claim_deferred_queue_full", error = %error);
                     None
                 }

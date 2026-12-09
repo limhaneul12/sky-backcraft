@@ -7,8 +7,8 @@ use crate::contracts::{
     PolicyRevisionRef, ResolvedPlan, RuleProvenance, StrategyKind, StrategySpec, UtcTimestamp,
     Weight, active_limits, experiment_config_digest, model_event_count, request_size,
 };
-use crate::database::DatabaseHandle;
 use crate::evidence::EvidenceEvaluator;
+use crate::storage::owner::DatabaseHandle;
 use crate::storage::{dataset_digests, dataset_id};
 use serde::Serialize;
 use std::collections::BTreeSet;

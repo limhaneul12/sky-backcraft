@@ -1,6 +1,6 @@
 use super::*;
 use crate::contracts::{AssetQuantity, CandleRecord, PriceKrw, QuoteAmount, UtcRange};
-use crate::database::DatabaseOwner;
+use crate::storage::owner::DatabaseOwner;
 use axum::extract::State;
 use axum::http::{StatusCode, Uri};
 use rust_decimal::Decimal;

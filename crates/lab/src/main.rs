@@ -4,13 +4,13 @@ use spot_lab::contracts::{
     CandleInterval, CandleRecord, CollectRequest, DatasetStatus, LabError, MarketId, ProbeCount,
     ProbeReport, UtcTimestamp,
 };
-use spot_lab::database::{DatabaseHandle, DatabaseOwner};
 use spot_lab::market_data::UpbitClient;
 use spot_lab::mcp::{self, LabMcpService};
 use spot_lab::realtime_events::{
     MAX_REALTIME_EVENT_CLIENTS, RealtimeEventAuthorization, RealtimeEventTasks, RealtimeEvents,
     RealtimeVisibility,
 };
+use spot_lab::storage::owner::{DatabaseHandle, DatabaseOwner};
 
 use spot_lab::observability::{LifecyclePhase, record_lifecycle_phase};
 use std::collections::HashSet;

@@ -935,7 +935,7 @@ async fn local_subscription_churn_spaces_actual_websocket_handshakes() -> Result
     });
 
     let root = TestRoot::new("subscription-handshake-spacing")?;
-    let owner = crate::database::DatabaseOwner::open(root.0.clone())?;
+    let owner = crate::storage::owner::DatabaseOwner::open(root.0.clone())?;
     let mut config = PublicMarketFeedConfig::loopback_fixture(&endpoint)?;
     config.handshake_min_spacing = Duration::from_millis(120);
     let (feed, runtime) = PublicMarketFeed::start(UpbitClient::new()?, owner.handle(), config)?;
@@ -1018,7 +1018,7 @@ async fn local_websocket_reconnects_pongs_and_joins_on_shutdown() -> Result<(), 
     });
 
     let root = TestRoot::new("reconnect-heartbeat")?;
-    let owner = crate::database::DatabaseOwner::open(root.0.clone())?;
+    let owner = crate::storage::owner::DatabaseOwner::open(root.0.clone())?;
     let (feed, runtime) = PublicMarketFeed::start(
         UpbitClient::new()?,
         owner.handle(),
@@ -1098,7 +1098,7 @@ async fn local_oversized_frame_invalidates_readiness_and_owned_task_stops() -> R
     });
 
     let root = TestRoot::new("oversized-frame")?;
-    let owner = crate::database::DatabaseOwner::open(root.0.clone())?;
+    let owner = crate::storage::owner::DatabaseOwner::open(root.0.clone())?;
     let config =
         PublicMarketFeedConfig::loopback_fixture(&endpoint)?.with_max_message_bytes(128)?;
     let (feed, runtime) = PublicMarketFeed::start(UpbitClient::new()?, owner.handle(), config)?;
@@ -1203,7 +1203,7 @@ async fn check_rest_confirmation(last_update_matches: bool) -> Result<(), TestEr
     });
 
     let root = TestRoot::new("ws-observation-parity")?;
-    let owner = crate::database::DatabaseOwner::open(root.0.clone())?;
+    let owner = crate::storage::owner::DatabaseOwner::open(root.0.clone())?;
     let rest_client = UpbitClient::synthetic_local(&format!("http://{rest_address}"))?;
     let (feed, runtime) = PublicMarketFeed::start(
         rest_client,
@@ -1685,7 +1685,7 @@ fn read_raw_metadata(
 async fn cold_context_restores_consumer_and_source_watermark_without_marking_ready()
 -> Result<(), TestError> {
     let root = TestRoot::new("cold-dual-watermark")?;
-    let owner = crate::database::DatabaseOwner::open(root.0.clone())?;
+    let owner = crate::storage::owner::DatabaseOwner::open(root.0.clone())?;
     let (accepted, middle, watermark) = owner
         .handle()
         .call("seed_dual_watermark", |store| {
@@ -1872,7 +1872,7 @@ fn completed_cold_seed_tracks_current_consumers_without_rescanning_old_bootstrap
 #[tokio::test]
 async fn shared_consumers_keep_the_in_progress_recovery_target() -> Result<(), TestError> {
     let root = TestRoot::new("shared-recovery-target")?;
-    let owner = crate::database::DatabaseOwner::open(root.0.clone())?;
+    let owner = crate::storage::owner::DatabaseOwner::open(root.0.clone())?;
     let (first, first_rows, second, second_rows) = owner
         .handle()
         .call("shared_recovery_pages", |store| {
@@ -2036,7 +2036,7 @@ fn warm_rest_window_allows_a_contiguous_new_tail_but_rejects_future_holes() -> R
 async fn confirmed_feed_refresh_uses_the_current_window_after_bootstrap_pages_age_out()
 -> Result<(), TestError> {
     let root = TestRoot::new("completed-recovery-window")?;
-    let owner = crate::database::DatabaseOwner::open(root.0.clone())?;
+    let owner = crate::storage::owner::DatabaseOwner::open(root.0.clone())?;
     let (latest, latest_rows) = owner
         .handle()
         .call("seed_aged_bootstrap_pages", |store| {
@@ -2133,7 +2133,7 @@ async fn confirmed_feed_refresh_uses_the_current_window_after_bootstrap_pages_ag
 #[tokio::test]
 async fn cold_query_two_reuses_the_full_admitted_recovery_window() -> Result<(), TestError> {
     let root = TestRoot::new("query-two-full-source-window")?;
-    let owner = crate::database::DatabaseOwner::open(root.0.clone())?;
+    let owner = crate::storage::owner::DatabaseOwner::open(root.0.clone())?;
     let market = MarketId::parse_upbit("KRW-BTC")?;
     let interval = CandleInterval::H1;
     let seed_market = market.clone();
@@ -2234,7 +2234,7 @@ async fn cold_query_two_reuses_the_full_admitted_recovery_window() -> Result<(),
 async fn cold_advanced_watermark_backfills_from_the_original_consumer_not_the_newer_source_seed()
 -> Result<(), TestError> {
     let root = TestRoot::new("advanced-source-missing-consumer-history")?;
-    let owner = crate::database::DatabaseOwner::open(root.0.clone())?;
+    let owner = crate::storage::owner::DatabaseOwner::open(root.0.clone())?;
     let market = MarketId::parse_upbit("KRW-BTC")?;
     let interval = CandleInterval::H1;
     let (raw, rows, accepted, old_epoch) = owner
@@ -2486,7 +2486,7 @@ async fn unbootstrapped_m1_paper_session_ignores_dormant_and_wedged_cursors_whil
     use rust_decimal::Decimal;
 
     let root = TestRoot::new("unbootstrapped-m1-dormant-cursor")?;
-    let owner = crate::database::DatabaseOwner::open(root.0.clone())?;
+    let owner = crate::storage::owner::DatabaseOwner::open(root.0.clone())?;
     let market = MarketId::parse_upbit("KRW-BTC")?;
     let interval = CandleInterval::M1;
     let nov_open = time("2026-11-10T08:07:00Z")?;

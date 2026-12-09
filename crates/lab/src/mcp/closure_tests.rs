@@ -1,8 +1,8 @@
 use super::{CLI_ONLY_TOOL_NAMES, LabMcpService, McpExposure, result_text};
 use crate::contracts::LabError;
-use crate::database::DatabaseOwner;
 use crate::jobs::JobRuntime;
 use crate::market_data::UpbitClient;
+use crate::storage::owner::DatabaseOwner;
 use axum::extract::State;
 use axum::http::{StatusCode, Uri};
 use rmcp::ServiceExt;
@@ -166,7 +166,7 @@ struct McpServer {
 }
 
 async fn start_mcp(
-    database: crate::database::DatabaseHandle,
+    database: crate::storage::owner::DatabaseHandle,
     upbit: UpbitClient,
     jobs: crate::jobs::JobService,
     exposure: McpExposure,
@@ -391,7 +391,7 @@ fn portfolio_create_action(
 }
 
 async fn portfolio_admission_snapshot(
-    database: &crate::database::DatabaseHandle,
+    database: &crate::storage::owner::DatabaseHandle,
     request_id: &str,
 ) -> Result<(u32, u32, i64, i64), LabError> {
     let request_id = request_id.to_owned();

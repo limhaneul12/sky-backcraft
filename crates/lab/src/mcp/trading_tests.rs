@@ -6,10 +6,10 @@ use crate::contracts::{
     CandleInterval, ContentHash, LabError, MarketId, PolicyId, PolicyRevisionId, PolicyRevisionRef,
     PolicyWrite, QuoteAmount, RequestId, UtcTimestamp,
 };
-use crate::database::DatabaseOwner;
 use crate::jobs::JobRuntime;
 use crate::market_data::UpbitClient;
 use crate::oauth::OAuthPermissions;
+use crate::storage::owner::DatabaseOwner;
 use crate::upbit::UpbitExchangeService;
 use crate::upbit::client::UpbitPrivateClient;
 use crate::upbit::execution::LiveExecutionPolicy;
@@ -1642,7 +1642,7 @@ async fn native_desktop_trading_control_uses_trusted_attestation_without_order_e
 }
 
 async fn seed_legacy_paused_mock_session(
-    database: &crate::database::DatabaseHandle,
+    database: &crate::storage::owner::DatabaseHandle,
 ) -> Result<(AutomationSessionId, u64), Box<dyn Error>> {
     let (_, _, mut definition) = crate::contracts::builtin_policy_definitions()?
         .into_iter()

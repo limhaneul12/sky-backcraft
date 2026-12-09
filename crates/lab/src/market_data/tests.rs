@@ -46,7 +46,7 @@ fn completed_boundary_is_close_time_inclusive() -> Result<(), LabError> {
     reason = "one fixture journey verifies receive/archive/reject together"
 )]
 fn rejected_response_preserves_raw_bytes() -> Result<(), Box<dyn std::error::Error>> {
-    use crate::database::DatabaseOwner;
+    use crate::storage::owner::DatabaseOwner;
     use axum::http::StatusCode;
     use std::io::Read as _;
     let runtime = tokio::runtime::Builder::new_current_thread()

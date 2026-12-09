@@ -170,7 +170,9 @@ fn response_string<'a>(body: &'a serde_json::Value, name: &str) -> TestResult<&'
     Ok(value)
 }
 
-async fn automation_session_count(database: &crate::database::DatabaseHandle) -> TestResult<u64> {
+async fn automation_session_count(
+    database: &crate::storage::owner::DatabaseHandle,
+) -> TestResult<u64> {
     Ok(database
         .call("oauth_managed_consent_session_count", |store| {
             store
@@ -409,7 +411,7 @@ async fn operator_registered_client_survives_restart_without_persisting_grants()
 )]
 async fn dynamically_registered_client_survives_database_owner_restart() -> TestResult {
     let root = OAuthTempRoot::new()?;
-    let first_owner = crate::database::DatabaseOwner::open(root.0.clone())?;
+    let first_owner = crate::storage::owner::DatabaseOwner::open(root.0.clone())?;
     let first_state = enabled_state()?
         .with_persistent_clients(first_owner.handle())
         .await?;
@@ -491,7 +493,7 @@ async fn dynamically_registered_client_survives_database_owner_restart() -> Test
     drop(first_state);
     first_owner.shutdown()?;
 
-    let second_owner = crate::database::DatabaseOwner::open(root.0.clone())?;
+    let second_owner = crate::storage::owner::DatabaseOwner::open(root.0.clone())?;
     let restarted = enabled_state()?
         .with_persistent_clients(second_owner.handle())
         .await?;
@@ -984,7 +986,7 @@ async fn production_full_consent_requires_owner_and_pkce_and_refreshes_full_scop
     reason = "mock integration verifies gate audit, failure paths, refresh behavior and no session effects"
 )]
 async fn managed_oauth_consent_opens_shared_mock_gate_without_orders_or_sessions() -> TestResult {
-    use crate::database::DatabaseOwner;
+    use crate::storage::owner::DatabaseOwner;
     use crate::upbit::execution::LiveExecutionPolicy;
     use crate::upbit::live_order_control::{
         LiveOrderControlAction, LiveOrderControlOutcome, LiveOrderControlRequest,
@@ -1341,7 +1343,7 @@ async fn managed_oauth_consent_opens_shared_mock_gate_without_orders_or_sessions
 
 #[tokio::test]
 async fn managed_consent_gate_failure_withholds_tokens_without_retry() -> TestResult {
-    use crate::database::DatabaseOwner;
+    use crate::storage::owner::DatabaseOwner;
     use crate::upbit::execution::LiveExecutionPolicy;
     use crate::upbit::live_order_control::{
         LiveOrderControlAction, LiveOrderControlOutcome, LiveOrderControlRequest,
@@ -1715,7 +1717,7 @@ async fn realtime_sse_oauth_expiry_releases_admission_without_body_reads() -> Te
 #[tokio::test]
 async fn persistent_refresh_grant_survives_database_owner_restart_without_reopening_live_gate()
 -> TestResult {
-    use crate::database::DatabaseOwner;
+    use crate::storage::owner::DatabaseOwner;
     use crate::upbit::execution::LiveExecutionPolicy;
     use crate::upbit::live_order_control::{LiveOrderControlService, LiveOrderSendGate};
 
@@ -1829,7 +1831,7 @@ async fn persistent_refresh_grant_survives_database_owner_restart_without_reopen
 
 #[tokio::test]
 async fn persisted_refresh_grant_protects_dcr_client_from_eviction_after_restart() -> TestResult {
-    use crate::database::DatabaseOwner;
+    use crate::storage::owner::DatabaseOwner;
 
     let root = OAuthTempRoot::new()?;
     let first_owner = DatabaseOwner::open(root.0.clone())?;
@@ -1973,7 +1975,7 @@ async fn pending_approval_flood_is_isolated_per_client() -> TestResult {
     reason = "one end-to-end test verifies hashed storage, grant listing, single-client revoke and full revoke"
 )]
 async fn oauth_list_and_immediate_revoke_purges_memory_and_sqlite_grants() -> TestResult {
-    use crate::database::DatabaseOwner;
+    use crate::storage::owner::DatabaseOwner;
 
     let root = OAuthTempRoot::new()?;
     let owner = DatabaseOwner::open(root.0.clone())?;

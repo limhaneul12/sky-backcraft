@@ -24,8 +24,8 @@ use crate::contracts::{
     ObservationId, PolicyDefinition, PolicyProgram, PolicyWrite, PriceKrw, QuoteAmount, RequestId,
     StrategySpec, UtcTimestamp,
 };
-use crate::database::DatabaseOwner;
 use crate::market_data::UpbitClient;
+use crate::storage::owner::DatabaseOwner;
 use crate::upbit::client::{UpbitAccountBalance, UpbitOrderDetail};
 use crate::upbit::risk::{RiskConfig, RiskGuard};
 use rusqlite::params;
@@ -475,7 +475,7 @@ async fn test_chaos_cancel_fill_race_deterministic_resolution()
 // ---------------------------------------------------------------------------
 
 async fn seed_test_session_with_relaxed_risk(
-    database: &crate::database::DatabaseHandle,
+    database: &crate::storage::owner::DatabaseHandle,
     session_name: &str,
 ) -> Result<
     (
@@ -601,7 +601,7 @@ async fn seed_test_session_with_relaxed_risk(
 }
 
 async fn admit_and_claim_market_buy_order(
-    database: &crate::database::DatabaseHandle,
+    database: &crate::storage::owner::DatabaseHandle,
     risk_guard: &RiskGuard,
     session_id: &AutomationSessionId,
     market: &MarketId,
@@ -690,7 +690,7 @@ async fn admit_and_claim_market_buy_order(
 }
 
 async fn admit_and_claim_resting_limit_buy(
-    database: &crate::database::DatabaseHandle,
+    database: &crate::storage::owner::DatabaseHandle,
     risk_guard: &RiskGuard,
     session_id: &AutomationSessionId,
     market: &MarketId,

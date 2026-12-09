@@ -5,7 +5,7 @@
 //! cancel, or liquidate exchange orders.
 
 use crate::contracts::LabError;
-use crate::database::DatabaseHandle;
+use crate::storage::owner::DatabaseHandle;
 use crate::upbit::execution::LiveExecutionPolicy;
 use crate::upbit::live_order_control::LiveOrderSendGate;
 use crate::upbit::risk::{RiskGuard, SafetyLatchToken};
@@ -615,7 +615,7 @@ mod tests {
             std::process::id()
         ));
         std::fs::create_dir_all(&root)?;
-        let owner = crate::database::DatabaseOwner::open(root.clone())?;
+        let owner = crate::storage::owner::DatabaseOwner::open(root.clone())?;
         let risk = RiskGuard::new(RiskConfig::default());
         let service = TradingControlService::isolated_mock_enabled(
             owner.handle(),
@@ -671,7 +671,7 @@ mod tests {
             std::process::id()
         ));
         std::fs::create_dir_all(&root)?;
-        let owner = crate::database::DatabaseOwner::open(root.clone())?;
+        let owner = crate::storage::owner::DatabaseOwner::open(root.clone())?;
         let risk = RiskGuard::new(RiskConfig::default());
         let service = TradingControlService::isolated_mock_enabled(
             owner.handle(),
@@ -706,7 +706,7 @@ mod tests {
     }
 
     async fn seed_previously_running_control(
-        database: &crate::database::DatabaseHandle,
+        database: &crate::storage::owner::DatabaseHandle,
     ) -> Result<(), LabError> {
         let observed_at = chrono::Utc::now().to_rfc3339();
         database
@@ -740,7 +740,7 @@ mod tests {
             std::process::id()
         ));
         std::fs::create_dir_all(&root)?;
-        let owner = crate::database::DatabaseOwner::open(root.clone())?;
+        let owner = crate::storage::owner::DatabaseOwner::open(root.clone())?;
         let database = owner.handle();
         let risk = RiskGuard::new(RiskConfig::default());
         let service = TradingControlService::production(
@@ -842,7 +842,7 @@ mod tests {
             std::process::id()
         ));
         std::fs::create_dir_all(&root)?;
-        let owner = crate::database::DatabaseOwner::open(root.clone())?;
+        let owner = crate::storage::owner::DatabaseOwner::open(root.clone())?;
         let database = owner.handle();
         let before_restart = TradingControlService::production_with_policy(
             database.clone(),

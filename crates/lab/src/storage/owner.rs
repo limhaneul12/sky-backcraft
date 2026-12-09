@@ -4,8 +4,8 @@
 //! After admission, dropping an async caller does not roll back an operation:
 //! reconcile durable request IDs before retrying an unknown outcome.
 
+use super::Store;
 use crate::contracts::LabError;
-use crate::storage::Store;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};

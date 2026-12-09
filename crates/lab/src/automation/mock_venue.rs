@@ -9,7 +9,7 @@ use crate::contracts::venue::{
 use crate::contracts::{
     AutomationOrderIdentifier, AutomationOrderRequest, LabError, MarketId, PriceKrw, UtcTimestamp,
 };
-use crate::database::DatabaseHandle;
+use crate::storage::owner::DatabaseHandle;
 
 #[derive(Clone)]
 pub(crate) struct PersistentMockVenue {

@@ -11,8 +11,8 @@ use crate::contracts::{
     ObservationId, QualityIssue, QualityKind, QualitySeverity, RawObjectId, RawObjectRef,
     RequestId, SCHEMA_VERSION, UtcRange, UtcTimestamp, resample,
 };
-use crate::database::DatabaseHandle;
 use crate::market_data::{CandleResponse, UpbitClient, decode_candles, parse_market_catalog};
+use crate::storage::owner::DatabaseHandle;
 use crate::storage::{RawObjectInput, dataset_digests, dataset_id, observation_digest};
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, BTreeSet};

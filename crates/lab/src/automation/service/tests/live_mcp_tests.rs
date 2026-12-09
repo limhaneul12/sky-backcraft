@@ -15,8 +15,8 @@ use crate::contracts::{
     PolicyRule, PolicySignalExpiry, PolicyState, PolicyTarget, PriceKrw, QuoteAmount, RequestId,
     RulesProgram, UtcTimestamp, Weight,
 };
-use crate::database::{DatabaseHandle, DatabaseOwner};
 use crate::jobs::JobService;
+use crate::storage::owner::{DatabaseHandle, DatabaseOwner};
 use crate::upbit::client::{UpbitAccountBalance, UpbitPrivateClient};
 use crate::upbit::control::{
     ExchangeReadMode, TradingControlAction, TradingControlRequest, TradingControlService,

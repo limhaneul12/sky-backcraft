@@ -9,8 +9,8 @@ use crate::contracts::{
     CandleInterval, CandleRecord, LabError, MarketDataOrigin, MarketId, ProbeCount, ProbeReport,
     UtcTimestamp,
 };
-use crate::database::DatabaseHandle;
 use crate::storage::RawObjectInput;
+use crate::storage::owner::DatabaseHandle;
 use serde::Deserialize;
 use std::sync::Arc;
 use std::time::Duration;

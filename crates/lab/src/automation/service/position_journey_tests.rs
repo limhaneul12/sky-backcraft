@@ -18,10 +18,10 @@ use crate::contracts::{
     PolicyProgram, PolicyRule, PolicySignalExpiry, PolicyTarget, PolicyWrite, PriceKrw,
     QuoteAmount, RequestId, RulesProgram, UtcTimestamp, observation_digest,
 };
-use crate::database::{DatabaseHandle, DatabaseOwner};
 use crate::jobs::JobService;
 use crate::market_data::UpbitClient;
 use crate::storage::RawObjectInput;
+use crate::storage::owner::{DatabaseHandle, DatabaseOwner};
 use rust_decimal::Decimal;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};

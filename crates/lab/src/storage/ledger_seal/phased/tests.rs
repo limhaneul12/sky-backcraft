@@ -1,10 +1,10 @@
 use super::*;
 use crate::contracts::{LedgerSection, ResultQuery};
-use crate::database::DatabaseOwner;
 use crate::storage::Store;
 use crate::storage::ledger_seal::RunLedgerState;
 use crate::storage::ledger_seal::legacy_seal::LegacySeal;
 use crate::storage::ledger_seal::tests::{ScaledRunConfig, TempRoot, seed_scaled_multi_model_run};
+use crate::storage::owner::DatabaseOwner;
 use rusqlite::params;
 use std::collections::BTreeSet;
 use std::path::Path;

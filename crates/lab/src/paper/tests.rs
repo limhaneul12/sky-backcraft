@@ -2949,7 +2949,7 @@ fn first_owner_batch_uses_prestart_h1_source_for_first_m1_rules_decision()
             .as_nanos()
     ));
     std::fs::create_dir(&root)?;
-    let owner = crate::database::DatabaseOwner::open(root.clone())?;
+    let owner = crate::storage::owner::DatabaseOwner::open(root.clone())?;
     let database = owner.handle();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -3083,7 +3083,7 @@ fn first_fresh_database_owner_batch_bootstraps_s1_before_post_start_evaluation()
             .as_nanos()
     ));
     std::fs::create_dir(&root)?;
-    let owner = crate::database::DatabaseOwner::open(root.clone())?;
+    let owner = crate::storage::owner::DatabaseOwner::open(root.clone())?;
     let database = owner.handle();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -3810,7 +3810,7 @@ struct PaperDurableTestSnapshot {
 }
 
 async fn paper_durable_test_snapshot(
-    database: &crate::database::DatabaseHandle,
+    database: &crate::storage::owner::DatabaseHandle,
     session_id: PaperSessionId,
     request_id: RequestId,
 ) -> Result<PaperDurableTestSnapshot, LabError> {
@@ -3938,7 +3938,7 @@ fn paper_feed_gap_resume_is_explicit_idempotent_nonretroactive_and_restart_safe(
         .enable_all()
         .build()?;
     let server = runtime.block_on(SyntheticPaperFeedServer::start(feed.clone()))?;
-    let owner = crate::database::DatabaseOwner::open(root.0.clone())?;
+    let owner = crate::storage::owner::DatabaseOwner::open(root.0.clone())?;
     let database = owner.handle();
     let started_at = fixture.started_at;
     let (session_id, start_response) = runtime.block_on(database.call(
@@ -4444,7 +4444,7 @@ fn paper_feed_gap_resume_is_explicit_idempotent_nonretroactive_and_restart_safe(
     server_shutdown?;
     owner_shutdown?;
 
-    let reopened_owner = crate::database::DatabaseOwner::open(root.0.clone())?;
+    let reopened_owner = crate::storage::owner::DatabaseOwner::open(root.0.clone())?;
     let reopened_runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -4490,7 +4490,7 @@ fn paper_feed_gap_resume_is_explicit_idempotent_nonretroactive_and_restart_safe(
 )]
 fn paper_feed_gap_resume_is_atomic_across_markets() -> Result<(), Box<dyn std::error::Error>> {
     let root = PaperFeedTestRoot::new()?;
-    let owner = crate::database::DatabaseOwner::open(root.0.clone())?;
+    let owner = crate::storage::owner::DatabaseOwner::open(root.0.clone())?;
     let database = owner.handle();
     let started_at = ts("2024-01-01T04:00:00Z");
     let session_id = database.call_blocking("paper_multi_market_start", move |store| {
@@ -5228,7 +5228,7 @@ fn p13_freshness_label(freshness: PaperFreshness) -> &'static str {
 }
 
 fn p13_start_mtf_pair_and_seed(
-    database: &crate::database::DatabaseHandle,
+    database: &crate::storage::owner::DatabaseHandle,
     policy_ref: &PolicyRevisionRef,
     as_of: UtcTimestamp,
 ) -> Result<(PaperSessionId, PaperSessionId, UtcTimestamp), LabError> {
@@ -5274,7 +5274,7 @@ fn p13_start_mtf_pair_and_seed(
 }
 
 fn p13_create_mtf_gap_and_paused_sibling(
-    database: &crate::database::DatabaseHandle,
+    database: &crate::storage::owner::DatabaseHandle,
     policy_ref: &PolicyRevisionRef,
     as_of: UtcTimestamp,
 ) -> Result<serde_json::Value, LabError> {
@@ -5367,7 +5367,7 @@ fn p13_create_mtf_gap_and_paused_sibling(
 }
 
 fn p13_create_paused_freshness_snapshot(
-    database: &crate::database::DatabaseHandle,
+    database: &crate::storage::owner::DatabaseHandle,
     buy_hold_policy_ref: &PolicyRevisionRef,
     as_of: UtcTimestamp,
     label: &'static str,
@@ -5491,7 +5491,7 @@ fn p13_generate_closed_source_root(
     source_root: &std::path::Path,
     as_of: UtcTimestamp,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    let owner = crate::database::DatabaseOwner::open(source_root.to_path_buf())?;
+    let owner = crate::storage::owner::DatabaseOwner::open(source_root.to_path_buf())?;
     let database = owner.handle();
     let policy_created_at = UtcTimestamp(as_of.0 - chrono::Duration::hours(10));
     let policy_request = PolicyWrite::Create {

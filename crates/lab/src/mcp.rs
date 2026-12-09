@@ -17,10 +17,10 @@ use crate::contracts::{
     PolicyDeleteQueryRequest, PolicyDeleteWriteRequest, PolicyQuery, PolicyWrite, ProbeCount,
     RequestId, ResultQuery, RunId, RunRequest, UtcRange,
 };
-use crate::database::DatabaseHandle;
 use crate::jobs::JobService;
 use crate::market_data::UpbitClient;
 use crate::oauth::OAuthPermissions;
+use crate::storage::owner::DatabaseHandle;
 use crate::storage::{PolicyDeleteAdmission, ResultPage};
 use crate::upbit::UpbitExchangeService;
 use crate::upbit::client::{UpbitOrderDetail, UpbitTestOrderRequest};
@@ -2035,7 +2035,7 @@ impl LabMcpService {
             "storage": storage,
             "limits": {
                 "database_command_capacity": 32,
-                "database_priority_capacity": crate::database::PRIORITY_CAPACITY,
+                "database_priority_capacity": crate::storage::owner::PRIORITY_CAPACITY,
                 "dataset_page_records": MAX_DATASET_PAGE_RECORDS,
                 "result_page_records": 100,
                 "history_page_records": 100,

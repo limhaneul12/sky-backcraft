@@ -1,9 +1,9 @@
 //! Explicit public-provider smoke; ordinary CI remains hermetic.
 
 use spot_lab::contracts::{CandleInterval, LabError, MarketId, ProbeCount};
-use spot_lab::database::DatabaseOwner;
 use spot_lab::market_data::UpbitClient;
 use spot_lab::realtime::{PublicMarketFeed, PublicMarketFeedConfig, PublicMarketSubscription};
+use spot_lab::storage::owner::DatabaseOwner;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[test]

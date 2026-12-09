@@ -58,7 +58,7 @@ fn private_recovery_error_is_transient(error: &LabError) -> bool {
 }
 
 fn is_transient_storage_backpressure(error: &LabError) -> bool {
-    crate::database::is_command_queue_full(error)
+    crate::storage::owner::is_command_queue_full(error)
 }
 
 fn handle_reconcile_outcome(outcome: Result<(), LabError>) -> Result<(), LabError> {
@@ -971,9 +971,9 @@ mod backpressure_tests {
         ResearchSuiteRequest, RuleProvenance, RuleSnapshotId, ScheduleRetryPolicy, SuiteStatus,
         TerminalPolicy, TickBand, UtcRange, UtcTimestamp, Weight,
     };
-    use crate::database::DatabaseOwner;
     use crate::jobs::JobRuntime;
     use crate::market_data::UpbitClient;
+    use crate::storage::owner::DatabaseOwner;
     use rust_decimal::Decimal;
 
     #[test]

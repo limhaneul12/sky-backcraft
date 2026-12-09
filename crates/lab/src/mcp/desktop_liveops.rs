@@ -2815,7 +2815,7 @@ mod tests {
         RealtimeFeedStatus, RealtimeStatus, RequestId, RulesProgram, StateParameters, StrategyKind,
         StrategySpec, TradableReadinessBreakdown, UtcTimestamp, Weight,
     };
-    use crate::database::DatabaseOwner;
+    use crate::storage::owner::DatabaseOwner;
     use crate::upbit::control::{ExchangeReadMode, TradingControlState, TradingControlStatus};
     use axum::http::StatusCode;
     use rust_decimal::Decimal;

@@ -33,8 +33,8 @@ use super::{
     sweep_stale_chunk_temps, verify_chunk_refs,
 };
 use crate::contracts::{LabError, LedgerSection, RunId};
-use crate::database::{DatabaseHandle, is_command_queue_full};
 use crate::storage::Store;
+use crate::storage::owner::{DatabaseHandle, is_command_queue_full};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

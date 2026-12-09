@@ -18,6 +18,7 @@ mod ledger_seal;
 mod maintenance_store;
 mod migrations;
 mod oauth_client_store;
+pub mod owner;
 mod paper_store;
 mod plan_store;
 mod policy_store;

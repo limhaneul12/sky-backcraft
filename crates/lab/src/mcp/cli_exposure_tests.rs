@@ -3,9 +3,9 @@ use super::{
     tool_minimal_invocation_example,
 };
 use crate::contracts::LabError;
-use crate::database::DatabaseOwner;
 use crate::jobs::JobRuntime;
 use crate::market_data::UpbitClient;
+use crate::storage::owner::DatabaseOwner;
 use crate::upbit::UpbitExchangeService;
 use rmcp::model::{CallToolRequestParams, ErrorCode, object};
 use rmcp::{ServiceError, ServiceExt};
