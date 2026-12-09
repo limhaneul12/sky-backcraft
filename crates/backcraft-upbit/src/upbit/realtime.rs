@@ -191,6 +191,7 @@ impl PrivateReadinessState {
 struct PrivateReadinessShared {
     gate: AtomicU64,
     stream_owner: AtomicBool,
+    readiness_controller_issued: AtomicBool,
     manual_restart_generation: AtomicU64,
     generation_sender: watch::Sender<u64>,
     health: Mutex<PrivateReadinessState>,
@@ -214,6 +215,7 @@ impl PrivateReadinessFence {
             shared: Arc::new(PrivateReadinessShared {
                 gate: AtomicU64::new(GATE_IDLE),
                 stream_owner: AtomicBool::new(false),
+                readiness_controller_issued: AtomicBool::new(false),
                 manual_restart_generation: AtomicU64::new(0),
                 generation_sender,
                 health: Mutex::new(PrivateReadinessState {
@@ -376,7 +378,7 @@ impl PrivateReadinessFence {
 
     /// Admit decisions only for the exact generation whose recovery Main handled.
     #[must_use]
-    pub fn mark_ready(&self, generation: u64) -> bool {
+    pub(crate) fn mark_ready(&self, generation: u64) -> bool {
         if self.shared.health.is_poisoned() {
             return false;
         }
@@ -431,7 +433,7 @@ impl PrivateReadinessFence {
     /// This only refreshes the reconciliation clock; it cannot change the
     /// readiness phase or reopen a recovering/stale generation.
     #[must_use]
-    pub fn record_reconciled(&self, generation: u64) -> bool {
+    pub(crate) fn record_reconciled(&self, generation: u64) -> bool {
         if self.shared.health.is_poisoned() {
             return false;
         }
@@ -859,11 +861,59 @@ pub struct PrivateRealtimeProducer {
     readiness: PrivateReadinessFence,
 }
 
-/// Read-only projections consumed by Main and the durable owner.
+/// Read-only projections consumed by Main and the durable owner, with the
+/// ready side of the fence for the component that publishes the baseline.
 pub struct PrivateRealtimeConsumer {
     pub events: mpsc::Receiver<PrivateAccountEvent>,
     pub health: watch::Receiver<PrivateRealtimeHealth>,
-    pub readiness: PrivateReadinessFence,
+    pub readiness: PrivateReadinessController,
+}
+
+/// The ready side of one [`PrivateReadinessFence`]: the only public way to
+/// admit a generation for order effects (`mark_ready`) or to refresh its
+/// reconciliation clock (`record_reconciled`).
+///
+/// It is not `Clone` and has no public constructor.
+/// [`private_account_realtime_channels`] issues it inside the consumer it
+/// returns, and only the first consumer of a fence gets an authorized one;
+/// any later consumer's controller refuses both transitions, so readiness
+/// stays closed. The consumer belongs to the component that publishes the
+/// durable baseline and reads back buffered orders. Reads and the closing
+/// transitions stay on the shared fence, reachable through `Deref`.
+pub struct PrivateReadinessController {
+    fence: PrivateReadinessFence,
+    authorized: bool,
+}
+
+impl PrivateReadinessController {
+    fn issue(fence: PrivateReadinessFence) -> Self {
+        let authorized = !fence
+            .shared
+            .readiness_controller_issued
+            .swap(true, Ordering::AcqRel);
+        Self { fence, authorized }
+    }
+
+    /// Admit decisions only for the exact generation whose recovery Main handled.
+    #[must_use]
+    pub fn mark_ready(&self, generation: u64) -> bool {
+        self.authorized && self.fence.mark_ready(generation)
+    }
+
+    /// Refresh the reconciliation clock of the admitted generation; see
+    /// [`PrivateReadinessFence`] for why this cannot reopen a generation.
+    #[must_use]
+    pub fn record_reconciled(&self, generation: u64) -> bool {
+        self.authorized && self.fence.record_reconciled(generation)
+    }
+}
+
+impl std::ops::Deref for PrivateReadinessController {
+    type Target = PrivateReadinessFence;
+
+    fn deref(&self) -> &PrivateReadinessFence {
+        &self.fence
+    }
 }
 
 /// Create bounded event and latest-health channels for one Upbit client/account.
@@ -882,7 +932,7 @@ pub fn private_account_realtime_channels(
         PrivateRealtimeConsumer {
             events,
             health,
-            readiness,
+            readiness: PrivateReadinessController::issue(readiness),
         },
     )
 }

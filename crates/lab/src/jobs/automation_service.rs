@@ -452,9 +452,23 @@ impl JobService {
         Ok(false)
     }
 
+    /// Drive one private event without the ready side of the fence: tests that
+    /// feed events without a coordinator do not refresh the reconciliation clock.
+    #[cfg(test)]
     pub(super) async fn consume_private_stream_event(
         &self,
         event: &PrivateAccountEvent,
+    ) -> Result<Option<u64>, LabError> {
+        self.consume_private_stream_event_with_readiness(event, None)
+            .await
+    }
+
+    /// `readiness` is the coordinator's controller of this venue's fence; the
+    /// coordinator always passes it.
+    pub(super) async fn consume_private_stream_event_with_readiness(
+        &self,
+        event: &PrivateAccountEvent,
+        readiness: Option<&backcraft_upbit::upbit::realtime::PrivateReadinessController>,
     ) -> Result<Option<u64>, LabError> {
         if !self.inner.automation_live_venue.is_live() {
             return Err(LabError::BlockedEvidence(
@@ -509,7 +523,7 @@ impl JobService {
                     )
                     .await?;
                 }
-                self.record_live_private_reconciliation(observation.generation)?;
+                self.record_live_private_reconciliation(observation.generation, readiness)?;
                 Ok(None)
             }
             PrivateAccountEvent::AssetObserved(observation) => {
@@ -531,7 +545,7 @@ impl JobService {
                     self.refresh_private_account_snapshot(&account_identity)
                         .await?;
                 }
-                self.record_live_private_reconciliation(observation.generation)?;
+                self.record_live_private_reconciliation(observation.generation, readiness)?;
                 Ok(None)
             }
             PrivateAccountEvent::BootstrapComplete { .. } => Ok(None),
@@ -1017,10 +1031,16 @@ impl JobService {
             .await
     }
 
-    fn record_live_private_reconciliation(&self, generation: u64) -> Result<(), LabError> {
+    fn record_live_private_reconciliation(
+        &self,
+        generation: u64,
+        readiness: Option<&backcraft_upbit::upbit::realtime::PrivateReadinessController>,
+    ) -> Result<(), LabError> {
         let client = &self.inner.automation_live_venue;
         ensure_private_stream_generation(client, generation)?;
-        let readiness = client.private_readiness_fence();
+        let Some(readiness) = readiness else {
+            return Ok(());
+        };
         if readiness.is_ready() && !readiness.record_reconciled(generation) {
             return Err(LabError::BlockedEvidence(
                 "private stream reconciliation raced a recovery fence".into(),

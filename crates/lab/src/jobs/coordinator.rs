@@ -270,7 +270,7 @@ impl JobService {
     async fn handle_private_event(
         &self,
         event: PrivateAccountEvent,
-        readiness: &backcraft_upbit::upbit::realtime::PrivateReadinessFence,
+        readiness: &backcraft_upbit::upbit::realtime::PrivateReadinessController,
         baseline_sequence: &mut Option<(u64, u64)>,
         active_subscriptions: &mut BTreeSet<(MarketId, CandleInterval)>,
     ) -> Result<(), LabError> {
@@ -278,7 +278,10 @@ impl JobService {
         if readiness.snapshot().generation != generation {
             return Ok(());
         }
-        match self.consume_private_stream_event(&event).await {
+        match self
+            .consume_private_stream_event_with_readiness(&event, Some(readiness))
+            .await
+        {
             Ok(Some(sequence)) => *baseline_sequence = Some((generation, sequence)),
             Ok(None) => {}
             Err(error) => {
@@ -355,7 +358,7 @@ impl JobService {
         known_order_readbacks_required: bool,
         closed_order_history_complete: bool,
         baseline_sequence: &mut Option<(u64, u64)>,
-        readiness: &backcraft_upbit::upbit::realtime::PrivateReadinessFence,
+        readiness: &backcraft_upbit::upbit::realtime::PrivateReadinessController,
     ) -> Result<(), LabError> {
         let Some((baseline_generation, sequence)) = *baseline_sequence else {
             return Err(LabError::DataCorrupt(

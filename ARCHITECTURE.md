@@ -66,7 +66,16 @@ them to the trading-control and live-order control services. No accessor
 produces a controller for an existing gate or guard, so a crate that receives
 only the exchange service can read the latch but cannot open the gate or clear
 an Emergency Stop. Clearing an Emergency Stop without durable readback exists
-only in tests. The transition decision and the state types stay pure and
+only in tests. The private-account readiness fence, the third gate on a live
+order POST, follows the same pattern: the shared `PrivateReadinessFence` reads
+the phase and generation and keeps the closing transitions (invalidate for
+recovery, stop, owner failure, manual restart), and the
+`PrivateReadinessController` alone admits a generation (`mark_ready`) or
+refreshes its reconciliation clock (`record_reconciled`). The realtime
+channel constructor issues that controller inside the consumer it returns,
+which goes to the job coordinator that publishes the durable baseline and
+reads back buffered orders; only the first consumer of a fence gets an
+authorized controller. The transition decision and the state types stay pure and
 public; the only writer of the persisted control state is storage's apply
 path, called from the control services.
 

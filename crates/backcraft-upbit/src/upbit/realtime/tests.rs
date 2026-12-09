@@ -157,6 +157,23 @@ fn private_readiness_requires_the_current_generation_bootstrap_ack() {
 }
 
 #[test]
+fn only_the_first_consumer_of_a_fence_can_open_it() {
+    let client = UpbitPrivateClient::new_mock();
+    let (_, first) = private_account_realtime_channels(&client);
+    let (_, second) = private_account_realtime_channels(&client.clone());
+    let fence = client.private_readiness_fence();
+    let generation = fence.begin_initial().unwrap();
+    fence.mark_recovering(generation).unwrap();
+
+    assert!(!second.readiness.mark_ready(generation));
+    assert!(!fence.is_ready());
+    assert!(first.readiness.mark_ready(generation));
+    assert!(fence.is_ready());
+    assert!(!second.readiness.record_reconciled(generation));
+    assert!(first.readiness.record_reconciled(generation));
+}
+
+#[test]
 fn private_readiness_tracks_event_counts_disconnects_and_bounded_reconnect_samples() {
     let readiness = PrivateReadinessFence::new();
     let mut generation = readiness.begin_initial().unwrap();
