@@ -1,0 +1,99 @@
+# Workspace architecture
+
+Sky Backcraft is one research-and-trading application built from a Cargo
+workspace of responsibility crates under `crates/`. This document records the
+target layout, the dependency direction, why each boundary sits where it does,
+and how far the migration from the original single crate has come.
+
+## Target layout
+
+```
+crates/
+  backcraft-contracts    request, response and domain types shared by every layer
+  backcraft-market       market-data types and feed telemetry
+  backcraft-engine       backtest engine, policy engine and compiler, indicators,
+                         evidence, verification, the pure automation core
+  backcraft-research     research suites, pure planning, portfolio, replay
+  backcraft-reporting    results, reviews, exports, decision analysis
+  backcraft-paper        paper trading
+  backcraft-upbit        exchange integration without storage
+  backcraft-storage      the SQLite owner, migrations and every store
+  backcraft-runtime      job runner, automation service, realtime feeds,
+                         trading and live-order control services
+  backcraft-interface    MCP server, OAuth, transports, CLI endpoint
+  backcraft-cli          the `backcraft` binary: command dispatch only
+xtask                    repository gates
+```
+
+Dependencies point downward only. `backcraft-contracts` depends on no other
+workspace crate. `backcraft-storage` is a sink for domain crates: stores are
+implemented there and consumed by `backcraft-runtime` and
+`backcraft-interface`. `desktop/src-tauri` is a separate workspace that talks
+to the binary over its local endpoint and has no path dependency on these
+crates.
+
+## Decisions
+
+**Storage stays one crate.** The stores are 41 `impl Store` blocks over one
+connection owner. Splitting them by domain would turn every block into an
+extension trait or free functions and widen the SQL helpers, for no change in
+what the program can do. The database owner module is merged into storage
+instead, which removes the mutual dependency between the two.
+
+**Control services move to the runtime.** The trading-control and
+live-order-control services hold a database handle, which made the exchange
+integration depend on storage. Their state types and the transition decision
+stay with the exchange integration; the services that persist and coordinate
+move up to the runtime. This is the only cut that changes ownership rather
+than location.
+
+**Pure helpers move down, database-bound code moves up.** Candle resampling
+and plan-size arithmetic are pure and are used by several layers, so they live
+in contracts. Planning is split into a pure planner (research) and the part
+that loads inputs from storage (runtime). Collection publish paths follow the
+same rule.
+
+**Proof types are minted in one place.** Types that assert a verification
+happened, such as verified provider-absence coverage, may only be constructed
+by the code that performs the verification. Where a crate boundary would force
+their constructor public, consumers get a narrowing operation instead and a
+`cargo xtask rules` check restricts the constructor's call sites.
+
+**Wire-visible identity is explicit.** The MCP server name, the HTTP user
+agent and the version are constants owned by the binary, not values derived
+from whichever crate happens to compile the code.
+
+**The binary is renamed last.** The package `spot-lab` and its folder
+`crates/lab` become `backcraft-cli` with the binary `backcraft`, and the
+`SPOT_LAB_*` environment variables become `BACKCRAFT_*`, in the final stage
+when the binary crate holds only command dispatch. No compatibility alias is
+kept; persisted records that carry the old name remain readable.
+
+## What must not change
+
+The split moves code and narrows or widens visibility. It does not change
+behaviour. Every stage is accepted only if:
+
+- the generated JSON schemas (`schemas --out`) are byte-identical before and
+  after;
+- the CLI help and error output are identical;
+- the same tests exist and pass (`cargo xtask ci`);
+- the helper source identity computed by `build.rs` and by the Python
+  verifier agree and cover every workspace crate;
+- the script checks and the packaged application build still pass.
+
+## Migration status
+
+| Stage | Content | State |
+|---|---|---|
+| 1 | Extract `backcraft-contracts` | done |
+| 2 | Move pure helpers into contracts; move decision-analysis DTOs to reporting and feed telemetry to market | planned |
+| 3 | Merge the database owner into storage | planned |
+| 4 | Move control services to the runtime; split planning and collection publish paths | planned |
+| 5 | Relocate tests that would create dev-dependency cycles | planned |
+| 6 | Extract market, engine, research, reporting, paper, upbit, storage, runtime, interface, one crate per step | planned |
+| 7 | Rename the binary crate to `backcraft-cli` / `backcraft` | planned |
+
+Until stage 6 completes, the not-yet-extracted modules remain in `crates/lab`,
+which re-exports each extracted crate under its old module path so call sites
+keep compiling.
