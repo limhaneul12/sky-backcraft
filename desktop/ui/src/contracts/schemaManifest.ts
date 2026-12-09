@@ -3,10 +3,10 @@
 
 export const SCHEMA_MANIFEST = {
   schemaCount: 110,
-  combinedSha256: "2f55f87406a1347a64395229e0118df34c77aae15b927e0b77b289ea437caa26",
+  combinedSha256: "18d0b2bc9fa97d469294c1b5786cc00b941aa356b56c3b182bbc3fc080821b82",
   requiredPresent: true,
   files: {
-    "automation-operational-dashboard.json": "a7bda6c2f76580509f737f0d4b26cbc2978edd20ae9916a94cea1dc2d277f179",
+    "automation-operational-dashboard.json": "60acc9420007615ab8e9f15589e3b640bab2541d233ced681a9228d0c6967191",
     "automation-session-query.json": "59183a54c54156137036ac894f50a4ffc10f3f2bfd598d0b457d5c0fcee3d59d",
     "automation-session-write.json": "b221f3204fcc424586ac93468a6f17bd4b2b74938ce3d22f1770c944c73315fe",
     "backtest-preflight-response.json": "73590e40fbd3be61cbe4beafa3157f3848f47ee28877b101978af7d312b75313",
