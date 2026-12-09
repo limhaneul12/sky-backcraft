@@ -51,15 +51,19 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 struct TestRoot(PathBuf);
 
+static TEST_ROOT_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl TestRoot {
     fn new() -> Result<Self, std::io::Error> {
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(std::io::Error::other)?
             .as_nanos();
+        // The clock alone repeats across tests started together in one process.
         let path = std::env::temp_dir().join(format!(
-            "spot-lab-live-service-{}-{nonce}",
-            std::process::id()
+            "spot-lab-live-service-{}-{}-{nonce}",
+            std::process::id(),
+            TEST_ROOT_SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir(&path)?;
         Ok(Self(path))
@@ -96,6 +100,14 @@ struct SyntheticVenueState {
     hide_order_readbacks: bool,
     failing_account_reads: usize,
     order: Option<SyntheticOrder>,
+    held_account_read: Option<HeldAccountRead>,
+}
+
+/// One account read that computes its balances, reports that, and returns
+/// them only once released: the response is still in flight meanwhile.
+struct HeldAccountRead {
+    computed: tokio::sync::oneshot::Sender<()>,
+    release: tokio::sync::oneshot::Receiver<()>,
 }
 
 impl SyntheticVenueState {
@@ -111,6 +123,7 @@ impl SyntheticVenueState {
             hide_order_readbacks: false,
             failing_account_reads: 0,
             order: None,
+            held_account_read: None,
         }
     }
 }
@@ -145,32 +158,22 @@ impl VenueAdapter for SyntheticLiveVenue {
 
     fn account_balances(&self) -> VenueFuture<'_, Vec<VenueAccountBalance>> {
         Box::pin(async move {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if state.failing_account_reads > 0 {
-                state.failing_account_reads -= 1;
-                return Err(VenueClientError::PrivateAccountNotReady);
+            let (balances, held) = {
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if state.failing_account_reads > 0 {
+                    state.failing_account_reads -= 1;
+                    return Err(VenueClientError::PrivateAccountNotReady);
+                }
+                (synthetic_balances(&state), state.held_account_read.take())
+            };
+            if let Some(held) = held {
+                let _ = held.computed.send(());
+                let _ = held.release.await;
             }
-            Ok(vec![
-                VenueAccountBalance {
-                    currency: "KRW".into(),
-                    balance: state.quote_free,
-                    locked: Decimal::ZERO,
-                    avg_buy_price: Decimal::ZERO,
-                    avg_buy_price_modified: false,
-                    unit_currency: "KRW".into(),
-                },
-                VenueAccountBalance {
-                    currency: "BTC".into(),
-                    balance: state.base_free,
-                    locked: Decimal::ZERO,
-                    avg_buy_price: state.base_average_price,
-                    avg_buy_price_modified: false,
-                    unit_currency: "KRW".into(),
-                },
-            ])
+            Ok(balances)
         })
     }
 
@@ -300,6 +303,27 @@ impl VenueAdapter for SyntheticLiveVenue {
     fn cancel_order<'a>(&'a self, _uuid: &'a str) -> VenueFuture<'a, VenueOrderDetail> {
         Box::pin(async { Err(VenueClientError::LiveTradingDisabled) })
     }
+}
+
+fn synthetic_balances(state: &SyntheticVenueState) -> Vec<VenueAccountBalance> {
+    vec![
+        VenueAccountBalance {
+            currency: "KRW".into(),
+            balance: state.quote_free,
+            locked: Decimal::ZERO,
+            avg_buy_price: Decimal::ZERO,
+            avg_buy_price_modified: false,
+            unit_currency: "KRW".into(),
+        },
+        VenueAccountBalance {
+            currency: "BTC".into(),
+            balance: state.base_free,
+            locked: Decimal::ZERO,
+            avg_buy_price: state.base_average_price,
+            avg_buy_price_modified: false,
+            unit_currency: "KRW".into(),
+        },
+    ]
 }
 
 fn apply_synthetic_fill(state: &mut SyntheticVenueState, order: &SyntheticOrder) {
@@ -2849,4 +2873,186 @@ async fn live_cancellation_is_refused_durably_without_a_venue_call() -> TestResu
     drop(database);
     owner.shutdown()?;
     Ok(())
+}
+
+/// A LIVE session whose market buy was sent and is not yet read back; the
+/// synthetic venue executes it in two halves on the next two readbacks.
+struct LiveOrderInFlight {
+    root: TestRoot,
+    owner: DatabaseOwner,
+    control: TradingControlService,
+    service: JobService,
+    venue_state: Arc<Mutex<SyntheticVenueState>>,
+    session_id: AutomationSessionId,
+}
+
+async fn live_order_in_flight() -> TestResult<LiveOrderInFlight> {
+    let root = TestRoot::new()?;
+    let owner = DatabaseOwner::open(root.0.clone())?;
+    let database = owner.handle();
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
+        backcraft_upbit::upbit::risk::RiskConfig::default(),
+    );
+    let control = start_live_control(database.clone(), Arc::new(risk_guard_control)).await?;
+    let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
+    let service = live_service(
+        database.clone(),
+        root.0.clone(),
+        venue_state.clone(),
+        risk_guard,
+    )?;
+    let close_time = first_post_start_close(UtcTimestamp::now()).1;
+    let started_at = UtcTimestamp(close_time.0 - chrono::Duration::seconds(30));
+    let policy = create_policy(&database, started_at).await?;
+    let (session_id, _) = start_live_session_fixture(&database, &policy, started_at).await?;
+    service
+        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+        .await?;
+    seed_causal_live_buy(&database, &policy, &session_id, close_time).await?;
+    service
+        .process_due_automation_sessions(UtcTimestamp::now())
+        .await?;
+    assert_eq!(venue_state_counts(&venue_state), (1, 0));
+    Ok(LiveOrderInFlight {
+        root,
+        owner,
+        control,
+        service,
+        venue_state,
+        session_id,
+    })
+}
+
+impl LiveOrderInFlight {
+    async fn session(&self) -> TestResult<AutomationSessionView> {
+        read_session(&self.service, &self.session_id).await
+    }
+
+    fn finish(self) -> TestResult {
+        let Self {
+            root,
+            owner,
+            control,
+            service,
+            ..
+        } = self;
+        drop(service);
+        drop(control);
+        owner.shutdown()?;
+        drop(root);
+        Ok(())
+    }
+}
+
+const FLOW_FENCE: &str = "LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION";
+
+fn is_flow_fence(result: &Result<(), crate::contracts::LabError>) -> bool {
+    matches!(result, Err(crate::contracts::LabError::BlockedEvidence(reason))
+        if reason.starts_with("LIVE_ACCOUNT_FLOW_UNRECONCILED"))
+}
+
+/// Documents current behaviour, not the intended one: an account read whose
+/// balances were computed before our own fill, but whose response arrives
+/// after that fill is durable, is stamped at arrival, passes the "predates a
+/// durable exchange fill" check and is judged against a ledger that already
+/// holds the fill. The difference is taken for an external flow: the session
+/// is fenced, and the next matching read leaves it PAUSED, not RUNNING.
+#[tokio::test]
+async fn own_fill_recorded_while_an_account_read_is_in_flight_fences_then_pauses() -> TestResult {
+    let fixture = live_order_in_flight().await?;
+    let (computed_tx, computed_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    fixture
+        .venue_state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .held_account_read = Some(HeldAccountRead {
+        computed: computed_tx,
+        release: release_rx,
+    });
+    let read = fixture
+        .service
+        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID);
+    let fill = async {
+        // Balances are computed; the venue then executes half the order and
+        // the order readback records that fill durably before the read lands.
+        computed_rx.await?;
+        fixture
+            .service
+            .process_due_automation_sessions(UtcTimestamp::now())
+            .await?;
+        let _ = release_tx.send(());
+        TestResult::Ok(())
+    };
+    let (read, fill) = tokio::join!(read, fill);
+    fill?;
+    assert_eq!(venue_state_counts(&fixture.venue_state), (1, 1));
+    let ledger = read_ledger(&fixture.service, &fixture.session_id).await?;
+    assert_eq!(ledger["fills"].as_array().map(Vec::len), Some(1));
+    assert!(is_flow_fence(&read), "{read:?}");
+    let fenced = fixture.session().await?;
+    assert_eq!(fenced.state, AutomationSessionState::NeedsReconciliation);
+    assert_eq!(fenced.recovery_reason.as_deref(), Some(FLOW_FENCE));
+
+    // The next readback fills the rest; its terminal account read matches the
+    // ledger and settles the session to PAUSED. Nothing returns it to RUNNING.
+    fixture
+        .service
+        .process_due_automation_sessions(UtcTimestamp::now())
+        .await?;
+    assert_eq!(venue_state_counts(&fixture.venue_state), (1, 2));
+    let settled = fixture.session().await?;
+    assert_eq!(settled.state, AutomationSessionState::Paused);
+    assert_eq!(settled.recovery_reason, None);
+    fixture
+        .service
+        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+        .await?;
+    fixture
+        .service
+        .process_due_automation_sessions(UtcTimestamp::now())
+        .await?;
+    assert_eq!(
+        fixture.session().await?.state,
+        AutomationSessionState::Paused
+    );
+    assert_eq!(venue_state_counts(&fixture.venue_state).0, 1);
+    fixture.finish()
+}
+
+/// Documents current behaviour, not the intended one: an account read that
+/// already reflects our own fill, taken before the order readback records it
+/// (as a myAsset change signal can trigger), fences the session the same way.
+#[tokio::test]
+async fn account_read_ahead_of_our_own_fill_readback_fences_then_pauses() -> TestResult {
+    let fixture = live_order_in_flight().await?;
+    {
+        let mut state = fixture
+            .venue_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut order = state.order.take().ok_or("order in flight")?;
+        apply_synthetic_fill(&mut state, &order);
+        order.partial_applied = true;
+        state.order = Some(order);
+    }
+    let read = fixture
+        .service
+        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+        .await;
+    assert!(is_flow_fence(&read), "{read:?}");
+    let fenced = fixture.session().await?;
+    assert_eq!(fenced.state, AutomationSessionState::NeedsReconciliation);
+    assert_eq!(fenced.recovery_reason.as_deref(), Some(FLOW_FENCE));
+    fixture
+        .service
+        .process_due_automation_sessions(UtcTimestamp::now())
+        .await?;
+    let ledger = read_ledger(&fixture.service, &fixture.session_id).await?;
+    assert_eq!(ledger["orders"][0]["state"], "FILLED");
+    assert_eq!(
+        fixture.session().await?.state,
+        AutomationSessionState::Paused
+    );
+    fixture.finish()
 }
