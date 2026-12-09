@@ -158,3 +158,9 @@ behaviour. Every stage is accepted only if:
 Until stage 6 completes, the not-yet-extracted modules remain in `crates/lab`,
 which re-exports each extracted crate under its old module path so call sites
 keep compiling.
+
+One transitional alias remains inside an extracted crate:
+`backcraft-reporting` declares a private `use backcraft_contracts as contracts;`
+at its root so that the accounting verifier (`reporting/verify.rs`) moved
+byte-identical. The alias is removed when that file is next edited for the
+pending owner decision on the verifier.
