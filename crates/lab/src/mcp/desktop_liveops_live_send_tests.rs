@@ -8,8 +8,10 @@ use super::super::{
 use super::{LiveOpsTempRoot, make_session, post_live_ops};
 use crate::contracts::{AutomationSessionMode, AutomationSessionState};
 use crate::storage::owner::DatabaseOwner;
-use crate::upbit::control::{ExchangeReadMode, TradingControlState, TradingControlStatus};
 use axum::http::StatusCode;
+use backcraft_upbit::upbit::control::{
+    ExchangeReadMode, TradingControlState, TradingControlStatus,
+};
 use std::collections::HashMap;
 
 fn trading_control(live_trading_enabled: bool) -> TradingControlStatus {
