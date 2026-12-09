@@ -75,7 +75,19 @@ refreshes its reconciliation clock (`record_reconciled`). The realtime
 channel constructor issues that controller inside the consumer it returns,
 which goes to the job coordinator that publishes the durable baseline and
 reads back buffered orders; only the first consumer of a fence gets an
-authorized controller. The transition decision and the state types stay pure and
+authorized controller. A live client exists outside the exchange integration
+only through the exchange-service constructors: the raw client constructors,
+`LiveOrderSendGate::new_disabled` and credential loading are crate-private
+(the gate constructor is public only under `test-support`), the constructors
+that can submit create the send gate themselves and return its controller, and
+the one gateless live constructor (`init_from_env_read_only`) fixes the
+execution policy to `Disabled`, so it cannot submit by construction. The venue
+client never consults `RiskGuard`: its POST is held back by the execution
+policy, the readiness fence and the send gate, and the automation service,
+the only production caller of `VenueAdapter::submit_order`, checks the risk
+latch before calling it. `RiskGuard::validate_order` and
+`UpbitPrivateClient::submit_automation_order` have no production caller and
+exist only under `test-support`. The transition decision and the state types stay pure and
 public; the only writer of the persisted control state is storage's apply
 path, called from the control services.
 

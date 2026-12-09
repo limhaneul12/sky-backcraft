@@ -83,8 +83,16 @@ impl Default for RiskConfig {
 /// Thread-safe Risk Guard.
 #[derive(Clone)]
 pub struct RiskGuard {
+    #[cfg_attr(
+        not(any(test, feature = "test-support")),
+        expect(dead_code, reason = "read only by the test-support validate_order")
+    )]
     config: RiskConfig,
     admission: Arc<SyncMutex<AdmissionState>>,
+    #[cfg_attr(
+        not(any(test, feature = "test-support")),
+        expect(dead_code, reason = "read only by the test-support validate_order")
+    )]
     state: Arc<Mutex<RiskState>>,
 }
 
@@ -115,6 +123,10 @@ impl SafetyLatchToken {
     }
 }
 
+#[cfg_attr(
+    not(any(test, feature = "test-support")),
+    expect(dead_code, reason = "read only by the test-support validate_order")
+)]
 struct RiskState {
     last_order_at: Option<DateTime<Utc>>,
     current_day: String,
@@ -238,8 +250,14 @@ impl RiskGuard {
 
     /// Evaluate an order proposal against all independent risk rules.
     ///
+    /// Test fixtures only: no production path calls it. Live orders are held
+    /// by the admission latch (`with_order_admission`,
+    /// `authorize_order_effect`) and by storage's atomic admission against the
+    /// session risk policy.
+    ///
     /// # Errors
     /// Returns `RiskError` if any risk boundary is violated.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn validate_order(
         &self,
         market: &str,

@@ -689,6 +689,11 @@ impl UpbitPrivateClient {
     /// Live order admission requires the operator policy and all durable service
     /// gates. Transport/decoding failures may occur after exchange admission; the
     /// caller must reconcile the stored identifier.
+    ///
+    /// Test fixtures only. Production submits through the `VenueAdapter`
+    /// implementation below, called by the automation service after the risk
+    /// latch admits the effect.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn submit_automation_order(
         &self,
         request: &AutomationOrderRequest,
