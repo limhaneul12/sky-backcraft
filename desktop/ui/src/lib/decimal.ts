@@ -282,10 +282,65 @@ export function formatUtcShort(iso: string | null | undefined): string {
   return `${mm}-${dd} ${hh}:${mi}:${ss}Z`;
 }
 
+const KST_PARTS = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Seoul',
+  hourCycle: 'h23',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+});
+
+type KstFields = Record<'year' | 'month' | 'day' | 'hour' | 'minute' | 'second', string>;
+
+function kstFields(date: Date): KstFields {
+  const out: Record<string, string> = {};
+  for (const part of KST_PARTS.formatToParts(date)) out[part.type] = part.value;
+  return out as KstFields;
+}
+
+export interface FormatClockOptions {
+  /** Prefix the year (`2026-12-10 00:00:00`). Use it on detail views and for older rows. */
+  year?: boolean;
+  /** Append the zone name (`... KST`). */
+  zone?: boolean;
+}
+
+/**
+ * Wall-clock time in Korea Standard Time: `MM-DD HH:mm:ss`. The operator reads KST everywhere;
+ * UTC and the received clock live in tooltips and the evidence inspector. Missing input stays
+ * missing and an unparseable string is returned unchanged so nothing is silently hidden.
+ */
+export function formatClock(iso: string | null | undefined, options: FormatClockOptions = {}): string {
+  if (!iso) return UNAVAILABLE_PLACEHOLDER;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const f = kstFields(date);
+  const body = `${f.month}-${f.day} ${f.hour}:${f.minute}:${f.second}`;
+  return `${options.year ? `${f.year}-` : ''}${body}${options.zone ? ' KST' : ''}`;
+}
+
+/** The same instant in UTC for hover text: `2026-12-09 15:00:00 UTC`. */
+export function formatUtcDetail(iso: string | null | undefined): string {
+  if (!iso) return UNAVAILABLE_PLACEHOLDER;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return `${date.toISOString().slice(0, 19).replace('T', ' ')} UTC`;
+}
+
+/** KST calendar date (`YYYY-MM-DD`) of an instant. */
+export function formatKstDate(iso: string | Date | null | undefined): string {
+  if (iso === null || iso === undefined || iso === '') return UNAVAILABLE_PLACEHOLDER;
+  const date = iso instanceof Date ? iso : new Date(iso);
+  if (Number.isNaN(date.getTime())) return typeof iso === 'string' ? iso : UNAVAILABLE_PLACEHOLDER;
+  const f = kstFields(date);
+  return `${f.year}-${f.month}-${f.day}`;
+}
+
 export function todayKstDate(): string {
-  const now = new Date();
-  const kst = new Date(now.getTime() + 9 * 3600 * 1000);
-  return kst.toISOString().slice(0, 10);
+  return formatKstDate(new Date());
 }
 
 export function todayUtcDate(): string {

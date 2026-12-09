@@ -7,10 +7,14 @@ import {
   decimalSign,
   exactDecimalCell,
   formatBytes,
+  formatClock,
   formatKrw,
+  formatKstDate,
   formatPercentFromRatio,
   formatQty,
   formatSignedKrw,
+  formatUtcDetail,
+  formatUtcShort,
   parseDecimal,
   ratioPercent,
 } from './decimal';
@@ -73,5 +77,42 @@ describe('strict decimal helpers', () => {
     expect(ratioPercent('10', '0')).toBeNull();
     expect(formatBytes(1024 * 1024 * 284)).toBe('284.0 MiB');
     expect(formatBytes(1024 * 1024 * 1024)).toBe('1.00 GiB');
+  });
+});
+
+describe('KST clock formatting', () => {
+  it('rolls the date over at midnight Seoul time', () => {
+    expect(formatClock('2026-12-09T15:00:00Z')).toBe('12-10 00:00:00');
+    expect(formatClock('2026-12-09T14:59:59Z')).toBe('12-09 23:59:59');
+  });
+
+  it('uses a 24-hour clock with no 24:00 and no DST shift in any month', () => {
+    expect(formatClock('2026-07-01T15:00:00Z')).toBe('07-02 00:00:00');
+    expect(formatClock('2026-01-01T03:04:05Z')).toBe('01-01 12:04:05');
+  });
+
+  it('adds the year and the zone only when asked', () => {
+    expect(formatClock('2026-12-09T15:00:00Z', { year: true })).toBe('2026-12-10 00:00:00');
+    expect(formatClock('2026-12-09T15:00:00Z', { year: true, zone: true })).toBe('2026-12-10 00:00:00 KST');
+    expect(formatClock('2026-12-09T15:00:00Z', { zone: true })).toBe('12-10 00:00:00 KST');
+  });
+
+  it('keeps missing input missing and returns an unparseable value unchanged', () => {
+    expect(formatClock(null)).toBe(UNAVAILABLE_PLACEHOLDER);
+    expect(formatClock(undefined)).toBe(UNAVAILABLE_PLACEHOLDER);
+    expect(formatClock('')).toBe(UNAVAILABLE_PLACEHOLDER);
+    expect(formatClock('not-a-time')).toBe('not-a-time');
+  });
+
+  it('formats the KST calendar date and the UTC hover detail', () => {
+    expect(formatKstDate('2026-12-09T15:00:00Z')).toBe('2026-12-10');
+    expect(formatKstDate('2026-12-09T14:59:59Z')).toBe('2026-12-09');
+    expect(formatKstDate(null)).toBe(UNAVAILABLE_PLACEHOLDER);
+    expect(formatUtcDetail('2026-12-09T15:00:00Z')).toBe('2026-12-09 15:00:00 UTC');
+    expect(formatUtcDetail(null)).toBe(UNAVAILABLE_PLACEHOLDER);
+  });
+
+  it('keeps the legacy UTC formatter unchanged until its call sites move', () => {
+    expect(formatUtcShort('2026-12-09T15:00:00Z')).toBe('12-09 15:00:00Z');
   });
 });
