@@ -164,9 +164,11 @@ behaviour. Every stage is accepted only if:
 | 6 | Extract market, engine, research, reporting, paper, upbit, storage, runtime, interface, one crate per step | in progress: market, engine, research, reporting, paper and upbit done |
 | 7 | Rename the binary crate to `backcraft-cli` / `backcraft` | planned |
 
-Until stage 6 completes, the not-yet-extracted modules remain in `crates/lab`,
-which re-exports each extracted crate under its old module path so call sites
-keep compiling.
+Until stage 6 completes, the not-yet-extracted modules remain in `crates/lab`.
+Its only re-export is `contracts` (`pub use backcraft_contracts as contracts;`);
+every other extracted crate is imported by its own name, so code that still
+names an old in-crate path such as `crate::upbit` stops compiling and must be
+repointed.
 
 One transitional alias remains inside an extracted crate:
 `backcraft-reporting` declares a private `use backcraft_contracts as contracts;`
