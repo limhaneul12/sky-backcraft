@@ -14,7 +14,9 @@ use crate::contracts::{
     AutomationOrderRequest, AutomationOrderState, AutomationSessionId, AutomationSessionMode,
     AutomationSessionView, AutomationSide, LabError, MarketId, PriceKrw, QuoteAmount, UtcTimestamp,
 };
-use crate::contracts::{CandleInterval, CandleObservation, FrozenPolicyRevision};
+use crate::contracts::{
+    CandleInterval, CandleObservation, FrozenPolicyRevision, VerifiedProviderCoverage,
+};
 use crate::policy_engine::PolicyEvaluator;
 use crate::strategy::{PositionView, StrategyEvaluation};
 use chrono::{DateTime, Utc};
@@ -180,6 +182,12 @@ pub(crate) struct AutomationCheckpoint {
     pub last_observation: Option<CandleObservation>,
     pub episode_opened_at: Option<UtcTimestamp>,
     pub held_decision_bars: u64,
+    /// Lowest low of post-start bars stepped as stale or superseded catch-up
+    /// since the last fresh decision. The next fresh decision judges hard-stop
+    /// protection against it too. Omitted when empty, so existing checkpoint
+    /// bytes are unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catch_up_low: Option<PriceKrw>,
 }
 
 #[derive(Debug, Clone)]
@@ -187,6 +195,9 @@ pub(crate) struct AutomationAccountPosition {
     pub actual_qty: AssetQuantity,
     pub actual_weight: crate::contracts::Weight,
     pub equity_krw: QuoteAmount,
+    /// Free KRW in the account snapshot minus quote reserved by this account's
+    /// unsent (`RESERVED`) buy orders: the same amount admission funds from.
+    pub unreserved_krw: QuoteAmount,
     pub episode_opened_at: Option<UtcTimestamp>,
     pub account_observed_at: UtcTimestamp,
     pub execution: Option<crate::strategy::ExecutionContextSnapshot>,
@@ -208,9 +219,18 @@ impl AutomationCheckpoint {
             last_observation: None,
             episode_opened_at: None,
             held_decision_bars: 0,
+            catch_up_low: None,
         })
     }
 
+    /// Remember one catch-up bar's low for the next fresh protection check.
+    pub(crate) fn note_catch_up_low(&mut self, low: PriceKrw) {
+        self.catch_up_low = Some(self.catch_up_low.map_or(low, |seen| seen.min(low)));
+    }
+
+    /// Admit one contiguous bar. Runtime paths always pass their verified
+    /// coverage through [`Self::observe_with_provider_coverage`].
+    #[cfg(test)]
     #[allow(
         clippy::large_types_passed_by_value,
         reason = "PositionView is stack-only Copy to avoid per-bar heap allocations"
@@ -222,6 +242,49 @@ impl AutomationCheckpoint {
     ) -> Result<Option<StrategyEvaluation>, LabError> {
         self.evaluator.observe(candle, position, None)
     }
+
+    /// Admit one actual bar whose missing predecessors are covered by verified
+    /// provider-absence proofs; indicators and counters advance once, on it only.
+    #[allow(
+        clippy::large_types_passed_by_value,
+        reason = "PositionView is stack-only Copy to avoid per-bar heap allocations"
+    )]
+    pub(crate) fn observe_with_provider_coverage(
+        &mut self,
+        candle: &CandleObservation,
+        position: PositionView,
+        coverage: &VerifiedProviderCoverage,
+    ) -> Result<Option<StrategyEvaluation>, LabError> {
+        self.evaluator
+            .observe_with_provider_coverage(candle, position, None, coverage)
+    }
+}
+
+/// Durable classification of a finalized-candle cursor discontinuity. Storage
+/// derives it from persisted provider-absence evidence only; the runtime never
+/// infers absence from a missing response.
+#[derive(Debug, Clone)]
+pub(crate) enum AutomationCursorGap {
+    /// The candle opens exactly at the durable boundary, or none applies.
+    Contiguous,
+    /// Every missing open time is covered by verified, uncontradicted proofs.
+    ProviderConfirmedAbsent(VerifiedProviderCoverage),
+    /// An uncontradicted first read awaits its independent confirmation.
+    AwaitingProviderConfirmation,
+    /// Unexplained or contradicted: the session enters durable recovery.
+    RecoveryRequired,
+}
+
+/// Outcome of the runtime's per-tick check of consumed absence proofs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AutomationProofRecheck {
+    /// Every consumed proof still stands (or the session is not RUNNING).
+    Standing,
+    /// The evidence is bad; reserved entries were rejected and reserved
+    /// exits may still be sent before the session enters recovery.
+    ExitsInFlight(&'static str),
+    /// The session entered recovery with this reason.
+    Recovered(&'static str),
 }
 
 #[derive(Debug, Deserialize)]

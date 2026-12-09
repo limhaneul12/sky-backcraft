@@ -44,6 +44,8 @@ fn position(quantity: &str, weight: &str, equity: &str) -> AutomationAccountPosi
             .expect("valid weight"),
         equity_krw: QuoteAmount::new(Decimal::from_str_exact(equity).expect("equity"))
             .expect("valid equity"),
+        unreserved_krw: QuoteAmount::new(Decimal::from_str_exact(equity).expect("cash"))
+            .expect("valid unreserved cash"),
         episode_opened_at: None,
         account_observed_at: crate::contracts::UtcTimestamp::now(),
         execution: None,
@@ -952,7 +954,7 @@ fn queued_owner_claim_observes_fast_emergency_latch_before_store_claim()
     Ok(())
 }
 
-fn make_service_with_mock_override(
+pub(super) fn make_service_with_mock_override(
     database: crate::database::DatabaseHandle,
     upbit: UpbitClient,
     automation_mock_venue: PersistentMockVenue,

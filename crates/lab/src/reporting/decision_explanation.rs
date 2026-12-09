@@ -689,6 +689,16 @@ fn append_automation_event_reasons(
                     RecordedDecisionStage::Admission,
                     "주문 전 승인 단계에서 거부됨",
                 ),
+                // A RUNNING session also records this kind while it waits for
+                // the exchange to confirm a no-trade minute; that is not a recovery.
+                AutomationEventKind::RecoveryBlocked
+                    if code == "AWAITING_PROVIDER_ABSENCE_CONFIRMATION" =>
+                {
+                    (
+                        RecordedDecisionStage::DataReadiness,
+                        "거래소가 거래 없는 분을 확인해 주기를 기다리느라 판단이 보류됨",
+                    )
+                }
                 AutomationEventKind::RecoveryBlocked => (
                     RecordedDecisionStage::DataReadiness,
                     "복구 준비가 끝나지 않아 판단이 보류됨",

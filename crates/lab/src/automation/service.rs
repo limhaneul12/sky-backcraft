@@ -6,9 +6,10 @@
 use super::JobService;
 use crate::automation::{
     AutomationAccountPosition, AutomationCancelPreparation, AutomationCheckpoint,
-    AutomationOrderAdmission, AutomationOrderDispatch, AutomationPendingCancelRequest,
-    AutomationPendingIntent, AutomationPendingOrder, AutomationRuntimeRecord, VenueAdapter,
-    VerifiedMarketRules, validate_submit_ack_identity, verify_market_rules,
+    AutomationCursorGap, AutomationOrderAdmission, AutomationOrderDispatch,
+    AutomationPendingCancelRequest, AutomationPendingIntent, AutomationPendingOrder,
+    AutomationProofRecheck, AutomationRuntimeRecord, VenueAdapter, VerifiedMarketRules,
+    validate_submit_ack_identity, verify_market_rules,
 };
 use crate::contracts::venue::{VenueClientError, VenueOrderChance, VenueOrderDetail};
 use crate::contracts::{
@@ -18,7 +19,7 @@ use crate::contracts::{
     AutomationSessionRequestReadback, AutomationSessionState, AutomationSessionStopReport,
     AutomationSessionWrite, AutomationSide, CandleInterval, CandleObservation, ContentHash,
     LabError, PriceKrw, PrivateStreamObservation, PrivateStreamObservationKind, QuoteAmount,
-    RawWebSocketTransport, RequestId, UtcTimestamp, Weight,
+    RawWebSocketTransport, RequestId, UtcTimestamp, VerifiedProviderCoverage, Weight,
 };
 use crate::strategy::StrategyEvaluation;
 use crate::upbit::client::UpbitOrderDetail;
@@ -1795,10 +1796,22 @@ impl JobService {
                 "automation session is scoped to a different account identity".into(),
             ));
         }
+        // Once per tick, before pending orders: when a consumed absence proof
+        // no longer stands, reserved entries are rejected, no new decision is
+        // made, and only reserved exits may still go out. Independent of the
+        // feed poll, which fails on every page carrying a candle that
+        // contradicts a consumed proof. A contradiction committed after this
+        // check cannot race an entry out: the send claim re-runs the standing
+        // check for every BID in the transaction that claims it.
+        let exits_only = match self.fail_closed_withdrawn_absence_proofs(record).await? {
+            AutomationProofRecheck::Standing => false,
+            AutomationProofRecheck::ExitsInFlight(_) => true,
+            AutomationProofRecheck::Recovered(_) => return Ok(()),
+        };
         let pending_orders = self.load_pending_orders(&record.view.session_id).await?;
         let (has_unresolved, dispatched) =
             self.process_pending_orders(record, &pending_orders).await?;
-        if dispatched || has_unresolved {
+        if dispatched || has_unresolved || exits_only {
             return Ok(());
         }
 
@@ -1922,6 +1935,14 @@ impl JobService {
         if !matches!(record.view.state, AutomationSessionState::Running) {
             return Ok(());
         }
+        // Again for a session that became RUNNING in this pass (restart
+        // reconciliation above); a primary-key read when nothing changed.
+        if !matches!(
+            self.fail_closed_withdrawn_absence_proofs(record).await?,
+            AutomationProofRecheck::Standing
+        ) {
+            return Ok(());
+        }
         if self.process_pending_intents(record).await? {
             return Ok(());
         }
@@ -1961,13 +1982,22 @@ impl JobService {
         let mut checkpoint = restore_checkpoint(record)?;
         verify_checkpoint_cursor(&checkpoint, &record.view)?;
         let now = UtcTimestamp::now();
-        let count = decision_fetch_count(record, &checkpoint, now)?;
-        if count == 0 {
+        let fetch = decision_fetch_count(record, &checkpoint, now)?;
+        if fetch.count == 0 {
             return Ok(());
         }
         let observations = self
-            .poll_observations(&record.view.market, record.view.decision_interval, count)
+            .poll_observations(
+                &record.view.market,
+                record.view.decision_interval,
+                fetch.count,
+            )
             .await?;
+        // The fetch is bounded. Without verified absence evidence for the span
+        // before its first candidate the session fails closed below, like any
+        // other unexplained gap; only a clamped backlog is named as such.
+        let page_exceeded =
+            backlog_page_misses_cursor(record.view.last_finalized_candle_at, fetch, &observations);
         let candidates = observations
             .into_iter()
             .filter(|observation| {
@@ -1996,22 +2026,70 @@ impl JobService {
             let is_current_eligible = is_last_available
                 && age_seconds(UtcTimestamp::now(), observation.candle.close_time_utc)?
                     <= i64::from(record.view.risk.max_feed_age_seconds);
-            if let Some(cursor) = record.view.last_finalized_candle_at
-                && observation.candle.open_time_utc != cursor
-            {
-                self.mark_candle_gap(record, &checkpoint, &observation)
-                    .await?;
-                return Ok(());
-            }
-            if record.view.last_finalized_candle_at.is_none()
-                && observation.candle.close_time_utc > record.view.created_at_utc
-            {
-                let expected =
-                    first_close_after(record.view.created_at_utc, record.view.decision_interval)?;
-                if observation.candle.close_time_utc != expected {
-                    self.mark_first_candle_gap(record, &checkpoint, &observation)
-                        .await?;
-                    return Ok(());
+            let boundary_gap = match record.view.last_finalized_candle_at {
+                Some(cursor) => observation.candle.open_time_utc != cursor,
+                None => {
+                    observation.candle.close_time_utc > record.view.created_at_utc
+                        && observation.candle.close_time_utc
+                            != first_close_after(
+                                record.view.created_at_utc,
+                                record.view.decision_interval,
+                            )?
+                }
+            };
+            // A provider-confirmed absent bar is not a gap: the next actual bar
+            // is admitted with the same verified coverage paper sessions use.
+            let mut coverage = VerifiedProviderCoverage::empty();
+            if boundary_gap {
+                match self.automation_cursor_gap(record, &observation).await? {
+                    AutomationCursorGap::ProviderConfirmedAbsent(verified) => coverage = verified,
+                    AutomationCursorGap::AwaitingProviderConfirmation => {
+                        // Bounded in storage: once the wait recorded for this
+                        // gap has lasted `max_feed_age_seconds` the gap
+                        // classifies as PROVIDER_ABSENCE_CONFIRMATION_TIMEOUT.
+                        if self
+                            .record_absence_confirmation_wait(record, &observation)
+                            .await?
+                        {
+                            tracing::warn!(
+                                event = "automation_awaiting_provider_absence_confirmation",
+                                session_id = %record.view.session_id,
+                                market = %record.view.market.code(),
+                                blocked_candle_open = %observation.candle.open_time_utc,
+                                blocked_candle_close = %observation.candle.close_time_utc,
+                                recovery_after_seconds_past_wait_start =
+                                    record.view.risk.max_feed_age_seconds,
+                                outcome = "NO_DECISION_UNTIL_CONFIRMED_OR_RECOVERY"
+                            );
+                        }
+                        return Err(LabError::BlockedEvidence(format!(
+                            "AWAITING_PROVIDER_ABSENCE_CONFIRMATION: {} {:?} candle gap before {}",
+                            record.view.market.code(),
+                            record.view.decision_interval,
+                            observation.candle.open_time_utc
+                        )));
+                    }
+                    AutomationCursorGap::RecoveryRequired => {
+                        // Storage re-judges the evidence in the same transaction
+                        // that enters recovery; evidence that changed meanwhile
+                        // is retried on the next pass, never acted on here.
+                        let page_exceeded = index == 0 && page_exceeded;
+                        return match self
+                            .fail_closed_candle_gap(record, &observation, page_exceeded)
+                            .await?
+                        {
+                            AutomationCursorGap::RecoveryRequired => Ok(()),
+                            _ => Err(LabError::BlockedEvidence(
+                                "AUTOMATION_GAP_EVIDENCE_CHANGED_DURING_PROCESSING".into(),
+                            )),
+                        };
+                    }
+                    AutomationCursorGap::Contiguous => {
+                        return Err(LabError::Conflict(
+                            "automation candle cursor changed during finalized-candle processing"
+                                .into(),
+                        ));
+                    }
                 }
             }
 
@@ -2039,10 +2117,26 @@ impl JobService {
             let pre_start = observation.candle.close_time_utc <= record.view.created_at_utc;
             if pre_start || !is_current_eligible {
                 let cash = cash_position()?;
-                let evaluation = checkpoint.observe(&observation, cash)?;
+                let evaluation =
+                    checkpoint.observe_with_provider_coverage(&observation, cash, &coverage)?;
                 checkpoint.last_observation = Some(observation.clone());
-                checkpoint.episode_opened_at = None;
-                checkpoint.held_decision_bars = 0;
+                if pre_start {
+                    checkpoint.episode_opened_at = None;
+                    checkpoint.held_decision_bars = 0;
+                } else {
+                    // No order is in flight while catching up, so a position
+                    // held at the cursor is still held: count the real bar and
+                    // keep its low for the next fresh bar's protection check.
+                    if checkpoint.episode_opened_at.is_some() {
+                        checkpoint.held_decision_bars = checkpoint
+                            .held_decision_bars
+                            .checked_add(1)
+                            .ok_or_else(|| {
+                                LabError::ResourceLimit("held decision bar count overflow".into())
+                            })?;
+                    }
+                    checkpoint.note_catch_up_low(observation.candle.low);
+                }
                 if pre_start {
                     self.persist_warmup_candle(record, &observation, &checkpoint, restart_replay)
                         .await?;
@@ -2100,7 +2194,11 @@ impl JobService {
                 observation.candle.close_time_utc,
                 observation.candle.interval,
             )?;
-            let evaluation = checkpoint.observe(&observation, position_view)?;
+            let evaluation = checkpoint.observe_with_provider_coverage(
+                &observation,
+                position_view,
+                &coverage,
+            )?;
             checkpoint.last_observation = Some(observation.clone());
             if let Some(mut evaluation) = evaluation {
                 if evaluation.decision_time != observation.candle.close_time_utc {
@@ -2108,10 +2206,16 @@ impl JobService {
                         "strategy evaluation time differs from its finalized source candle".into(),
                     ));
                 }
+                // A stop breached only during catch-up bars still exits here:
+                // stale bars are never traded on, but their lows are judged.
+                let catch_up_low = checkpoint.catch_up_low.take();
+                let worst_low = catch_up_low.map_or(observation.candle.low, |low| {
+                    low.min(observation.candle.low)
+                });
                 let breached_protection = position.protection.filter(|protection| {
                     crate::automation::protection::evaluate_protection_breached(
                         protection,
-                        observation.candle.low,
+                        worst_low,
                         observation.candle.close,
                     )
                 });
@@ -2128,6 +2232,10 @@ impl JobService {
                         protection,
                         &observation.candle,
                     );
+                    if let Some(low) = catch_up_low {
+                        evaluation_json["hard_stop_loss_breached"]["catch_up_low"] =
+                            serde_json::json!(low);
+                    }
                 }
                 let intent_id = AutomationIntentId::from_seed(&format!(
                     "{}:{}",
@@ -2445,6 +2553,18 @@ impl JobService {
         let rules = match verify_market_rules(&record.view.market, &chance, mode, rules_observed_at)
         {
             Ok(rules) => rules,
+            Err(error) => {
+                return self
+                    .reject_intent(
+                        &intent.intent_id,
+                        &bounded_reason(&error.to_string()),
+                        UtcTimestamp::now(),
+                    )
+                    .await;
+            }
+        };
+        let plan = match fit_buy_to_unreserved_cash(plan, position.unreserved_krw, rules.bid_fee) {
+            Ok(plan) => plan,
             Err(error) => {
                 return self
                     .reject_intent(
@@ -3198,53 +3318,96 @@ impl JobService {
         Ok(())
     }
 
-    async fn mark_candle_gap(
+    async fn automation_cursor_gap(
         &self,
         record: &AutomationRuntimeRecord,
-        checkpoint: &AutomationCheckpoint,
         observation: &CandleObservation,
-    ) -> Result<(), LabError> {
+    ) -> Result<AutomationCursorGap, LabError> {
         let session_id = record.view.session_id.clone();
         let candle = observation.clone();
-        let checkpoint_json = serde_json::to_string(checkpoint)?;
-        let received_at = UtcTimestamp::now();
-        let _gap = self
-            .inner
+        self.inner
             .database
-            .call("automation_candle_gap_recovery", move |store| {
-                store.automation_record_candle(&session_id, &candle, &checkpoint_json, received_at)
+            .call("automation_cursor_gap_evidence", move |store| {
+                store.automation_cursor_gap(&session_id, &candle, UtcTimestamp::now())
             })
-            .await?;
-        Ok(())
+            .await
     }
 
-    async fn mark_first_candle_gap(
+    async fn fail_closed_candle_gap(
         &self,
         record: &AutomationRuntimeRecord,
-        checkpoint: &AutomationCheckpoint,
         observation: &CandleObservation,
-    ) -> Result<(), LabError> {
-        let intent_id = AutomationIntentId::from_seed(&format!(
-            "{}:{}",
-            record.view.session_id.as_str(),
-            observation.id.as_str()
-        ));
-        let blocked = serde_json::json!({
-            "recovery_disposition": "FIRST_POST_START_CANDLE_MISSING",
-            "decision_time_utc": observation.candle.close_time_utc,
-        });
-        self.record_decision(
-            &record.view.session_id,
-            observation,
-            checkpoint,
-            &intent_id,
-            "HOLD",
-            &blocked,
-            UtcTimestamp::now(),
-            record.view.state == AutomationSessionState::NeedsReconciliation,
-            None,
-        )
-        .await
+        page_exceeded: bool,
+    ) -> Result<AutomationCursorGap, LabError> {
+        let session_id = record.view.session_id.clone();
+        let candle = observation.clone();
+        self.inner
+            .database
+            .call("automation_candle_gap_recovery", move |store| {
+                store.automation_fail_closed_candle_gap_after_page(
+                    &session_id,
+                    &candle,
+                    UtcTimestamp::now(),
+                    page_exceeded,
+                )
+            })
+            .await
+    }
+
+    async fn record_absence_confirmation_wait(
+        &self,
+        record: &AutomationRuntimeRecord,
+        observation: &CandleObservation,
+    ) -> Result<bool, LabError> {
+        let session_id = record.view.session_id.clone();
+        let candle = observation.clone();
+        self.inner
+            .database
+            .call("automation_absence_confirmation_wait", move |store| {
+                store.automation_record_absence_confirmation_wait(
+                    &session_id,
+                    &candle,
+                    UtcTimestamp::now(),
+                )
+            })
+            .await
+    }
+
+    /// Fail a RUNNING session closed when an absence proof it already stepped
+    /// across no longer stands; storage rejects reserved entries first and
+    /// defers recovery while a reserved exit is still to be sent.
+    async fn fail_closed_withdrawn_absence_proofs(
+        &self,
+        record: &mut AutomationRuntimeRecord,
+    ) -> Result<AutomationProofRecheck, LabError> {
+        let session_id = record.view.session_id.clone();
+        let outcome = self
+            .inner
+            .database
+            .call("automation_absence_proof_recheck", move |store| {
+                store.automation_fail_closed_withdrawn_absence_proofs(
+                    &session_id,
+                    UtcTimestamp::now(),
+                )
+            })
+            .await?;
+        let (reason, outcome_label) = match outcome {
+            AutomationProofRecheck::Standing => return Ok(outcome),
+            AutomationProofRecheck::ExitsInFlight(reason) => {
+                (reason, "RESERVED_EXIT_SENT_BEFORE_RECOVERY")
+            }
+            AutomationProofRecheck::Recovered(reason) => (reason, "SESSION_ENTERED_RECOVERY"),
+        };
+        tracing::warn!(
+            event = "automation_provider_absence_proof_withdrawn",
+            session_id = %record.view.session_id,
+            reason,
+            outcome = outcome_label
+        );
+        *record = self
+            .load_runtime_record(&record.view.session_id, UtcTimestamp::now())
+            .await?;
+        Ok(outcome)
     }
 
     async fn persist_warmup_candle(
@@ -4089,36 +4252,22 @@ fn verify_checkpoint_cursor(
     Ok(())
 }
 
+/// Bars one decision pass requests from the bounded public feed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DecisionFetch {
+    count: u32,
+    /// More slots fell due since the cursor than one page holds, so `count`
+    /// was clamped to [`AUTOMATION_MAX_CANDLES`].
+    backlog_exceeds_page: bool,
+}
+
 fn decision_fetch_count(
     record: &AutomationRuntimeRecord,
     checkpoint: &AutomationCheckpoint,
     now: UtcTimestamp,
-) -> Result<u32, LabError> {
-    let interval = record.view.decision_interval;
-    let period = interval.duration().num_seconds();
-    if period <= 0 {
-        return Err(LabError::InvalidConfig(
-            "automation decision interval has no positive duration".into(),
-        ));
-    }
+) -> Result<DecisionFetch, LabError> {
     if let Some(last) = record.view.last_finalized_candle_at {
-        let age = now.0.signed_duration_since(last.0);
-        if age < chrono::Duration::zero() {
-            return Err(LabError::DataCorrupt(
-                "automation candle cursor is in the future".into(),
-            ));
-        }
-        let due = age.num_seconds().div_euclid(period);
-        if due <= 0 {
-            return Ok(0);
-        }
-        if due > i64::from(AUTOMATION_MAX_CANDLES) {
-            return Err(LabError::DataGap(
-                "automation feed catch-up exceeds the bounded finalized-candle window".into(),
-            ));
-        }
-        return u32::try_from(due)
-            .map_err(|_| LabError::DataGap("automation catch-up count is out of range".into()));
+        return catch_up_fetch(last, record.view.decision_interval, now);
     }
     let required = checkpoint.evaluator.decision_warmup_bars();
     if required > usize::try_from(AUTOMATION_MAX_CANDLES).unwrap_or(usize::MAX) {
@@ -4127,8 +4276,63 @@ fn decision_fetch_count(
         ));
     }
     let requested = required.saturating_add(1).max(1);
-    u32::try_from(requested.min(usize::try_from(AUTOMATION_MAX_CANDLES).unwrap_or(usize::MAX)))
-        .map_err(|_| LabError::InsufficientWarmup("automation warmup count is unsupported".into()))
+    let count =
+        u32::try_from(requested.min(usize::try_from(AUTOMATION_MAX_CANDLES).unwrap_or(usize::MAX)))
+            .map_err(|_| {
+                LabError::InsufficientWarmup("automation warmup count is unsupported".into())
+            })?;
+    Ok(DecisionFetch {
+        count,
+        backlog_exceeds_page: false,
+    })
+}
+
+/// Bars due after the durable cursor `last`, clamped to one page.
+fn catch_up_fetch(
+    last: UtcTimestamp,
+    interval: CandleInterval,
+    now: UtcTimestamp,
+) -> Result<DecisionFetch, LabError> {
+    let period = interval.duration().num_seconds();
+    if period <= 0 {
+        return Err(LabError::InvalidConfig(
+            "automation decision interval has no positive duration".into(),
+        ));
+    }
+    let age = now.0.signed_duration_since(last.0);
+    if age < chrono::Duration::zero() {
+        return Err(LabError::DataCorrupt(
+            "automation candle cursor is in the future".into(),
+        ));
+    }
+    let due = age.num_seconds().div_euclid(period).max(0);
+    // Elapsed slots can exceed the bounded page when the provider confirmed
+    // a long absence (exchange maintenance). The newest bounded page is
+    // read; a first candidate it cannot connect to the cursor through
+    // verified absence evidence still fails closed.
+    let count = u32::try_from(due.min(i64::from(AUTOMATION_MAX_CANDLES)))
+        .map_err(|_| LabError::DataGap("automation catch-up count is out of range".into()))?;
+    Ok(DecisionFetch {
+        count,
+        backlog_exceeds_page: due > i64::from(AUTOMATION_MAX_CANDLES),
+    })
+}
+
+/// Whether an unexplained gap before this page's first candidate is the
+/// clamped backlog: more slots were due than one page holds, and the full
+/// page holds only candles after the cursor. A short backlog never is.
+fn backlog_page_misses_cursor(
+    cursor: Option<UtcTimestamp>,
+    fetch: DecisionFetch,
+    observations: &[CandleObservation],
+) -> bool {
+    fetch.backlog_exceeds_page
+        && cursor.is_some_and(|cursor| {
+            u32::try_from(observations.len()).is_ok_and(|len| len >= fetch.count)
+                && observations
+                    .iter()
+                    .all(|observation| observation.candle.close_time_utc > cursor)
+        })
 }
 
 fn feed_causal_sources(
@@ -4327,6 +4531,59 @@ fn plan_order(
         requested_notional,
         asset_reserve,
     }))
+}
+
+/// Fit a market buy so notional plus the upfront fee stays within unreserved
+/// KRW, the exact amount admission funds from. This is the backtest engine's
+/// cash cap (`engine/execution.rs` `plan_market_request`: quantity at most
+/// `cash / (price * (1 + fee))`); a full-weight target on a cash-only account
+/// therefore spends `cash / (1 + fee)`. The budget is only ever lowered, to
+/// whole KRW; venue minimum, notional, exposure and loss limits still apply
+/// unchanged at admission.
+fn fit_buy_to_unreserved_cash(
+    plan: PlannedOrder,
+    unreserved_krw: QuoteAmount,
+    fee_rate: Decimal,
+) -> Result<PlannedOrder, LabError> {
+    let AutomationOrderKind::MarketBuy { budget } = &plan.order else {
+        return Ok(plan);
+    };
+    if fee_rate < Decimal::ZERO {
+        return Err(LabError::UnverifiedMarketRules(
+            "buy fee rate must not be negative".into(),
+        ));
+    }
+    let multiplier = Decimal::ONE
+        .checked_add(fee_rate)
+        .ok_or_else(|| LabError::AccountingInvariant("buy fee multiplier overflow".into()))?;
+    let debit = |notional: Decimal| {
+        notional
+            .checked_mul(multiplier)
+            .ok_or_else(|| LabError::AccountingInvariant("buy debit overflow".into()))
+    };
+    let available = unreserved_krw.get();
+    if debit(budget.get())? <= available {
+        return Ok(plan);
+    }
+    let mut fitted = available
+        .checked_div(multiplier)
+        .ok_or_else(|| LabError::AccountingInvariant("buy cash cap overflow".into()))?
+        .floor();
+    if fitted > Decimal::ZERO && debit(fitted)? > available {
+        fitted -= Decimal::ONE;
+    }
+    if fitted <= Decimal::ZERO {
+        return Err(LabError::Conflict(
+            "insufficient unreserved KRW for order and upfront fee".into(),
+        ));
+    }
+    let budget = QuoteAmount::new(fitted)?;
+    Ok(PlannedOrder {
+        side: AutomationSide::Bid,
+        order: AutomationOrderKind::MarketBuy { budget },
+        requested_notional: budget,
+        asset_reserve: plan.asset_reserve,
+    })
 }
 
 #[expect(
@@ -4541,6 +4798,13 @@ fn bounded_reason(reason: &str) -> String {
 mod tests;
 
 #[cfg(test)]
+#[path = "service/gap_tests.rs"]
+mod gap_tests;
+#[cfg(test)]
+#[path = "service/position_journey_tests.rs"]
+mod position_journey_tests;
+
+#[cfg(test)]
 mod breach_tests {
     use super::{
         AutomationAccountPosition, AutomationCheckpoint, StrategyEvaluation,
@@ -4604,6 +4868,7 @@ mod breach_tests {
             actual_qty: AssetQuantity::new(Decimal::ONE)?,
             actual_weight: Weight::new(Decimal::ONE)?,
             equity_krw: QuoteAmount::new(Decimal::from(100_000))?,
+            unreserved_krw: QuoteAmount::new(Decimal::ZERO)?,
             episode_opened_at: Some(opened_at),
             account_observed_at: bar1_close,
             execution: None,
@@ -4726,6 +4991,7 @@ mod breach_tests {
             actual_qty: AssetQuantity::new(Decimal::ZERO)?,
             actual_weight: Weight::new(Decimal::ZERO)?,
             equity_krw: QuoteAmount::new(Decimal::from(98_000))?,
+            unreserved_krw: QuoteAmount::new(Decimal::ZERO)?,
             episode_opened_at: None,
             account_observed_at: bar2_close,
             execution: None,

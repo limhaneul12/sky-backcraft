@@ -512,6 +512,72 @@ pub(super) fn load_verified_provider_absence_spans_with_memo(
     Ok(spans)
 }
 
+/// Standing of a previously consumed proof, without reopening raw bodies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ConsumedProofStanding {
+    Standing,
+    /// Gone, or contradicted since, by the same test as the readback guard.
+    Withdrawn,
+    /// The stored proof record no longer matches its recorded digest.
+    RecordCorrupt,
+}
+
+/// Cheap per-tick standing of one consumed proof.
+///
+/// # Errors
+/// Rejects SQLite failures.
+pub(super) fn consumed_provider_absence_proof_standing(
+    connection: &rusqlite::Connection,
+    proof_id: &ContentHash,
+) -> Result<ConsumedProofStanding, LabError> {
+    let record = connection
+        .query_row(
+            "SELECT proof_json,proof_digest FROM provider_absence_spans WHERE proof_id=?1",
+            [proof_id.as_str()],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()
+        .map_err(sql_error)?;
+    let Some((proof_json, proof_digest)) = record else {
+        return Ok(ConsumedProofStanding::Withdrawn);
+    };
+    if ContentHash::of_bytes(proof_json.as_bytes()).as_str() != proof_digest {
+        return Ok(ConsumedProofStanding::RecordCorrupt);
+    }
+    if proof_has_conflict(connection, proof_id)? {
+        return Ok(ConsumedProofStanding::Withdrawn);
+    }
+    Ok(ConsumedProofStanding::Standing)
+}
+
+/// State of the first unconfirmed read for exactly `[start, end)`:
+/// `None` when no read is pending, `Some(false)` once it was contradicted.
+///
+/// # Errors
+/// Rejects SQLite failures.
+pub(super) fn provider_absence_pending_uncontradicted(
+    connection: &rusqlite::Connection,
+    market: &MarketId,
+    interval: CandleInterval,
+    start: UtcTimestamp,
+    end: UtcTimestamp,
+) -> Result<Option<bool>, LabError> {
+    connection
+        .query_row(
+            "SELECT conflict_raw_object_id IS NULL FROM provider_absence_pending_reads \
+             WHERE market=?1 AND interval=?2 AND start_ms=?3 AND end_ms=?4",
+            params![
+                market.code(),
+                enum_text(&interval)?,
+                timestamp_ms(start),
+                timestamp_ms(end),
+            ],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql_error)
+}
+
 fn validate_snapshot_page(
     raw: &RawObjectRef,
     market: &MarketId,

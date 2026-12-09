@@ -77,6 +77,9 @@ struct AutomationAdmissionTerms {
 
 struct AutomationAccountReservationFacts {
     reserved_bid_exposure: Decimal,
+    /// See `exit_risk`: the only orders exempt from loss, notional and
+    /// exposure caps.
+    risk_reducing: bool,
 }
 
 struct AccountMarketEpisodeFacts {
@@ -2475,6 +2478,17 @@ impl Store {
         let cash_total_krw = cash_free_krw
             .checked_add(cash_locked_krw)
             .ok_or_else(|| LabError::DataCorrupt("KRW balance total overflow".into()))?;
+        // Admission funds a bid from exactly this amount; see
+        // `load_account_reservation_facts`.
+        let (reserved_quote_krw, _, _) = reservation_totals_for_admission(
+            &self.connection,
+            &account_identity,
+            market.base.code(),
+        )?;
+        let unreserved_krw = cash_free_krw
+            .checked_sub(reserved_quote_krw)
+            .ok_or_else(|| LabError::DataCorrupt("unreserved KRW overflow".into()))?
+            .max(Decimal::ZERO);
         let accounting = if actual_qty > Decimal::ZERO {
             let price_basis_krw = episode.price_basis_krw;
             if price_basis_krw <= Decimal::ZERO {
@@ -2548,6 +2562,7 @@ impl Store {
             actual_qty: AssetQuantity::new(actual_qty)?,
             actual_weight,
             equity_krw: QuoteAmount::new(equity)?,
+            unreserved_krw: QuoteAmount::new(unreserved_krw)?,
             episode_opened_at,
             account_observed_at: observed_at,
             execution: episode.execution,
@@ -2679,6 +2694,7 @@ impl Store {
 
     /// Persist one causal completed candle and its evaluator checkpoint atomically.
     /// Identical replay is a no-op; conflicting identity or a gap blocks the session.
+    #[cfg(test)]
     #[allow(clippy::too_many_lines)] // Candle identity, checkpoint, cursor and event commit in one SQLite transaction.
     pub(crate) fn automation_record_candle(
         &mut self,
@@ -2798,48 +2814,40 @@ impl Store {
             transaction.commit().map_err(sql_error)?;
             return Ok(false);
         }
-        if let Some(last_close) = session.3 {
-            let last_close = UtcTimestamp::parse_rfc3339(&last_close)?;
-            if observation.candle.close_time_utc <= last_close {
-                return Err(LabError::Conflict(
-                    "automation candle is older than the durable close cursor".into(),
-                ));
+        let last_close = session
+            .3
+            .as_deref()
+            .map(UtcTimestamp::parse_rfc3339)
+            .transpose()?;
+        if last_close.is_some_and(|close| observation.candle.close_time_utc <= close) {
+            return Err(LabError::Conflict(
+                "automation candle is older than the durable close cursor".into(),
+            ));
+        }
+        let boundary = candle_gap::CursorBoundary {
+            session_id,
+            market: &market,
+            interval,
+            last_close,
+            started_at: UtcTimestamp::parse_rfc3339(&session.4)?,
+        };
+        let absence_spans = match candle_gap::admit_candle(
+            &transaction,
+            &self.raw,
+            &boundary,
+            observation,
+            received_at,
+        )? {
+            candle_gap::CandleAdmission::Accept(spans) => spans,
+            candle_gap::CandleAdmission::Await => {
+                return Err(candle_gap::awaiting_confirmation(&market, interval));
             }
-            if observation.candle.open_time_utc != last_close {
-                set_automation_recovery(
-                    &transaction,
-                    session_id,
-                    "MISSING_FINALIZED_CANDLE_GAP",
-                    received_at,
-                )?;
+            candle_gap::CandleAdmission::Recover(reason) => {
+                set_automation_recovery(&transaction, session_id, reason, received_at)?;
                 transaction.commit().map_err(sql_error)?;
                 return Ok(false);
             }
-        } else {
-            let started_at = UtcTimestamp::parse_rfc3339(&session.4)?;
-            if observation.candle.close_time_utc > started_at {
-                let interval_seconds = interval.duration().num_seconds();
-                let first_expected_close = started_at
-                    .0
-                    .timestamp()
-                    .div_euclid(interval_seconds)
-                    .checked_add(1)
-                    .and_then(|bucket| bucket.checked_mul(interval_seconds))
-                    .ok_or_else(|| {
-                        LabError::ResourceLimit("automation start-boundary overflow".into())
-                    })?;
-                if observation.candle.close_time_utc.0.timestamp() != first_expected_close {
-                    set_automation_recovery(
-                        &transaction,
-                        session_id,
-                        "FIRST_POST_START_CANDLE_MISSING",
-                        received_at,
-                    )?;
-                    transaction.commit().map_err(sql_error)?;
-                    return Ok(false);
-                }
-            }
-        }
+        };
         transaction
             .execute(
                 "INSERT INTO automation_candles(session_id,observation_id,close_time_utc,content_digest,candle_json,checkpoint_json) \
@@ -2874,6 +2882,10 @@ impl Store {
         });
         if let Some(preparation) = preparation {
             candle_detail["preparation"] = serde_json::to_value(preparation)?;
+        }
+        if !absence_spans.is_empty() {
+            candle_detail["provider_absence_proof_ids"] =
+                serde_json::to_value(candle_gap::proof_ids(&absence_spans)?)?;
         }
         insert_event(
             &transaction,
@@ -3033,48 +3045,40 @@ impl Store {
                 return Ok(false);
             }
         } else {
-            if let Some(last_close) = session.3 {
-                let last_close = UtcTimestamp::parse_rfc3339(&last_close)?;
-                if observation.candle.close_time_utc <= last_close {
-                    return Err(LabError::Conflict(
-                        "automation candle is older than the durable close cursor".into(),
-                    ));
+            let last_close = session
+                .3
+                .as_deref()
+                .map(UtcTimestamp::parse_rfc3339)
+                .transpose()?;
+            if last_close.is_some_and(|close| observation.candle.close_time_utc <= close) {
+                return Err(LabError::Conflict(
+                    "automation candle is older than the durable close cursor".into(),
+                ));
+            }
+            let boundary = candle_gap::CursorBoundary {
+                session_id,
+                market: &market,
+                interval,
+                last_close,
+                started_at: UtcTimestamp::parse_rfc3339(&session.4)?,
+            };
+            let absence_spans = match candle_gap::admit_candle(
+                &transaction,
+                &self.raw,
+                &boundary,
+                observation,
+                received_at,
+            )? {
+                candle_gap::CandleAdmission::Accept(spans) => spans,
+                candle_gap::CandleAdmission::Await => {
+                    return Err(candle_gap::awaiting_confirmation(&market, interval));
                 }
-                if observation.candle.open_time_utc != last_close {
-                    set_automation_recovery(
-                        &transaction,
-                        session_id,
-                        "MISSING_FINALIZED_CANDLE_GAP",
-                        received_at,
-                    )?;
+                candle_gap::CandleAdmission::Recover(reason) => {
+                    set_automation_recovery(&transaction, session_id, reason, received_at)?;
                     transaction.commit().map_err(sql_error)?;
                     return Ok(false);
                 }
-            } else {
-                let started_at = UtcTimestamp::parse_rfc3339(&session.4)?;
-                if observation.candle.close_time_utc > started_at {
-                    let interval_seconds = interval.duration().num_seconds();
-                    let first_expected_close = started_at
-                        .0
-                        .timestamp()
-                        .div_euclid(interval_seconds)
-                        .checked_add(1)
-                        .and_then(|bucket| bucket.checked_mul(interval_seconds))
-                        .ok_or_else(|| {
-                            LabError::ResourceLimit("automation start-boundary overflow".into())
-                        })?;
-                    if observation.candle.close_time_utc.0.timestamp() != first_expected_close {
-                        set_automation_recovery(
-                            &transaction,
-                            session_id,
-                            "FIRST_POST_START_CANDLE_MISSING",
-                            received_at,
-                        )?;
-                        transaction.commit().map_err(sql_error)?;
-                        return Ok(false);
-                    }
-                }
-            }
+            };
             transaction
                 .execute(
                     "INSERT INTO automation_candles(session_id,observation_id,close_time_utc,content_digest,candle_json,checkpoint_json) \
@@ -3102,14 +3106,19 @@ impl Store {
                     ],
                 )
                 .map_err(sql_error)?;
+            let mut candle_detail = serde_json::json!({"observation_id":observation.id,"close_time_utc":observation.candle.close_time_utc,
+                "content_digest":observation.content_digest});
+            if !absence_spans.is_empty() {
+                candle_detail["provider_absence_proof_ids"] =
+                    serde_json::to_value(candle_gap::proof_ids(&absence_spans)?)?;
+            }
             insert_event(
                 &transaction,
                 session_id,
                 next_event_sequence(&transaction, session_id)?,
                 AutomationEventKind::CandleObserved,
                 received_at,
-                serde_json::json!({"observation_id":observation.id,"close_time_utc":observation.candle.close_time_utc,
-                    "content_digest":observation.content_digest}),
+                candle_detail,
             )?;
             inserted_candle = true;
         }
@@ -3380,6 +3389,7 @@ impl Store {
             &transaction,
             &admission,
             &context,
+            &reservations,
             now,
             live_execution_policy,
         )?;
@@ -3748,6 +3758,29 @@ impl Store {
         request.validate()?;
         let _: VerifiedMarketRules = serde_json::from_str(&row.9).map_err(json_error)?;
         let side = parse_side(&row.12)?;
+        if side == crate::contracts::AutomationSide::Bid {
+            // Same transaction as the move to SUBMITTED_UNKNOWN: a proof the
+            // session stepped across that was contradicted after the tick's
+            // check still stops the entry. Exits are never held back by it.
+            let session_id = crate::contracts::AutomationSessionId::new(row.0.clone())?;
+            if let Some(reason) =
+                candle_gap::entry_evidence_failure(&transaction, &self.raw, &session_id)?
+            {
+                if !reject_reserved_order_in_transaction(
+                    &transaction,
+                    &session_id,
+                    identifier,
+                    reason,
+                    now,
+                )? {
+                    return Err(LabError::Conflict(
+                        "reserved entry changed before its evidence rejection".into(),
+                    ));
+                }
+                transaction.commit().map_err(sql_error)?;
+                return Err(LabError::BlockedEvidence(reason.into()));
+            }
+        }
         let requested_notional = parse_decimal(&row.10)?;
         let reserved_fee = parse_decimal(&row.11)?;
         let current_rule_fee = match side {
@@ -3791,7 +3824,6 @@ impl Store {
             || request.side != side
             || requested_notional < minimum
             || requested_notional > fresh_rules.max_total
-            || requested_notional > risk.max_order_notional_krw.get()
             || required_fee > reserved_fee
         {
             return Err(LabError::UnverifiedMarketRules(
@@ -3839,6 +3871,20 @@ impl Store {
         let balances: Vec<UpbitAccountBalance> =
             serde_json::from_str(&account.2).map_err(json_error)?;
         validate_account_balance_ledger(&transaction, &row.1, account_at, &balances)?;
+        // Admission bound the immutable request market to the session market.
+        let risk_reducing = exit_risk::is_risk_reducing_order(
+            &transaction,
+            &row.1,
+            &request.market,
+            &request,
+            &balances,
+        )?;
+        if !risk_reducing && requested_notional > risk.max_order_notional_krw.get() {
+            return Err(LabError::UnverifiedMarketRules(
+                "reserved order notional exceeds the session per-order cap (max_order_notional_krw)"
+                    .into(),
+            ));
+        }
         let feed_at = row
             .8
             .map(|value| UtcTimestamp::parse_rfc3339(&value))
@@ -3862,7 +3908,13 @@ impl Store {
             let projection = view.account_risk.as_ref().ok_or_else(|| {
                 LabError::BlockedEvidence("LIVE send claim has no account risk projection".into())
             })?;
-            if !projection.risk.live_grant_active || projection.effective_loss.admission_blocked {
+            if !projection.risk.live_grant_active
+                || (projection.effective_loss.admission_blocked
+                    && !(risk_reducing
+                        && exit_risk::loss_block_waived_for_reducing_order(
+                            &projection.effective_loss.block_reasons,
+                        )))
+            {
                 return Err(LabError::BlockedEvidence(
                     "LIVE send claim requires an active durable grant and verified activation loss reference".into(),
                 ));
@@ -3906,18 +3958,27 @@ impl Store {
         })?;
         let activation_loss_selected =
             mode == AutomationSessionMode::Live && risk.activation_loss_limit_krw.is_some();
+        // A risk-reducing exit keeps the freshness and order-loop guards but
+        // is not refused by the loss or daily notional caps (see `exit_risk`).
+        let loss_and_notional_waived = risk_reducing
+            && (!live_risk.effective_loss.admission_blocked
+                || exit_risk::loss_block_waived_for_reducing_order(
+                    &live_risk.effective_loss.block_reasons,
+                ));
         if live_risk.balance.freshness != AutomationFreshness::Fresh
             || live_risk.feed.freshness != AutomationFreshness::Fresh
-            || live_risk
-                .risk
-                .daily_notional_used_krw
-                .is_none_or(|used| used > risk.max_daily_notional_krw)
+            || (!loss_and_notional_waived
+                && live_risk
+                    .risk
+                    .daily_notional_used_krw
+                    .is_none_or(|used| used > risk.max_daily_notional_krw))
             || live_risk.risk.open_order_count > risk.max_open_orders
             || live_risk
                 .risk
                 .orders_in_interval
                 .is_none_or(|count| count > risk.max_orders_per_interval)
             || (!activation_loss_selected
+                && !loss_and_notional_waived
                 && live_risk
                     .risk
                     .daily_loss_used_krw
@@ -3928,40 +3989,46 @@ impl Store {
                     .into(),
             ));
         }
-        let (_, _, reserved_bid_exposure) =
-            reservation_totals_for_admission(&transaction, &row.1, request.market.base.code())?;
-        let current_exposure = live_risk.risk.asset_exposure_krw.ok_or_else(|| {
-            LabError::BlockedEvidence("current per-asset exposure is unknown before send".into())
-        })?;
-        let projected_exposure = match side {
-            crate::contracts::AutomationSide::Bid => current_exposure
-                .get()
-                .checked_add(reserved_bid_exposure)
-                .ok_or_else(|| {
-                    LabError::AccountingInvariant("reserved buy exposure overflow".into())
-                })?,
-            crate::contracts::AutomationSide::Ask => {
-                let volume = match &request.order {
-                    AutomationOrderKind::MarketSell { volume }
-                    | AutomationOrderKind::Limit { volume, .. } => volume.get(),
-                    AutomationOrderKind::MarketBuy { .. } => Decimal::ZERO,
-                };
-                let reduction = volume.checked_mul(parse_decimal(&row.4)?).ok_or_else(|| {
-                    LabError::AccountingInvariant("reserved sell exposure overflow".into())
-                })?;
-                current_exposure
+        // The exposure cap never refuses a risk-reducing exit (see `exit_risk`).
+        if !risk_reducing {
+            let (_, _, reserved_bid_exposure) =
+                reservation_totals_for_admission(&transaction, &row.1, request.market.base.code())?;
+            let current_exposure = live_risk.risk.asset_exposure_krw.ok_or_else(|| {
+                LabError::BlockedEvidence(
+                    "current per-asset exposure is unknown before send".into(),
+                )
+            })?;
+            let projected_exposure = match side {
+                crate::contracts::AutomationSide::Bid => current_exposure
                     .get()
-                    .checked_sub(reduction.min(current_exposure.get()))
-                    .and_then(|value| value.checked_add(reserved_bid_exposure))
+                    .checked_add(reserved_bid_exposure)
                     .ok_or_else(|| {
-                        LabError::AccountingInvariant("reserved sell exposure underflow".into())
-                    })?
+                        LabError::AccountingInvariant("reserved buy exposure overflow".into())
+                    })?,
+                crate::contracts::AutomationSide::Ask => {
+                    let volume = match &request.order {
+                        AutomationOrderKind::MarketSell { volume }
+                        | AutomationOrderKind::Limit { volume, .. } => volume.get(),
+                        AutomationOrderKind::MarketBuy { .. } => Decimal::ZERO,
+                    };
+                    let reduction =
+                        volume.checked_mul(parse_decimal(&row.4)?).ok_or_else(|| {
+                            LabError::AccountingInvariant("reserved sell exposure overflow".into())
+                        })?;
+                    current_exposure
+                        .get()
+                        .checked_sub(reduction.min(current_exposure.get()))
+                        .and_then(|value| value.checked_add(reserved_bid_exposure))
+                        .ok_or_else(|| {
+                            LabError::AccountingInvariant("reserved sell exposure underflow".into())
+                        })?
+                }
+            };
+            if projected_exposure > risk.max_asset_exposure_krw.get() {
+                return Err(LabError::BlockedEvidence(
+                    "shared account asset exposure exceeds the frozen limit before send".into(),
+                ));
             }
-        };
-        if projected_exposure > risk.max_asset_exposure_krw.get() {
-            return Err(LabError::BlockedEvidence(
-                "shared account asset exposure exceeds the frozen limit before send".into(),
-            ));
         }
         let fresh_rules_json = serde_json::to_string(fresh_rules).map_err(json_error)?;
         let changed = transaction
@@ -5146,6 +5213,9 @@ fn automation_admission_context(
     })
 }
 
+const ORDER_BOUNDS_REJECTION: &str =
+    "order amount, fee reserve, or current venue minimum/maximum exceeds risk bounds";
+
 fn validate_admission_market_rules(
     admission: &AutomationOrderAdmission,
     context: &AutomationAdmissionContext,
@@ -5204,12 +5274,8 @@ fn validate_admission_market_rules(
     if admission.fee_reserve.get() < expected_fee
         || admission.requested_notional.get() < min_total_for(&admission.rules, side)
         || admission.requested_notional.get() > admission.rules.max_total
-        || admission.requested_notional > context.risk.max_order_notional_krw
     {
-        return Err(LabError::Conflict(
-            "order amount, fee reserve, or current venue minimum/maximum exceeds risk bounds"
-                .into(),
-        ));
+        return Err(LabError::Conflict(ORDER_BOUNDS_REJECTION.into()));
     }
     let order_type_supported = match (&admission.request.side, &admission.request.order) {
         (crate::contracts::AutomationSide::Bid, AutomationOrderKind::MarketBuy { .. }) => admission
@@ -5454,8 +5520,16 @@ fn load_account_reservation_facts(
             "insufficient unreserved base asset for order".into(),
         ));
     }
+    let risk_reducing = exit_risk::is_risk_reducing_order(
+        transaction,
+        &context.account_identity,
+        &context.market,
+        &admission.request,
+        &balances,
+    )?;
     Ok(AutomationAccountReservationFacts {
         reserved_bid_exposure,
+        risk_reducing,
     })
 }
 
@@ -5463,6 +5537,7 @@ fn load_admission_risk_projection(
     transaction: &Transaction<'_>,
     admission: &AutomationOrderAdmission,
     context: &AutomationAdmissionContext,
+    reservations: &AutomationAccountReservationFacts,
     now: UtcTimestamp,
     live_execution_policy: LiveExecutionPolicy,
 ) -> Result<crate::contracts::AutomationAccountRiskProjection, LabError> {
@@ -5482,7 +5557,11 @@ fn load_admission_risk_projection(
         || (context.mode == AutomationSessionMode::Live
             && (!live_execution_policy.is_enabled() || !projection.risk.live_grant_active))
         || (projection.effective_loss.admission_blocked
-            && !is_legacy_mock_daily_loss_block(context.mode, &projection))
+            && !is_legacy_mock_daily_loss_block(context.mode, &projection)
+            && !(reservations.risk_reducing
+                && exit_risk::loss_block_waived_for_reducing_order(
+                    &projection.effective_loss.block_reasons,
+                )))
     {
         return Err(LabError::BlockedEvidence(
             "durable emergency latch, live grant, or production effect gate blocks order admission"
@@ -5532,6 +5611,26 @@ fn validate_shared_order_risk(
     projection: &crate::contracts::AutomationAccountRiskProjection,
 ) -> Result<(), LabError> {
     let risk = &context.risk;
+    // Order-loop guards apply to every order, exits included.
+    if projection.risk.open_order_count >= risk.max_open_orders
+        || projection
+            .risk
+            .orders_in_interval
+            .is_none_or(|count| count >= risk.max_orders_per_interval)
+    {
+        return Err(LabError::Conflict(
+            "shared account open-order or interval limit exceeded".into(),
+        ));
+    }
+    if reservations.risk_reducing {
+        // Loss, notional and exposure caps never refuse an order that can only
+        // move the position toward flat. Non-loss reference blocks were
+        // already applied by `load_admission_risk_projection`.
+        return Ok(());
+    }
+    if admission.requested_notional > risk.max_order_notional_krw {
+        return Err(LabError::Conflict(ORDER_BOUNDS_REJECTION.into()));
+    }
     let used_daily = projection
         .risk
         .daily_notional_used_krw
@@ -5543,16 +5642,6 @@ fn validate_shared_order_risk(
     {
         return Err(LabError::Conflict(
             "shared account daily notional limit exceeded".into(),
-        ));
-    }
-    if projection.risk.open_order_count >= risk.max_open_orders
-        || projection
-            .risk
-            .orders_in_interval
-            .is_none_or(|count| count >= risk.max_orders_per_interval)
-    {
-        return Err(LabError::Conflict(
-            "shared account open-order or interval limit exceeded".into(),
         ));
     }
     let effective_loss = &projection.effective_loss;
@@ -8362,7 +8451,7 @@ fn min_total_for(rules: &VerifiedMarketRules, side: crate::contracts::Automation
 }
 
 fn reservation_totals_for_admission(
-    transaction: &Transaction<'_>,
+    transaction: &Connection,
     account_identity: &str,
     base_currency: &str,
 ) -> Result<(Decimal, Decimal, Decimal), LabError> {
@@ -8555,7 +8644,13 @@ fn parse_decimal(value: &str) -> Result<Decimal, LabError> {
 mod admission_deferred;
 #[cfg(test)]
 mod admission_deferred_tests;
+mod candle_gap;
+#[cfg(test)]
+mod candle_gap_tests;
 mod decision_preparation;
+mod exit_risk;
+#[cfg(test)]
+mod exit_risk_tests;
 
 #[cfg(test)]
 mod tests;

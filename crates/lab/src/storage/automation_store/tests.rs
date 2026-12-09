@@ -3285,7 +3285,7 @@ fn reserve_test_market_sell(
     Ok(identifier)
 }
 
-fn completed_market_observation(
+pub(super) fn completed_market_observation(
     market: &str,
     open_at: &str,
     close_at: &str,
@@ -3771,7 +3771,7 @@ fn mock_baseline_assets(
         .collect()
 }
 
-fn seed_live_automation_session(
+pub(super) fn seed_live_automation_session(
     store: &mut Store,
     raw_session_id: &str,
     account_identity: &str,
@@ -3813,7 +3813,7 @@ fn krw_baseline_asset(
     })
 }
 
-fn insert_legacy_test_account_day(
+pub(super) fn insert_legacy_test_account_day(
     store: &mut Store,
     account_identity: &str,
     day: &str,
@@ -3843,7 +3843,7 @@ fn insert_legacy_test_account_day(
     Ok(digest)
 }
 
-fn insert_test_candle(
+pub(super) fn insert_test_candle(
     store: &mut Store,
     session_id: &crate::contracts::AutomationSessionId,
     observation: &CandleObservation,
