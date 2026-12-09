@@ -137,7 +137,7 @@ export function GlobalAuthorityBanner() {
         role="alert"
         glyph="error"
         message="백엔드 인증 만료 — 긴급 정지 포함 모든 제어 잠김 · 세션 실행 여부 확인 불가"
-        detail="재시작하면 실행 중이던 세션은 계좌·주문 재대조가 끝날 때까지 멈추고 · 실주문 전송은 꺼짐으로 초기화"
+        detail="재시작하면 실행 중이던 세션은 계좌·주문 재대조 전까지 멈추고 · 거래 제어는 실행 중으로 남지 않아 시작·재개가 필요하며 · 실주문 전송은 꺼짐으로 초기화"
         action={{ label: '서버 · 시스템으로 이동', onClick: () => setWorkspace('system') }}
       />
     );
@@ -156,8 +156,13 @@ export function GlobalAuthorityBanner() {
         tone="estop"
         role="alert"
         glyph="estop"
-        message="긴급 정지 걸림 — 모든 세션의 신규 주문 승인을 막고 있습니다"
-        detail={<>미체결 취소·보유 자산 청산 없음 · {confirmed}</>}
+        message="긴급 정지 걸림 — 이 서버는 청산·손절을 포함해 어떤 주문도 보내지 않습니다"
+        detail={
+          <>
+            이 버전에는 해제 방법이 없습니다 · 미체결 주문은 취소되지 않습니다 · 보유 포지션은 업비트에서 직접 처리해야 합니다 ·{' '}
+            {confirmed}
+          </>
+        }
       />
     );
   }

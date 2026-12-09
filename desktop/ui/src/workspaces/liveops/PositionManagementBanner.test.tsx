@@ -30,7 +30,7 @@ describe('PositionManagementBanner', () => {
     expect(text.indexOf('직접 청산할지 판단하세요')).toBeGreaterThan(-1);
     expect(text.indexOf('직접 청산할지 판단하세요')).toBeLessThan(text.indexOf('복구:'));
     expect(alert).toHaveTextContent('세션이 복구 상태입니다: 확정 봉이 중간에 비어 있고');
-    expect(alert).toHaveTextContent('재개할 수 없습니다. 중지하고 새 세션을 시작하세요');
+    expect(alert).toHaveTextContent('이 세션은 재개할 수 없습니다. 중지한 뒤 새 세션을 시작하면');
     expect(screen.getByTestId('position-management')).toHaveAttribute('data-status', 'unmanaged');
     expect(screen.queryByRole('button')).toBeNull();
   });
@@ -153,11 +153,11 @@ describe('PositionManagementBanner', () => {
     it.each([
       [
         'PAUSED',
-        '포지션 보유 중 · 일시정지 상태에서는 손절이 작동하지 않습니다 · 지금은 재개할 수 없습니다 · 포지션을 직접 정리할지 판단하세요',
+        '포지션 보유 중 · 일시정지 상태에서는 손절이 작동하지 않습니다 · 보유 포지션은 업비트에서 직접 처리해야 합니다',
       ],
       [
         'NEEDS_RECONCILIATION',
-        '포지션 보유 중 · 대조 필요 상태에서는 손절이 작동하지 않습니다 · 대조가 끝나기를 기다리거나 포지션을 직접 정리하세요',
+        '포지션 보유 중 · 대조 필요 상태에서는 손절이 작동하지 않습니다',
       ],
     ])('says in the Fault register, as an alert with the action, that stop-loss does not run (%s)', (state, sentence) => {
       renderBanner(heldSession({ state: state as never }));
@@ -174,7 +174,26 @@ describe('PositionManagementBanner', () => {
       const can = heldSession({ state: 'PAUSED' });
       can.account_risk!.capabilities.can_resume = true;
       renderBanner(can);
-      expect(screen.getByTestId('position-unevaluated')).toHaveTextContent('재개하거나 포지션을 정리하세요');
+      expect(screen.getByTestId('position-unevaluated')).toHaveTextContent('세션을 직접 재개해야 합니다');
+    });
+
+    it.each([
+      [
+        'LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION',
+        ['원화 입금·출금은 인정할 수 있습니다 (코인 수량 차이는 이 앱에서 풀 수 없음)'],
+        ['기다리'],
+      ],
+      [
+        'PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK',
+        ['거래 제어를 시작하거나 재개해야 합니다'],
+        ['스스로', '기다리'],
+      ],
+      ['ORDER_READBACK_REQUIRED', ['서버가 조건을 확인하면 풀립니다'], ['거래 제어를']],
+    ])('says what a needs-reconciliation hold on %s needs, not a generic wait', (reason, present, absent) => {
+      renderBanner(heldSession({ state: 'NEEDS_RECONCILIATION', recovery_reason: reason }));
+      const line = screen.getByTestId('position-unevaluated');
+      for (const text of present) expect(line).toHaveTextContent(text);
+      for (const text of absent) expect(line).not.toHaveTextContent(text);
     });
 
     it('stays silent for a running session and for a flat one', () => {

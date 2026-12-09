@@ -3,11 +3,12 @@ import { describe, expect, it } from 'vitest';
 import type { GateModelDto } from '@/lib/contracts';
 import { ReadinessGate } from '@/workspaces/liveops/ReadinessGate';
 import type { AutomationExternalAccountFlowProjection } from '@/lib/contracts';
-import { deriveCauseLadder, describeAccountFlowFacts } from './causes';
+import { causeRemedyOf, deriveCauseLadder, describeAccountFlowFacts } from './causes';
+import { renderRemedy } from './remedy';
 import { adaptGateModel } from './readiness';
 
 const FLOW_TEXT = '계좌 잔고가 장부와 다릅니다';
-const FLOW_ACTION = '입금/출금을 인정하거나 잔고가 다시 맞으면 일시정지로 돌아옵니다';
+const FLOW_ACTION = renderRemedy(causeRemedyOf('LIVE_ACCOUNT_FLOW_UNRECONCILED')) ?? '';
 
 describe('deriveCauseLadder', () => {
   it('ranks emergency stop, send switch and control, then account flow, readback, reconciliation, feed, limits, session state', () => {
@@ -55,7 +56,8 @@ describe('deriveCauseLadder', () => {
     expect(switchOff?.root).toMatchObject({ key: 'send_off', label: '실주문 전송이 꺼져 있습니다' });
     const policyOff = deriveCauseLadder(['LIVE_TRADING_DISABLED']);
     expect(policyOff?.root.key).toBe('live_policy_off');
-    expect(policyOff?.root.action).toContain('서버를 시작하는 방식으로만 바뀝니다');
+    expect(policyOff?.root.action).toContain('서버 시작 설정(--live-order-control)');
+    expect(policyOff?.root.action).toContain('상단의 실주문 전송 스위치로는 바뀌지 않습니다');
     expect(policyOff?.root.action).not.toContain('켜지기 전에는');
   });
 
@@ -87,7 +89,7 @@ describe('deriveCauseLadder', () => {
     ]);
     const rows = [ladder?.root, ...(ladder?.rest ?? [])];
     expect(rows).toHaveLength(2);
-    expect(rows[0]?.action).toContain('기다리세요');
+    expect(rows[0]?.action).toContain('거래 없는 분 확인을 기다리는 중');
     expect(rows[1]?.action).toContain('재개할 수 없습니다');
     expect(rows[1]?.codes).toEqual(['RECOVERY:MISSING_FINALIZED_CANDLE_GAP']);
   });

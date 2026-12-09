@@ -211,7 +211,8 @@ describe('refusal reading', () => {
       new McpToolError('x', { code: 'TOOL_ERROR', payload: { minimal_fix_hint: 'LIVE_TRADING_DISABLED' } }),
     );
     expect(disabled?.code).toBe('LIVE_TRADING_DISABLED');
-    expect(disabled?.text).toContain('서버를 시작하는 방식으로만 바뀌며');
+    expect(disabled?.text).toContain('서버 시작 설정(--live-order-control)');
+    expect(disabled?.text).toContain('실주문 전송 스위치로는 바뀌지 않습니다');
     expect(disabled?.text).not.toMatch(/전송을 켠/);
     const label = knownBlockCodeLabel('LIVE_TRADING_DISABLED');
     expect(label).toContain('서버 시작 설정');

@@ -1,7 +1,8 @@
 import type { EntryBlockCategory, AutomationExternalAccountFlowProjection } from '@/lib/contracts';
 import { formatKrw } from '@/lib/decimal';
 import { knownBlockCodeLabel, labelOfBlockReason } from './labels';
-import { describeRecoveryReason, recoveryRestore } from './positionManagement';
+import { describeRecoveryReason, recoveryRemedy } from './positionManagement';
+import { remedy, renderRemedy, type Remedy } from './remedy';
 
 /**
  * The cause ladder: the backend's flat list of admission block codes, put in the order an
@@ -18,8 +19,10 @@ export interface Cause {
   /** Every raw code folded into this row, for the copyable detail. */
   codes: string[];
   label: string;
-  /** One line on what restores entry; `null` when the projection gives no firm statement. */
+  /** One line on what restores entry, rendered from `remedy`; `null` when there is none to give. */
   action: string | null;
+  /** The typed step behind `action`; `remedies.test.ts` pins its kind per code. */
+  remedy: Remedy;
   /** False when this build has no name for the code; the label is then the raw code. */
   known: boolean;
 }
@@ -35,8 +38,11 @@ interface Rule {
   keyOf?: (code: string) => string;
   rank: number;
   match: (code: string) => boolean;
+  /** Codes this rule is exercised with in `remedies.test.ts`. */
+  examples: readonly string[];
   label?: (code: string) => string;
-  action?: (code: string) => string | null;
+  /** The step for the code; absent means no step is named. */
+  remedy?: (code: string) => Remedy;
 }
 
 const ACCOUNT_FLOW_CODES: ReadonlySet<string> = new Set([
@@ -70,15 +76,21 @@ const RULES: readonly Rule[] = [
     key: 'emergency',
     rank: 0,
     match: exact('EMERGENCY_STOP_LATCHED'),
+    examples: ['EMERGENCY_STOP_LATCHED'],
     label: () => '긴급 정지가 걸려 있습니다',
-    action: () => '긴급 정지가 풀리기 전에는 신규 진입이 막힙니다',
+    remedy: () =>
+      remedy(
+        'exchange-manual',
+        '이 버전에는 긴급 정지를 해제하는 방법이 없습니다. 걸려 있는 동안 이 서버는 청산·손절을 포함해 어떤 주문도 보내지 않습니다',
+      ),
   },
   {
     key: 'send_off',
     rank: 1,
     match: exact('TRANSMISSION_BLOCKED'),
+    examples: ['TRANSMISSION_BLOCKED'],
     label: () => '실주문 전송이 꺼져 있습니다',
-    action: () => '상단 칩의 실주문 전송이 켜지기 전에는 주문이 나가지 않습니다',
+    remedy: () => remedy('none', '상단 칩의 실주문 전송이 켜지기 전에는 주문이 나가지 않습니다'),
   },
   {
     // The process-level execution policy fixed when the server started; the runtime send switch
@@ -86,20 +98,31 @@ const RULES: readonly Rule[] = [
     key: 'live_policy_off',
     rank: 1,
     match: exact('LIVE_TRADING_DISABLED'),
+    examples: ['LIVE_TRADING_DISABLED'],
     label: () => '이 서버에서는 실주문 실행이 허용되어 있지 않습니다',
-    action: () => '서버를 시작하는 방식으로만 바뀝니다 · 상단의 실주문 전송 스위치로는 풀리지 않습니다',
+    remedy: () => remedy('operator:server-setting', '상단의 실주문 전송 스위치로는 바뀌지 않습니다'),
   },
   {
     key: 'paused',
     rank: 1,
     match: exact('TRADING_CONTROL_PAUSED', 'ORDER_ADMISSION_BLOCKED'),
-    action: () => '거래 제어를 재개해야 풀립니다 · 이 앱에는 재개 조작이 없고 MCP trading_control로만 가능합니다 (긴급 정지 중에는 재개할 수 없습니다)',
+    examples: ['TRADING_CONTROL_PAUSED', 'ORDER_ADMISSION_BLOCKED'],
+    remedy: () =>
+      remedy(
+        'operator:resume-trading-control',
+        '재개는 서버가 실주문 실행을 허용하고 긴급 정지가 없을 때만 받아들여집니다',
+      ),
   },
   {
     key: 'grant',
     rank: 1,
     match: exact('LIVE_GRANT_INACTIVE'),
-    action: () => '거래 제어가 실행 중이어야 풀립니다 (시작 또는 재개) · 이 앱에는 그 조작이 없고 MCP trading_control로만 가능합니다',
+    examples: ['LIVE_GRANT_INACTIVE'],
+    remedy: () =>
+      remedy(
+        'operator:resume-trading-control',
+        '거래 제어가 실행 중이어야 풀립니다. 시작·재개는 서버가 실주문 실행을 허용하고 긴급 정지가 없을 때만 받아들여집니다',
+      ),
   },
   {
     // The risk guard refused the order effect right before sending (paused or emergency stop).
@@ -107,46 +130,61 @@ const RULES: readonly Rule[] = [
     key: 'effect_authorization',
     rank: 1,
     match: exact('EFFECT_AUTHORIZATION_BLOCKED'),
+    examples: ['EFFECT_AUTHORIZATION_BLOCKED'],
   },
   {
     key: 'account_flow',
     rank: 2,
     match: (code) => ACCOUNT_FLOW_CODES.has(code) || ACCOUNT_FLOW_CODES.has(recoveryHeadOf(code) ?? ''),
+    examples: ['LIVE_ACCOUNT_FLOW_UNRECONCILED', 'RECOVERY:LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION'],
     label: () => '계좌 잔고가 장부와 다릅니다',
-    action: () => '입금/출금을 인정하거나 잔고가 다시 맞으면 일시정지로 돌아옵니다',
+    remedy: () =>
+      remedy(
+        'operator:acknowledge-flow',
+        '코인 수량 차이는 이 앱에서 풀 수 없고, 이후 읽은 값이 장부와 다시 맞을 때만 풀립니다 (거래소에서 직접 사고판 경우도 계좌 전체의 차이로 모든 LIVE 세션을 멈춥니다)',
+      ),
   },
   {
     key: 'recovery:readback',
     keyOf: (code) => `recovery:readback:${recoveryHeadOf(code)}`,
     rank: 3,
     match: (code) => READBACK_RECOVERY_HEADS.has(recoveryHeadOf(code) ?? ''),
+    examples: [
+      'RECOVERY:PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK',
+      'RECOVERY:ORDER_READBACK_REQUIRED',
+    ],
     label: (code) => describeRecoveryReason(recoveryHeadOf(code) ?? code),
-    action: (code) => recoveryRestore(recoveryHeadOf(code)),
+    remedy: (code) => recoveryRemedy(recoveryHeadOf(code)),
   },
   {
     key: 'order_reconciliation',
     rank: 4,
     match: exact('RECONCILIATION_REQUIRED', 'UNRESOLVED_VENUE_ORDER_READBACK_REQUIRED'),
-    action: () => '미확정 주문의 대조가 끝나면 풀립니다 · 실계좌 조회·대조 탭에서 확인하세요',
+    examples: ['RECONCILIATION_REQUIRED', 'UNRESOLVED_VENUE_ORDER_READBACK_REQUIRED'],
+    remedy: () =>
+      remedy('wait-server', '미확정 주문의 대조가 끝나면 풀립니다. 결과는 실계좌 조회·대조 탭에서 볼 수 있습니다'),
   },
   {
     key: 'account_recovery',
     rank: 4,
     match: exact('PRIVATE_ACCOUNT_RECOVERY_REQUIRED'),
-    action: () => '계좌 연결이 복구되면 풀립니다',
+    examples: ['PRIVATE_ACCOUNT_RECOVERY_REQUIRED'],
+    remedy: () => remedy('wait-server', '계좌 연결이 복구되면 풀립니다'),
   },
   {
     key: 'balance_stale',
     rank: 4,
     match: (code) => code.startsWith('BALANCE_SNAPSHOT_NOT_FRESH'),
-    action: () => '잔고 관측이 갱신되면 풀립니다',
+    examples: ['BALANCE_SNAPSHOT_NOT_FRESH:Stale'],
+    remedy: () => remedy('wait-server', '잔고 관측이 갱신되면 풀립니다'),
   },
   {
     key: 'data',
     rank: 5,
     match: (code) =>
       code.startsWith('FINALIZED_FEED_NOT_FRESH') || code === 'DATA_NOT_READY' || code === 'DATA_BLOCKED_OR_STALE',
-    action: () => '시세 연결과 확정 봉이 갱신되면 풀립니다',
+    examples: ['FINALIZED_FEED_NOT_FRESH:Stale', 'DATA_NOT_READY', 'DATA_BLOCKED_OR_STALE'],
+    remedy: () => remedy('wait-server', '시세 연결과 확정 봉이 갱신되면 풀립니다'),
   },
   {
     // Candle gaps and absence-proof failures: the feed's own problem, ranked with it.
@@ -156,13 +194,28 @@ const RULES: readonly Rule[] = [
     keyOf: (code) => `recovery:${recoveryHeadOf(code)}`,
     rank: 5,
     match: (code) => recoveryHeadOf(code) !== null,
+    examples: [
+      'RECOVERY:MISSING_FINALIZED_CANDLE_GAP',
+      'RECOVERY:FIRST_POST_START_CANDLE_MISSING',
+      'RECOVERY:CANDLE_BACKLOG_EXCEEDS_FEED_PAGE',
+      'RECOVERY:PROVIDER_ABSENCE_PROOF_CONTRADICTED',
+      'RECOVERY:PROVIDER_ABSENCE_EVIDENCE_CORRUPT',
+      'RECOVERY:PROVIDER_ABSENCE_EVIDENCE_OVER_LIMIT',
+      'RECOVERY:PROVIDER_ABSENCE_EVIDENCE_FUTURE_DATED',
+      'RECOVERY:PROVIDER_ABSENCE_CONFIRMATION_TIMEOUT',
+      'RECOVERY:AWAITING_PROVIDER_ABSENCE_CONFIRMATION',
+      'RECOVERY:LIVE_TRADING_DISABLED',
+      'RECOVERY:LIVE_GRANT_INACTIVE',
+      'RECOVERY:SOMETHING_NEW',
+    ],
     label: (code) => describeRecoveryReason(recoveryHeadOf(code) ?? code),
-    action: (code) => recoveryRestore(recoveryHeadOf(code)),
+    remedy: (code) => recoveryRemedy(recoveryHeadOf(code)),
   },
   {
     key: 'loss_basis',
     rank: 6,
     match: exact('LOSS_REFERENCE_UNAVAILABLE'),
+    examples: ['LOSS_REFERENCE_UNAVAILABLE'],
   },
   // Each limit is its own condition, so each keeps its own row.
   ...[
@@ -172,25 +225,42 @@ const RULES: readonly Rule[] = [
     'ASSET_EXPOSURE_UNKNOWN',
     'OPEN_ORDER_LIMIT_REACHED',
     'INTERVAL_ORDER_LIMIT_REACHED',
-  ].map((code): Rule => ({ key: code, rank: 6, match: exact(code) })),
+  ].map((code): Rule => ({ key: code, rank: 6, match: exact(code), examples: [code] })),
   {
     key: 'not_running',
     rank: 7,
     match: exact('SESSION_NOT_RUNNING', 'EXECUTION_NOT_RUNNING'),
+    examples: ['SESSION_NOT_RUNNING', 'EXECUTION_NOT_RUNNING'],
   },
   {
     key: 'condition',
     rank: 8,
     match: exact('MARKET_CONDITION_UNMET', 'ENTRY_EVIDENCE_UNAVAILABLE', 'NO_RECORDED_ENTRY_REQUEST'),
+    examples: ['MARKET_CONDITION_UNMET', 'ENTRY_EVIDENCE_UNAVAILABLE', 'NO_RECORDED_ENTRY_REQUEST'],
   },
 ];
+
+/**
+ * The codes each rule is exercised with, for the structural table in `remedies.test.ts`: a rule
+ * that names a step must list a code there, so a market-affecting remedy cannot live outside it.
+ */
+export const CAUSE_RULE_EXAMPLES: ReadonlyArray<{ key: string; examples: readonly string[] }> = RULES.map(
+  ({ key, examples }) => ({ key, examples }),
+);
+
+/** The step a code carries on the cause ladder, rendered from its typed remedy. */
+export function causeRemedyOf(code: string): Remedy {
+  const rule = RULES.find((candidate) => candidate.match(code));
+  if (rule) return rule.remedy?.(code) ?? remedy('none');
+  return knownBlockCodeLabel(code) === null ? remedy('none', UNKNOWN_DESCRIPTION) : remedy('none');
+}
 
 /**
  * A code this build cannot name is read right after the emergency stop and the control and
  * sending causes (rank 1), because nothing is known about what it blocks.
  */
 const UNKNOWN_RANK = 1.5;
-const UNKNOWN_ACTION = '알 수 없는 차단 사유 · 서버 로그를 확인하세요';
+const UNKNOWN_DESCRIPTION = '알 수 없는 차단 사유 · 서버 로그를 확인하세요';
 
 /** Flattens a typed category to `{ code, label }`; the code is what the backend actually sent. */
 function normalize(reason: EntryBlockCategory | string): { code: string; label: string | null } {
@@ -222,6 +292,7 @@ export function deriveCauseLadder(
       continue;
     }
     const named = rule?.label?.(code) ?? typedLabel ?? knownBlockCodeLabel(code);
+    const step = rule ? (rule.remedy?.(code) ?? remedy('none')) : named === null ? remedy('none', UNKNOWN_DESCRIPTION) : remedy('none');
     byKey.set(key, {
       // Unnamed codes are read early; a code with a typed label but no rule goes last.
       rank: rule?.rank ?? (named === null ? UNKNOWN_RANK : 9),
@@ -229,7 +300,8 @@ export function deriveCauseLadder(
         key,
         codes: [code],
         label: named ?? code,
-        action: rule?.action ? rule.action(code) : named === null ? UNKNOWN_ACTION : null,
+        action: renderRemedy(step),
+        remedy: step,
         known: named !== null,
       },
     });

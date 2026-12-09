@@ -4,6 +4,7 @@ import type {
   LiveOpsBundleResponse,
 } from '@/lib/contracts';
 import { decimalSign } from '@/lib/decimal';
+import { remedy, renderRemedy, type Remedy } from './remedy';
 
 /**
  * "Is the open position being managed right now, and if not, why."
@@ -494,6 +495,9 @@ const RECOVERY_REASON_KO: Record<string, string> = {
   LIVE_GRANT_INACTIVE: '세션을 시작할 때 거래 제어가 실행 중이 아니어서 세션이 멈췄습니다',
 };
 
+/** The recovery reasons this build explains; every one needs a pinned remedy kind in `remedies.test.ts`. */
+export const KNOWN_RECOVERY_HEADS: readonly string[] = Object.keys(RECOVERY_REASON_KO);
+
 function recoveryHead(code: string): string {
   return code.split(':', 1)[0] ?? code;
 }
@@ -518,35 +522,90 @@ const NOT_RESUMABLE_RECOVERY: ReadonlySet<string> = new Set([
   'PROVIDER_ABSENCE_CONFIRMATION_TIMEOUT',
 ]);
 
-export function recoveryRestore(code: string | null): string {
-  if (code === null) return '복구 사유가 기록되지 않았습니다. 세션 상태를 확인하세요';
+/** What the session's own state adds to a recovery reason: a user pause or stop outlives the reason. */
+export interface RecoveryContext {
+  state?: string | null;
+}
+
+const RESTART_CONDITIONS =
+  '거래 제어가 실행 중이고 서버가 실주문 실행을 허용하며, 잔고·시세가 최신이고 미확정 주문이 없고 손실 기준이 검증되어야 합니다';
+
+export function recoveryRemedy(code: string | null, context: RecoveryContext = {}): Remedy {
+  if (code === null) return remedy('none', '복구 사유가 기록되지 않았습니다. 세션 상태를 확인하세요');
   const head = recoveryHead(code);
-  if (NOT_RESUMABLE_RECOVERY.has(head)) {
-    return '이 세션은 재개할 수 없습니다. 중지하고 새 세션을 시작하세요';
-  }
+  if (NOT_RESUMABLE_RECOVERY.has(head)) return remedy('operator:new-session', '이 세션은 재개할 수 없습니다');
   switch (head) {
     case 'PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK':
-      return '재시작 뒤 대조가 끝나면 세션이 스스로 RUNNING으로 돌아옵니다. 서버가 실주문 실행을 허용하고, 거래 제어가 실행 중이며(일시정지·긴급 정지 아님), 잔고·시세가 최신이고 미확정 주문이 없어야 합니다';
+      // A restart never leaves trading control running (a running one is paused at start-up), so
+      // the session cannot come back until control is started or resumed.
+      return context.state === 'PAUSED' || context.state === 'STOPPED'
+        ? remedy(
+            'operator:resume-session',
+            `재시작 뒤 거래 제어는 실행 중으로 남지 않습니다. 복구 사유가 풀리려면 ${RESTART_CONDITIONS}. 사유가 풀려도 일시정지였던 세션은 일시정지로 남습니다`,
+          )
+        : remedy(
+            'operator:resume-trading-control',
+            `재시작 뒤 거래 제어는 실행 중으로 남지 않습니다. 서버가 세션을 RUNNING으로 되돌리려면 ${RESTART_CONDITIONS}`,
+          );
     case 'ORDER_READBACK_REQUIRED':
-      return '주문 대조가 끝나면 세션이 스스로 풀립니다. 계좌의 모든 주문이 종료되고, 거래 제어가 실행 중이며, 잔고·시세가 최신이어야 합니다';
+      return remedy(
+        'wait-server',
+        '주문 대조가 끝나면 서버가 풀어 줍니다. 계좌의 모든 주문이 종료되고, 거래 제어가 실행 중이며, 잔고·시세가 최신이어야 합니다',
+      );
     case 'LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION':
-      return '입출금을 인정하거나 잔고가 장부와 다시 맞으면 일시정지로 돌아옵니다. 그다음 직접 재개해야 합니다';
+      return remedy(
+        'operator:acknowledge-flow',
+        '코인 수량 차이는 이 앱에서 풀 수 없고, 이후 읽은 값이 장부와 다시 맞을 때만 풀립니다',
+      );
     case 'LIVE_TRADING_DISABLED':
-      return '이 세션은 재개할 수 없습니다. 서버의 실주문 실행 허용은 서버를 시작하는 방식으로만 바뀝니다';
+      return remedy('operator:server-setting', '이 세션은 재개할 수 없습니다. 서버가 실주문 실행을 허용하지 않아 멈췄습니다');
     case 'LIVE_GRANT_INACTIVE':
-      return '이 세션은 재개할 수 없습니다. 중지하고, 거래 제어가 실행 중일 때 새 세션을 시작하세요';
+      return remedy(
+        'operator:new-session',
+        '이 세션은 재개할 수 없고 중지만 가능합니다. 새 LIVE 세션은 거래 제어가 실행 중이고 서버가 실주문 실행을 허용하며 긴급 정지가 없을 때만 승인 대기 없이 시작됩니다',
+      );
     case 'AWAITING_PROVIDER_ABSENCE_CONFIRMATION':
-      return '거래소 확인이 오기를 기다리세요. 허용 시간을 넘기면 세션이 복구 상태로 바뀝니다';
+      return remedy(
+        'wait-server',
+        '거래소의 거래 없는 분 확인을 기다리는 중이며, 허용 시간을 넘기면 세션이 복구 상태로 바뀝니다',
+      );
     default:
-      return '이 앱이 해석하지 못하는 복구 사유입니다. 세션 상태와 서버 로그를 확인하세요';
+      return remedy('none', '이 앱이 해석하지 못하는 복구 사유입니다. 세션 상태와 서버 로그를 확인하세요');
   }
+}
+
+export function recoveryRestore(code: string | null, context: RecoveryContext = {}): string {
+  return renderRemedy(recoveryRemedy(code, context)) ?? '';
+}
+
+/**
+ * The step for a held position whose session is paused or needs reconciliation, specific to
+ * why it is held. `null` when the session is in neither state.
+ */
+export function unevaluatedHeldRemedy(m: PositionManagement): Remedy | null {
+  if (m.sessionState === 'PAUSED') {
+    if (m.recoveryReason) {
+      return withPrefix('복구 사유가 있어 재개할 수 없습니다', recoveryRemedy(m.recoveryReason, { state: 'PAUSED' }));
+    }
+    return m.canResume === true
+      ? remedy('operator:resume-session')
+      : remedy('exchange-manual', '서버가 지금은 재개할 수 있다고 알리지 않았습니다');
+  }
+  if (m.sessionState === 'NEEDS_RECONCILIATION') {
+    return m.recoveryReason
+      ? recoveryRemedy(m.recoveryReason, { state: 'NEEDS_RECONCILIATION' })
+      : remedy('none', '복구 사유가 기록되지 않았습니다. 세션 상태를 확인하세요');
+  }
+  return null;
 }
 
 export interface ReasonCopy {
   /** What is happening, in plain Korean. */
   sentence: string;
-  /** How to restore management. The "protect the position now" step comes first and is fixed. */
+  /** How to restore management, rendered from `remedy`. The "protect the position now" step comes first and is fixed. */
   restore: string;
+  /** The typed step behind `restore`; `remedies.test.ts` pins its kind per reason. */
+  remedy: Remedy;
 }
 
 /** The one thing that protects the position while management is lost. */
@@ -569,109 +628,121 @@ function freshnessKo(detail: string | null): string {
   return detail && FRESHNESS_KO[detail] ? FRESHNESS_KO[detail]! : `알 수 없음(${detail ?? '—'})`;
 }
 
+type ReasonEntry = (m: PositionManagement, detail: string | null) => { sentence: string; remedy: Remedy };
+
+const NEW_LIVE_START =
+  '새 LIVE 세션은 거래 제어가 실행 중이고 서버가 실주문 실행을 허용하며 긴급 정지가 없을 때만 승인 대기 없이 시작됩니다';
+
 /**
  * One entry per reason code. Adding a reason (for example "awaiting the
  * exchange's confirmation since T") is one new code plus one entry here.
+ * The restore text is always rendered from the entry's typed remedy.
  */
-const REASON_COPY: Record<
-  ManagementReasonCode,
-  (m: PositionManagement, detail: string | null) => ReasonCopy
-> = {
+const REASON_COPY: Record<ManagementReasonCode, ReasonEntry> = {
   SESSION_RECOVERY: (m) => ({
     sentence: m.recoveryReason
       ? `세션이 복구 상태입니다: ${describeRecoveryReason(m.recoveryReason)}`
       : '세션이 복구 상태입니다 (사유 미기록)',
-    restore: recoveryRestore(m.recoveryReason),
+    remedy: recoveryRemedy(m.recoveryReason, { state: m.sessionState }),
   }),
   SESSION_PAUSED: (m) => ({
     sentence: m.recoveryReason
       ? `세션이 일시정지 상태입니다 (복구 사유 있음): ${describeRecoveryReason(m.recoveryReason)}`
       : '세션이 일시정지 상태입니다',
-    restore: m.recoveryReason
-      ? `복구 사유가 있어 재개할 수 없습니다. ${recoveryRestore(m.recoveryReason)}`
+    remedy: m.recoveryReason
+      ? withPrefix('복구 사유가 있어 재개할 수 없습니다', recoveryRemedy(m.recoveryReason, { state: m.sessionState }))
       : m.canResume === true
-        ? '세션을 재개하세요'
-        : '지금은 재개할 수 없습니다. 차단 사유를 해소해 재개하거나 새 세션을 시작하세요',
+        ? remedy('operator:resume-session')
+        : remedy('operator:resume-session', '서버가 재개할 수 있다고 알리지 않았습니다. 차단 사유가 풀려야 재개할 수 있습니다'),
   }),
   SESSION_STOPPED: (m) => ({
     sentence: m.recoveryReason
       ? `세션이 종료되었습니다: ${describeRecoveryReason(m.recoveryReason)}`
       : '세션이 종료되었습니다',
-    restore: '종료된 세션은 재개할 수 없습니다. 새 세션을 시작하세요',
+    remedy: remedy('operator:new-session', '종료된 세션은 재개할 수 없습니다'),
   }),
   SESSION_BLOCKED_APPROVAL: () => ({
     sentence: '세션이 승인 대기 상태입니다',
-    restore: '이 세션은 재개할 수 없습니다 (종료만 가능). 중지하고 새 세션을 시작하세요',
+    remedy: remedy('operator:new-session', `이 세션은 재개할 수 없고 중지만 가능합니다. ${NEW_LIVE_START}`),
   }),
   SESSION_FAULTED: () => ({
     sentence: '세션에 장애가 발생했습니다',
-    restore: '원인을 확인하고 새 세션을 시작하세요',
+    remedy: remedy('operator:new-session', `이 세션은 재개할 수 없고 중지만 가능합니다. ${NEW_LIVE_START}`),
   }),
   SESSION_STATE_UNRECOGNISED: (_m, detail) => ({
     sentence: `알 수 없는 세션 상태입니다 (${detail ?? '—'})`,
-    restore: '세션 상태를 직접 확인하세요',
+    remedy: remedy('none', '세션 상태를 직접 확인하세요'),
   }),
   LIVE_POLICY_OFF: () => ({
     sentence: '이 서버 프로세스에서는 실주문 실행이 허용되어 있지 않습니다',
-    restore: '서버를 시작하는 방식으로만 바뀝니다 · 실주문 전송 스위치로는 풀리지 않습니다',
+    remedy: remedy('operator:server-setting', '실주문 전송 스위치로는 바뀌지 않습니다'),
   }),
   SEND_SWITCH_OFF: () => ({
     sentence: '전송 스위치가 꺼져 있습니다',
-    restore:
-      '실주문 전송 스위치를 켜세요. 켜기만으로는 세션이나 계좌 주문 승인이 재개되지 않으므로 두 상태도 함께 확인하세요',
+    remedy: remedy(
+      'none',
+      '전송 스위치는 상단의 실주문 전송 칩에서 바꿉니다. 켜기만으로는 세션이나 계좌 주문 승인이 재개되지 않으므로 두 상태도 함께 확인하세요',
+    ),
   }),
   ADMISSION_PAUSED: () => ({
     sentence: '계좌 전체의 주문 승인이 정지되어 있습니다',
-    restore:
-      '거래 제어를 재개해야 풀립니다. 이 앱에는 재개 조작이 없고 MCP trading_control의 재개로만 가능하며, 서버가 실주문 실행을 허용하고 긴급 정지가 없을 때만 받아들여집니다',
+    remedy: remedy(
+      'operator:resume-trading-control',
+      '재개는 서버가 실주문 실행을 허용하고 긴급 정지가 없을 때만 받아들여집니다',
+    ),
   }),
   EMERGENCY_LATCHED: () => ({
     sentence: '긴급 정지가 걸려 있습니다',
-    restore: '긴급 정지는 이 앱에서 해제할 수 없습니다. 전송 스위치를 켜거나 거래 제어를 시작·재개해도 풀리지 않습니다',
+    remedy: remedy(
+      'exchange-manual',
+      '이 버전에는 긴급 정지를 해제하는 방법이 없습니다. 걸려 있는 동안 이 서버는 청산·손절을 포함해 어떤 주문도 보내지 않습니다. 전송 스위치나 거래 제어로는 풀리지 않습니다',
+    ),
   }),
   LIVE_GRANT_INACTIVE: () => ({
     sentence: '실주문 권한이 활성 상태가 아닙니다',
-    restore:
-      '거래 제어가 실행 중이어야 풀립니다 (시작 또는 재개). 이 앱에는 그 조작이 없고 MCP trading_control로만 가능하며, 서버가 실주문 실행을 허용하고 긴급 정지가 없을 때만 받아들여집니다',
+    remedy: remedy(
+      'operator:resume-trading-control',
+      '거래 제어가 실행 중이어야 풀립니다. 시작·재개는 서버가 실주문 실행을 허용하고 긴급 정지가 없을 때만 받아들여집니다',
+    ),
   }),
   EXIT_ORDERS_BLOCKED: (_m, detail) => ({
     sentence: `청산 주문도 승인되지 않습니다${detail ? ` (${detail})` : ' (차단 사유 미기록)'}`,
-    restore: '차단 사유를 해소하세요. 손실 기준만의 차단이라도 잔고가 최신이어야 청산이 허용됩니다',
+    remedy: remedy('none', '차단 사유가 풀려야 합니다. 손실 기준만의 차단이라도 잔고가 최신이어야 청산이 허용됩니다'),
   }),
   UNRESOLVED_ORDER: () => ({
     sentence: '계좌에 확정되지 않은 주문이 있어 새 주문(청산 포함)이 승인되지 않습니다',
-    restore: '미확정 주문의 조회·대조가 끝나기를 기다리고 결과를 확인하세요',
+    remedy: remedy('wait-server', '미확정 주문의 조회·대조가 끝나면 풀립니다. 결과는 실계좌 조회·대조 탭에서 볼 수 있습니다'),
   }),
   OPEN_ORDER_LIMIT: (_m, detail) => ({
     sentence: `미체결 주문 한도에 도달해 청산 주문도 승인되지 않습니다${detail ? ` (${detail})` : ''}`,
-    restore: '미체결 주문이 체결되거나 취소되기를 기다리세요',
+    remedy: remedy('wait-server', '미체결 주문이 체결되거나 취소되면 풀립니다'),
   }),
   INTERVAL_ORDER_LIMIT: (_m, detail) => ({
     sentence:
       detail === 'unknown'
         ? '이번 봉의 주문 횟수를 확인하지 못해 청산이 승인되지 않을 수 있습니다'
         : `이번 봉의 주문 횟수 한도에 도달해 청산이 이번 봉에는 승인되지 않습니다${detail ? ` (${detail})` : ''}`,
-    restore: '다음 봉에서 청산이 다시 평가됩니다',
+    remedy: remedy('wait-server', '다음 봉에서 청산이 다시 평가됩니다'),
   }),
   BALANCE_NOT_FRESH: (_m, detail) => ({
     sentence: `잔고 확인이 최신이 아닙니다 (${freshnessKo(detail)}). 최신이 아니면 청산 주문이 승인되지 않습니다`,
-    restore: '잔고 갱신을 기다리세요. 계속되면 업비트 연결을 확인하세요',
+    remedy: remedy('wait-server', '잔고가 다시 읽히면 풀립니다. 계속되면 업비트 연결을 확인하세요'),
   }),
   FEED_NOT_FRESH: (_m, detail) => ({
     sentence: `확정 시세가 최신이 아닙니다 (${freshnessKo(detail)}). 최신이 아니면 청산 주문이 승인되지 않습니다`,
-    restore: '시세 갱신을 기다리세요. 계속되면 시세 연결을 확인하세요',
+    remedy: remedy('wait-server', '시세가 다시 들어오면 풀립니다. 계속되면 시세 연결을 확인하세요'),
   }),
   ADMISSION_UNRECOGNISED: (_m, detail) => ({
     sentence: `알 수 없는 주문 승인 차단 사유입니다 (${detail ?? '—'})`,
-    restore: '차단 사유를 직접 확인하세요. 이 화면은 그 사유를 해석하지 못합니다',
+    remedy: remedy('none', '이 화면은 그 사유를 해석하지 못합니다. 차단 사유를 직접 확인하세요'),
   }),
   CANDLE_STALE: (m) => ({
     sentence: `마지막 확정 봉이 허용 ${formatSpan(m.maxFeedAgeSeconds)}보다 오래되었습니다. 거래소의 거래 없는 분 확인을 기다리는 중일 수도 있습니다`,
-    restore: '시세 연결을 확인하세요. 허용 시간을 넘기면 세션이 복구 상태로 바뀔 수 있습니다',
+    remedy: remedy('none', '시세 연결을 확인하세요. 허용 시간을 넘기면 세션이 복구 상태로 바뀔 수 있습니다'),
   }),
   NO_FINALIZED_CANDLE: () => ({
     sentence: '확정 봉 기록이 없어 손절 평가를 확인할 수 없습니다',
-    restore: '시세 연결을 확인하세요',
+    remedy: remedy('none', '시세 연결을 확인하세요'),
   }),
   POSITION_UNKNOWN: (_m, detail) => ({
     sentence:
@@ -680,17 +751,22 @@ const REASON_COPY: Record<
         : detail === 'view-stale'
           ? '보유 수량을 확인하지 못했습니다: 화면의 상태가 오래되었습니다'
           : '보유 수량을 확인하지 못했습니다',
-    restore: '업비트 실계좌 조회로 보유 여부를 확인하세요',
+    remedy: remedy('none', '업비트 실계좌 조회로 보유 여부를 확인하세요'),
   }),
   VIEW_STALE: () => ({
     sentence: '화면의 상태가 오래되었습니다',
-    restore: '새로고침해 최신 상태를 확인하세요',
+    remedy: remedy('refresh'),
   }),
   STOP_LOSS_NOT_ARMED: () => ({
     sentence: '강제 손절이 설정되어 있지만 작동하지 않습니다 (기준가 없음)',
-    restore: '전략의 손절 설정과 평균 매수가를 확인하세요',
+    remedy: remedy('none', '전략의 손절 설정과 평균 매수가를 확인하세요'),
   }),
 };
+
+/** Puts a fact in front of a remedy's own description, keeping its kind. */
+function withPrefix(prefix: string, base: Remedy): Remedy {
+  return { kind: base.kind, description: base.description ? `${prefix}. ${base.description}` : prefix };
+}
 
 const NOTE_COPY: Record<ManagementNoteCode, (m: PositionManagement, detail: string | null) => string> = {
   SESSION_RECOVERY: (m) =>
@@ -705,7 +781,8 @@ const NOTE_COPY: Record<ManagementNoteCode, (m: PositionManagement, detail: stri
 };
 
 export function copyForReason(reason: ManagementReason, m: PositionManagement): ReasonCopy {
-  return REASON_COPY[reason.code](m, reason.detail);
+  const { sentence, remedy: step } = REASON_COPY[reason.code](m, reason.detail);
+  return { sentence, restore: renderRemedy(step) ?? '', remedy: step };
 }
 
 export function copyForNote(note: ManagementNote, m: PositionManagement): string {

@@ -452,17 +452,26 @@ describe('operator copy', () => {
     return management.reasons.map((reason) => copyForReason(reason, management));
   }
 
-  it('does not tell the operator to start a new session after a restart readback', () => {
+  it('says a restart recovery needs trading control started or resumed, and is not a wait', () => {
     const [first] = copy(
       heldSession({
         state: 'NEEDS_RECONCILIATION',
         recovery_reason: 'PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK',
       }),
     );
-    expect(first!.restore).toContain('스스로 RUNNING으로 돌아옵니다');
-    expect(first!.restore).not.toContain('새 세션');
-    // No action is named: it clears by itself once the server's own conditions hold.
-    expect(first!.restore).not.toMatch(/허용하세요|켜세요|재개하세요/);
+    expect(first!.remedy.kind).toBe('operator:resume-trading-control');
+    expect(first!.restore).toContain('재시작 뒤 거래 제어는 실행 중으로 남지 않습니다');
+    expect(first!.restore).toContain('거래 제어가 실행 중이고');
+    expect(first!.restore).toContain('이 앱 화면에는 그 조작이 없습니다');
+    expect(first!.restore).not.toMatch(/스스로|기다리세요|새 세션/);
+  });
+
+  it('keeps a paused session paused after its restart reason clears', () => {
+    const [first] = copy(
+      heldSession({ state: 'PAUSED', recovery_reason: 'PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK' }),
+    );
+    expect(first!.remedy.kind).toBe('operator:resume-session');
+    expect(first!.restore).toContain('일시정지였던 세션은 일시정지로 남습니다');
   });
 
   it('says a candle-gap session cannot be resumed', () => {
@@ -471,20 +480,21 @@ describe('operator copy', () => {
     );
     expect(first!.restore).toContain('재개할 수 없습니다');
     expect(first!.restore).toContain('새 세션');
+    expect(first!.restore).toContain('이 앱이 체결로 기록한 포지션');
   });
 
   it('does not offer resume for a paused session that has a recovery reason', () => {
     const [first] = copy(heldSession({ state: 'PAUSED', recovery_reason: 'ORDER_READBACK_REQUIRED' }));
     expect(first!.restore).toContain('재개할 수 없습니다');
-    expect(first!.restore).not.toMatch(/세션을 재개하세요/);
+    expect(first!.remedy.kind).toBe('wait-server');
   });
 
   it('offers resume only when the backend says can_resume', () => {
     const can = heldSession({ state: 'PAUSED' });
     can.account_risk!.capabilities.can_resume = true;
-    expect(copy(can)[0]!.restore).toBe('세션을 재개하세요');
+    expect(copy(can)[0]!.restore).toBe('세션은 직접 재개해야 합니다');
     const cannot = heldSession({ state: 'PAUSED' });
-    expect(copy(cannot)[0]!.restore).toContain('지금은 재개할 수 없습니다');
+    expect(copy(cannot)[0]!.restore).toContain('서버가 재개할 수 있다고 알리지 않았습니다');
   });
 
   it('says turning the switch on alone does not resume admission or sessions', () => {
@@ -492,11 +502,13 @@ describe('operator copy', () => {
     expect(first!.restore).toContain('켜기만으로는');
   });
 
-  it('keeps the emergency step neutral', () => {
+  it('says the emergency stop cannot be cleared in this version and that no order leaves while it is set', () => {
     const [first] = copy(heldSession(), { emergencyLatched: true });
-    expect(first!.restore).toContain('이 앱에서 해제할 수 없습니다');
-    expect(first!.restore).toContain('시작·재개해도 풀리지 않습니다');
-    expect(first!.restore).not.toContain('새 세션');
+    expect(first!.remedy.kind).toBe('exchange-manual');
+    expect(first!.restore).toContain('이 버전에는 긴급 정지를 해제하는 방법이 없습니다');
+    expect(first!.restore).toContain('청산·손절을 포함해 어떤 주문도 보내지 않습니다');
+    expect(first!.restore).toContain('업비트에서 직접');
+    expect(first!.restore).not.toMatch(/이 앱에서 해제할 수 없습니다|새 세션/);
   });
 
   it('names the server start-up policy, not the send switch, when execution is not permitted', () => {
@@ -505,8 +517,9 @@ describe('operator copy', () => {
     expect(codes(management)).toEqual(['LIVE_POLICY_OFF']);
     const [first] = management.reasons.map((reason) => copyForReason(reason, management));
     expect(first!.sentence).toContain('이 서버 프로세스에서는 실주문 실행이 허용되어 있지 않습니다');
-    expect(first!.restore).toContain('서버를 시작하는 방식으로만 바뀝니다');
-    expect(first!.restore).toContain('전송 스위치로는 풀리지 않습니다');
+    expect(first!.restore).toContain('서버 시작 설정(--live-order-control)');
+    expect(first!.restore).toContain('"Trading MCP 노출"');
+    expect(first!.restore).toContain('전송 스위치로는 바뀌지 않습니다');
     expect(first!.restore).not.toMatch(/스위치를 켜세요/);
   });
 
@@ -519,7 +532,8 @@ describe('operator copy', () => {
   it('does not tell the operator to turn on a switch that the server will not allow, or to allow what it will not', () => {
     const [admission] = copy(heldSession(), { orderAdmissionBlocked: true });
     expect(admission!.restore).not.toContain('설정에서');
-    expect(admission!.restore).toContain('MCP trading_control');
+    expect(admission!.restore).toContain('이 앱 화면에는 그 조작이 없습니다');
+    expect(admission!.restore).not.toContain('MCP');
     expect(admission!.restore).toContain('긴급 정지가 없을 때');
     const grant = heldSession({}, { riskOverrides: { live_grant_active: false } });
     const [first] = copy(grant);
@@ -529,8 +543,10 @@ describe('operator copy', () => {
 
   it('says a session held for approval cannot be resumed', () => {
     const [first] = copy(heldSession({ state: 'BLOCKED_APPROVAL' as never }));
-    expect(first!.restore).toContain('재개할 수 없습니다');
+    expect(first!.restore).toContain('재개할 수 없고 중지만 가능합니다');
     expect(first!.restore).not.toContain('승인 절차');
+    // A new LIVE start is admitted only when trading control is running and nothing latches it.
+    expect(first!.restore).toContain('거래 제어가 실행 중이고 서버가 실주문 실행을 허용하며 긴급 정지가 없을 때만');
   });
 });
 

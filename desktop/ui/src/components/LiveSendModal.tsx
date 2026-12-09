@@ -101,7 +101,7 @@ export function LiveSendModal() {
       open={liveSendModalOpen}
       onClose={() => setLiveSendModalOpen(false)}
       title="실주문 전송 스위치 (live_order_control)"
-      subtitle="프로세스 재시작 시 항상 OFF로 초기화됩니다 · 자동화 세션 시작/재개 및 E-STOP 해제와 분리됨"
+      subtitle="프로세스 재시작 시 항상 OFF로 초기화됩니다 · 자동화 세션 시작/재개와 분리됨"
     >
       {!client ? (
         <ErrorBanner message="Desktop 루프백 연결이 비활성 상태입니다. 시스템 · 저장소에서 연결을 확인하세요." />
@@ -159,7 +159,7 @@ export function LiveSendModal() {
               <span>안전 계약 고지</span>
             </div>
             <p className="text-[var(--foreground)] leading-relaxed">
-              ON 전환은 전략을 시작·재개하거나 E-STOP을 해제하지 않습니다.
+              ON 전환은 전략을 시작·재개하지 않습니다. 긴급 정지가 걸려 있으면 켜져 있어도 주문은 나가지 않습니다.
               OFF 전환은 신규 실주문 전송을 차단하고 진행 중 전송을 드레인하지만, 거래소 미체결 주문 취소나 보유 자산 청산을 수행하지 않습니다.
             </p>
           </div>

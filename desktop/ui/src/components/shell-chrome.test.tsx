@@ -150,7 +150,10 @@ describe('global strip priority', () => {
 
     const stopped = renderShell(<GlobalAuthorityBanner />, { client: latched });
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('긴급 정지 걸림'));
-    expect(strip(stopped.container)).toHaveTextContent('미체결 취소·보유 자산 청산 없음');
+    expect(strip(stopped.container)).toHaveTextContent('청산·손절을 포함해 어떤 주문도 보내지 않습니다');
+    expect(strip(stopped.container)).toHaveTextContent('이 버전에는 해제 방법이 없습니다');
+    expect(strip(stopped.container)).toHaveTextContent('미체결 주문은 취소되지 않습니다');
+    expect(strip(stopped.container)).toHaveTextContent('업비트에서 직접 처리해야 합니다');
     stopped.unmount();
 
     const sending = renderShell(<GlobalAuthorityBanner />, { client: fakeClient(replying(control(true))) });
@@ -222,7 +225,7 @@ describe('global strip priority', () => {
 });
 
 describe('emergency stop dialog and shortcuts', () => {
-  it('opens with an unchecked, focused acknowledgement and a re-read of the server state', async () => {
+  it('opens with the consequence first, focus on cancel, no typed input, and a re-read of the server state', async () => {
     // The countdown is driven by a fake clock that still advances, so the wait never depends on load.
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const trading = vi.fn(replying(control(false)));
@@ -230,15 +233,61 @@ describe('emergency stop dialog and shortcuts', () => {
       client: fakeClient(never, trading),
       estopModalOpen: true,
     });
-    const checkbox = screen.getByRole('checkbox');
-    expect(checkbox).toHaveFocus();
-    expect(checkbox).not.toBeChecked();
+    const dialog = screen.getByRole('dialog', { name: '긴급 정지' });
+    // Focus starts on the safe button, never on the destructive one.
+    expect(screen.getByRole('button', { name: '취소' })).toHaveFocus();
+    expect(dialog.querySelector('input, textarea, select')).toBeNull();
+    const consequences = screen.getByTestId('estop-consequences');
+    expect(consequences).toHaveTextContent('되돌릴 수 없습니다');
+    expect(consequences).toHaveTextContent('이 버전에는 긴급 정지를 해제하는 방법이 없습니다');
+    expect(consequences).toHaveTextContent('모든 LIVE 거래가 멈춘 채로 남습니다');
+    expect(consequences).toHaveTextContent('청산·손절을 포함해 어떤 주문도 나가지 않습니다');
+    expect(consequences).toHaveTextContent('포지션은 업비트에서 직접 처리해야 합니다');
+    expect(consequences).toHaveTextContent('미체결 주문도 취소되지 않습니다');
+    // The consequence is read before the snapshot and before any control.
+    const text = dialog.textContent ?? '';
+    expect(text.indexOf('되돌릴 수 없습니다')).toBeLessThan(text.indexOf('서버 스냅샷'));
     expect(trading).toHaveBeenCalled();
-    const run = screen.getByRole('button', { name: '긴급 정지 실행' });
+    const run = screen.getByRole('button', { name: /긴급 정지 실행/ });
     await waitFor(() => expect(screen.getByText(/유효 \d+초 남음/)).toBeInTheDocument(), { timeout: 5_000 });
-    expect(run).toBeDisabled();
-    fireEvent.click(checkbox);
+    // One explicit confirm: enabled by the fresh snapshot alone.
     expect(run).toBeEnabled();
+  });
+
+  it('lists the LIVE positions the session list shows, quantity as given and masked when privacy is on', async () => {
+    const session = (market: string, base: string | null, state = 'RUNNING') => ({
+      session_id: `s-${market}`,
+      account_identity: `acct-${market}`,
+      mode: 'LIVE',
+      market,
+      state,
+      account_risk: { balance: { base_total: base, freshness: 'FRESH' }, risk: {} },
+    });
+    const list = {
+      items: [session('KRW-BTC', '0.12340000'), session('KRW-XRP', '0', 'PAUSED'), session('KRW-ETH', null, 'PAUSED')],
+      returned_count: 3,
+      total_count: 3,
+    };
+    const client = fakeClient(never, vi.fn(replying(control(false))));
+    (client as unknown as { automationSessionList: unknown }).automationSessionList = vi.fn(async () => list);
+    renderShell(<EmergencyStopModal />, { client, estopModalOpen: true, balanceMasked: false });
+    const box = await screen.findByTestId('estop-positions');
+    await waitFor(() => expect(box).toHaveTextContent('KRW-BTC'));
+    expect(box).toHaveTextContent('보유 0.1234');
+    expect(box).not.toHaveTextContent('KRW-XRP');
+    // No readable balance: listed as unknown, never as flat.
+    expect(box).toHaveTextContent('KRW-ETH · 일시정지');
+    expect(box).toHaveTextContent('보유 여부 미확인');
+  });
+
+  it('says the position list could not be read instead of showing none', async () => {
+    const client = fakeClient(never, vi.fn(replying(control(false))));
+    (client as unknown as { automationSessionList: unknown }).automationSessionList = vi.fn(async () => {
+      throw new Error('down');
+    });
+    renderShell(<EmergencyStopModal />, { client, estopModalOpen: true });
+    await waitFor(() => expect(screen.getByTestId('estop-positions')).toHaveTextContent('세션 목록을 읽지 못했습니다'));
+    expect(screen.getByTestId('estop-positions')).not.toHaveTextContent('보유된 포지션이 없습니다');
   });
 
   it('opens on ⇧⌘. even from a text field, and ignores key repeat', () => {

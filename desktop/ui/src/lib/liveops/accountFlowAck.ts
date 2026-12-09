@@ -4,6 +4,7 @@ import type {
   AutomationAccountFlowAffectedSession,
   AutomationExternalAccountFlowProjection,
 } from '@/lib/contracts';
+import { remedy, renderRemedy, type Remedy } from './remedy';
 
 /**
  * Acknowledging an external deposit or withdrawal on a LIVE account (backend action
@@ -20,30 +21,47 @@ export const ACK_CONFIRMATION = 'ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW' as const;
  */
 export const ACK_PROJECTION_MAX_AGE_MS = 30_000;
 
-/** Why the projection says an acknowledgement is not possible, in operator Korean. */
-const BLOCKED_REASON_KO: Record<string, string> = {
-  NON_KRW_CURRENCY_DIFFERS: '원화 외 자산(코인 등)의 수량도 장부와 다릅니다. 원화 입출금만 인정할 수 있습니다',
-  NO_KRW_DIFFERENCE: '원화 차이가 없습니다. 인정할 입출금이 없습니다',
-  OPEN_OR_RESERVED_ORDERS: '미체결·예약된 주문이 있습니다. 주문이 모두 끝난 뒤 인정할 수 있습니다',
-  EMERGENCY_LATCHED: '긴급 정지가 걸려 있어 인정할 수 없습니다. 긴급 정지는 이 앱에서 해제할 수 없습니다',
-  ACTIVATION_REFERENCE_NOT_VERIFIED: '활성화 기준 평가액이 아직 검증되지 않았습니다',
+/**
+ * Why the projection says an acknowledgement is not possible, in operator Korean. Only a KRW
+ * difference can be acknowledged; the step, when there is one, is a typed remedy.
+ */
+const BLOCKED_REASONS: Record<string, Remedy> = {
+  NON_KRW_CURRENCY_DIFFERS: remedy(
+    'none',
+    '원화 외 자산(코인)의 수량도 장부와 다릅니다. 이 앱 밖에서 코인 수량이 바뀐 것은 이 앱에서 인정하거나 맞출 수 없고, 이후 읽은 값이 장부와 다시 맞을 때만 풀립니다',
+  ),
+  NO_KRW_DIFFERENCE: remedy('none', '원화 차이가 없습니다. 인정할 입출금이 없습니다'),
+  OPEN_OR_RESERVED_ORDERS: remedy('wait-server', '미체결·예약된 주문이 있습니다. 주문이 모두 끝난 뒤 인정할 수 있습니다'),
+  EMERGENCY_LATCHED: remedy(
+    'exchange-manual',
+    '긴급 정지가 걸려 있어 인정할 수 없습니다. 이 버전에는 긴급 정지를 해제하는 방법이 없고, 걸려 있는 동안 이 서버는 어떤 주문도 보내지 않습니다',
+  ),
+  ACTIVATION_REFERENCE_NOT_VERIFIED: remedy(
+    'wait-server',
+    '활성화 기준 평가액이 아직 검증되지 않았습니다. 서버가 실주문 실행을 허용하는 상태에서 LIVE 계좌를 읽으면 기준이 기록되고, 시세 평가가 끝나면 검증됩니다',
+  ),
 };
 
 export interface CodedReason {
   code: string;
   /** Plain Korean, or the unknown-code sentence. */
   text: string;
+  /** The typed step behind `text`; `remedies.test.ts` pins its kind per code. */
+  remedy: Remedy;
   known: boolean;
 }
 
 export function describeBlockedReasons(codes: readonly string[]): CodedReason[] {
   return codes.map((code) => {
-    const text = BLOCKED_REASON_KO[code];
-    return text
-      ? { code, text, known: true }
-      : { code, text: '이 앱이 알지 못하는 사유입니다 · 서버 로그를 확인하세요', known: false };
+    const known = BLOCKED_REASONS[code];
+    if (known) return { code, text: renderRemedy(known) ?? '', remedy: known, known: true };
+    const unknown = remedy('none', '이 앱이 알지 못하는 사유입니다 · 서버 로그를 확인하세요');
+    return { code, text: renderRemedy(unknown) ?? '', remedy: unknown, known: false };
   });
 }
+
+/** The reasons this build explains, for the structural table in `remedies.test.ts`. */
+export const BLOCKED_REASON_CODES: readonly string[] = Object.keys(BLOCKED_REASONS);
 
 export type AckDirection = 'deposit' | 'withdrawal';
 
@@ -150,6 +168,8 @@ export interface AckRefusal {
   /** Raw code, shown secondary and copyable; null when the server named none. */
   code: string | null;
   text: string;
+  /** The typed step behind `text`; `remedies.test.ts` pins its kind per code. */
+  remedy: Remedy;
   /** The endpoint's own message, shown only while the amount is visible (it may echo a value). */
   detail?: string;
   /** Reading the account again and reopening can fix it. */
@@ -163,50 +183,74 @@ export interface AckRefusal {
   certainty: 'none_changed' | 'unconfirmed' | 'not_sent';
 }
 
-const REFUSALS: ReadonlyArray<{ code: string; text: string; refreshable: boolean }> = [
+const REFUSALS: ReadonlyArray<{ code: string; remedy: Remedy; refreshable: boolean }> = [
   {
     code: 'ACCOUNT_FLOW_DELTA_MISMATCH',
-    text: '서버가 방금 계좌를 다시 읽었더니 입출금 차이가 화면의 금액과 다릅니다. 화면이 오래된 값입니다. 새로 불러온 뒤 다시 여세요',
+    remedy: remedy(
+      'refresh',
+      '서버가 방금 계좌를 다시 읽었더니 입출금 차이가 화면의 금액과 다릅니다. 화면이 오래된 값입니다',
+    ),
     refreshable: true,
   },
   {
     code: 'NO_KRW_DIFFERENCE',
-    text: '서버가 다시 읽었더니 장부와 이미 일치합니다. 인정할 입출금이 없습니다',
+    remedy: remedy('none', '서버가 다시 읽었더니 장부와 이미 일치합니다. 인정할 입출금이 없습니다'),
     refreshable: true,
   },
   {
     code: 'NON_KRW_CURRENCY_DIFFERS',
-    text: '원화 외 자산의 수량도 달라서 인정할 수 없습니다. 원화 입출금만 인정할 수 있습니다',
+    remedy: remedy(
+      'none',
+      '원화 외 자산(코인)의 수량도 달라서 인정할 수 없습니다. 이 앱 밖에서 코인 수량이 바뀐 것은 이 앱에서 맞출 수 없고, 이후 읽은 값이 장부와 다시 맞을 때만 풀립니다',
+    ),
     refreshable: true,
   },
   {
     code: 'OPEN_OR_RESERVED_ORDERS',
-    text: '미체결·예약된 주문이 있어 인정할 수 없습니다. 주문이 모두 끝난 뒤 다시 시도하세요',
+    remedy: remedy('wait-server', '미체결·예약된 주문이 있어 인정할 수 없습니다. 주문이 모두 끝난 뒤 다시 시도할 수 있습니다'),
     refreshable: true,
   },
   {
+    // The server's own sentence for this code says to clear the latch; no such path exists in this
+    // version, so that sentence is never echoed.
     code: 'EMERGENCY_LATCHED',
-    text: '긴급 정지가 걸려 있어 인정할 수 없습니다. 긴급 정지는 이 앱에서 해제할 수 없습니다',
+    remedy: remedy(
+      'exchange-manual',
+      '긴급 정지가 걸려 있어 인정할 수 없습니다. 이 버전에는 긴급 정지를 해제하는 방법이 없고, 걸려 있는 동안 이 서버는 어떤 주문도 보내지 않습니다',
+    ),
     refreshable: false,
   },
   {
     // Every emitter of this code checks the process-level execution policy fixed when the server
     // started (`LiveExecutionPolicy`), not the runtime send switch, which has its own code.
     code: 'LIVE_TRADING_DISABLED',
-    text: '이 서버 프로세스에서는 실주문 실행이 허용되어 있지 않아 서버가 인정을 받지 않았습니다. 서버를 시작하는 방식으로만 바뀌며, 상단의 실주문 전송 스위치로는 풀리지 않습니다',
+    remedy: remedy(
+      'operator:server-setting',
+      '이 서버 프로세스에서는 실주문 실행이 허용되어 있지 않아 서버가 인정을 받지 않았습니다. 상단의 실주문 전송 스위치로는 바뀌지 않습니다',
+    ),
     refreshable: false,
   },
   {
+    // The reference is captured by a LIVE account read made while the server's policy allows live
+    // execution, so it is not a dead end.
     code: 'LIVE_ACTIVATION_REFERENCE_MISSING',
-    text: '조정할 활성화 기준 평가액이 없습니다',
+    remedy: remedy(
+      'wait-server',
+      '조정할 활성화 기준 평가액이 아직 없습니다. 서버가 실주문 실행을 허용하는 상태에서 LIVE 계좌를 읽으면 기록됩니다',
+    ),
     refreshable: false,
   },
   {
     code: 'LIVE_ACTIVATION_REFERENCE_MARKS_PENDING',
-    text: '활성화 기준 평가액이 아직 검증되지 않았습니다. 시세 평가가 끝난 뒤 다시 시도하세요',
+    remedy: remedy('wait-server', '활성화 기준 평가액이 아직 검증되지 않았습니다. 시세 평가가 끝난 뒤 다시 시도할 수 있습니다'),
     refreshable: true,
   },
 ];
+
+/** The refusal codes this build recognises, for the structural table in `remedies.test.ts`. */
+export const ACK_REFUSAL_REMEDIES: ReadonlyArray<{ code: string; remedy: Remedy }> = REFUSALS.map(
+  ({ code, remedy: step }) => ({ code, remedy: step }),
+);
 
 export type AckFailure =
   | { kind: 'refused'; refusal: AckRefusal }
@@ -247,51 +291,56 @@ export function classifyAckFailure(error: unknown): AckFailure {
   if (errorCode === 'OUTCOME_UNKNOWN' || haystack.includes('OUTCOME_UNKNOWN')) {
     return unknown('서버가 결과를 알 수 없다고 답했습니다. 인정이 반영되었을 수도, 아닐 수도 있습니다.', 'OUTCOME_UNKNOWN');
   }
-  const refused = (refusal: Omit<AckRefusal, 'certainty'>): AckFailure => ({
-    kind: 'refused',
-    refusal: { ...refusal, certainty: 'none_changed' },
-  });
+  const refused = (refusal: Omit<AckRefusal, 'certainty' | 'text' | 'remedy'> & { step: Remedy }): AckFailure => {
+    const { step, ...rest } = refusal;
+    return {
+      kind: 'refused',
+      refusal: { ...rest, remedy: step, text: renderRemedy(step) ?? '', certainty: 'none_changed' },
+    };
+  };
   // JSON-RPC invalid params: refused by the endpoint before any tool ran, and a retry fails alike.
   if (String(rawCode) === '-32602') {
     return refused({
       code: '-32602',
-      text: '서버가 요청 형식을 받아들이지 않았습니다. 이 앱과 서버 버전이 맞지 않을 수 있습니다',
+      step: remedy('none', '서버가 요청 형식을 받아들이지 않았습니다. 이 앱과 서버 버전이 맞지 않을 수 있습니다'),
       detail: error.message,
       refreshable: false,
     });
   }
   for (const entry of REFUSALS) {
     if (errorCode === entry.code || haystack.includes(entry.code)) {
-      return refused({ code: entry.code, text: entry.text, refreshable: entry.refreshable });
+      return refused({ code: entry.code, step: entry.remedy, refreshable: entry.refreshable });
     }
   }
   if (/sequence conflict/i.test(haystack)) {
     return refused({
       code: 'SEQUENCE_CONFLICT',
-      text: '그 사이 세션이 바뀌었습니다. 새로 불러온 뒤 다시 여세요',
+      step: remedy('refresh', '그 사이 세션이 바뀌었습니다'),
       refreshable: true,
     });
   }
   if (/cannot acknowledge an account flow from/i.test(haystack)) {
     return refused({
       code: 'SESSION_STATE_NOT_ELIGIBLE',
-      text: '이 세션 상태에서는 입출금을 인정할 수 없습니다 (실행 중·일시정지·대조 필요 상태만 가능)',
+      step: remedy('none', '이 세션 상태에서는 입출금을 인정할 수 없습니다 (실행 중·일시정지·대조 필요 상태만 가능)'),
       refreshable: true,
     });
   }
   if (/previously rejected/i.test(haystack)) {
     return refused({
       code: 'REQUEST_PREVIOUSLY_REJECTED',
-      text: '같은 요청 번호가 이미 거절되었습니다. 창을 닫고 새로 여세요',
+      step: remedy('none', '같은 요청 번호가 이미 거절되었습니다. 창을 닫고 새로 여세요'),
       refreshable: true,
     });
   }
   if (rawCode === 'TOOL_ERROR') {
+    const step = remedy('none', '이 앱이 알지 못하는 사유입니다. 세션 상태와 계좌를 직접 확인한 뒤 새로 여세요');
     return {
       kind: 'refused',
       refusal: {
         code: errorCode,
-        text: '이 앱이 알지 못하는 사유입니다. 세션 상태와 계좌를 직접 확인한 뒤 새로 여세요',
+        text: renderRemedy(step) ?? '',
+        remedy: step,
         refreshable: true,
         certainty: 'unconfirmed',
       },

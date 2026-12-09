@@ -1,87 +1,144 @@
 import { describe, expect, it } from 'vitest';
 import { McpToolError } from '@/lib/api';
-import { describeAckRefusal, describeBlockedReasons } from '@/lib/liveops/accountFlowAck';
-import { deriveCauseLadder } from '@/lib/liveops/causes';
+import {
+  ACK_REFUSAL_REMEDIES,
+  BLOCKED_REASON_CODES,
+  describeAckRefusal,
+  describeBlockedReasons,
+} from '@/lib/liveops/accountFlowAck';
+import { CAUSE_RULE_EXAMPLES, causeRemedyOf, deriveCauseLadder } from '@/lib/liveops/causes';
 import { knownBlockCodeLabel } from '@/lib/liveops/labels';
 import {
+  KNOWN_RECOVERY_HEADS,
   copyForReason,
-  recoveryRestore,
+  recoveryRemedy,
+  unevaluatedHeldRemedy,
   type ManagementReasonCode,
   type PositionManagement,
 } from '@/lib/liveops/positionManagement';
+import { isMarketAffecting, renderRemedy, renderRemedyShort, type Remedy, type RemedyKind } from '@/lib/liveops/remedy';
 import { unevaluatedHeldCopy } from '@/workspaces/liveops/PositionManagementBanner';
 
 /**
- * Every sentence that maps a server code to a next step, pinned to the kind of step it may name.
- * The backend was read for each code (the emitter and what actually clears it); a relabel that
- * attaches a market-affecting remedy to a code, or drops one, fails here.
- *
- * Kinds:
- *   none      no step named; the sentence only describes
- *   wait      clears by itself; the sentence names no operator action
- *   refresh   reading the account or screen again is the step
- *   cannot    says the app cannot clear it
- *   operator  names a step, listed in `actions`
+ * Every sentence that maps a server code to a next step carries a typed remedy kind, and its text
+ * is rendered from that kind plus a description. The tables below are the one place a kind is
+ * assigned to a code. The backend was read for each code (the emitter, and what actually clears
+ * it). The tests fail when:
+ *   - a code's kind changes (a relabel attaching a step to a code, or dropping one),
+ *   - a code the source lists is missing from its table (so a new code cannot ship unpinned),
+ *   - a step affecting the session, trading control or the position appears outside a table,
+ *   - a text is not exactly what its remedy renders to,
+ *   - a text promises something the backend does not do (clearing the emergency latch, a session
+ *     that returns by itself after a restart, an MCP-only resume).
  */
-type ActionKind =
-  | 'send_switch_on'
-  | 'resume_session'
-  | 'resume_control'
-  | 'acknowledge_flow'
-  | 'new_session'
-  | 'manual_position'
-  | 'clear_latch';
 
-const ACTION_PATTERNS: Record<ActionKind, RegExp> = {
-  send_switch_on: /스위치를 켜세요/,
-  resume_session: /(세션을 재개하세요|재개하거나)/,
-  resume_control: /(거래 제어를 재개해야|거래 제어가 실행 중이어야 풀립니다)/,
-  acknowledge_flow: /입(금\/출금|출금)을 인정하거나/,
-  new_session: /새 세션을 시작하세요/,
-  manual_position: /포지션을 (직접 )?정리/,
-  // No production path clears the emergency latch, so no sentence may tell the operator to.
-  clear_latch: /(해제하세요|해제한 뒤|해제한 다음)/,
+const GAP_HEADS = [
+  'MISSING_FINALIZED_CANDLE_GAP',
+  'FIRST_POST_START_CANDLE_MISSING',
+  'CANDLE_BACKLOG_EXCEEDS_FEED_PAGE',
+  'PROVIDER_ABSENCE_PROOF_CONTRADICTED',
+  'PROVIDER_ABSENCE_EVIDENCE_CORRUPT',
+  'PROVIDER_ABSENCE_EVIDENCE_OVER_LIMIT',
+  'PROVIDER_ABSENCE_EVIDENCE_FUTURE_DATED',
+  'PROVIDER_ABSENCE_CONFIRMATION_TIMEOUT',
+] as const;
+
+/** Cause ladder: raw block code to kind. */
+const LADDER: Record<string, RemedyKind> = {
+  EMERGENCY_STOP_LATCHED: 'exchange-manual',
+  TRANSMISSION_BLOCKED: 'none',
+  LIVE_TRADING_DISABLED: 'operator:server-setting',
+  TRADING_CONTROL_PAUSED: 'operator:resume-trading-control',
+  ORDER_ADMISSION_BLOCKED: 'operator:resume-trading-control',
+  LIVE_GRANT_INACTIVE: 'operator:resume-trading-control',
+  EFFECT_AUTHORIZATION_BLOCKED: 'none',
+  LIVE_ACCOUNT_FLOW_UNRECONCILED: 'operator:acknowledge-flow',
+  'RECOVERY:LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION': 'operator:acknowledge-flow',
+  'RECOVERY:PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK': 'operator:resume-trading-control',
+  'RECOVERY:ORDER_READBACK_REQUIRED': 'wait-server',
+  RECONCILIATION_REQUIRED: 'wait-server',
+  UNRESOLVED_VENUE_ORDER_READBACK_REQUIRED: 'wait-server',
+  PRIVATE_ACCOUNT_RECOVERY_REQUIRED: 'wait-server',
+  'BALANCE_SNAPSHOT_NOT_FRESH:Stale': 'wait-server',
+  'FINALIZED_FEED_NOT_FRESH:Stale': 'wait-server',
+  DATA_NOT_READY: 'wait-server',
+  DATA_BLOCKED_OR_STALE: 'wait-server',
+  ...Object.fromEntries(GAP_HEADS.map((head) => [`RECOVERY:${head}`, 'operator:new-session' as RemedyKind])),
+  'RECOVERY:AWAITING_PROVIDER_ABSENCE_CONFIRMATION': 'wait-server',
+  'RECOVERY:LIVE_TRADING_DISABLED': 'operator:server-setting',
+  'RECOVERY:LIVE_GRANT_INACTIVE': 'operator:new-session',
+  'RECOVERY:SOMETHING_NEW': 'none',
+  LOSS_REFERENCE_UNAVAILABLE: 'none',
+  LOSS_LIMIT_REACHED: 'none',
+  DAILY_NOTIONAL_LIMIT_REACHED: 'none',
+  ASSET_EXPOSURE_LIMIT_REACHED: 'none',
+  ASSET_EXPOSURE_UNKNOWN: 'none',
+  OPEN_ORDER_LIMIT_REACHED: 'none',
+  INTERVAL_ORDER_LIMIT_REACHED: 'none',
+  SESSION_NOT_RUNNING: 'none',
+  EXECUTION_NOT_RUNNING: 'none',
+  MARKET_CONDITION_UNMET: 'none',
+  ENTRY_EVIDENCE_UNAVAILABLE: 'none',
+  NO_RECORDED_ENTRY_REQUEST: 'none',
 };
 
-type Kind = 'none' | 'wait' | 'refresh' | 'cannot' | 'operator';
-interface Pin {
-  kind: Kind;
-  actions?: ActionKind[];
+/**
+ * Codes the Rust block and recovery enums carry (`EntryBlockCategory` in decision.rs,
+ * `AdmissionDeferredReason` in decision_preparation.rs, `TradingControlDeniedCode` in
+ * upbit/control.rs) that no rule above names. None of them has a step: the raw code is shown.
+ */
+const RUST_CODES_WITHOUT_STEP = [
+  'POLICY_ENTRY_LIMIT_EXHAUSTED',
+  'ADMISSION_BLOCKED',
+  'INSUFFICIENT_RISK_BUDGET',
+  'APPROVAL_REQUIRED',
+  'INVALID_STATE',
+  'SOMETHING_NEW_FROM_RUST',
+] as const;
+
+/** Position-management reasons: `restore` is rendered from the remedy of each row. */
+interface ReasonRow {
+  key: string;
+  code: ManagementReasonCode;
+  over?: Partial<PositionManagement>;
+  detail?: string | null;
+  kind: RemedyKind;
 }
 
-const WAIT = /(기다|스스로|풀립니다|돌아옵니다|다음 봉|갱신|끝난 뒤)/;
-const REFRESH = /(새로|다시)/;
-const CANNOT = /(할 수 없습니다|풀리지 않습니다|바뀝니다)/;
-// Imperatives that are not an action on the market or the session.
-const SAFE_IMPERATIVE = /(확인|기다리|판단|새로고침해|입력|확인하고)(하)?세요/g;
+const REASON_ROWS: ReasonRow[] = [
+  { key: 'SESSION_RECOVERY(restart)', code: 'SESSION_RECOVERY', over: { sessionState: 'NEEDS_RECONCILIATION', recoveryReason: 'PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK' }, kind: 'operator:resume-trading-control' },
+  { key: 'SESSION_RECOVERY(readback)', code: 'SESSION_RECOVERY', over: { sessionState: 'NEEDS_RECONCILIATION', recoveryReason: 'ORDER_READBACK_REQUIRED' }, kind: 'wait-server' },
+  { key: 'SESSION_RECOVERY(flow)', code: 'SESSION_RECOVERY', over: { sessionState: 'NEEDS_RECONCILIATION', recoveryReason: 'LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION' }, kind: 'operator:acknowledge-flow' },
+  { key: 'SESSION_RECOVERY(gap)', code: 'SESSION_RECOVERY', over: { sessionState: 'NEEDS_RECONCILIATION', recoveryReason: 'MISSING_FINALIZED_CANDLE_GAP' }, kind: 'operator:new-session' },
+  { key: 'SESSION_RECOVERY(none recorded)', code: 'SESSION_RECOVERY', over: { sessionState: 'NEEDS_RECONCILIATION', recoveryReason: null }, kind: 'none' },
+  { key: 'SESSION_PAUSED(can_resume)', code: 'SESSION_PAUSED', over: { sessionState: 'PAUSED', canResume: true }, kind: 'operator:resume-session' },
+  { key: 'SESSION_PAUSED(cannot_resume)', code: 'SESSION_PAUSED', over: { sessionState: 'PAUSED', canResume: false }, kind: 'operator:resume-session' },
+  { key: 'SESSION_PAUSED(restart reason)', code: 'SESSION_PAUSED', over: { sessionState: 'PAUSED', recoveryReason: 'PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK' }, kind: 'operator:resume-session' },
+  { key: 'SESSION_PAUSED(flow reason)', code: 'SESSION_PAUSED', over: { sessionState: 'PAUSED', recoveryReason: 'LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION' }, kind: 'operator:acknowledge-flow' },
+  { key: 'SESSION_STOPPED', code: 'SESSION_STOPPED', kind: 'operator:new-session' },
+  { key: 'SESSION_BLOCKED_APPROVAL', code: 'SESSION_BLOCKED_APPROVAL', kind: 'operator:new-session' },
+  { key: 'SESSION_FAULTED', code: 'SESSION_FAULTED', kind: 'operator:new-session' },
+  { key: 'SESSION_STATE_UNRECOGNISED', code: 'SESSION_STATE_UNRECOGNISED', kind: 'none' },
+  { key: 'LIVE_POLICY_OFF', code: 'LIVE_POLICY_OFF', kind: 'operator:server-setting' },
+  { key: 'SEND_SWITCH_OFF', code: 'SEND_SWITCH_OFF', kind: 'none' },
+  { key: 'ADMISSION_PAUSED', code: 'ADMISSION_PAUSED', kind: 'operator:resume-trading-control' },
+  { key: 'EMERGENCY_LATCHED', code: 'EMERGENCY_LATCHED', kind: 'exchange-manual' },
+  { key: 'LIVE_GRANT_INACTIVE', code: 'LIVE_GRANT_INACTIVE', kind: 'operator:resume-trading-control' },
+  { key: 'EXIT_ORDERS_BLOCKED', code: 'EXIT_ORDERS_BLOCKED', kind: 'none' },
+  { key: 'UNRESOLVED_ORDER', code: 'UNRESOLVED_ORDER', kind: 'wait-server' },
+  { key: 'OPEN_ORDER_LIMIT', code: 'OPEN_ORDER_LIMIT', kind: 'wait-server' },
+  { key: 'INTERVAL_ORDER_LIMIT', code: 'INTERVAL_ORDER_LIMIT', kind: 'wait-server' },
+  { key: 'BALANCE_NOT_FRESH', code: 'BALANCE_NOT_FRESH', kind: 'wait-server' },
+  { key: 'FEED_NOT_FRESH', code: 'FEED_NOT_FRESH', kind: 'wait-server' },
+  { key: 'ADMISSION_UNRECOGNISED', code: 'ADMISSION_UNRECOGNISED', kind: 'none' },
+  { key: 'CANDLE_STALE', code: 'CANDLE_STALE', kind: 'none' },
+  { key: 'NO_FINALIZED_CANDLE', code: 'NO_FINALIZED_CANDLE', kind: 'none' },
+  { key: 'POSITION_UNKNOWN', code: 'POSITION_UNKNOWN', kind: 'none' },
+  { key: 'VIEW_STALE', code: 'VIEW_STALE', kind: 'refresh' },
+  { key: 'STOP_LOSS_NOT_ARMED', code: 'STOP_LOSS_NOT_ARMED', kind: 'none' },
+];
 
-function detectedActions(text: string): ActionKind[] {
-  return (Object.keys(ACTION_PATTERNS) as ActionKind[]).filter((kind) => ACTION_PATTERNS[kind].test(text));
-}
-
-const stub = {
-  status: 'unmanaged',
-  position: 'held',
-  reasons: [],
-  notes: [],
-  stopLoss: 'none',
-  lastFinalizedAgeSeconds: null,
-  maxFeedAgeSeconds: 300,
-  maxFeedAgeSource: 'session',
-  lastFinalizedCandleAt: null,
-  recoveryReason: null,
-  sessionState: 'RUNNING',
-  canResume: null,
-} as PositionManagement;
-
-const restoreOf = (code: ManagementReasonCode, over: Partial<PositionManagement> = {}, detail: string | null = null) =>
-  copyForReason({ code, severity: 'unmanaged', detail }, { ...stub, ...over }).restore;
-
-const ladder = (code: string) => deriveCauseLadder([code])?.root.action ?? '';
-
-const refusal = (code: string) =>
-  describeAckRefusal(new McpToolError('x', { code: 'TOOL_ERROR', payload: { minimal_fix_hint: `(${code}: x)` } }))?.text ?? '';
-
+/** Every reason code needs a row; `Record` makes a new code a type error here. */
 const REASON_CODES: Record<ManagementReasonCode, true> = {
   SESSION_RECOVERY: true,
   SESSION_PAUSED: true,
@@ -108,235 +165,297 @@ const REASON_CODES: Record<ManagementReasonCode, true> = {
   STOP_LOSS_NOT_ARMED: true,
 };
 
-/** One entry: a sentence and what it is pinned to. The key names its source and the code. */
-const ROWS: Array<{ key: string; text: string; pin: Pin }> = [
-  // ---- cause ladder (causes.ts) ----
-  { key: 'ladder:EMERGENCY_STOP_LATCHED', text: ladder('EMERGENCY_STOP_LATCHED'), pin: { kind: 'none' } },
-  { key: 'ladder:TRANSMISSION_BLOCKED', text: ladder('TRANSMISSION_BLOCKED'), pin: { kind: 'none' } },
-  { key: 'ladder:LIVE_TRADING_DISABLED', text: ladder('LIVE_TRADING_DISABLED'), pin: { kind: 'cannot' } },
-  {
-    key: 'ladder:ORDER_ADMISSION_BLOCKED',
-    text: ladder('ORDER_ADMISSION_BLOCKED'),
-    pin: { kind: 'operator', actions: ['resume_control'] },
-  },
-  {
-    key: 'ladder:TRADING_CONTROL_PAUSED',
-    text: ladder('TRADING_CONTROL_PAUSED'),
-    pin: { kind: 'operator', actions: ['resume_control'] },
-  },
-  {
-    key: 'ladder:LIVE_GRANT_INACTIVE',
-    text: ladder('LIVE_GRANT_INACTIVE'),
-    pin: { kind: 'operator', actions: ['resume_control'] },
-  },
-  { key: 'ladder:EFFECT_AUTHORIZATION_BLOCKED', text: ladder('EFFECT_AUTHORIZATION_BLOCKED'), pin: { kind: 'none' } },
-  {
-    key: 'ladder:LIVE_ACCOUNT_FLOW_UNRECONCILED',
-    text: ladder('LIVE_ACCOUNT_FLOW_UNRECONCILED'),
-    pin: { kind: 'operator', actions: ['acknowledge_flow'] },
-  },
-  {
-    key: 'ladder:RECOVERY:LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION',
-    text: ladder('RECOVERY:LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION'),
-    pin: { kind: 'operator', actions: ['acknowledge_flow'] },
-  },
-  { key: 'ladder:RECONCILIATION_REQUIRED', text: ladder('RECONCILIATION_REQUIRED'), pin: { kind: 'wait' } },
-  {
-    key: 'ladder:UNRESOLVED_VENUE_ORDER_READBACK_REQUIRED',
-    text: ladder('UNRESOLVED_VENUE_ORDER_READBACK_REQUIRED'),
-    pin: { kind: 'wait' },
-  },
-  { key: 'ladder:PRIVATE_ACCOUNT_RECOVERY_REQUIRED', text: ladder('PRIVATE_ACCOUNT_RECOVERY_REQUIRED'), pin: { kind: 'wait' } },
-  { key: 'ladder:BALANCE_SNAPSHOT_NOT_FRESH:Stale', text: ladder('BALANCE_SNAPSHOT_NOT_FRESH:Stale'), pin: { kind: 'wait' } },
-  { key: 'ladder:FINALIZED_FEED_NOT_FRESH:Stale', text: ladder('FINALIZED_FEED_NOT_FRESH:Stale'), pin: { kind: 'wait' } },
-  { key: 'ladder:DATA_NOT_READY', text: ladder('DATA_NOT_READY'), pin: { kind: 'wait' } },
-  { key: 'ladder:LOSS_REFERENCE_UNAVAILABLE', text: ladder('LOSS_REFERENCE_UNAVAILABLE'), pin: { kind: 'none' } },
-  { key: 'ladder:LOSS_LIMIT_REACHED', text: ladder('LOSS_LIMIT_REACHED'), pin: { kind: 'none' } },
-  { key: 'ladder:SESSION_NOT_RUNNING', text: ladder('SESSION_NOT_RUNNING'), pin: { kind: 'none' } },
-  { key: 'ladder:MARKET_CONDITION_UNMET', text: ladder('MARKET_CONDITION_UNMET'), pin: { kind: 'none' } },
-  // A code this build cannot name gets no remedy except to look at the server log.
-  { key: 'ladder:SOMETHING_NEW_FROM_RUST', text: ladder('SOMETHING_NEW_FROM_RUST'), pin: { kind: 'none' } },
+/** Recovery reason heads: kind for a session that is NEEDS_RECONCILIATION (the default). */
+const RECOVERY: Record<string, RemedyKind> = {
+  ...Object.fromEntries(GAP_HEADS.map((head) => [head, 'operator:new-session' as RemedyKind])),
+  AWAITING_PROVIDER_ABSENCE_CONFIRMATION: 'wait-server',
+  PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK: 'operator:resume-trading-control',
+  ORDER_READBACK_REQUIRED: 'wait-server',
+  LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION: 'operator:acknowledge-flow',
+  LIVE_TRADING_DISABLED: 'operator:server-setting',
+  LIVE_GRANT_INACTIVE: 'operator:new-session',
+};
 
-  // ---- recovery reasons (recoveryRestore) ----
-  ...[
-    'MISSING_FINALIZED_CANDLE_GAP',
-    'FIRST_POST_START_CANDLE_MISSING',
-    'CANDLE_BACKLOG_EXCEEDS_FEED_PAGE',
-    'PROVIDER_ABSENCE_PROOF_CONTRADICTED',
-    'PROVIDER_ABSENCE_EVIDENCE_CORRUPT',
-    'PROVIDER_ABSENCE_EVIDENCE_OVER_LIMIT',
-    'PROVIDER_ABSENCE_EVIDENCE_FUTURE_DATED',
-    'PROVIDER_ABSENCE_CONFIRMATION_TIMEOUT',
-  ].map((code) => ({
-    key: `recovery:${code}`,
-    text: recoveryRestore(code),
-    pin: { kind: 'operator', actions: ['new_session'] } as Pin,
-  })),
-  { key: 'recovery:AWAITING_PROVIDER_ABSENCE_CONFIRMATION', text: recoveryRestore('AWAITING_PROVIDER_ABSENCE_CONFIRMATION'), pin: { kind: 'wait' } },
-  {
-    key: 'recovery:PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK',
-    text: recoveryRestore('PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK'),
-    pin: { kind: 'wait' },
-  },
-  { key: 'recovery:ORDER_READBACK_REQUIRED', text: recoveryRestore('ORDER_READBACK_REQUIRED'), pin: { kind: 'wait' } },
-  {
-    key: 'recovery:LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION',
-    text: recoveryRestore('LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION'),
-    pin: { kind: 'operator', actions: ['acknowledge_flow'] },
-  },
-  { key: 'recovery:LIVE_TRADING_DISABLED', text: recoveryRestore('LIVE_TRADING_DISABLED'), pin: { kind: 'cannot' } },
-  {
-    key: 'recovery:LIVE_GRANT_INACTIVE',
-    text: recoveryRestore('LIVE_GRANT_INACTIVE'),
-    pin: { kind: 'operator', actions: ['new_session'] },
-  },
-  { key: 'recovery:SOMETHING_NEW', text: recoveryRestore('SOMETHING_NEW'), pin: { kind: 'none' } },
-  { key: 'recovery:(none recorded)', text: recoveryRestore(null), pin: { kind: 'none' } },
-
-  // ---- position-management reasons (positionManagement.ts) ----
-  { key: 'position:SESSION_RECOVERY', text: restoreOf('SESSION_RECOVERY', { recoveryReason: 'ORDER_READBACK_REQUIRED' }), pin: { kind: 'wait' } },
-  {
-    key: 'position:SESSION_PAUSED(can_resume)',
-    text: restoreOf('SESSION_PAUSED', { canResume: true }),
-    pin: { kind: 'operator', actions: ['resume_session'] },
-  },
-  {
-    key: 'position:SESSION_PAUSED(cannot_resume)',
-    text: restoreOf('SESSION_PAUSED', { canResume: false }),
-    // Resume after the blockers clear, or a new session: both are steps the server accepts.
-    pin: { kind: 'operator', actions: ['new_session', 'resume_session'] },
-  },
-  {
-    key: 'position:SESSION_STOPPED',
-    text: restoreOf('SESSION_STOPPED'),
-    pin: { kind: 'operator', actions: ['new_session'] },
-  },
-  {
-    key: 'position:SESSION_BLOCKED_APPROVAL',
-    text: restoreOf('SESSION_BLOCKED_APPROVAL'),
-    pin: { kind: 'operator', actions: ['new_session'] },
-  },
-  {
-    key: 'position:SESSION_FAULTED',
-    text: restoreOf('SESSION_FAULTED'),
-    pin: { kind: 'operator', actions: ['new_session'] },
-  },
-  { key: 'position:SESSION_STATE_UNRECOGNISED', text: restoreOf('SESSION_STATE_UNRECOGNISED'), pin: { kind: 'none' } },
-  { key: 'position:LIVE_POLICY_OFF', text: restoreOf('LIVE_POLICY_OFF'), pin: { kind: 'cannot' } },
-  {
-    key: 'position:SEND_SWITCH_OFF',
-    text: restoreOf('SEND_SWITCH_OFF'),
-    pin: { kind: 'operator', actions: ['send_switch_on'] },
-  },
-  {
-    key: 'position:ADMISSION_PAUSED',
-    text: restoreOf('ADMISSION_PAUSED'),
-    pin: { kind: 'operator', actions: ['resume_control'] },
-  },
-  { key: 'position:EMERGENCY_LATCHED', text: restoreOf('EMERGENCY_LATCHED'), pin: { kind: 'cannot' } },
-  {
-    key: 'position:LIVE_GRANT_INACTIVE',
-    text: restoreOf('LIVE_GRANT_INACTIVE'),
-    pin: { kind: 'operator', actions: ['resume_control'] },
-  },
-  { key: 'position:EXIT_ORDERS_BLOCKED', text: restoreOf('EXIT_ORDERS_BLOCKED'), pin: { kind: 'none' } },
-  { key: 'position:UNRESOLVED_ORDER', text: restoreOf('UNRESOLVED_ORDER'), pin: { kind: 'wait' } },
-  { key: 'position:OPEN_ORDER_LIMIT', text: restoreOf('OPEN_ORDER_LIMIT'), pin: { kind: 'wait' } },
-  { key: 'position:INTERVAL_ORDER_LIMIT', text: restoreOf('INTERVAL_ORDER_LIMIT'), pin: { kind: 'wait' } },
-  { key: 'position:BALANCE_NOT_FRESH', text: restoreOf('BALANCE_NOT_FRESH'), pin: { kind: 'wait' } },
-  { key: 'position:FEED_NOT_FRESH', text: restoreOf('FEED_NOT_FRESH'), pin: { kind: 'wait' } },
-  { key: 'position:ADMISSION_UNRECOGNISED', text: restoreOf('ADMISSION_UNRECOGNISED'), pin: { kind: 'none' } },
-  { key: 'position:CANDLE_STALE', text: restoreOf('CANDLE_STALE'), pin: { kind: 'none' } },
-  { key: 'position:NO_FINALIZED_CANDLE', text: restoreOf('NO_FINALIZED_CANDLE'), pin: { kind: 'none' } },
-  { key: 'position:POSITION_UNKNOWN', text: restoreOf('POSITION_UNKNOWN'), pin: { kind: 'none' } },
-  { key: 'position:VIEW_STALE', text: restoreOf('VIEW_STALE'), pin: { kind: 'refresh' } },
-  { key: 'position:STOP_LOSS_NOT_ARMED', text: restoreOf('STOP_LOSS_NOT_ARMED'), pin: { kind: 'none' } },
-
-  // ---- held position while the session is not evaluated (banner) ----
-  {
-    key: 'banner:PAUSED(can_resume)',
-    text: unevaluatedHeldCopy({ ...stub, sessionState: 'PAUSED', canResume: true }) ?? '',
-    pin: { kind: 'operator', actions: ['resume_session', 'manual_position'] },
-  },
-  {
-    key: 'banner:PAUSED(cannot_resume)',
-    text: unevaluatedHeldCopy({ ...stub, sessionState: 'PAUSED', canResume: false }) ?? '',
-    pin: { kind: 'operator', actions: ['manual_position'] },
-  },
-  {
-    key: 'banner:NEEDS_RECONCILIATION',
-    text: unevaluatedHeldCopy({ ...stub, sessionState: 'NEEDS_RECONCILIATION' }) ?? '',
-    pin: { kind: 'operator', actions: ['manual_position'] },
-  },
-
-  // ---- account-flow acknowledgement (accountFlowAck.ts) ----
-  { key: 'ack-refusal:ACCOUNT_FLOW_DELTA_MISMATCH', text: refusal('ACCOUNT_FLOW_DELTA_MISMATCH'), pin: { kind: 'refresh' } },
-  { key: 'ack-refusal:NO_KRW_DIFFERENCE', text: refusal('NO_KRW_DIFFERENCE'), pin: { kind: 'none' } },
-  { key: 'ack-refusal:NON_KRW_CURRENCY_DIFFERS', text: refusal('NON_KRW_CURRENCY_DIFFERS'), pin: { kind: 'none' } },
-  { key: 'ack-refusal:OPEN_OR_RESERVED_ORDERS', text: refusal('OPEN_OR_RESERVED_ORDERS'), pin: { kind: 'wait' } },
-  { key: 'ack-refusal:EMERGENCY_LATCHED', text: refusal('EMERGENCY_LATCHED'), pin: { kind: 'cannot' } },
-  { key: 'ack-refusal:LIVE_TRADING_DISABLED', text: refusal('LIVE_TRADING_DISABLED'), pin: { kind: 'cannot' } },
-  { key: 'ack-refusal:LIVE_ACTIVATION_REFERENCE_MISSING', text: refusal('LIVE_ACTIVATION_REFERENCE_MISSING'), pin: { kind: 'none' } },
-  { key: 'ack-refusal:LIVE_ACTIVATION_REFERENCE_MARKS_PENDING', text: refusal('LIVE_ACTIVATION_REFERENCE_MARKS_PENDING'), pin: { kind: 'wait' } },
-  ...[
-    ['NON_KRW_CURRENCY_DIFFERS', 'none'],
-    ['NO_KRW_DIFFERENCE', 'none'],
-    ['OPEN_OR_RESERVED_ORDERS', 'wait'],
-    ['EMERGENCY_LATCHED', 'cannot'],
-    ['ACTIVATION_REFERENCE_NOT_VERIFIED', 'none'],
-  ].map(([code, kind]) => ({
-    key: `ack-blocked:${code}`,
-    text: describeBlockedReasons([code!])[0]!.text,
-    pin: { kind } as Pin,
-  })),
+/** A held position whose session is not evaluated: the step for each state and reason. */
+const UNEVALUATED: Array<{ key: string; over: Partial<PositionManagement>; kind: RemedyKind | null }> = [
+  { key: 'PAUSED(can_resume)', over: { sessionState: 'PAUSED', canResume: true }, kind: 'operator:resume-session' },
+  { key: 'PAUSED(cannot_resume)', over: { sessionState: 'PAUSED', canResume: false }, kind: 'exchange-manual' },
+  { key: 'PAUSED(restart reason)', over: { sessionState: 'PAUSED', recoveryReason: 'PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK' }, kind: 'operator:resume-session' },
+  { key: 'NEEDS_RECONCILIATION(restart)', over: { sessionState: 'NEEDS_RECONCILIATION', recoveryReason: 'PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK' }, kind: 'operator:resume-trading-control' },
+  { key: 'NEEDS_RECONCILIATION(readback)', over: { sessionState: 'NEEDS_RECONCILIATION', recoveryReason: 'ORDER_READBACK_REQUIRED' }, kind: 'wait-server' },
+  { key: 'NEEDS_RECONCILIATION(flow)', over: { sessionState: 'NEEDS_RECONCILIATION', recoveryReason: 'LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION' }, kind: 'operator:acknowledge-flow' },
+  { key: 'NEEDS_RECONCILIATION(gap)', over: { sessionState: 'NEEDS_RECONCILIATION', recoveryReason: 'MISSING_FINALIZED_CANDLE_GAP' }, kind: 'operator:new-session' },
+  { key: 'NEEDS_RECONCILIATION(none recorded)', over: { sessionState: 'NEEDS_RECONCILIATION', recoveryReason: null }, kind: 'none' },
+  { key: 'RUNNING', over: { sessionState: 'RUNNING' }, kind: null },
 ];
 
-describe('server code to next step: what each remedy may name', () => {
-  it('has a pin for every sentence and a sentence for every pin', () => {
-    const keys = ROWS.map((row) => row.key);
-    expect(new Set(keys).size).toBe(keys.length);
-    for (const key of Object.keys(REASON_CODES)) {
-      expect(keys.some((candidate) => candidate.startsWith(`position:${key}`))).toBe(true);
-    }
-    // A code with no step named has an empty sentence; any other kind must say something.
-    for (const row of ROWS) if (row.pin.kind !== 'none') expect(row.text, row.key).not.toBe('');
+/** Acknowledgement refusals and the projection's blocked reasons. */
+const ACK_REFUSALS: Record<string, RemedyKind> = {
+  ACCOUNT_FLOW_DELTA_MISMATCH: 'refresh',
+  NO_KRW_DIFFERENCE: 'none',
+  NON_KRW_CURRENCY_DIFFERS: 'none',
+  OPEN_OR_RESERVED_ORDERS: 'wait-server',
+  EMERGENCY_LATCHED: 'exchange-manual',
+  LIVE_TRADING_DISABLED: 'operator:server-setting',
+  LIVE_ACTIVATION_REFERENCE_MISSING: 'wait-server',
+  LIVE_ACTIVATION_REFERENCE_MARKS_PENDING: 'wait-server',
+};
+
+const ACK_BLOCKED: Record<string, RemedyKind> = {
+  NON_KRW_CURRENCY_DIFFERS: 'none',
+  NO_KRW_DIFFERENCE: 'none',
+  OPEN_OR_RESERVED_ORDERS: 'wait-server',
+  EMERGENCY_LATCHED: 'exchange-manual',
+  ACTIVATION_REFERENCE_NOT_VERIFIED: 'wait-server',
+};
+
+const stub = {
+  status: 'unmanaged',
+  position: 'held',
+  reasons: [],
+  notes: [],
+  stopLoss: 'none',
+  lastFinalizedAgeSeconds: null,
+  maxFeedAgeSeconds: 300,
+  maxFeedAgeSource: 'session',
+  lastFinalizedCandleAt: null,
+  recoveryReason: null,
+  sessionState: 'RUNNING',
+  canResume: null,
+} as PositionManagement;
+
+const reasonCopy = (row: ReasonRow) =>
+  copyForReason({ code: row.code, severity: 'unmanaged', detail: row.detail ?? null }, { ...stub, ...row.over });
+
+const refusalOf = (code: string) =>
+  describeAckRefusal(new McpToolError('x', { code: 'TOOL_ERROR', payload: { minimal_fix_hint: `(${code}: x)` } }));
+
+/** Every (source, code, text, remedy) the screens can print, gathered from the source registries. */
+interface Printed {
+  key: string;
+  text: string;
+  remedy: Remedy;
+}
+
+function collectPrinted(): Printed[] {
+  const printed: Printed[] = [];
+  for (const code of [...Object.keys(LADDER), ...RUST_CODES_WITHOUT_STEP]) {
+    const root = deriveCauseLadder([code])!.root;
+    printed.push({ key: `ladder:${code}`, text: root.action ?? '', remedy: root.remedy });
+  }
+  for (const row of REASON_ROWS) {
+    const copy = reasonCopy(row);
+    printed.push({ key: `reason:${row.key}`, text: copy.restore, remedy: copy.remedy });
+  }
+  for (const row of UNEVALUATED) {
+    const step = unevaluatedHeldRemedy({ ...stub, ...row.over });
+    if (step) printed.push({ key: `unevaluated:${row.key}`, text: unevaluatedHeldCopy({ ...stub, ...row.over }) ?? '', remedy: step });
+  }
+  for (const entry of ACK_REFUSAL_REMEDIES) {
+    printed.push({ key: `ack-refusal:${entry.code}`, text: refusalOf(entry.code)?.text ?? '', remedy: entry.remedy });
+  }
+  for (const code of BLOCKED_REASON_CODES) {
+    const reason = describeBlockedReasons([code])[0]!;
+    printed.push({ key: `ack-blocked:${code}`, text: reason.text, remedy: reason.remedy });
+  }
+  return printed;
+}
+
+describe('server code to next step: the typed remedy kind per code', () => {
+  it.each(Object.entries(LADDER))('ladder %s -> %s', (code, kind) => {
+    const root = deriveCauseLadder([code])!.root;
+    expect(root.remedy.kind).toBe(kind);
+    expect(causeRemedyOf(code).kind).toBe(kind);
+    expect(root.action).toBe(renderRemedy(root.remedy));
   });
 
-  it.each(ROWS.map((row) => [row.key, row] as const))('%s names exactly the pinned steps', (_key, row) => {
-    const actions = detectedActions(row.text);
-    expect(actions.sort(), row.key).toEqual([...(row.pin.actions ?? [])].sort());
-    // Nothing the app cannot do is ever offered.
-    expect(actions).not.toContain('clear_latch');
-    // No other imperative sneaks in beside the pinned ones.
-    const rest = row.text.replace(SAFE_IMPERATIVE, '');
-    expect(/(켜|해제|인정|시작|허용|중지|재개)(하)?세요/.test(rest) && row.pin.kind !== 'operator', row.key).toBe(false);
-    switch (row.pin.kind) {
-      case 'none':
-        break;
-      case 'wait':
-        expect(row.text, row.key).toMatch(WAIT);
-        break;
-      case 'refresh':
-        expect(row.text, row.key).toMatch(REFRESH);
-        break;
-      case 'cannot':
-        expect(row.text, row.key).toMatch(CANNOT);
-        break;
-      case 'operator':
-        expect(actions.length, row.key).toBeGreaterThan(0);
-        break;
+  it.each([...RUST_CODES_WITHOUT_STEP])('Rust-only code %s has no step and is shown raw', (code) => {
+    const root = deriveCauseLadder([code])!.root;
+    expect(root.remedy.kind).toBe('none');
+    // Not named by this build (or named without a rule): the raw code is what the row shows.
+    if (knownBlockCodeLabel(code) === null) {
+      expect(root.known).toBe(false);
+      expect(root.label).toBe(code);
     }
   });
 
-  it('never tells the operator to turn the send switch on for the server start-up policy', () => {
-    for (const text of [
-      ladder('LIVE_TRADING_DISABLED'),
-      restoreOf('LIVE_POLICY_OFF'),
-      refusal('LIVE_TRADING_DISABLED'),
-      recoveryRestore('LIVE_TRADING_DISABLED'),
-      knownBlockCodeLabel('LIVE_TRADING_DISABLED') ?? '',
-    ]) {
-      expect(text).not.toMatch(/켜세요|켠 뒤|전송을 켜/);
+  it.each(REASON_ROWS.map((row) => [row.key, row] as const))('reason %s', (_key, row) => {
+    const copy = reasonCopy(row);
+    expect(copy.remedy.kind).toBe(row.kind);
+    expect(copy.restore).toBe(renderRemedy(copy.remedy) ?? '');
+  });
+
+  it.each(Object.entries(RECOVERY))('recovery %s -> %s', (head, kind) => {
+    expect(recoveryRemedy(head).kind).toBe(kind);
+    // A `:detail` suffix maps by its head.
+    expect(recoveryRemedy(`${head}:detail`).kind).toBe(kind);
+  });
+
+  it('keeps a user pause or stop after a restart as a session step, not a wait', () => {
+    const head = 'PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK';
+    expect(recoveryRemedy(head, { state: 'PAUSED' }).kind).toBe('operator:resume-session');
+    expect(recoveryRemedy(head, { state: 'STOPPED' }).kind).toBe('operator:resume-session');
+    expect(recoveryRemedy(head, { state: 'NEEDS_RECONCILIATION' }).kind).toBe('operator:resume-trading-control');
+  });
+
+  it('gives an unknown or unrecorded recovery reason no step', () => {
+    expect(recoveryRemedy('SOMETHING_NEW').kind).toBe('none');
+    expect(recoveryRemedy(null).kind).toBe('none');
+  });
+
+  it.each(UNEVALUATED.map((row) => [row.key, row] as const))('held position %s', (_key, row) => {
+    const step = unevaluatedHeldRemedy({ ...stub, ...row.over });
+    expect(step?.kind ?? null).toBe(row.kind);
+  });
+
+  it.each(Object.entries(ACK_REFUSALS))('acknowledge refusal %s -> %s', (code, kind) => {
+    const refusal = refusalOf(code)!;
+    expect(refusal.remedy.kind).toBe(kind);
+    expect(refusal.text).toBe(renderRemedy(refusal.remedy));
+  });
+
+  it.each(Object.entries(ACK_BLOCKED))('acknowledge blocked reason %s -> %s', (code, kind) => {
+    const reason = describeBlockedReasons([code])[0]!;
+    expect(reason.remedy.kind).toBe(kind);
+    expect(reason.text).toBe(renderRemedy(reason.remedy));
+  });
+
+  it('shows an unknown blocked reason raw with no step', () => {
+    const reason = describeBlockedReasons(['SOMETHING_NEW'])[0]!;
+    expect(reason.code).toBe('SOMETHING_NEW');
+    expect(reason.known).toBe(false);
+    expect(reason.remedy.kind).toBe('none');
+  });
+});
+
+describe('no step outside a table', () => {
+  it('has a ladder row for every code a cause rule is exercised with, and an example for every rule', () => {
+    for (const rule of CAUSE_RULE_EXAMPLES) {
+      expect(rule.examples.length, rule.key).toBeGreaterThan(0);
+      for (const code of rule.examples) {
+        expect(Object.keys(LADDER), `${rule.key}: ${code}`).toContain(code);
+      }
+    }
+  });
+
+  it('has a reason row for every reason code', () => {
+    for (const code of Object.keys(REASON_CODES)) {
+      expect(REASON_ROWS.some((row) => row.code === code), code).toBe(true);
+    }
+  });
+
+  it('has a recovery kind for every reason head the app explains', () => {
+    for (const head of KNOWN_RECOVERY_HEADS) expect(Object.keys(RECOVERY), head).toContain(head);
+  });
+
+  it('has an acknowledge kind for every refusal and blocked reason the app recognises', () => {
+    for (const entry of ACK_REFUSAL_REMEDIES) expect(Object.keys(ACK_REFUSALS), entry.code).toContain(entry.code);
+    for (const code of BLOCKED_REASON_CODES) expect(Object.keys(ACK_BLOCKED), code).toContain(code);
+  });
+
+  it('never gives a market-affecting step to a code a rule does not name', () => {
+    for (const code of ['SOMETHING_NEW_FROM_RUST', 'RECOVERY:SOMETHING_NEW', 'BASELINE:LIVE_PROVIDER_AS_OF_UNAVAILABLE']) {
+      expect(isMarketAffecting(causeRemedyOf(code).kind), code).toBe(false);
+    }
+  });
+});
+
+describe('texts are rendered from the remedy and promise only what the backend does', () => {
+  const printed = collectPrinted();
+
+  it('renders every printed text from its remedy', () => {
+    for (const row of printed) {
+      // The held-position line is a headline: the kind's short phrase, with the full text below it.
+      if (row.key.startsWith('unevaluated:')) expect(row.text, row.key).toContain(renderRemedyShort(row.remedy) ?? '포지션 보유 중');
+      else expect(row.text, row.key).toBe(renderRemedy(row.remedy) ?? '');
+    }
+  });
+
+  it('keeps imperatives about the market inside a market-affecting kind', () => {
+    const IMPERATIVE = /(재개하세요|시작하세요|켜세요|인정하세요|해제하세요|정리하세요|청산하세요|중지하세요|취소하세요)/;
+    for (const row of printed) {
+      if (isMarketAffecting(row.remedy.kind)) continue;
+      expect(row.remedy.description ?? '', row.key).not.toMatch(IMPERATIVE);
+    }
+  });
+
+  it('never says the emergency stop can be cleared, here or elsewhere', () => {
+    for (const row of printed) {
+      expect(row.text, row.key).not.toMatch(/해제하세요|해제한 뒤|해제할 수 없습니다|풀리기 전/);
+    }
+    const latched = printed.filter((row) => /긴급 정지가 걸려|긴급 정지는/.test(row.text));
+    expect(latched.length).toBeGreaterThan(0);
+    for (const row of latched) expect(row.text, row.key).toMatch(/해제하는 방법이 없/);
+  });
+
+  it('says plainly that no order, exits and stop-losses included, leaves while the latch is set', () => {
+    for (const key of ['ladder:EMERGENCY_STOP_LATCHED', 'reason:EMERGENCY_LATCHED']) {
+      const row = printed.find((candidate) => candidate.key === key)!;
+      expect(row.text, key).toMatch(/청산·손절을 포함해 어떤 주문도 보내지 않습니다/);
+      expect(row.remedy.kind, key).toBe('exchange-manual');
+      expect(row.text, key).toMatch(/업비트에서 직접/);
+    }
+  });
+
+  it('does not say a restarted session returns by itself, or that resuming control is MCP-only', () => {
+    for (const row of printed) {
+      expect(row.text, row.key).not.toMatch(/스스로|MCP trading_control로만|MCP trading_control의 재개로만/);
+    }
+  });
+
+  it('names trading control as a condition of every restart recovery', () => {
+    const restart = printed.filter((row) => /RESTART_REQUIRES|restart\)|restart reason/.test(row.key));
+    expect(restart.length).toBeGreaterThan(0);
+    for (const row of restart) {
+      expect(renderRemedy(row.remedy) ?? '', row.key).toMatch(/거래 제어/);
+      expect(row.remedy.kind, row.key).not.toBe('wait-server');
+      expect(row.remedy.kind, row.key).not.toBe('none');
+    }
+  });
+
+  it('says where the live execution policy lives, without telling the operator to turn it on', () => {
+    const policy = printed.filter((row) => row.remedy.kind === 'operator:server-setting');
+    expect(policy.length).toBeGreaterThan(0);
+    for (const row of policy) {
+      expect(row.text, row.key).toContain('--live-order-control');
+      expect(row.text, row.key).toContain('Trading MCP 노출');
+      expect(row.text, row.key).not.toMatch(/켜세요|켠 뒤|전송을 켜|활성화하세요/);
+    }
+    expect(knownBlockCodeLabel('LIVE_TRADING_DISABLED') ?? '').not.toMatch(/켜세요|세요/);
+  });
+
+  it('never suggests acknowledging or waiting for a coin-quantity difference', () => {
+    for (const key of ['ack-blocked:NON_KRW_CURRENCY_DIFFERS', 'ack-refusal:NON_KRW_CURRENCY_DIFFERS']) {
+      const row = printed.find((candidate) => candidate.key === key)!;
+      expect(row.remedy.kind, key).toBe('none');
+      expect(row.text, key).toMatch(/이 앱에서/);
+      expect(row.text, key).toMatch(/장부와 다시 맞을 때만/);
+    }
+    for (const key of ['ladder:LIVE_ACCOUNT_FLOW_UNRECONCILED', 'reason:SESSION_RECOVERY(flow)']) {
+      const row = printed.find((candidate) => candidate.key === key)!;
+      expect(row.text, key).toMatch(/코인/);
+      expect(row.text, key).toMatch(/이 앱에서 풀 수 없/);
+    }
+  });
+
+  it('describes a new session only as taking over the app-recorded position, and only where it can start', () => {
+    const fresh = printed.filter((row) => row.remedy.kind === 'operator:new-session');
+    expect(fresh.length).toBeGreaterThan(0);
+    for (const row of fresh) {
+      expect(renderRemedy(row.remedy) ?? '', row.key).toMatch(/이 앱이 체결로 기록한 포지션/);
+      expect(renderRemedy(row.remedy) ?? '', row.key).toMatch(/실행 중·일시정지·대조 필요 세션이 없을 때만/);
+    }
+    for (const key of ['reason:SESSION_BLOCKED_APPROVAL', 'reason:SESSION_FAULTED', 'ladder:RECOVERY:LIVE_GRANT_INACTIVE']) {
+      const row = printed.find((candidate) => candidate.key === key)!;
+      expect(row.text, key).toMatch(/거래 제어가 실행 중이고/);
+    }
+  });
+
+  it('gives the activation-reference codes their true description', () => {
+    for (const key of ['ack-refusal:LIVE_ACTIVATION_REFERENCE_MISSING', 'ack-blocked:ACTIVATION_REFERENCE_NOT_VERIFIED']) {
+      const row = printed.find((candidate) => candidate.key === key)!;
+      expect(row.remedy.kind, key).toBe('wait-server');
+      expect(row.text, key).toMatch(/LIVE 계좌를 읽으면/);
     }
   });
 
@@ -353,7 +472,6 @@ describe('server code to next step: what each remedy may name', () => {
     ]) {
       const label = knownBlockCodeLabel(code) ?? '';
       expect(label, code).not.toBe('');
-      expect(detectedActions(label), code).toEqual([]);
       expect(label, code).not.toMatch(/세요/);
     }
   });

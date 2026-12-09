@@ -313,15 +313,15 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
     expect(enableBtn).toBeEnabled();
     fireEvent.keyDown(window, { key: 'Escape' });
 
-    // 2. 긴급 정지 모달: 신규 주문 승인 차단만 수행함을 확인하는 체크박스 요구
+    // 2. 긴급 정지 모달: 결과(되돌릴 수 없음, 모든 주문 중지, 포지션은 직접 처리)를 먼저 보여 주고, 확인은 한 번
     fireEvent.click(screen.getByRole('button', { name: /긴급 정지/ }));
     await waitFor(() =>
-      expect(screen.getByText(/신규 주문 승인 차단뿐/)).toBeInTheDocument(),
+      expect(screen.getByTestId('estop-consequences')).toHaveTextContent('이 버전에는 긴급 정지를 해제하는 방법이 없습니다'),
     );
-    const estopSubmit = screen.getByRole('button', { name: '긴급 정지 실행' });
-    expect(estopSubmit).toBeDisabled();
-    fireEvent.click(screen.getByRole('checkbox'));
-    expect(estopSubmit).toBeEnabled();
+    expect(screen.getByRole('button', { name: '취소' })).toHaveFocus();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    const estopSubmit = screen.getByRole('button', { name: /긴급 정지 실행/ });
+    expect(estopSubmit).not.toHaveFocus();
   });
 
   it('assembles Live Ops supervision console with 6-cell gate, Korean decision rows + 5-section EvidenceRecord.decision, lazy baseline/account reads, and single can_cancel_order gate', async () => {

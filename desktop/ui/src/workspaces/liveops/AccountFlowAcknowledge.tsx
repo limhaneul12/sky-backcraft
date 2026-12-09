@@ -16,6 +16,7 @@ import {
   type AckRefusal,
 } from '@/lib/liveops/accountFlowAck';
 import { labelOfSessionState } from '@/lib/liveops/labels';
+import { remedy, renderRemedy } from '@/lib/liveops/remedy';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { ModalShell } from '@/components/ui/Primitives';
 import { formatAge } from '@/components/ui/RelativeTime';
@@ -203,11 +204,13 @@ export function AccountFlowAckDialog({
         });
     } catch (error) {
       if (error instanceof AckNotSentError) {
+        const step = remedy('refresh', `${error.message}. 서버에는 아무것도 보내지 않았습니다`);
         setPhase({
           kind: 'refused',
           refusal: {
             code: null,
-            text: `${error.message}. 서버에는 아무것도 보내지 않았습니다. 새로 불러온 뒤 다시 여세요`,
+            text: renderRemedy(step) ?? '',
+            remedy: step,
             refreshable: true,
             certainty: 'not_sent',
           },

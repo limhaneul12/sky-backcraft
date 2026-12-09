@@ -4,9 +4,11 @@ import {
   STOP_LOSS_LINE,
   copyForNote,
   copyForReason,
+  unevaluatedHeldRemedy,
   type ManagementStatus,
   type PositionManagement,
 } from '@/lib/liveops/positionManagement';
+import { renderRemedyShort } from '@/lib/liveops/remedy';
 
 const HEADLINE: Record<ManagementStatus, string> = {
   unmanaged: '포지션이 관리되지 않고 있습니다 · 손절이 평가되지 않습니다',
@@ -36,14 +38,12 @@ const UNEVALUATED_STATE_WORD: Record<string, string> = {
 export function unevaluatedHeldCopy(management: PositionManagement): string | null {
   const word = UNEVALUATED_STATE_WORD[management.sessionState];
   if (!word || management.position !== 'held') return null;
-  // Resume is offered only when the server says it can be done; otherwise only the position is the operator's.
-  const action =
-    management.sessionState === 'PAUSED'
-      ? management.canResume === true
-        ? '재개하거나 포지션을 정리하세요'
-        : '지금은 재개할 수 없습니다 · 포지션을 직접 정리할지 판단하세요'
-      : '대조가 끝나기를 기다리거나 포지션을 직접 정리하세요';
-  return `포지션 보유 중 · ${word} 상태에서는 손절이 작동하지 않습니다 · ${action}`;
+  // The step depends on why the session is held (restart, order read-back, an account-flow
+  // fence, a candle gap) and is rendered from its typed remedy; the position itself is the
+  // exchange step printed under it.
+  const step = unevaluatedHeldRemedy(management);
+  const action = step ? renderRemedyShort(step) : null;
+  return `포지션 보유 중 · ${word} 상태에서는 손절이 작동하지 않습니다${action ? ` · ${action}` : ''}`;
 }
 
 /** Existing warn/danger tones only; the tint follows the theme tokens. */
