@@ -17,16 +17,18 @@ fn sub_bar_latency_is_reported_as_a_lower_bound_in_whole_bars() {
         rounding(CandleInterval::D1, 60_000).as_deref(),
         Some(
             "LATENCY_ROUNDED_UP: requested latency_ms 60000 is not a whole number of \
-             execution bars (86400000 ms each); effective delay is at least 86400000 ms: \
-             no order can fill before the execution bar that opens 1 bar(s) after its decision"
+             execution bars (86400000 ms each); strategy orders are delayed at least 86400000 ms: \
+             no strategy order can fill before the execution bar that opens 1 bar(s) after its \
+             decision; protective exits fill at their trigger and are not delayed"
         )
     );
     assert_eq!(
         rounding(CandleInterval::H1, 5_400_000).as_deref(),
         Some(
             "LATENCY_ROUNDED_UP: requested latency_ms 5400000 is not a whole number of \
-             execution bars (3600000 ms each); effective delay is at least 7200000 ms: \
-             no order can fill before the execution bar that opens 2 bar(s) after its decision"
+             execution bars (3600000 ms each); strategy orders are delayed at least 7200000 ms: \
+             no strategy order can fill before the execution bar that opens 2 bar(s) after its \
+             decision; protective exits fill at their trigger and are not delayed"
         )
     );
 }

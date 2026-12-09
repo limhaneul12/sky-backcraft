@@ -174,8 +174,9 @@ pub fn latency_rounding_warning(spec: &ExperimentSpec) -> Option<String> {
     let delay_ms = bars.saturating_mul(bar_ms);
     Some(format!(
         "LATENCY_ROUNDED_UP: requested latency_ms {latency} is not a whole number of \
-         execution bars ({bar_ms} ms each); effective delay is at least {delay_ms} ms: \
-         no order can fill before the execution bar that opens {bars} bar(s) after its decision"
+         execution bars ({bar_ms} ms each); strategy orders are delayed at least {delay_ms} ms: \
+         no strategy order can fill before the execution bar that opens {bars} bar(s) after its \
+         decision; protective exits fill at their trigger and are not delayed"
     ))
 }
 
