@@ -1,4 +1,4 @@
 interface:
-  display_name: "Backcraft 실험 실행"
-  short_description: "정책 버전·멀티 타임프레임 실험과 정기 캔들 수집·복구 관리"
-  default_prompt: "$backcraft-experiment로 요청한 정책·기간·warmup을 확인하고 모의 실험 또는 정기 수집을 수행해 주세요."
+  display_name: "Backcraft experiment execution"
+  short_description: "Policy versions, multi-timeframe experiments, and scheduled candle collection and recovery"
+  default_prompt: "Use $backcraft-experiment to confirm the requested policy, period and warmup, then run a simulated experiment or scheduled collection."

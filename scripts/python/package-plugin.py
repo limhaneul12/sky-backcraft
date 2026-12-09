@@ -117,11 +117,11 @@ def main():
 
     interface = {
         "displayName": "Sky Backcraft",
-        "shortDescription": "전략 연구·실거래 제어·복기",
-        "longDescription": "전략 연구, 백테스트, 실거래 제어, 체결 원장과 복기를 Sky Backcraft MCP에 연결합니다. 거래 OAuth 소유자 승인 시 거래 권한과 주문 전송 허용을 적용합니다.",
+        "shortDescription": "Research, live trading, review",
+        "longDescription": "Connects strategy research, backtests, live trading control, fill ledgers and review to the Sky Backcraft MCP. On trading OAuth owner approval, applies trading permission and order-sending allowance.",
         "developerName": "Sky Backcraft",
         "category": "Productivity",
-        "defaultPrompt": "Sky Backcraft 연결 상태를 확인하고 요청한 전략 연구 또는 결과 분석을 진행해 주세요.",
+        "defaultPrompt": "Check the Sky Backcraft connection, then carry out the requested strategy research or result analysis.",
     }
     assert len(interface["shortDescription"]) <= 30
     json_output(plugin / "plugin.json", {
@@ -149,160 +149,162 @@ def main():
     })
     write(plugin / "skills/backcraft-connect/SKILL.md", """---
 name: backcraft-connect
-description: Sky Backcraft 플러그인의 MCP 연결과 실제 제공 기능을 확인한다. 연결 오류, 인증, 모의와 실거래 구분에 사용한다.
+description: Check the Sky Backcraft plugin's MCP connection and the capabilities it actually provides. Use for connection errors, authentication, and telling paper from live trading.
 ---
 
-# Sky Backcraft 연결 확인
+# Sky Backcraft connection check
 
-설치된 플러그인의 실제 MCP 도구와 스키마를 조회한 뒤 `lab_status`를 읽는다.
-OAuth 로그인은 호스트의 연결 화면을 사용한다. API 키, 토큰, 인증 파일을
-채팅이나 플러그인 파일에 입력·저장하지 않는다. 인증 실패는 인증 실패로 보고하고
-인증을 끄거나 public/desktop endpoint로 바꾸어 우회하지 않는다.
-`lab_status.scope.private_api`로 이 연결의 권한을 확인한다. 서버의
-`live_trading_enabled=true`는 이 연결에 거래 권한이 있다는 뜻이 아니다.
-`SCOPED_OAUTH_TRADING_READ_AND_CONTROL`이면 거래 제어 권한까지 승인된 연결이고,
-`SCOPED_OAUTH_TRADING_READ`는 조회만, `UNAVAILABLE_ON_THIS_EXPOSURE`는 거래 접근 불가다.
-부족한 권한의 OAuth 도구가 재승인 challenge를 반환하면 호스트의 연결 화면에서
-`mcp trading:read trading:control`을 명시적으로 요청하고 소유자 승인을 받는다.
-기존 연구 토큰의 refresh만으로 거래 권한이 생기지 않는다. 다른 채팅·호스트의
-연결 성공을 현재 ChatGPT 연결의 승인으로 간주하지 않는다.
-`unauthorized_client`는 토큰 권한 부족과 다른 클라이언트 등록 오류다.
-운영자에게 해당 ChatGPT 앱의 공개 client_id·정확한 callback 등록 복구를 요청한다.
-알 수 없는 ID를 자동 등록하거나 Desktop 토큰으로 대체하지 않는다.
-GUI의 전송 ON/OFF는 즉시 적용되어 별도 설정 저장이 필요 없다. 실제 네트워크·인증
-설정을 바꿔 재시작하면 새 거래 OAuth 승인 전까지 전송은 OFF다. 새 승인을 완료하면
-거래 권한과 전송 허용이 함께 적용된다. 토큰의 자동 갱신은 사용자가 끈 전송을 다시 켜지 않는다.
+Query the installed plugin's actual MCP tools and schemas, then read `lab_status`.
+OAuth login uses the host's connection screen. Do not enter or store API keys, tokens or auth files
+in chat or plugin files. Report an auth failure as an auth failure; do not bypass it by
+disabling auth or switching to a public/desktop endpoint.
+Check this connection's permission with `lab_status.scope.private_api`. The server's
+`live_trading_enabled=true` does not mean this connection has trading permission.
+`SCOPED_OAUTH_TRADING_READ_AND_CONTROL` is a connection approved up to trading control,
+`SCOPED_OAUTH_TRADING_READ` is read only, `UNAVAILABLE_ON_THIS_EXPOSURE` is no trading access.
+If an OAuth tool with insufficient permission returns a re-approval challenge, explicitly request
+`mcp trading:read trading:control` on the host's connection screen and get owner approval.
+Refreshing an existing research token alone does not grant trading permission. Do not treat a
+successful connection in another chat/host as approval of the current ChatGPT connection.
+`unauthorized_client` is a client registration error, distinct from insufficient token permission.
+Ask the operator to restore that ChatGPT app's public client_id and exact callback registration.
+Do not auto-register an unknown ID or substitute a Desktop token.
+The GUI's send ON/OFF applies immediately; no separate settings save is needed. After actual network/auth
+settings change and a restart, sending is OFF until a new trading OAuth approval. Completing a new approval
+applies trading permission and send allowance together. Automatic token refresh does not turn back on sending the user turned off.
 
-도구 이름이 목록에 있는 것과 호출 권한/실거래 실행 가능성은 다르다.
-일반 MCP 연구 경로와 네이티브 앱의 private Upbit 경로를 구분한다.
-MCP를 통한 외부 Evidence 등록 기능은 퇴역해 제공되지 않는다. 모의(`paper_session_write`) 또는 과거 종료 `MOCK` 이력 응답을 실제 계좌·주문으로 보고하지 않는다. 운영자의 `--trading-mcp --live-order-control` 설정과 공유 전송 게이트가
-연결된 서버는 Codex·ChatGPT 모두 새 OAuth 소유자 승인 한 번으로
-`mcp trading:read trading:control`과 실주문 전송 허용을 함께 적용한다. 클라이언트가
-`mcp`만 요청해도 승인 화면과 실제 발급 토큰에는 전체 거래 권한이 명시된다.
-소유자 코드·PKCE 검증이 끝난 새 로그인에서만 서버가 같은 `live_order_control`
-게이트를 연다. 추가 ON 호출은 필요 없다. 금융 MCP 설정이 꺼진 OAuth는 연구 전용이다.
-설치나 로그인 준비 자체로 권한을 부여하지 않으며, 소유자가 금융·전송 허용이 표시된
-승인 화면에서 직접 승인한다. 기존 연구 토큰의 권한을 임의로 바꾸지 않는다.
+A tool name being listed is not call permission or live executability.
+Distinguish the general MCP research path from the native app's private Upbit path.
+External Evidence registration through MCP is retired and not provided. Do not report paper (`paper_session_write`) or past ended `MOCK` history responses as real accounts/orders. A server connected to the operator's `--trading-mcp --live-order-control` setting and the shared send gate
+applies, for both Codex and ChatGPT, with one new OAuth owner approval,
+`mcp trading:read trading:control` and live order-send allowance together. Even if the client
+requests only `mcp`, the approval screen and the actually issued token state the full trading permission.
+Only on a new login whose owner code and PKCE verification completed does the server open the same `live_order_control`
+gate. No extra ON call is needed. OAuth with the financial MCP setting off is research-only.
+Installation or login preparation alone grants no permission; the owner approves directly on the approval
+screen that shows financial and send allowance. Do not change an existing research token's permission arbitrarily.
 
-실주문 ON/OFF를 명시적으로 요청받았을 때만 `live_order_control`을 사용한다.
-먼저 status에서 실제 모드·기능 가용성·boot_epoch·sequence·현재 ON/OFF와 별도
-주문 승인 상태를 읽는다. enable에는 현재 expected_epoch/expected_sequence,
-새 request_id와 정확한 confirmation `ENABLE_LIVE_ORDER_SENDING`이 필요하다.
-disable도 현재 identity/sequence를 사용하고 typed receipt 후 새 status로 확인한다.
-응답 손실은 같은 request_id의 request 조회로 확인하며, 과거 부팅의 ON receipt를
-재실행하지 않는다. unknown·timeout·실패를 OFF 또는 ON 성공으로 보고하지 않는다.
-ON은 세션 시작·재개나 긴급 정지 해제가 아니다. OFF는 실거래의 미전송 판단·대기 요청을 현지 거부하고
-해당 예약을 풀지만, 이미 보낸 주문의 취소·보유 자산 청산을 하지 않는다.
-운영 검증은 읽기만 하고, 실시간 모의 검증은 `paper_session_write`(Upbit WebSocket + 단절 시 REST 자동 보충)에서 수행한다. **`automation_session_write`에서는 절대로 `MOCK` 모드를 시작하지 않는다** (`MOCK` 자동매매 모드는 퇴역했으며 `automation_session_write`는 실계좌 `LIVE` 전용이다).
+Use `live_order_control` only when explicitly asked to turn live orders ON/OFF.
+First read from status the actual mode, feature availability, boot_epoch, sequence, current ON/OFF and the
+separate order-approval state. enable needs the current expected_epoch/expected_sequence,
+a new request_id and the exact confirmation `ENABLE_LIVE_ORDER_SENDING`.
+disable also uses the current identity/sequence; confirm with a new status after the typed receipt.
+On a lost response, check by request lookup with the same request_id; do not replay an ON receipt from a
+past boot. Do not report unknown, timeout or failure as OFF or ON success.
+ON is not session start/resume or emergency-stop release. OFF locally rejects live unsent decisions and pending requests and
+releases their reservations, but does not cancel already-sent orders or liquidate holdings.
+Operational verification is read-only; realtime paper verification runs in `paper_session_write` (Upbit WebSocket + automatic REST backfill on disconnect). **Never start `MOCK` mode in `automation_session_write`** (`MOCK` automation mode is retired and `automation_session_write` is real-account `LIVE` only).
 
-실투자 전략 시작 요청은 `automation_session_write`에 정확한 policy_ref(정책/리비전/digest), market, decision_interval,
-명시적 `LIVE` mode와 risk 전체(`hard_stop_loss_bps` 선택적 포지션 하드 스톱 포함)를 넣는다. 주문당·하루 주문액·최대 자산 노출·
-손실 한도 및 주문 수·신선도 한도를 사용자 의도에 맞게 정하고, 숫자를 임의 추천하거나
-누락 기본값으로 채우지 않는다. get 응답의 동결 정책과 risk를 대조한다.
-세션 시작·재개·전송 ON 및 주문 제어는 단일 액션별 명시적 확인을 원칙으로 하며,
-"전부 승인"("yes to all") 같은 일괄 승인을 받지 않는다. 포지션 축소·청산(`ask`)과
-일시중단(`pause`)·정지(`stop`)·긴급정지(`EmergencyStop`)는 일일 손실 한도나 신규 진입
-횟수 제한으로 차단하지 않는다(Exit-Never-Blocked). `upbit_order_preview`에서 지정가
-매수(`limit` `bid`) 시 `volume` 대신 `stop_price`와 `max_loss_krw`를 지정하면 왕복
-수수료(5 bps × 2)·호가단위·최소 손절폭(15 bps)을 반영한 8자리 코인 수량을 결정론적으로 산출한다.
+A request to start a live strategy puts into `automation_session_write` the exact policy_ref (policy/revision/digest), market, decision_interval,
+explicit `LIVE` mode and the full risk (including the optional position hard stop `hard_stop_loss_bps`). Set per-order, daily order amount, max asset exposure,
+loss limits and order-count and freshness limits to the user's intent; do not recommend numbers arbitrarily
+or fill missing defaults. Cross-check the frozen policy and risk in the get response.
+Session start/resume, send ON and order control require explicit confirmation per single action;
+do not accept bulk approval such as "yes to all". Position reduction/liquidation (`ask`),
+pause (`pause`), stop (`stop`) and emergency stop (`EmergencyStop`) are not blocked by the daily loss limit or
+new-entry count limit (Exit-Never-Blocked). In `upbit_order_preview`, for a limit
+buy (`limit` `bid`), giving `stop_price` and `max_loss_krw` instead of `volume` deterministically computes an
+8-decimal coin volume reflecting round-trip fees (5 bps × 2), tick size and minimum stop distance (15 bps).
 
-권한이 있는 경우 `automation_session_write`의 start/pause/resume/stop과
-`trading_control`을 사용한다. 일시중단·정지는 신규 주문을 막으며 자동 매도나
-기존 주문 취소를 뜻하지 않는다. `request_id`와 sequence를 유지하고 응답이
-불명확하면 `automation_session_query`로 durable readback한다. 원시 주문
-execute/test/cancel 및 수동 기준 변경은 OAuth 제어 권한에 포함되지 않는다.
+With permission, use `automation_session_write` start/pause/resume/stop and
+`trading_control`. Pause and stop block new orders; they do not mean automatic selling or
+cancelling existing orders. Keep `request_id` and sequence; if a response is
+unclear, do a durable readback with `automation_session_query`. Raw order
+execute/test/cancel and manual baseline changes are not included in OAuth control permission.
 
-데스크톱 앱(Tauri v2 + React 19)은 4개 탭(`전략 · 백테스트`, `모의투자`, `실투자`, `서버 · 시스템`)의 읽기 우선 관제·안전 스위치보드다.
-전략 작성·백테스트 실행·모의/실투자 세션 시작은 AI 에이전트(MCP와 `spot-lab` CLI)가 담당하며, 데스크톱 앱은 관제, 일시정지/재개/정지, 소유 미체결 주문 취소, `LIVE SEND`(기본 OFF) 및 `E-STOP`을 제공한다.
-`LIVE` 시작·재개는 선택한 동결 전략과 위험 한도를 확인한 뒤 제출하며 전송 스위치를 자동으로 바꾸지 않는다. 버튼 활성 여부는 최신 서버 capabilities를 따른다.
+The desktop app (Tauri v2 + React 19) is a read-first monitoring and safety switchboard with 4 tabs (`전략 · 백테스트`, `모의투자`, `실투자`, `서버 · 시스템`).
+AI agents (MCP and the `spot-lab` CLI) handle strategy authoring, backtest runs and paper/live session start; the desktop app provides monitoring, pause/resume/stop, cancelling owned open orders, `LIVE SEND` (default OFF) and `E-STOP`.
+`LIVE` start/resume is submitted after confirming the selected frozen strategy and risk limits and does not change the send switch automatically. Button enablement follows the latest server capabilities.
 
-실제 기록은 `upbit_orders_closed`, `upbit_order_get` 및 세션별 원장의
-출처·모드를 확인한다. 손실 한도는 `effective_loss`의 기준을 확인하며,
-`activation_loss_limit_krw`는 자정 기준 대신 명시적으로 선택하는 시작 이후
-누적 손실 한도다. 재시작·재개·새 세션으로 기준을 초기화하지 않는다.
-자세한 계약은 [거래 제어·내역 안내](../../references/docs/live-trading-mcp.md)를 읽는다.
+For real records check `upbit_orders_closed`, `upbit_order_get` and the per-session ledger's
+source and mode. For loss limits check the basis of `effective_loss`;
+`activation_loss_limit_krw` is an explicitly chosen cumulative loss limit since start,
+instead of the midnight basis. Do not reset the basis by restart, resume or a new session.
+For the detailed contract read the [trading control and history guide](../../references/docs/live-trading-mcp.md).
 
-복기는 `automation_session_query`의 decisions/decision/performance를 사용한다.
-원본 캔들·지표·이유·정책 추적은 저장된 그대로 읽고 현재 시세로 재계산하지 않는다.
-실거래 CSV·성과 파일은 private export_manifest/export_read를 사용해 snapshot과
-파일·청크 SHA-256을 검증한 후 수신한다. 이 파일을 연구 artifact_query로 찾거나
-모의 결과를 실거래 성과로 표시하지 않는다. 미확인 초기 보유 원가·체결·평가는
-null/사유를 보존하며, 현금 유출입을 손익 또는 계좌 자본을 전략 자본으로 바꾸지 않는다.
+For review use `automation_session_query` decisions/decision/performance.
+Read source candles, indicators, reasons and policy trace as stored; do not recompute with current prices.
+Receive live CSV and performance files via private export_manifest/export_read after verifying the snapshot and
+file/chunk SHA-256. Do not look for these files with research artifact_query, and in replies (in the user's
+language) do not present paper results as live performance. Preserve null/reason for unconfirmed initial holding cost, fills and valuation,
+and do not turn cash in/outflows into P&L or account capital into strategy capital.
 
-`paper_session_query`와 읽기 전용 `paper_review_query`(`decision`/`audit_rules`/`audit_indicators`/`compare_contract`/`shadow`/`counterfactual`)의
-실제 action 스키마를 먼저 확인한다. 수동 복기는 `paper_session_query(action="review_events")`로 시작하고
-as_of_sequence를 고정해 after_sequence cursor를 이은 뒤, 선택한 판단을 `paper_review_query`로 읽는다.
-현재 상태·제한된 검증은 configuration.request_id로 `request`를 읽고 session_id,
-policy_ref와 session.sequence/cutoff를 대조한다. 기존 `paper_session_query`의 list/get/events는 polling과
-reconciliation을 일으킬 수 있으므로 순수 조회의 fallback으로 사용하지 않는다.
-새 action이 없으면 기존 Request/정책 조회의 범위와 서버·스키마 갱신 필요성을 구분한다.
-스키마에 없다는 이유로 운영 세션을 새로 만들지 않는다. 과거 run 또는 paused collector를 활성 paper로 표시하지 않는다.
-세션 생성/제어는 사용자가 요청한 범위와 실제 `paper_session_write` 스키마를
-따른다. 아래 "CLI로 실행하는 도구"에 해당하면 MCP가 아니라 `spot-lab call`로 부른다. 실시간 수집·피드 상태는 `realtime_status`, 정책 삭제 인벤토리·감사는
-`policy_delete_query`/`policy_delete_write`, 차트용 다운샘플링 곡선은
-`result_query(action="equity_chart")`를 사용한다. request identity/sequence와 결과 불명 시 durable readback을 지킨다.
+First check the actual action schemas of `paper_session_query` and read-only `paper_review_query` (`decision`/`audit_rules`/`audit_indicators`/`compare_contract`/`shadow`/`counterfactual`).
+Start manual review with `paper_session_query(action="review_events")`,
+pin as_of_sequence and follow the after_sequence cursor, then read the selected decision with `paper_review_query`.
+For current state or bounded verification read `request` by configuration.request_id and cross-check session_id,
+policy_ref and session.sequence/cutoff. The existing `paper_session_query` list/get/events can trigger polling and
+reconciliation, so do not use them as a fallback for pure reads.
+If a new action is absent, distinguish the scope of existing Request/policy reads from the need for a server/schema update.
+Do not create a new operational session because something is missing from the schema. Do not present a past run or paused collector as active paper.
+Session creation and control follow the user's requested scope and the actual `paper_session_write`
+schema. If a tool falls under "Tools run through the CLI" below, call it with `spot-lab call`, not MCP. Use `realtime_status` for realtime collection/feed state,
+`policy_delete_query`/`policy_delete_write` for policy delete inventory/audit, and
+`result_query(action="equity_chart")` for downsampled chart curves. Keep request identity/sequence and durable readback when the outcome is unknown.
 
-단순 실험은 ../backcraft-experiment/SKILL.md, 스윕·워크포워드는
-../backcraft-research/SKILL.md, 결과는 ../backcraft-results/SKILL.md,
-저장 관리는 ../backcraft-maintenance/SKILL.md를 읽는다.
+For simple experiments read ../backcraft-experiment/SKILL.md, for sweeps/walk-forward
+../backcraft-research/SKILL.md, for results ../backcraft-results/SKILL.md,
+for storage management ../backcraft-maintenance/SKILL.md.
 
-## CLI로 실행하는 도구
+## Tools run through the CLI
 
 `policy_write`, `research_suite`, `preflight_backtest`, `plan_backtest`, `storage_maintenance`,
 `portfolio_backtest`, `paper_review_query`, `paper_session_write`, `resource_hard_delete`,
-`resource_delete_preview`, `collection_schedule`은 이 연결의 MCP 목록에 없다
-(`lab_status.cli_only_tools`). 서버가 있는 컴퓨터의 셸에서
-`spot-lab call <tool> --request <file | ->`로 실행하고, 스키마는
-`spot-lab tool-schema <tool> --action <name>`으로 읽는다. 데이터 루트는 `--data-root`,
-`SPOT_LAB_DATA_ROOT`, `data` 순서로 정해진다. 성공은 stdout JSON과 종료 코드 0,
-도구 오류는 stderr JSON과 종료 코드 1이다. 도구별 예제는 각 스킬의
-`references/cli-<tool>.md`에 있다. 셸이 없으면 명령과 요청 JSON을 사용자나 운영자에게 주고
-결과를 붙여 달라고 요청한다. 실행한 척하거나 다른 MCP 도구로 대신하지 않는다.
+`resource_delete_preview`, `collection_schedule` are not in this connection's MCP list
+(`lab_status.cli_only_tools`). Run them in a shell on the server's computer with
+`spot-lab call <tool> --request <file | ->`; read schemas with
+`spot-lab tool-schema <tool> --action <name>`. The data root is chosen in order `--data-root`,
+`SPOT_LAB_DATA_ROOT`, `data`. Success is stdout JSON with exit code 0;
+a tool error is stderr JSON with exit code 1. Per-tool examples are in each skill's
+`references/cli-<tool>.md`. Without a shell, give the command and request JSON to the user or operator and
+ask them to paste the result. Do not pretend to have run it or substitute another MCP tool.
 
-## 실시간 시세·계좌 연결 확인
+- If `spot-lab` is not on `PATH`, the desktop app's copy is `~/Applications/Sky Backcraft.app/Contents/MacOS/spot-lab`.
 
-설치된 서버의 도구 목록에 `realtime_status`가 있으면 실제 연결 상태와 시장별 준비
-상태를 읽는다. 도구가 노출되지 않으면 플러그인 도구 목록 갱신 여부를 확인하고
-미제공 상태를 명시한다. `lab_status`의 transport/capabilities와 구분한다.
+## Realtime market data and account connection check
 
-활성 실시간 모의투자(`paper_session_write`)와 `LIVE` 실투자 자동매매(`automation_session_write`)는 Rust 공개 WebSocket 하나를 공유하고, private
-연결 하나에서 myOrder/myAsset을 함께 구독한다. 활성 시장 구독이 없으면 공개
-연결 IDLE/0은 정상이다. private READY는 REST 초기 대조와 스트림 복구 준비를
-뜻하며 실주문 ON이나 전략 RUNNING을 뜻하지 않는다.
+If the installed server's tool list has `realtime_status`, read the actual connection state and per-market
+readiness. If the tool is not exposed, check whether the plugin tool list was refreshed and
+state that it is not provided. Keep it distinct from `lab_status` transport/capabilities.
 
-REST는 초기 이력·확정 봉 대조·누락 복구·주문 전송을 맡고, SSE는 권한에 맞는
-상태 snapshot/invalidation만 전달한다. 원시 시세를 GPT에 계속 전송하거나
-GPT의 반복 호출로 전략 엔진을 대체하지 않는다. 과거 연구는 불변 데이터셋을
-계속 사용한다. 형성 중인 봉·Pong·연결 수만으로 판단 준비나 체결을 증명하지 않는다.
+Active realtime paper (`paper_session_write`) and `LIVE` live automation (`automation_session_write`) share one Rust public WebSocket and subscribe
+myOrder/myAsset together on one private connection. With no active market subscription, public
+connection IDLE/0 is normal. private READY means REST initial reconciliation and stream recovery are ready;
+it does not mean live orders ON or strategy RUNNING.
 
-재인증·재시작 후에는 live_order_control status와 trading_control status를
-각각 새로 읽는다. 사용자가 명시적으로 요청한 ON/Resume만 현재 epoch/sequence와
-새 request_id로 수행하고, 응답이 불명확하면 durable receipt/state를 조회한다.
-새 OAuth 승인으로 이미 ON이면 enable을 반복하지 않는다. 전역 Resume은
-새 세션을 만들거나 정지한 세션·수집 스케줄을 재개하지 않는다. 실제 주문·취소·
-이체를 테스트 목적으로 보내지 않는다.
+REST handles initial history, closed-candle reconciliation, gap recovery and order sending; SSE delivers only
+permission-appropriate state snapshot/invalidation. Do not keep streaming raw market data to GPT or
+replace the strategy engine with repeated GPT calls. Past research keeps using immutable datasets.
+A forming candle, Pong or connection count alone does not prove decision readiness or a fill.
 
-연결·복구·SSE 용량 계약은 [실시간 피드 안내](../../references/docs/realtime-feeds.md)를 따른다.
+After re-auth or restart, read live_order_control status and trading_control status
+each anew. Perform only the ON/Resume the user explicitly requested, with the current epoch/sequence and
+a new request_id; if the response is unclear, look up the durable receipt/state.
+If already ON from a new OAuth approval, do not repeat enable. Global Resume does not
+create a new session or resume stopped sessions or collection schedules. Do not send real orders, cancels or
+transfers for testing.
 
-## 기존 연결 갱신과 저장된 판단 사유
+Connection, recovery and SSE capacity contracts follow the [realtime feed guide](../../references/docs/realtime-feeds.md).
 
-플러그인 스킬 갱신, 서버 배포, 호스트 도구 목록 갱신, OAuth 재인증은 별도 단계다.
-기존 Primary 연결과 App ID·MCP URL을 유지하고 호스트에서 도구 목록을 새로 고친다.
-재인증은 실제 인증 오류가 있을 때만 요청한다. 인증 승인 화면은 소유자가 직접
-확인한다. 재시작은 전송 OFF, 새 금융 OAuth 승인은 전송 ON이 될 수 있으므로
-조회 검증을 위해 재인증·enable·Resume를 반복하지 않는다.
+## Updating an existing connection and stored decision reasons
 
-매수·미매수 이유는 `paper_review_query(action="decision",selection=...)`(CLI `spot-lab call`) 또는
-`automation_session_query(action="decision",session_id,intent_id)`의
-`recorded_decision`을 읽는다. 당시 조건값·TRUE/FALSE/UNKNOWN/NOT_EVALUATED와
-전략 방향·제약 후 방향·주문/체결을 구분한다. `recorded_decision`이 없거나 원래
-trace가 미기록이면 NOT_CAPTURED로 보고한다. 현재 지표 재계산이나 LLM 복기로
-과거 이유를 만들지 않는다. 데이터 준비 대기와 평가 후 승인 대기는 저장된
-DECISION_DEFERRED의 preparation/admission_deferral 사실로 구분한다.
+Plugin skill update, server deployment, host tool-list refresh and OAuth re-auth are separate steps.
+Keep the existing Primary connection, App ID and MCP URL, and refresh the tool list in the host.
+Request re-auth only on an actual auth error. The owner checks the auth approval screen
+directly. A restart can turn sending OFF and a new financial OAuth approval can turn it ON, so
+do not repeat re-auth, enable or Resume to verify reads.
 
-운영 응답의 source_digest를 확인한다. 새 스킬이 있어도 구형 서버에는 새 필드나
-이벤트가 없을 수 있으며, 플러그인 갱신을 서버 migration·배포 완료로 보고하지 않는다.
-자세한 범위는 [판단 기록·입력 보호 계약](../../references/docs/recorded-decisions-and-input-lifetime-2026-10-24.md)을 따른다.
+For buy/no-buy reasons read `recorded_decision` from `paper_review_query(action="decision",selection=...)` (CLI `spot-lab call`) or
+`automation_session_query(action="decision",session_id,intent_id)`.
+Distinguish condition values at the time, TRUE/FALSE/UNKNOWN/NOT_EVALUATED,
+strategy direction, post-constraint direction and orders/fills. If `recorded_decision` is absent or the original
+trace was not recorded, report NOT_CAPTURED. Do not fabricate past reasons by recomputing current
+indicators or by LLM review. Distinguish waiting for data readiness from waiting for post-evaluation admission by the stored
+DECISION_DEFERRED preparation/admission_deferral facts.
+
+Check source_digest in operational responses. Even with a new skill, an old server may lack new fields or
+events; do not report a plugin update as server migration or deployment complete.
+For detailed scope follow the [recorded decisions and input protection contract](../../references/docs/recorded-decisions-and-input-lifetime-2026-10-24.md).
 """)
     json_output(marketplace / ".agents/plugins/marketplace.json", {
         "name": "sky-backcraft-local",
@@ -316,11 +318,11 @@ DECISION_DEFERRED의 preparation/admission_deferral 사실로 구분한다.
     })
     write(marketplace / "README.md", f"""# Sky Backcraft local plugin marketplace
 
-스킬 4개 + 연결 안내 스킬 1개 + 기존 OAuth MCP를 한 플러그인으로 묶었습니다.
-개인 로컬 패키지입니다. 비공개 운영 자료가 포함되므로 공개 업로드/배포하지 않습니다.
-API 키, .env, 사용자 DB, 원장, private Harness, 자동 실행 hook은 포함하지 않습니다.
+4 skills + 1 connection guide skill + the existing OAuth MCP bundled as one plugin.
+Personal local package. It contains private operational material, so do not upload or distribute it publicly.
+It does not contain API keys, .env, user DBs, ledgers, private Harness or auto-run hooks.
 
-Codex 공식 CLI로 마켓플레이스를 등록하고 플러그인을 설치합니다:
+Register the marketplace and install the plugin with the official Codex CLI:
 
 ```sh
 codex plugin marketplace add '{marketplace}'
@@ -328,28 +330,28 @@ codex plugin add sky-backcraft@sky-backcraft-local
 codex plugin list --available --marketplace sky-backcraft-local --json
 ```
 
-Git ref와 Sparse 경로는 로컬 폴더에 필요 없습니다. 'Sky Backcraft Local'에서
-Sky Backcraft를 설치하면 스킬과 MCP 설정이 함께 등록됩니다. 연결 시 기존
-OAuth 인증은 필요합니다. 백엔드는 기존 macOS 앱이 실행하는 서버를 사용합니다.
-플러그인이 별도 DB owner/server를 시작하지 않습니다.
+A local folder needs no Git ref or sparse path. Installing Sky Backcraft from 'Sky Backcraft Local'
+registers the skills and MCP settings together. Connecting still requires the existing
+OAuth authentication. The backend is the server the existing macOS app runs.
+The plugin does not start a separate DB owner/server.
 
-구성된 MCP: `{args.mcp_url}`. OAuth는 서버의 discovery metadata로 협상합니다.
-운영자 승인 코드는 앱 메뉴의 'OAuth 로그인 코드 복사'를 사용하고,
-승인 페이지에만 입력합니다. 키·코드·토큰을 채팅이나 패키지에 저장하지 않습니다.
-호스트 설치, OAuth 완료, 인증된 도구 호출은 각각 검증해야 합니다.
-패키지 생성 영수증은 파일 검증만 증명하며, 실제 연결 결과는 별도 검증 영수증을 확인합니다.
+Configured MCP: `{args.mcp_url}`. OAuth is negotiated through the server's discovery metadata.
+For the operator approval code use 'OAuth 로그인 코드 복사' in the app menu,
+and enter it only on the approval page. Do not store keys, codes or tokens in chat or the package.
+Host install, OAuth completion and an authenticated tool call must each be verified.
+The package build receipt proves only file validation; check the separate verification receipt for the actual connection result.
 
-금융 MCP 설정이 켜진 서버에서 새 OAuth 로그인을 승인하면 Codex·ChatGPT 모두
-계좌 조회·전략 제어 권한과 실주문 전송 허용이 함께 적용됩니다. 승인 화면에 전체
-거래 권한과 전송 허용을 표시합니다. 새 서버는 승인 전까지 OFF이고, 추가 ON 조작은
-필요 없습니다. 금융 MCP가 꺼진 서버는 연구 전용입니다. 패키지 설치만으로 로그인이나
-주문을 시작하지 않습니다.
-시작·일시중단·재개·정지, 실제 체결 기록과 손실 기준의 계약은
-[거래 MCP 안내](plugins/sky-backcraft/references/docs/live-trading-mcp.md)를 참고하세요.
-패키지 생성은 실행 중 서버 교체, OAuth 권한 추가 또는 실거래 활성화를 뜻하지 않습니다.
+On a server with the financial MCP setting on, approving a new OAuth login applies, for both Codex and ChatGPT,
+account read and strategy control permission together with live order-send allowance. The approval screen shows the full
+trading permission and send allowance. A new server is OFF until approval, and no extra ON action is
+needed. A server with financial MCP off is research-only. Installing the package alone does not start a login or
+orders.
+For the contract of start/pause/resume/stop, real fill records and loss basis see the
+[trading MCP guide](plugins/sky-backcraft/references/docs/live-trading-mcp.md).
+Building the package does not mean replacing a running server, adding OAuth permission or enabling live trading.
 
-재생성: `python3 scripts/python/package-plugin.py --mcp-url {args.mcp_url}`
-기본 산출물은 `dist/SkyBackcraft-plugin-marketplace.zip`이며 다음 생성 때 교체합니다.
+Regenerate: `python3 scripts/python/package-plugin.py --mcp-url {args.mcp_url}`
+The default output is `dist/SkyBackcraft-plugin-marketplace.zip`, replaced on the next build.
 """)
     for path in sorted(outputs):
         if path.suffix == ".json":

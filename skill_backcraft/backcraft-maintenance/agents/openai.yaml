@@ -1,4 +1,4 @@
 interface:
-  display_name: "Backcraft 저장 관리·삭제"
-  short_description: "DB·WAL 용량·백업·물리 축소와 preview로 승인된 일괄 삭제"
-  default_prompt: "$backcraft-maintenance로 저장 상태를 점검하고 정리 대상을 제안해 주세요."
+  display_name: "Backcraft storage and deletion"
+  short_description: "DB/WAL usage, backup, physical shrink and preview-approved batch delete"
+  default_prompt: "Use $backcraft-maintenance to inspect storage state and propose cleanup targets."

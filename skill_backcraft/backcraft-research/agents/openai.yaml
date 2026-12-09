@@ -1,4 +1,4 @@
 interface:
-  display_name: "Backcraft 리서치 스위트"
-  short_description: "생성 전 스윕 preflight·워크포워드·공유자본·regime 비교 연구"
-  default_prompt: "$backcraft-research로 요청한 스윕을 먼저 preflight하고 연구 범위에 맞춰 계획·실행해 주세요."
+  display_name: "Backcraft Research Suite"
+  short_description: "Pre-creation sweep preflight, walk-forward, shared-capital and regime comparison research"
+  default_prompt: "Use $backcraft-research to preflight the requested sweep first, then plan and run it to fit the research scope."
