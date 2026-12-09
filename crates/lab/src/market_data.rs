@@ -33,11 +33,32 @@ pub(crate) struct CandleResponse {
     pub origin: MarketDataOrigin,
 }
 
-/// One probe response together with the reserved in-flight probe slot.
+/// One probe response together with the reserved in-flight probe slot. The
+/// response is reachable only through [`ProbePage::consume`], so the slot
+/// cannot be released before the caller has finished with the response.
 pub(crate) struct ProbePage<'a> {
-    pub(crate) response: CandleResponse,
-    pub(crate) fetched_at: UtcTimestamp,
-    _slot: tokio::sync::MutexGuard<'a, Instant>,
+    response: CandleResponse,
+    fetched_at: UtcTimestamp,
+    slot: tokio::sync::MutexGuard<'a, Instant>,
+}
+
+impl ProbePage<'_> {
+    /// Hand the response and its completion cutoff to `consume` and keep the
+    /// probe slot reserved until `consume` has finished. Dropping the returned
+    /// future releases the slot, as dropping a probe always has.
+    pub(crate) async fn consume<T>(
+        self,
+        consume: impl AsyncFnOnce(CandleResponse, UtcTimestamp) -> T,
+    ) -> T {
+        let Self {
+            response,
+            fetched_at,
+            slot,
+        } = self;
+        let output = consume(response, fetched_at).await;
+        drop(slot);
+        output
+    }
 }
 
 pub(crate) struct FetchFailure {
@@ -173,7 +194,7 @@ impl UpbitClient {
         Ok(ProbePage {
             response,
             fetched_at,
-            _slot: next_probe,
+            slot: next_probe,
         })
     }
 

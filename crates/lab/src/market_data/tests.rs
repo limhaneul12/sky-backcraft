@@ -61,3 +61,47 @@ async fn shared_probe_admission_rejects_without_queueing() -> Result<(), LabErro
     ));
     Ok(())
 }
+
+/// The probe slot stays reserved from the request until the page has been
+/// consumed: a second probe meanwhile is refused as in flight, not as paced.
+#[tokio::test]
+async fn probe_page_holds_the_slot_until_consumed() -> Result<(), Box<dyn std::error::Error>> {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await?;
+        let mut request = [0_u8; 4096];
+        let _ = socket.read(&mut request).await?;
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n[]")
+            .await?;
+        Ok::<_, std::io::Error>(())
+    });
+    let client = UpbitClient::synthetic_local(&format!("http://{address}"))?;
+    let market = MarketId::parse_upbit("KRW-BTC")?;
+    let page = client
+        .request_probe_page(&market, CandleInterval::H1, ProbeCount::default())
+        .await?;
+    server.await??;
+    assert!(matches!(
+        client
+            .request_probe_page(&market, CandleInterval::H1, ProbeCount::default())
+            .await,
+        Err(LabError::CapacityExceeded(_))
+    ));
+    let body = page
+        .consume(async |response, _| {
+            assert!(matches!(
+                client
+                    .request_probe_page(&market, CandleInterval::H1, ProbeCount::default())
+                    .await,
+                Err(LabError::CapacityExceeded(_))
+            ));
+            response.body
+        })
+        .await;
+    assert_eq!(body, b"[]");
+    assert!(client.next_probe.try_lock().is_ok());
+    Ok(())
+}

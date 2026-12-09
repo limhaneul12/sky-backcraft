@@ -6,7 +6,8 @@ use crate::contracts::{
     CandleInterval, ContentHash, LabError, MarketId, ProbeCount, ProbeReport, UtcTimestamp,
 };
 use crate::market_data::{
-    UpbitClient, decode_candles, http_error, parse_candle_bytes, validate_continuity,
+    CandleResponse, UpbitClient, decode_candles, http_error, parse_candle_bytes,
+    validate_continuity,
 };
 use crate::storage::RawObjectInput;
 use crate::storage::owner::DatabaseHandle;
@@ -30,12 +31,33 @@ pub async fn fetch_completed_candles(
     completed_count: ProbeCount,
     database: Option<&DatabaseHandle>,
 ) -> Result<ProbeReport, LabError> {
-    // The page keeps the in-flight probe slot reserved until this probe ends.
-    let page = client
+    // The page keeps the in-flight probe slot reserved until publish and parse end.
+    client
         .request_probe_page(market, interval, completed_count)
-        .await?;
-    let response = page.response;
-    let fetched_at = page.fetched_at;
+        .await?
+        .consume(async |response, fetched_at| {
+            publish_probe(
+                response,
+                fetched_at,
+                market,
+                interval,
+                completed_count,
+                database,
+            )
+            .await
+        })
+        .await
+}
+
+/// Publish one probe response when a database is given, then check and parse it.
+async fn publish_probe(
+    response: CandleResponse,
+    fetched_at: UtcTimestamp,
+    market: &MarketId,
+    interval: CandleInterval,
+    completed_count: ProbeCount,
+    database: Option<&DatabaseHandle>,
+) -> Result<ProbeReport, LabError> {
     let source_url = response.source_url.clone();
     let http_status = response.http_status;
     let remaining_req = response.remaining_req.clone();
