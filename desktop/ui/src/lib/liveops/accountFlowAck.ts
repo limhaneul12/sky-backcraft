@@ -56,6 +56,8 @@ export type AckOffer =
   | { kind: 'stale'; readAgeMs: number | null; direction: AckDirection | null }
   /** `acknowledgeable` with no usable amount: nothing can be confirmed against. */
   | { kind: 'no_amount' }
+  /** Freshness cannot be judged (no balance-age bound on the session): fail closed. */
+  | { kind: 'unverifiable'; reason: string }
   | { kind: 'ready'; direction: AckDirection; delta: string; readAgeMs: number | null };
 
 export interface AckOfferInput {
@@ -67,6 +69,8 @@ export interface AckOfferInput {
   nowMs: number;
   /** The session's own bound on how old a balance read may be, seconds. */
   maxBalanceAgeSeconds?: number | null;
+  /** Only a LIVE session has an external account flow to acknowledge. */
+  mode?: string | null;
 }
 
 function directionOf(delta: string): AckDirection | null {
@@ -80,9 +84,11 @@ function directionOf(delta: string): AckDirection | null {
 }
 
 export function deriveAckOffer(input: AckOfferInput): AckOffer {
+  if (input.mode !== undefined && input.mode !== 'LIVE') return { kind: 'none' };
   const unexplained = input.flow?.unexplained;
   if (!unexplained) return { kind: 'none' };
-  if (!unexplained.acknowledgeable) {
+  // Anything but an explicit `true` is not acknowledgeable: a missing field is not a yes.
+  if (unexplained.acknowledgeable !== true) {
     return { kind: 'blocked', reasons: describeBlockedReasons(unexplained.blocked_reasons ?? []) };
   }
   const delta = unexplained.delta_krw ?? null;
@@ -91,13 +97,17 @@ export function deriveAckOffer(input: AckOfferInput): AckOffer {
   const observedMs = Date.parse(unexplained.observed_at_utc);
   const readAgeMs = Number.isNaN(observedMs) ? null : Math.max(0, input.nowMs - observedMs);
   const projectionAgeMs = input.receivedAtMs === null ? null : Math.max(0, input.nowMs - input.receivedAtMs);
-  const balanceBoundMs = input.maxBalanceAgeSeconds ? input.maxBalanceAgeSeconds * 1000 : null;
+  const bound = input.maxBalanceAgeSeconds;
+  if (typeof bound !== 'number' || !Number.isFinite(bound) || bound <= 0) {
+    return { kind: 'unverifiable', reason: '이 세션의 잔고 읽기 허용 시간을 확인하지 못해 읽은 값이 최신인지 판단할 수 없습니다' };
+  }
+  const balanceBoundMs = bound * 1000;
   const stale =
     input.readFailed ||
     projectionAgeMs === null ||
     projectionAgeMs > ACK_PROJECTION_MAX_AGE_MS ||
     readAgeMs === null ||
-    (balanceBoundMs !== null && readAgeMs > balanceBoundMs);
+    readAgeMs > balanceBoundMs;
   return stale ? { kind: 'stale', readAgeMs, direction } : { kind: 'ready', direction, delta, readAgeMs };
 }
 
@@ -106,19 +116,14 @@ export function expectedAmountText(delta: string): string {
   return new Decimal(delta).abs().toFixed();
 }
 
-/** Keeps digits (and one decimal point, only when the amount has a fraction). */
-export function sanitizeAmountInput(raw: string, expected: string): string {
-  const allowPoint = expected.includes('.');
-  let seenPoint = false;
-  let out = '';
-  for (const ch of raw) {
-    if (ch >= '0' && ch <= '9') out += ch;
-    else if (ch === '.' && allowPoint && !seenPoint) {
-      seenPoint = true;
-      out += ch;
-    }
-  }
-  return out;
+/**
+ * Whether typed text is acceptable: digits only (one decimal point, and only when the server
+ * amount itself has a fraction). Anything else is rejected, never stripped, so "1824.00" cannot
+ * quietly become a matching "182400".
+ */
+export function isAcceptableAmountInput(raw: string, expected: string): boolean {
+  const pattern = expected.includes('.') ? /^\d*\.?\d*$/ : /^\d*$/;
+  return pattern.test(raw);
 }
 
 export function typedAmountMatches(typed: string, delta: string): boolean {
@@ -145,8 +150,17 @@ export interface AckRefusal {
   /** Raw code, shown secondary and copyable; null when the server named none. */
   code: string | null;
   text: string;
+  /** The endpoint's own message, shown only while the amount is visible (it may echo a value). */
+  detail?: string;
   /** Reading the account again and reopening can fix it. */
   refreshable: boolean;
+  /**
+   * `none_changed`: a pre-commit refusal this build recognises, so nothing was recorded.
+   * `unconfirmed`: the server answered with an error this build cannot place; it may or may not
+   * have been applied, so the screen must not claim either.
+   * `not_sent`: this app stopped the request itself before sending, so the server never saw it.
+   */
+  certainty: 'none_changed' | 'unconfirmed' | 'not_sent';
 }
 
 const REFUSALS: ReadonlyArray<{ code: string; text: string; refreshable: boolean }> = [
@@ -172,8 +186,10 @@ const REFUSALS: ReadonlyArray<{ code: string; text: string; refreshable: boolean
   },
   { code: 'EMERGENCY_LATCHED', text: '긴급 정지가 걸려 있어 인정할 수 없습니다. 해제한 뒤 다시 시도하세요', refreshable: false },
   {
+    // Every emitter of this code checks the process-level execution policy fixed when the server
+    // started (`LiveExecutionPolicy`), not the runtime send switch, which has its own code.
     code: 'LIVE_TRADING_DISABLED',
-    text: '실주문 전송이 꺼져 있어 서버가 인정을 받지 않았습니다. 전송을 켠 뒤 다시 시도하세요',
+    text: '이 서버 프로세스에서는 실주문 실행이 허용되어 있지 않아 서버가 인정을 받지 않았습니다. 서버를 시작하는 방식으로만 바뀌며, 상단의 실주문 전송 스위치로는 풀리지 않습니다',
     refreshable: false,
   },
   {
@@ -188,17 +204,34 @@ const REFUSALS: ReadonlyArray<{ code: string; text: string; refreshable: boolean
   },
 ];
 
+export type AckFailure =
+  | { kind: 'refused'; refusal: AckRefusal }
+  /** The write may or may not have been applied: only a retry with the same request id settles it. */
+  | { kind: 'unknown'; message: string; code: string | null };
+
+function readErrorCode(payload: unknown): string | null {
+  if (typeof payload !== 'object' || payload === null) return null;
+  const code = (payload as { error_code?: unknown }).error_code;
+  return typeof code === 'string' && code !== '' ? code : null;
+}
+
+const UNKNOWN_TEXT = '요청 결과를 확인하지 못했습니다. 서버가 받았을 수 있습니다.';
+
 /**
- * Reads the server's refusal. The desktop client keeps the structured hint, whose text carries
- * the backend's own reason code, so both the message and the payload are searched. Returns
- * `null` when this does not look like the server answering at all (a transport failure whose
- * outcome is unknown).
+ * Sorts a failed call into what the screen may honestly say. Only a refusal this build
+ * recognises (a documented pre-commit code) is reported as "nothing changed". The server's own
+ * `OUTCOME_UNKNOWN` and every transport failure are an unknown outcome. Any other server error
+ * is shown with its raw code and no claim either way. The backend's free-text fix hint is never
+ * read or shown: it embeds the backend message, which can carry amounts.
  */
-export function describeAckRefusal(error: unknown): AckRefusal | null {
-  if (!(error instanceof Error)) return null;
+export function classifyAckFailure(error: unknown): AckFailure {
+  const unknown = (message: string, code: string | null = null): AckFailure => ({ kind: 'unknown', message, code });
+  if (!(error instanceof Error)) return unknown(UNKNOWN_TEXT);
   const payload = (error as { payload?: unknown }).payload;
   const status = (error as { httpStatus?: number }).httpStatus;
-  if (typeof status === 'number') return null;
+  const rawCode = (error as { code?: unknown }).code;
+  const errorCode = readErrorCode(payload);
+  if (typeof status === 'number') return unknown(UNKNOWN_TEXT);
   let haystack = error.message;
   if (payload !== undefined) {
     try {
@@ -207,40 +240,180 @@ export function describeAckRefusal(error: unknown): AckRefusal | null {
       /* unreadable payload: the message alone is searched */
     }
   }
+  if (errorCode === 'OUTCOME_UNKNOWN' || haystack.includes('OUTCOME_UNKNOWN')) {
+    return unknown('서버가 결과를 알 수 없다고 답했습니다. 인정이 반영되었을 수도, 아닐 수도 있습니다.', 'OUTCOME_UNKNOWN');
+  }
+  const refused = (refusal: Omit<AckRefusal, 'certainty'>): AckFailure => ({
+    kind: 'refused',
+    refusal: { ...refusal, certainty: 'none_changed' },
+  });
+  // JSON-RPC invalid params: refused by the endpoint before any tool ran, and a retry fails alike.
+  if (String(rawCode) === '-32602') {
+    return refused({
+      code: '-32602',
+      text: '서버가 요청 형식을 받아들이지 않았습니다. 이 앱과 서버 버전이 맞지 않을 수 있습니다',
+      detail: error.message,
+      refreshable: false,
+    });
+  }
   for (const entry of REFUSALS) {
-    if (haystack.includes(entry.code)) return { code: entry.code, text: entry.text, refreshable: entry.refreshable };
+    if (errorCode === entry.code || haystack.includes(entry.code)) {
+      return refused({ code: entry.code, text: entry.text, refreshable: entry.refreshable });
+    }
   }
   if (/sequence conflict/i.test(haystack)) {
-    return {
+    return refused({
       code: 'SEQUENCE_CONFLICT',
       text: '그 사이 세션이 바뀌었습니다. 새로 불러온 뒤 다시 여세요',
       refreshable: true,
-    };
+    });
   }
   if (/cannot acknowledge an account flow from/i.test(haystack)) {
-    return {
+    return refused({
       code: 'SESSION_STATE_NOT_ELIGIBLE',
       text: '이 세션 상태에서는 입출금을 인정할 수 없습니다 (실행 중·일시정지·대조 필요 상태만 가능)',
       refreshable: true,
-    };
+    });
   }
   if (/previously rejected/i.test(haystack)) {
-    return {
+    return refused({
       code: 'REQUEST_PREVIOUSLY_REJECTED',
       text: '같은 요청 번호가 이미 거절되었습니다. 창을 닫고 새로 여세요',
       refreshable: true,
-    };
+    });
   }
-  // The server answered with an error this build has no sentence for: show it as such.
-  const tool = (error as { code?: string }).code === 'TOOL_ERROR';
-  if (tool) {
+  if (rawCode === 'TOOL_ERROR') {
     return {
-      code: null,
-      text: '서버가 인정을 거절했습니다 · 이 앱이 알지 못하는 사유입니다. 서버 로그를 확인하세요',
-      refreshable: false,
+      kind: 'refused',
+      refusal: {
+        code: errorCode,
+        text: '이 앱이 알지 못하는 사유입니다. 세션 상태와 계좌를 직접 확인한 뒤 새로 여세요',
+        refreshable: true,
+        certainty: 'unconfirmed',
+      },
     };
   }
+  return unknown(UNKNOWN_TEXT);
+}
+
+/** Thrown by the sender when the live projection no longer matches what the dialog confirmed. */
+export class AckNotSentError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AckNotSentError';
+  }
+}
+
+export interface AckLiveView {
+  offer: AckOffer;
+  sessionId: string | null;
+  sequence: number | null;
+}
+
+/**
+ * Compares what the operator confirmed with the projection as it is now, at the moment of
+ * sending. Returns the reason the request must not leave, or `null` when it may.
+ */
+export function ackNotSendableReason(
+  request: { sessionId: string; expectedSequence: number; expectedDeltaKrw: string },
+  current: AckLiveView,
+): string | null {
+  if (current.sessionId !== request.sessionId) return '그 사이 선택된 세션이 바뀌었습니다';
+  if (current.offer.kind !== 'ready') {
+    return '그 사이 화면의 계좌 정보가 최신이 아니거나 인정할 수 없는 상태가 되었습니다';
+  }
+  if (current.sequence !== request.expectedSequence) return '그 사이 세션이 바뀌었습니다';
+  if (current.offer.delta !== request.expectedDeltaKrw) return '그 사이 계좌의 입출금 차이 금액이 바뀌었습니다';
   return null;
+}
+
+/** The refusal half of {@link classifyAckFailure}; `null` when the outcome is unknown. */
+export function describeAckRefusal(error: unknown): AckRefusal | null {
+  const failure = classifyAckFailure(error);
+  return failure.kind === 'refused' ? failure.refusal : null;
+}
+
+/* ---------- what the acknowledgement does to each session on the account ---------- */
+
+/** The backend's reason on a session held because the account flow was unexplained. */
+export const ACCOUNT_FLOW_RECONCILIATION_REASON = 'LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION';
+
+/**
+ * What the server does to one LIVE session on the account (account_flow.rs): a running session is
+ * paused, a session held for this account flow becomes paused, a session held for another reason
+ * keeps that state and reason, and a paused session stays paused. Every one of them gets the new
+ * baseline recorded. Sessions in any other state are not touched. The exact result is the
+ * server's response, shown after the fact.
+ */
+export function previewAckEffect(state: string, recoveryReason: string | null | undefined): string | null {
+  switch (state) {
+    case 'RUNNING':
+      return '일시정지됩니다';
+    case 'PAUSED':
+      return '일시정지 그대로';
+    case 'NEEDS_RECONCILIATION':
+      return recoveryReason === ACCOUNT_FLOW_RECONCILIATION_REASON
+        ? '일시정지로 바뀝니다 (계좌 흐름 때문에 대조 필요였음)'
+        : '대조 필요 그대로 (다른 사유로 멈춘 세션은 풀리지 않습니다)';
+    default:
+      return null;
+  }
+}
+
+/**
+ * One sentence for a failed resume of an affected session: the server's refusal (with its raw
+ * code) is told apart from a request whose outcome is unknown.
+ */
+export function describeResumeFailure(error: unknown): string {
+  if (error instanceof Error && typeof (error as { httpStatus?: number }).httpStatus !== 'number') {
+    const payload = (error as { payload?: unknown }).payload;
+    const code = readErrorCode(payload);
+    const haystack = `${error.message} ${typeof payload === 'string' ? payload : ''}`;
+    const rawCode = (error as { code?: unknown }).code;
+    if (code !== 'OUTCOME_UNKNOWN' && !haystack.includes('OUTCOME_UNKNOWN') && rawCode === 'TOOL_ERROR') {
+      return `서버가 재개를 거절했습니다${code ? ` · ${code}` : ''}`;
+    }
+  }
+  return '재개 결과를 확인하지 못했습니다. 반영되었을 수 있으니 세션 상태를 확인하세요';
+}
+
+export interface ResumeDeps {
+  /** Re-reads the roster. A failed read still returns the older cached data, so `isError` decides. */
+  refreshRoster: () => Promise<{
+    isError: boolean;
+    data?: { roster: ReadonlyArray<{ session: { session_id: string; sequence: number; state: string } }> };
+  }>;
+  /** Sends the resume with the sequence read just now. Throws on refusal or transport failure. */
+  sendResume: (sequence: number) => Promise<unknown>;
+  stateLabel: (state: string) => string;
+}
+
+const ROSTER_UNREAD = '세션 목록을 새로 읽지 못해 재개하지 않았습니다. 다시 시도하세요';
+
+/**
+ * Resumes one affected session. The sequence comes only from a roster read that has just
+ * succeeded, and only a session that read shows PAUSED is resumed. Resolves to a sentence for the
+ * operator, or `null` when the server accepted the resume.
+ */
+export async function resumeAfterFreshRoster(deps: ResumeDeps, sessionId: string): Promise<string | null> {
+  let fresh: Awaited<ReturnType<ResumeDeps['refreshRoster']>>;
+  try {
+    fresh = await deps.refreshRoster();
+  } catch {
+    return ROSTER_UNREAD;
+  }
+  if (fresh.isError || !fresh.data) return ROSTER_UNREAD;
+  const row = fresh.data.roster.find((item) => item.session.session_id === sessionId);
+  if (!row) return '새로 읽은 세션 목록에 이 세션이 없습니다';
+  if (row.session.state !== 'PAUSED') {
+    return `새로 읽은 상태가 일시정지가 아니라 재개하지 않았습니다 (${deps.stateLabel(row.session.state)})`;
+  }
+  try {
+    await deps.sendResume(row.session.sequence);
+    return null;
+  } catch (error) {
+    return describeResumeFailure(error);
+  }
 }
 
 /* ---------- the response ---------- */

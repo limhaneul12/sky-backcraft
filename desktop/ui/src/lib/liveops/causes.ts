@@ -76,9 +76,18 @@ const RULES: readonly Rule[] = [
   {
     key: 'send_off',
     rank: 1,
-    match: exact('LIVE_TRADING_DISABLED', 'TRANSMISSION_BLOCKED'),
+    match: exact('TRANSMISSION_BLOCKED'),
     label: () => '실주문 전송이 꺼져 있습니다',
     action: () => '상단 칩의 실주문 전송이 켜지기 전에는 주문이 나가지 않습니다',
+  },
+  {
+    // The process-level execution policy fixed when the server started; the runtime send switch
+    // does not change it.
+    key: 'live_policy_off',
+    rank: 1,
+    match: exact('LIVE_TRADING_DISABLED'),
+    label: () => '이 서버에서는 실주문 실행이 허용되어 있지 않습니다',
+    action: () => '서버를 시작하는 방식으로만 바뀝니다 · 상단의 실주문 전송 스위치로는 풀리지 않습니다',
   },
   {
     key: 'paused',

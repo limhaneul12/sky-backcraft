@@ -273,8 +273,11 @@ export function knownBlockCodeLabel(code: string): string | null {
     case 'EMERGENCY_STOP_LATCHED':
       return '긴급 정지 걸림';
     case 'TRANSMISSION_BLOCKED':
-    case 'LIVE_TRADING_DISABLED':
       return '실주문 전송 꺼짐';
+    case 'LIVE_TRADING_DISABLED':
+      // The process-level execution policy fixed when the server started, not the runtime send
+      // switch (which is LIVE_ORDER_SENDING_DISABLED / TRANSMISSION_BLOCKED).
+      return '이 서버에서 실주문 실행 불허 (서버 시작 설정)';
     case 'LIVE_GRANT_INACTIVE':
       return '실주문 권한 비활성';
     case 'MARKET_CONDITION_UNMET':

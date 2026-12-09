@@ -25,7 +25,7 @@ describe('deriveCauseLadder', () => {
     expect([ladder?.root, ...(ladder?.rest ?? [])].map((cause) => cause?.key)).toEqual([
       'emergency',
       'paused',
-      'send_off',
+      'live_policy_off',
       'account_flow',
       'recovery:readback:PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK',
       'order_reconciliation',
@@ -50,9 +50,18 @@ describe('deriveCauseLadder', () => {
     expect(ladder?.rest.map((cause) => cause.label)).toEqual(['세션 미실행']);
   });
 
-  it('ranks the send switch above the account-flow fence, as the operator order says', () => {
+  it('keeps the runtime send switch and the process-level execution policy apart', () => {
+    const switchOff = deriveCauseLadder(['TRANSMISSION_BLOCKED']);
+    expect(switchOff?.root).toMatchObject({ key: 'send_off', label: '실주문 전송이 꺼져 있습니다' });
+    const policyOff = deriveCauseLadder(['LIVE_TRADING_DISABLED']);
+    expect(policyOff?.root.key).toBe('live_policy_off');
+    expect(policyOff?.root.action).toContain('서버를 시작하는 방식으로만 바뀝니다');
+    expect(policyOff?.root.action).not.toContain('켜지기 전에는');
+  });
+
+  it('ranks the execution policy above the account-flow fence, as the operator order says', () => {
     const ladder = deriveCauseLadder(['LIVE_ACCOUNT_FLOW_UNRECONCILED', 'LIVE_TRADING_DISABLED']);
-    expect(ladder?.root.label).toBe('실주문 전송이 꺼져 있습니다');
+    expect(ladder?.root.label).toBe('이 서버에서는 실주문 실행이 허용되어 있지 않습니다');
     expect(ladder?.rest[0]?.label).toBe(FLOW_TEXT);
   });
 
@@ -60,14 +69,14 @@ describe('deriveCauseLadder', () => {
     const ladder = deriveCauseLadder(['SOMETHING_NEW_FROM_RUST', 'LIVE_TRADING_DISABLED']);
     const unknown = [ladder?.root, ...(ladder?.rest ?? [])].find((cause) => cause?.codes[0] === 'SOMETHING_NEW_FROM_RUST');
     expect(unknown).toMatchObject({ label: 'SOMETHING_NEW_FROM_RUST', known: false });
-    expect(ladder?.root.label).toBe('실주문 전송이 꺼져 있습니다');
+    expect(ladder?.root.label).toBe('이 서버에서는 실주문 실행이 허용되어 있지 않습니다');
     expect(JSON.stringify(ladder)).not.toContain('기타 사유');
   });
 
   it('ranks an unknown code right after the emergency stop and the control causes, with a server-log step', () => {
     const ladder = deriveCauseLadder(['SESSION_NOT_RUNNING', 'SOMETHING_NEW_FROM_RUST', 'LIVE_ACCOUNT_FLOW_UNRECONCILED', 'LIVE_TRADING_DISABLED']);
     const keys = [ladder?.root, ...(ladder?.rest ?? [])].map((cause) => cause?.key);
-    expect(keys).toEqual(['send_off', 'unknown:SOMETHING_NEW_FROM_RUST', 'account_flow', 'not_running']);
+    expect(keys).toEqual(['live_policy_off', 'unknown:SOMETHING_NEW_FROM_RUST', 'account_flow', 'not_running']);
     expect(ladder?.rest[0]?.action).toBe('알 수 없는 차단 사유 · 서버 로그를 확인하세요');
   });
 

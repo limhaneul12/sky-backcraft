@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import type { AutomationExternalAccountFlowProjection } from '@/lib/contracts';
 import { formatClock, formatPrice, makeRequestId } from '@/lib/decimal';
 import {
-  describeAckRefusal,
+  AckNotSentError,
+  classifyAckFailure,
   expectedAmountText,
+  isAcceptableAmountInput,
   parseAckResponse,
+  previewAckEffect,
   referenceAfter,
-  sanitizeAmountInput,
   typedAmountMatches,
   type AckDirection,
   type AckOffer,
@@ -57,6 +59,13 @@ export function AccountFlowAckEntry({
       </p>
     );
   }
+  if (offer.kind === 'unverifiable') {
+    return (
+      <p data-testid="ack-unverifiable" className="text-caption text-[var(--muted-foreground)]">
+        <StatusGlyph kind="unknown" label={`입출금을 인정할 수 없습니다 · ${offer.reason}`} />
+      </p>
+    );
+  }
   if (offer.kind === 'stale') {
     return (
       <div data-testid="ack-stale" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-caption">
@@ -90,13 +99,14 @@ export interface AckSessionRow {
   sessionId: string;
   market: string;
   state: string;
+  recoveryReason?: string | null;
 }
 
 type Phase =
   | { kind: 'review' }
   | { kind: 'submitting' }
   /** The request left but no answer came: the outcome is unknown, the same request id is retried. */
-  | { kind: 'unknown'; message: string }
+  | { kind: 'unknown'; message: string; code: string | null }
   | { kind: 'refused'; refusal: AckRefusal }
   | { kind: 'done'; receipt: AckReceipt };
 
@@ -152,6 +162,7 @@ export function AccountFlowAckDialog({
   const [phase, setPhase] = useState<Phase>({ kind: 'review' });
   const [revealed, setRevealed] = useState(false);
   const [typed, setTyped] = useState('');
+  const [typedRejected, setTypedRejected] = useState(false);
   const [selfWithdrawn, setSelfWithdrawn] = useState(false);
   const [resumeTarget, setResumeTarget] = useState<string | null>(null);
   const [resumeBusy, setResumeBusy] = useState(false);
@@ -188,11 +199,24 @@ export function AccountFlowAckDialog({
         setPhase({
           kind: 'unknown',
           message: '서버 응답에 인정 영수증이 없어 반영 여부를 확인하지 못했습니다.',
+          code: null,
         });
     } catch (error) {
-      const refusal = describeAckRefusal(error);
-      if (refusal) setPhase({ kind: 'refused', refusal });
-      else setPhase({ kind: 'unknown', message: '요청 결과를 확인하지 못했습니다. 서버가 받았을 수 있습니다.' });
+      if (error instanceof AckNotSentError) {
+        setPhase({
+          kind: 'refused',
+          refusal: {
+            code: null,
+            text: `${error.message}. 서버에는 아무것도 보내지 않았습니다. 새로 불러온 뒤 다시 여세요`,
+            refreshable: true,
+            certainty: 'not_sent',
+          },
+        });
+      } else {
+        const failure = classifyAckFailure(error);
+        if (failure.kind === 'refused') setPhase({ kind: 'refused', refusal: failure.refusal });
+        else setPhase({ kind: 'unknown', message: failure.message, code: failure.code });
+      }
     } finally {
       sending.current = false;
     }
@@ -216,7 +240,6 @@ export function AccountFlowAckDialog({
       <ModalShell
         open
         title="외부 입출금 인정 · 되돌릴 수 없음"
-        subtitle="최고 확인 단계 (T3)"
         onClose={() => {
           if (closable) onClose();
         }}
@@ -225,13 +248,15 @@ export function AccountFlowAckDialog({
         busy={phase.kind === 'submitting'}
       >
         <div data-testid="ack-dialog" data-phase={phase.kind} className="space-y-3 text-body">
-          <p className="rounded border border-[var(--error)] bg-[var(--err-tint)] px-3 py-2 shadow-[inset_3px_0_0_0_var(--error)]">
-            <StatusGlyph
-              kind="error"
-              label="앱 밖에서 일어난 입출금을 이 계좌의 기준으로 받아들입니다. 인정하면 되돌릴 수 없습니다."
-              className="font-semibold text-[var(--foreground)] items-start [&>span:last-child]:whitespace-normal"
-            />
-          </p>
+          {phase.kind === 'done' || phase.kind === 'refused' ? null : (
+            <p className="rounded border border-[var(--error)] bg-[var(--err-tint)] px-3 py-2 shadow-[inset_3px_0_0_0_var(--error)]">
+              <StatusGlyph
+                kind="error"
+                label="앱 밖에서 일어난 입출금을 이 계좌의 기준으로 받아들입니다. 인정하면 되돌릴 수 없습니다."
+                className="font-semibold text-[var(--foreground)] items-start [&>span:last-child]:whitespace-normal"
+              />
+            </p>
+          )}
 
           {phase.kind === 'done' ? (
             <DonePanel
@@ -241,7 +266,7 @@ export function AccountFlowAckDialog({
               onAskResume={setResumeTarget}
             />
           ) : phase.kind === 'refused' ? (
-            <RefusedPanel refusal={phase.refusal} requestId={requestId} />
+            <RefusedPanel refusal={phase.refusal} requestId={requestId} detailVisible={amountVisible} />
           ) : (
             <>
               <dl className="space-y-1.5">
@@ -294,19 +319,23 @@ export function AccountFlowAckDialog({
               </p>
 
               <div data-testid="ack-sessions" className="space-y-0.5">
-                <p className="font-semibold">이 계좌의 LIVE 세션은 모두 일시정지됩니다</p>
+                <p className="font-semibold">이 계좌의 LIVE 세션에 미치는 영향</p>
                 <p className="text-[var(--muted-foreground)]">
-                  인정 뒤에는 실행 중이거나 대조 필요 상태였던 모든 세션이 일시정지가 되며, 직접 재개해야 합니다. 포지션을 가진 세션은 일시정지 동안
-                  손절이 작동하지 않습니다.
+                  실행 중인 세션은 일시정지되며 직접 재개해야 합니다. 이 입출금 때문에 대조 필요였던 세션도 일시정지로 바뀌고, 다른 사유로 멈춘 세션은 그
+                  상태가 유지됩니다. 포지션을 가진 세션은 일시정지 동안 손절이 작동하지 않습니다. 실제 결과는 인정 뒤 서버 응답으로 보여 줍니다.
                 </p>
                 {sessionsOnAccount.length > 0 ? (
                   <ul className="pl-4 list-disc text-caption">
-                    {sessionsOnAccount.map((row) => (
-                      <li key={row.sessionId}>
-                        <span className="num">{row.market}</span> · <span className="num select-all">{row.sessionId}</span> ·{' '}
-                        {labelOfSessionState(row.state)} (현재 목록 기준)
-                      </li>
-                    ))}
+                    {sessionsOnAccount.map((row) => {
+                      const effect = previewAckEffect(row.state, row.recoveryReason);
+                      return (
+                        <li key={row.sessionId}>
+                          <span className="num">{row.market}</span> · <span className="num select-all">{row.sessionId}</span> ·{' '}
+                          {labelOfSessionState(row.state)}
+                          {effect ? ` → ${effect}` : ''} (현재 목록 기준)
+                        </li>
+                      );
+                    })}
                   </ul>
                 ) : (
                   <p className="text-caption text-[var(--meta)]">영향받는 세션 목록은 인정 뒤 서버 응답에서 확인됩니다.</p>
@@ -329,7 +358,16 @@ export function AccountFlowAckDialog({
                     spellCheck={false}
                     disabled={!amountVisible || phase.kind === 'submitting'}
                     value={typed}
-                    onChange={(event) => setTyped(sanitizeAmountInput(event.target.value, expected))}
+                    onChange={(event) => {
+                      const next = event.target.value;
+                      // Rejected, never cleaned: "1,824" or "1824원" is not silently turned into a match.
+                      if (isAcceptableAmountInput(next, expected)) {
+                        setTyped(next);
+                        setTypedRejected(false);
+                      } else {
+                        setTypedRejected(true);
+                      }
+                    }}
                     onKeyDown={(event) => {
                       if (event.key === 'Enter') event.preventDefault();
                     }}
@@ -338,7 +376,11 @@ export function AccountFlowAckDialog({
                   {amountVisible ? null : (
                     <span className="text-caption text-[var(--meta)]">먼저 [금액 보기]로 금액을 확인하세요</span>
                   )}
-                  {typed !== '' && !amountOk ? (
+                  {typedRejected ? (
+                    <span role="status" data-testid="ack-typed-rejected" className="text-caption text-[var(--warn)]">
+                      숫자만 입력할 수 있습니다 (쉼표·공백·부호·원 제외)
+                    </span>
+                  ) : typed !== '' && !amountOk ? (
                     <span role="status" className="text-caption text-[var(--warn)]">
                       금액이 다릅니다
                     </span>
@@ -362,6 +404,7 @@ export function AccountFlowAckDialog({
               {phase.kind === 'unknown' ? (
                 <div role="alert" data-testid="ack-unknown" className="rounded border border-[var(--warn)] bg-[var(--warn-tint)] px-3 py-2 space-y-0.5">
                   <StatusGlyph kind="warn" label={phase.message} className="font-semibold" />
+                  {phase.code ? <code className="num text-caption text-[var(--meta)] select-all block">{phase.code}</code> : null}
                   <p className="text-caption">
                     같은 요청 번호로 다시 시도하면 서버가 중복을 걸러냅니다.{' '}
                     <code className="num select-all text-[var(--meta)]">{requestId}</code>
@@ -442,12 +485,29 @@ export function AccountFlowAckDialog({
   );
 }
 
-function RefusedPanel({ refusal, requestId }: { refusal: AckRefusal; requestId: string }) {
+const REFUSED_HEAD: Record<AckRefusal['certainty'], string> = {
+  none_changed: '서버가 인정을 거절했습니다 · 세션과 기준은 바뀌지 않았습니다',
+  unconfirmed: '서버가 오류로 답했습니다 · 인정이 반영되었는지 확인되지 않았습니다',
+  not_sent: '서버에 보내지 않았습니다 · 아무것도 바뀌지 않았습니다',
+};
+
+function RefusedPanel({
+  refusal,
+  requestId,
+  detailVisible,
+}: {
+  refusal: AckRefusal;
+  requestId: string;
+  detailVisible: boolean;
+}) {
   return (
-    <div role="alert" data-testid="ack-refused" className="rounded border border-[var(--error)] bg-[var(--err-tint)] px-3 py-2 space-y-1">
-      <StatusGlyph kind="error" label="서버가 인정을 거절했습니다 · 아무것도 바뀌지 않았습니다" className="font-semibold" />
+    <div role="alert" data-testid="ack-refused" data-certainty={refusal.certainty} className="rounded border border-[var(--error)] bg-[var(--err-tint)] px-3 py-2 space-y-1">
+      <StatusGlyph kind="error" label={REFUSED_HEAD[refusal.certainty]} className="font-semibold" />
       <p>{refusal.text}</p>
       {refusal.code ? <code className="num text-caption text-[var(--meta)] select-all">{refusal.code}</code> : null}
+      {refusal.detail && detailVisible ? (
+        <p className="text-caption text-[var(--meta)] break-words">{refusal.detail}</p>
+      ) : null}
       <p className="text-caption text-[var(--meta)]">
         요청 번호 <code className="num select-all">{requestId}</code>
       </p>

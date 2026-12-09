@@ -15,6 +15,7 @@ import {
   labelOfOrderSide,
   labelOfOrderState,
   labelOfSessionMode,
+  labelOfSessionState,
 } from '@/lib/liveops/labels';
 import {
   LIVE_OPS_BUNDLE_QUERY_PREFIX,
@@ -39,7 +40,15 @@ import {
 import { EvidenceLine } from '@/components/ui/EvidenceLine';
 import { deriveQueryStatus, QueryState } from '@/components/ui/QueryState';
 import { useNow } from '@/components/ui/RelativeTime';
-import { deriveAckOffer, ACK_CONFIRMATION, type AckDirection } from '@/lib/liveops/accountFlowAck';
+import {
+  ACK_CONFIRMATION,
+  AckNotSentError,
+  ackNotSendableReason,
+  deriveAckOffer,
+  resumeAfterFreshRoster,
+  type AckDirection,
+  type AckLiveView,
+} from '@/lib/liveops/accountFlowAck';
 import { AccountFlowAckDialog, AccountFlowAckEntry } from './liveops/AccountFlowAcknowledge';
 import { AccountReconcileTab } from './liveops/AccountReconcileTab';
 import { BlotterTabs, type BlotterTabId } from './liveops/BlotterTabs';
@@ -420,7 +429,15 @@ export function LiveOpsWorkspace() {
     readFailed: bundleQuery.isError,
     nowMs,
     maxBalanceAgeSeconds: activeSession?.risk.max_balance_age_seconds ?? null,
+    mode: activeSession?.mode ?? null,
   });
+  // What the projection says right now, read at the moment of sending (not what the dialog opened with).
+  const ackLive = useRef<AckLiveView>({ offer: ackOffer, sessionId: null, sequence: null });
+  ackLive.current = {
+    offer: ackOffer,
+    sessionId: activeSession?.session_id ?? null,
+    sequence: activeSession?.sequence ?? null,
+  };
   const accountFlowAction = (
     <AccountFlowAckEntry
       offer={ackOffer}
@@ -444,9 +461,17 @@ export function LiveOpsWorkspace() {
         activeSession !== null &&
         row.session.account_identity === activeSession.account_identity &&
         row.session.mode === 'LIVE' &&
-        row.session.state !== 'STOPPED',
+        // The states the server's acknowledgement records on (account_flow.rs); others are untouched.
+        (row.session.state === 'RUNNING' ||
+          row.session.state === 'PAUSED' ||
+          row.session.state === 'NEEDS_RECONCILIATION'),
     )
-    .map((row) => ({ sessionId: row.session.session_id, market: row.session.market, state: row.session.state }));
+    .map((row) => ({
+      sessionId: row.session.session_id,
+      market: row.session.market,
+      state: row.session.state,
+      recoveryReason: row.session.recovery_reason ?? null,
+    }));
 
   const handleLifecycle = async (action: 'pause' | 'resume' | 'stop') => {
     if (!activeSession) return;
@@ -508,6 +533,8 @@ export function LiveOpsWorkspace() {
     expectedSequence: number;
     expectedDeltaKrw: string;
   }) => {
+    const blocked = ackNotSendableReason(request, ackLive.current);
+    if (blocked) throw new AckNotSentError(blocked);
     const res = await client.automationSessionWrite({
       action: 'acknowledge_account_flow',
       request_id: request.requestId,
@@ -523,21 +550,26 @@ export function LiveOpsWorkspace() {
   // Resume of an affected session goes through the same write as the header's resume, with the
   // sequence of the session as the refreshed roster now reports it.
   const resumeAffectedSession = async (sessionId: string): Promise<string | null> => {
-    const row = bundle?.roster.find((item) => item.session.session_id === sessionId);
-    if (!row) return '세션 목록을 새로 읽은 뒤 다시 시도하세요';
-    try {
-      await client.automationSessionWrite({
-        action: 'resume',
-        request_id: makeRequestId('auto-resume'),
-        session_id: sessionId,
-        expected_sequence: row.session.sequence,
-      });
-      await invalidateLiveState();
-      pushToast('실투자 세션 재개 요청이 반영되었습니다.', 'ok');
-      return null;
-    } catch (err) {
-      return err instanceof Error ? '재개 결과를 확인하지 못했습니다. 세션 상태를 확인하세요' : '재개에 실패했습니다';
-    }
+    // A failed refresh leaves the older roster in the cache; resumeAfterFreshRoster refuses to
+    // use it, so a resume is never sent with a sequence that was not just read.
+    const problem = await resumeAfterFreshRoster(
+      {
+        refreshRoster: () => bundleQuery.refetch(),
+        sendResume: async (sequence) => {
+          await client.automationSessionWrite({
+            action: 'resume',
+            request_id: makeRequestId('auto-resume'),
+            session_id: sessionId,
+            expected_sequence: sequence,
+          });
+          await invalidateLiveState();
+        },
+        stateLabel: labelOfSessionState,
+      },
+      sessionId,
+    );
+    if (problem === null) pushToast('실투자 세션 재개 요청이 반영되었습니다.', 'ok');
+    return problem;
   };
 
   const handleCancelOwnedOrder = async (clientIdentifier: string) => {
