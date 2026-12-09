@@ -1682,8 +1682,28 @@ async fn test_chaos_session_stop_cancels_resting_orders_preserves_user_assets()
         )
         .await?;
 
-    // Use the same deterministic evidence clock as the mock session setup.
-    mock_venue.snapshot(now).await?;
+    // The account read after the fill lands in the fill's own whole second:
+    // late enough that admission does not see it predate the durable fill, and
+    // too coarse to prove it observed the fill, which the stop report below
+    // relies on. Neither the clock from the start of this test nor a fresh
+    // clock guarantees that: whether either falls in the fill's second depends
+    // on where the wall clock crosses a second boundary.
+    let strat_ident = strat_order.request.client_identifier.clone();
+    let fill_clock: String = database
+        .call("read_strategy_fill_clock", move |store| {
+            store
+                .connection
+                .query_row(
+                    "SELECT MAX(created_at_utc) FROM automation_fills WHERE client_identifier=?1",
+                    [strat_ident.as_str()],
+                    |r| r.get(0),
+                )
+                .map_err(|e| LabError::Internal(e.to_string()))
+        })
+        .await?;
+    mock_venue
+        .snapshot(UtcTimestamp::parse_rfc3339(&fill_clock)?)
+        .await?;
 
     // 3. Create two resting limit buy orders (limit price 5,000 KRW with mark 10,000 KRW = non-marketable)
     let (resting_order1, resting_dispatch1) = admit_and_claim_resting_limit_buy(
