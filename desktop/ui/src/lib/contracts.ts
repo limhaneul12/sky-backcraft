@@ -1,5 +1,5 @@
 /**
- * Exact TypeScript DTO contracts matching crates/lab/src/contracts/*.rs
+ * Exact TypeScript DTO contracts matching crates/backcraft-contracts/src/*.rs
  * and desktop/src-tauri IPC signatures.
  * All economic values are exact Decimal strings — never coerced to JS float.
  */

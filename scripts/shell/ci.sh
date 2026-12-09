@@ -1,5 +1,5 @@
 #!/bin/sh
-# Container CI: retain dependency artifacts, rebuild both workspace crates.
+# Container CI: retain dependency artifacts, rebuild every workspace crate.
 set -eu
 
 case "${1:-}" in
@@ -26,6 +26,6 @@ exec flock --no-fork "$CACHE_ROOT/run.lock" sh -ec '
     CARGO_TARGET_DIR="$1/target"
   fi
   export CARGO_TARGET_DIR
-  cargo clean --locked --package spot-lab --package xtask
+  cargo clean --locked --package spot-lab --package backcraft-contracts --package xtask
   exec make check
 ' ci "$CACHE_ROOT" "${1:-}"

@@ -20,15 +20,18 @@ from cli_endpoint import direct_opener, wait_for_cli_endpoint
 
 
 TERMINAL_JOBS = {"COMPLETED", "PARTIAL", "FAILED", "CANCELLED", "INTERRUPTED", "BLOCKED"}
+# Mirrors SOURCE_CRATES in crates/lab/build.rs: the crates spot-lab is built from.
+SOURCE_CRATES = ("crates/lab", "crates/backcraft-contracts")
 
 
 def current_source_digest():
     workspace = Path(__file__).resolve().parents[2]
-    crate = workspace / "crates" / "lab"
-    sources = sorted(
-        [path for path in (crate / "src").rglob("*") if path.suffix in {".rs", ".sql"}]
-        + [crate / "build.rs", crate / "Cargo.toml", workspace / "Cargo.toml"]
-    )
+    sources = [workspace / "crates" / "lab" / "build.rs", workspace / "Cargo.toml"]
+    for member in SOURCE_CRATES:
+        crate = workspace / member
+        sources += [path for path in (crate / "src").rglob("*") if path.suffix in {".rs", ".sql"}]
+        sources.append(crate / "Cargo.toml")
+    sources.sort()
     digest = hashlib.sha256()
     for path in sources:
         digest.update(path.relative_to(workspace).as_posix().encode())

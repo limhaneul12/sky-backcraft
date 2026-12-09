@@ -1,6 +1,7 @@
 """Behavior tests for the isolated packaged-helper gate."""
 
 from pathlib import Path
+import re
 import sqlite3
 import sys
 import tempfile
@@ -9,6 +10,7 @@ from contextlib import closing
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import research_mcp_e2e
 import verify_helper as verifier
 
 
@@ -31,6 +33,16 @@ def migration_fixture(root, count=2):
 
 
 class HelperGateTests(unittest.TestCase):
+    def test_source_digest_covers_the_crates_the_build_script_hashes(self):
+        workspace = Path(__file__).resolve().parents[3]
+        build = (workspace / "crates/lab/build.rs").read_text(encoding="utf-8")
+        declared = re.search(r"const SOURCE_CRATES: &\[&str\] = &\[([^\]]*)\];", build)
+        self.assertIsNotNone(declared)
+        self.assertEqual(tuple(re.findall(r'"([^"]+)"', declared.group(1))),
+                         research_mcp_e2e.SOURCE_CRATES)
+        for member in research_mcp_e2e.SOURCE_CRATES:
+            self.assertTrue((workspace / member / "Cargo.toml").is_file(), member)
+
     def test_expected_binary_requires_matching_release_bytes(self):
         with tempfile.TemporaryDirectory() as directory:
             packaged = Path(directory) / "packaged"

@@ -474,7 +474,7 @@ need a local reason; fixed test fixtures may use `unwrap`, `expect` and panic vi
 syntax, and existing Python regression tests), then builds and verifies the actual
 helper against current source and lockfile on a disposable database across restart. `make ci` runs that same check in
 an isolated Linux container without mounting application data. CI retains only
-Cargo dependency artifacts in a dedicated Docker volume; both workspace crates
+Cargo dependency artifacts in a dedicated Docker volume; all workspace crates
 are always cleaned and rebuilt. `make ci-cold` runs the identical gates with an
 empty compiler target in the disposable container. An inherited file lock
 serializes cache writers, and each run uses the exact image ID just built. Cargo check, Clippy

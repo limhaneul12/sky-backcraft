@@ -8,6 +8,10 @@ use std::{
 const BUILD_REVISION_ENV: &str = "SKY_BACKCRAFT_BUILD_REVISION";
 const VERIFICATION_RECEIPT_ENV: &str = "SKY_BACKCRAFT_VERIFICATION_RECEIPT";
 const MAX_VERIFICATION_RECEIPT_BYTES: usize = 8_192;
+/// Workspace crates the `spot-lab` binary is built from, relative to the workspace root.
+/// Their `src/` trees and manifests form the source identity; append new crates here and
+/// in `scripts/python/research_mcp_e2e.py::SOURCE_CRATES`.
+const SOURCE_CRATES: &[&str] = &["crates/lab", "crates/backcraft-contracts"];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let crate_root = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);
@@ -16,12 +20,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(Path::parent)
         .ok_or("workspace parent missing")?;
     let mut sources = Vec::new();
-    gather(&crate_root.join("src"), &mut sources)?;
-    sources.extend([
-        crate_root.join("build.rs"),
-        crate_root.join("Cargo.toml"),
-        workspace.join("Cargo.toml"),
-    ]);
+    for member in SOURCE_CRATES {
+        let member = workspace.join(member);
+        gather(&member.join("src"), &mut sources)?;
+        sources.push(member.join("Cargo.toml"));
+        println!("cargo:rerun-if-changed={}", member.join("src").display());
+    }
+    sources.extend([crate_root.join("build.rs"), workspace.join("Cargo.toml")]);
     sources.sort();
     let mut hash = Sha256::new();
     for path in sources {
@@ -35,7 +40,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         hash.update([0]);
         println!("cargo:rerun-if-changed={}", path.display());
     }
-    println!("cargo:rerun-if-changed=src");
     let lock = workspace.join("Cargo.lock");
     let lock_hash = format!("{:x}", Sha256::digest(fs::read(&lock)?));
     println!("cargo:rerun-if-changed={}", lock.display());
