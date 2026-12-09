@@ -77,9 +77,17 @@ their constructor public, consumers get a narrowing operation instead and a
 `cargo xtask rules` check restricts the constructor's call sites. Proof and
 validation results whose fields other crates read (for example verified market rules,
 validated order updates, strategy evaluations, engine checkpoints) are
-`#[non_exhaustive]`, so only their own crate can build them; the two that
-higher-layer tests construct directly drop that attribute only under the
-`test-support` feature.
+`#[non_exhaustive]`, so other crates cannot build them with a struct literal;
+the two that higher-layer tests construct directly drop that attribute only
+under the `test-support` feature. That is not a guarantee against
+deserialization: verified market rules and automation checkpoints derive
+`Deserialize`, as do the engine state types restored from paper checkpoints
+(engine state, account, pending execution, planned fill). Outside their own
+crate they are rebuilt only from persisted state: storage reads rules back
+from the automation order rows it wrote and restores paper market
+checkpoints, and the job runtime restores automation evaluator checkpoints.
+Readback is trusted because the database
+owner is the only writer of those rows, not because of the attribute.
 
 **Build-receipt verification stays with the binary.** It compares the
 embedded receipt with the source, lockfile and toolchain identities that
