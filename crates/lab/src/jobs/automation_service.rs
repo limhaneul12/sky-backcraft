@@ -1521,52 +1521,43 @@ impl JobService {
             let view = match session {
                 Ok(view) => view,
                 Err(LabError::InvalidConfig(message)) => {
-                    return Ok(Some(LabError::InvalidConfig(
-                        RefusalReasonCode::UnknownSession.message(message),
-                    )));
+                    return Ok(Some(
+                        RefusalReasonCode::UnknownSession.invalid_config(message),
+                    ));
                 }
                 Err(error) => return Err(error),
             };
             if view.mode != AutomationSessionMode::Live {
-                return Ok(Some(LabError::InvalidConfig(
-                    RefusalReasonCode::NotLiveSession.message(
-                        "acknowledge_account_flow applies only to LIVE sessions; a MOCK account \
+                return Ok(Some(RefusalReasonCode::NotLiveSession.invalid_config(
+                    "acknowledge_account_flow applies only to LIVE sessions; a MOCK account \
                          has no external cash flow to acknowledge",
-                    ),
                 )));
             }
             if !automation_mode_enabled(AutomationSessionMode::Live, self.live_execution_policy()) {
-                return Ok(Some(LabError::BlockedEvidence(
-                    AUTOMATION_LIVE_DISABLED_REASON.into(),
-                )));
+                return Ok(Some(RefusalReasonCode::LiveTradingDisabled.blocked_bare()));
             }
             let venue = self.automation_venue(AutomationSessionMode::Live);
             // Every failure refuses; only the mode mismatch has its own code.
             match verify_venue_mode(venue, AutomationSessionMode::Live) {
                 Ok(()) => {}
                 Err(LabError::BlockedEvidence(message)) => {
-                    return Ok(Some(LabError::BlockedEvidence(
-                        RefusalReasonCode::VenueModeMismatch.message(message),
-                    )));
+                    return Ok(Some(RefusalReasonCode::VenueModeMismatch.blocked(message)));
                 }
                 Err(error) => return Ok(Some(error)),
             }
             Ok(
                 (venue.account_identity() != view.account_identity).then(|| {
-                    LabError::Conflict(
-                        RefusalReasonCode::AccountIdentityMismatch.message(
-                            "account adapter identity differs from the durable session scope",
-                        ),
-                    )
+                    RefusalReasonCode::AccountIdentityMismatch
+                        .conflict("account adapter identity differs from the durable session scope")
                 }),
             )
         } else {
-            Ok(Some(LabError::InvalidConfig(
-                RefusalReasonCode::ConfirmationRequired.message(format_args!(
+            Ok(Some(
+                RefusalReasonCode::ConfirmationRequired.invalid_config(format_args!(
                     "acknowledge_account_flow requires confirmation {}",
                     crate::contracts::ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION
                 )),
-            )))
+            ))
         }
     }
 
@@ -4880,11 +4871,11 @@ fn response_from_readback(
         AutomationRequestReadbackState::Applied => readback.response.map(Some).ok_or_else(|| {
             LabError::DataCorrupt("applied automation request omitted response".into())
         }),
-        AutomationRequestReadbackState::Rejected => {
-            Err(LabError::Conflict(readback.reason.unwrap_or_else(|| {
-                "automation request was rejected".into()
-            })))
-        }
+        AutomationRequestReadbackState::Rejected => Err(LabError::replayed_rejection(
+            readback
+                .reason
+                .unwrap_or_else(|| "automation request was rejected".into()),
+        )),
         AutomationRequestReadbackState::Pending => Ok(None),
         AutomationRequestReadbackState::NotRecorded => {
             Err(LabError::OutcomeUnknown(readback.reason.unwrap_or_else(

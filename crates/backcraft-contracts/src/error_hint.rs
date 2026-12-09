@@ -113,20 +113,149 @@ impl RefusalReasonCode {
         }
     }
 
-    /// A refusal message `"CODE: detail"` that carries this code.
+    /// An `INVALID_CONFIG` refusal for this cause: `"CODE: detail"`.
     #[must_use]
-    pub fn message(self, detail: impl std::fmt::Display) -> String {
-        format!("{}: {detail}", self.as_str())
+    pub fn invalid_config(self, detail: impl std::fmt::Display) -> LabError {
+        self.refusal(RefusalCategory::InvalidConfig, detail)
     }
 
-    /// The code a refusal message leads with. A replayed refusal keeps the
-    /// original error's category in front (`"CONFLICT: CODE: ..."`), so the
-    /// first two segments are read.
-    fn of_message(message: &str) -> Option<Self> {
-        message
-            .split(": ")
-            .take(2)
-            .find_map(|segment| Self::ALL.into_iter().find(|code| code.as_str() == segment))
+    /// A `BLOCKED_EVIDENCE` refusal for this cause: `"CODE: detail"`.
+    #[must_use]
+    pub fn blocked(self, detail: impl std::fmt::Display) -> LabError {
+        self.refusal(RefusalCategory::BlockedEvidence, detail)
+    }
+
+    /// A `CONFLICT` refusal for this cause: `"CODE: detail"`.
+    #[must_use]
+    pub fn conflict(self, detail: impl std::fmt::Display) -> LabError {
+        self.refusal(RefusalCategory::Conflict, detail)
+    }
+
+    /// A `BLOCKED_EVIDENCE` refusal whose whole message is the code.
+    #[must_use]
+    pub fn blocked_bare(self) -> LabError {
+        LabError::Refused(Box::new(Refusal {
+            category: RefusalCategory::BlockedEvidence,
+            code: self,
+            message: self.as_str().to_owned(),
+        }))
+    }
+
+    fn refusal(self, category: RefusalCategory, detail: impl std::fmt::Display) -> LabError {
+        LabError::Refused(Box::new(Refusal {
+            category,
+            code: self,
+            message: format!("{}: {detail}", self.as_str()),
+        }))
+    }
+
+    fn from_token(token: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|code| code.as_str() == token)
+    }
+}
+
+/// The plain [`LabError`] category a classified refusal is reported under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusalCategory {
+    /// Reported as `INVALID_CONFIG`.
+    InvalidConfig,
+    /// Reported as `BLOCKED_EVIDENCE`.
+    BlockedEvidence,
+    /// Reported as `CONFLICT`.
+    Conflict,
+}
+
+impl RefusalCategory {
+    /// The category label, as the plain variant displays it.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::InvalidConfig => "INVALID_CONFIG",
+            Self::BlockedEvidence => "BLOCKED_EVIDENCE",
+            Self::Conflict => "CONFLICT",
+        }
+    }
+}
+
+/// A refused command whose classified cause travels as a field from the
+/// refusal site to the hint. It displays exactly as the plain variant of its
+/// category with the same message, so logged and stored text is unchanged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    category: RefusalCategory,
+    code: RefusalReasonCode,
+    message: String,
+}
+
+impl Refusal {
+    /// The category the refusal is reported under.
+    #[must_use]
+    pub const fn category(&self) -> RefusalCategory {
+        self.category
+    }
+
+    /// The classified cause.
+    #[must_use]
+    pub const fn code(&self) -> RefusalReasonCode {
+        self.code
+    }
+
+    /// The same refusal as the plain variant of its category, without a code.
+    #[must_use]
+    pub fn as_category_error(&self) -> LabError {
+        let message = self.message.clone();
+        match self.category {
+            RefusalCategory::InvalidConfig => LabError::InvalidConfig(message),
+            RefusalCategory::BlockedEvidence => LabError::BlockedEvidence(message),
+            RefusalCategory::Conflict => LabError::Conflict(message),
+        }
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.category.label(), self.message)
+    }
+}
+
+impl LabError {
+    /// The classified refusal this error is, if any.
+    #[must_use]
+    pub fn refusal(&self) -> Option<&Refusal> {
+        match self {
+            Self::Refused(refusal) => Some(refusal),
+            _ => None,
+        }
+    }
+
+    /// A rejection read back from its durable record, replayed as a conflict
+    /// with the text unchanged. The record is the display text of the
+    /// original error; when that was a refusal (`"CATEGORY: CODE[: detail]"`)
+    /// its category label and code token are read back exactly so the replay
+    /// keeps the code. Any other text replays as a plain conflict.
+    #[must_use]
+    pub fn replayed_rejection(stored: String) -> Self {
+        let code = stored.split_once(": ").and_then(|(label, rest)| {
+            let category_label = [
+                RefusalCategory::InvalidConfig,
+                RefusalCategory::BlockedEvidence,
+                RefusalCategory::Conflict,
+            ]
+            .into_iter()
+            .any(|category| category.label() == label);
+            let token = rest.split_once(": ").map_or(rest, |(token, _)| token);
+            category_label
+                .then(|| RefusalReasonCode::from_token(token))
+                .flatten()
+        });
+        match code {
+            Some(code) => Self::Refused(Box::new(Refusal {
+                category: RefusalCategory::Conflict,
+                code,
+                message: stored,
+            })),
+            None => Self::Conflict(stored),
+        }
     }
 }
 
@@ -381,20 +510,13 @@ const HINT_INTERNAL: HintTemplate = HintTemplate {
 /// Map every [`LabError`] variant exhaustively to an [`ActionableErrorHint`].
 #[must_use]
 pub fn actionable_error_hint(error: &LabError) -> ActionableErrorHint {
-    let mut hint = category_hint(error);
-    // Every variant displays as "CATEGORY: message"; a request-limit report
-    // carries no refusal code.
-    if !matches!(error, LabError::RequestLimit(_)) {
-        hint.reason_code = error
-            .to_string()
-            .split_once(": ")
-            .and_then(|(_, message)| RefusalReasonCode::of_message(message));
-    }
-    hint
-}
-
-fn category_hint(error: &LabError) -> ActionableErrorHint {
     match error {
+        // The code comes from the refusal itself; no message is read for it.
+        LabError::Refused(refusal) => {
+            let mut hint = actionable_error_hint(&refusal.as_category_error());
+            hint.reason_code = Some(refusal.code());
+            hint
+        }
         LabError::InvalidConfig(m) => invalid_config_hint(m),
         LabError::InsufficientWarmup(m) if error.is_paper_shadow_candidate_warmup() => {
             HINT_SHADOW_CANDIDATE_WARMUP.instantiate(m)
@@ -755,6 +877,78 @@ mod tests {
             assert!(!hint.retryable, "expected non-retryable for {error}");
             assert!(!hint.error_code.is_empty());
             assert!(!hint.minimal_fix_hint.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_code_in_message_text_is_never_read_as_a_reason_code() {
+        for error in [
+            LabError::InvalidConfig("unknown automation session: EMERGENCY_LATCHED".into()),
+            LabError::Conflict("SESSION_CHANGED: written as text, not refused".into()),
+            LabError::BlockedEvidence("LIVE_TRADING_DISABLED".into()),
+        ] {
+            assert_eq!(error.actionable_hint().reason_code, None, "{error}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_carries_its_code_and_reads_as_its_category() {
+        let cases = [
+            (
+                RefusalReasonCode::UnknownSession
+                    .invalid_config("unknown session: EMERGENCY_LATCHED"),
+                LabError::InvalidConfig(
+                    "UNKNOWN_SESSION: unknown session: EMERGENCY_LATCHED".into(),
+                ),
+            ),
+            (
+                RefusalReasonCode::LiveTradingDisabled.blocked_bare(),
+                LabError::BlockedEvidence("LIVE_TRADING_DISABLED".into()),
+            ),
+            (
+                RefusalReasonCode::SessionChanged.conflict("changed"),
+                LabError::Conflict("SESSION_CHANGED: changed".into()),
+            ),
+        ];
+        for (refusal, plain) in cases {
+            assert_eq!(refusal.to_string(), plain.to_string());
+            let code = refusal.refusal().map(Refusal::code);
+            let mut expected = plain.actionable_hint();
+            expected.reason_code = code;
+            assert!(code.is_some());
+            assert_eq!(refusal.actionable_hint(), expected);
+        }
+    }
+
+    #[test]
+    fn a_replayed_rejection_keeps_the_text_and_only_a_stored_refusal_code() {
+        for refusal in [
+            RefusalReasonCode::EmergencyLatched.blocked("clear the latch"),
+            RefusalReasonCode::LiveTradingDisabled.blocked_bare(),
+            RefusalReasonCode::UnknownSession.invalid_config("unknown session: SESSION_CHANGED"),
+        ] {
+            let replayed = LabError::replayed_rejection(refusal.to_string());
+            assert_eq!(
+                replayed.to_string(),
+                LabError::Conflict(refusal.to_string()).to_string()
+            );
+            assert_eq!(
+                replayed.actionable_hint().reason_code,
+                refusal.refusal().map(Refusal::code)
+            );
+            assert_eq!(replayed.actionable_hint().error_code, "CONFLICT");
+        }
+        for stored in [
+            "INVALID_CONFIG: unknown automation session: EMERGENCY_LATCHED",
+            "CONFLICT: request id reused with another command: SESSION_CHANGED",
+            "SESSION_CHANGED: no category label",
+            "automation command was previously rejected",
+        ] {
+            let replayed = LabError::replayed_rejection(stored.to_owned());
+            assert!(
+                matches!(&replayed, LabError::Conflict(message) if message == stored),
+                "{stored}: {replayed:?}"
+            );
         }
     }
 }

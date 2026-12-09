@@ -297,8 +297,17 @@ impl Fixture {
     }
 }
 
+/// A classified refusal read as the plain error of its category, so a test
+/// can assert the category and message the refusal displays as.
+fn plain<T>(result: Result<T, LabError>) -> Result<T, LabError> {
+    result.map_err(|error| match error.refusal() {
+        Some(refusal) => refusal.as_category_error(),
+        None => error,
+    })
+}
+
 fn conflict_mentions(result: Result<AutomationSessionCommandResponse, LabError>, needles: &[&str]) {
-    match result {
+    match plain(result) {
         Err(LabError::Conflict(reason)) => {
             for needle in needles {
                 assert!(
@@ -352,7 +361,7 @@ fn acknowledged_deposit_reconciles_to_paused_and_admits_entry_only_after_explici
     );
     let unconfirmed = fixture.write("ack-unconfirmed", fenced.sequence, "50000", "yes")?;
     assert!(matches!(
-        fixture.acknowledge_write(&unconfirmed, 20, &deposited),
+        plain(fixture.acknowledge_write(&unconfirmed, 20, &deposited)),
         Err(LabError::InvalidConfig(reason)) if reason.contains(ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION)
     ));
     assert_eq!(
@@ -606,7 +615,7 @@ fn acknowledgement_refuses_reserved_orders_and_the_emergency_latch() -> Result<(
         &latched.at(5).to_rfc3339(),
     )?;
     assert!(matches!(
-        latched.acknowledge("ack-latched", 10, "50000", &[krw(150_000)]),
+        plain(latched.acknowledge("ack-latched", 10, "50000", &[krw(150_000)])),
         Err(LabError::BlockedEvidence(reason)) if reason.starts_with("EMERGENCY_LATCHED")
     ));
     assert_eq!(
@@ -621,13 +630,13 @@ fn acknowledgement_requires_a_verified_live_reference_and_a_live_session() -> Re
     // A held coin without a mark leaves the reference `PENDING_MARKS`.
     let mut pending = Fixture::new("pending", &[coin("BTC", 10), krw(100_000)], None)?;
     assert!(matches!(
-        pending.acknowledge("ack-pending", 10, "50000", &[coin("BTC", 10), krw(150_000)]),
+        plain(pending.acknowledge("ack-pending", 10, "50000", &[coin("BTC", 10), krw(150_000)])),
         Err(LabError::BlockedEvidence(reason)) if reason.starts_with("LIVE_ACTIVATION_REFERENCE_MARKS_PENDING")
     ));
 
     let mut missing = Fixture::without_reference("missing", None)?;
     assert!(matches!(
-        missing.acknowledge("ack-missing", 10, "50000", &[krw(150_000)]),
+        plain(missing.acknowledge("ack-missing", 10, "50000", &[krw(150_000)])),
         Err(LabError::BlockedEvidence(reason)) if reason.starts_with("LIVE_ACTIVATION_REFERENCE_MISSING")
     ));
 
@@ -646,7 +655,7 @@ fn acknowledgement_requires_a_verified_live_reference_and_a_live_session() -> Re
         "50000",
         ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION,
     )?;
-    let refused = mock.acknowledge_write(&write, 10, &[krw(150_000)]);
+    let refused = plain(mock.acknowledge_write(&write, 10, &[krw(150_000)]));
     assert!(
         matches!(&refused, Err(LabError::InvalidConfig(reason)) if reason.contains("only to LIVE sessions")),
         "{refused:?}"
@@ -1208,6 +1217,16 @@ fn every_acknowledgement_refusal_carries_its_reason_code() -> Result<(), LabErro
     let mut fixture = Fixture::new("codes", &[coin("BTC", 10), krw(100_000)], Some(10_000))?;
     assert_eq!(
         refusal_code(fixture.acknowledge("ack-nothing", 5, "1", &[coin("BTC", 10), krw(100_000)])),
+        Some(RefusalReasonCode::NoKrwDifference)
+    );
+    // The same request again replays the durable rejection with its code.
+    let replayed = fixture.acknowledge("ack-nothing", 5, "1", &[coin("BTC", 10), krw(100_000)]);
+    assert!(
+        matches!(&replayed, Err(error) if error.to_string().starts_with("CONFLICT: CONFLICT: NO_KRW_DIFFERENCE: ")),
+        "{replayed:?}"
+    );
+    assert_eq!(
+        refusal_code(replayed),
         Some(RefusalReasonCode::NoKrwDifference)
     );
     let deposited = [coin("BTC", 10), krw(150_000)];

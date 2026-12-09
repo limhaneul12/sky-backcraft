@@ -1631,6 +1631,7 @@ fn failure_record(error: &LabError) -> FailureRecord {
         LabError::OutcomeUnknown(_) => "OUTCOME_UNKNOWN",
         LabError::ContractParse(_) => "CONTRACT_PARSE",
         LabError::Internal(_) => "INTERNAL",
+        LabError::Refused(refusal) => refusal.category().label(),
     };
     // Durable local diagnostic; MCP projects the category and bounded message.
     FailureRecord {

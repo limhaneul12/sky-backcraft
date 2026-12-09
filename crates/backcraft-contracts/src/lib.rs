@@ -142,6 +142,10 @@ pub enum LabError {
     /// Runtime/plumbing failure that is not one of the F02 domain errors.
     #[error("INTERNAL: {0}")]
     Internal(String),
+    /// A refused command with a classified cause. It displays and is handled
+    /// as the plain variant of its category; the cause is a field.
+    #[error("{0}")]
+    Refused(Box<Refusal>),
 }
 
 /// Completed-candle count. Upbit's limit is 200; reserve one forming candle.

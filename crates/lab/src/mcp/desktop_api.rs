@@ -365,6 +365,7 @@ pub(super) fn error_response(
 
 pub(super) fn lab_error_response(error: &LabError) -> Response {
     match error {
+        LabError::Refused(refusal) => lab_error_response(&refusal.as_category_error()),
         LabError::InvalidConfig(message) => {
             error_response(StatusCode::BAD_REQUEST, "INVALID_CONFIG", message)
         }

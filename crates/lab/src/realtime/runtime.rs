@@ -675,6 +675,7 @@ fn lab_error_category(error: &LabError) -> &'static str {
         LabError::OutcomeUnknown(_) => "OUTCOME_UNKNOWN",
         LabError::ContractParse(_) => "CONTRACT_PARSE",
         LabError::Internal(_) => "INTERNAL",
+        LabError::Refused(refusal) => refusal.category().label(),
     }
 }
 

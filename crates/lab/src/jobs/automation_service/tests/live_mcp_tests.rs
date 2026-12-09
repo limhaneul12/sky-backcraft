@@ -2594,10 +2594,9 @@ async fn acknowledged_external_deposit_reads_the_venue_and_leaves_sessions_pause
     let unconfirmed = service
         .automation_session_write(acknowledge("service-ack-unconfirmed", "ok")?)
         .await;
-    assert!(matches!(
-        &unconfirmed,
-        Err(crate::contracts::LabError::InvalidConfig(_))
-    ));
+    assert!(
+        matches!(&unconfirmed, Err(error) if error.to_string().starts_with("INVALID_CONFIG: "))
+    );
     assert_eq!(
         unconfirmed
             .err()
@@ -2692,7 +2691,7 @@ async fn acknowledgement_refuses_a_venue_for_another_account() -> TestResult {
         )?)
         .await;
     assert!(
-        matches!(&refused, Err(crate::contracts::LabError::Conflict(reason)) if reason.contains("identity")),
+        matches!(&refused, Err(error) if error.to_string().starts_with("CONFLICT: ") && error.to_string().contains("identity")),
         "{refused:?}"
     );
     assert_eq!(
@@ -3100,10 +3099,7 @@ async fn acknowledgement_refuses_a_venue_that_serves_another_mode() -> TestResul
         )?)
         .await;
     assert!(
-        matches!(
-            &refused,
-            Err(crate::contracts::LabError::BlockedEvidence(_))
-        ),
+        matches!(&refused, Err(error) if error.to_string().starts_with("BLOCKED_EVIDENCE: ")),
         "{refused:?}"
     );
     assert_eq!(

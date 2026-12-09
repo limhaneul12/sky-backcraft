@@ -5194,6 +5194,7 @@ fn is_terminal_automation_rejection(error: &LabError) -> bool {
             | LabError::UnverifiedMarketRules(_)
             | LabError::AccountingInvariant(_)
             | LabError::ContractParse(_)
+            | LabError::Refused(_)
     )
 }
 
