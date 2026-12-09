@@ -5,6 +5,8 @@ mod legacy_benchmark;
 mod realtime;
 #[path = "replan_latency_tests.rs"]
 mod replan_latency;
+#[path = "run_summary_warning_tests.rs"]
+mod run_summary_warning;
 use crate::contracts::{
     AdmissionStatus, AssetQuantity, AttemptState, BasisPoints, CandleInterval, CandleRecord,
     CostPolicy, DatasetManifest, DatasetStatus, DeleteBlockerClass, DeleteEntryKind, DeletePreview,

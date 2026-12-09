@@ -74,6 +74,10 @@ pub struct RunResultSummary {
     pub validations: Vec<ValidationResultSummary>,
     pub validation_truncated_reason: Option<String>,
     pub artifact_count: u64,
+    /// Read-time notes derived from the frozen plan, such as a latency that
+    /// was rounded up to whole execution bars; omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -182,6 +186,9 @@ impl Store {
             )
             .map_err(sql_error)
             .and_then(|value| nonnegative_u64(value, "artifact count"))?;
+        let warnings = backcraft_research::planning::latency_rounding_warning(&plan.resolved.spec)
+            .into_iter()
+            .collect();
         Ok(Some(RunResultSummary {
             run_id: run_id.clone(),
             job_id: header.manifest.job_id,
@@ -201,6 +208,7 @@ impl Store {
             validations,
             validation_truncated_reason,
             artifact_count,
+            warnings,
         }))
     }
 
