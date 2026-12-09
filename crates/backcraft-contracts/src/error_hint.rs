@@ -41,27 +41,78 @@ const STORED_PLAN_SUPERSEDED_PREFIX: &str = "stored plan was produced by an earl
 /// [`LabError::stored_plan_superseded`] message.
 const CURRENT_VERDICT_MARKER: &str = "; current verdict: ";
 
+/// How the current planner's plan differs from the stored plan of the same
+/// inputs, as far as the caller can act on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredPlanChange {
+    /// Some model the stored plan admits is now blocked, or carries a new
+    /// blocking reason: a run of the stored plan fails with that reason.
+    Stricter,
+    /// No model is stricter, but some model the stored plan blocks is now
+    /// admitted or less blocked; the stored plan keeps its verdict.
+    Looser,
+    /// Every model's verdict and blocking reasons are unchanged; only
+    /// non-blocking details (warnings, estimates) differ.
+    DetailsOnly,
+    /// The stored plan cannot be compared model by model.
+    Incomparable,
+}
+
+impl StoredPlanChange {
+    /// What the difference means for the stored plan, and what to do.
+    fn consequence_and_remedy(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Stricter => (
+                "the current planner blocks a model the stored plan admits, so a run of the \
+                 stored plan fails with the current reason",
+                "change range or dataset_ids to plan again",
+            ),
+            Self::Looser => (
+                "the current planner blocks less than the stored plan, which keeps its own \
+                 stricter verdict",
+                "change range or dataset_ids to get a plan with the current verdict",
+            ),
+            Self::DetailsOnly => (
+                "every model's verdict is unchanged and only non-blocking details (warnings or \
+                 estimates) differ, so the stored plan runs as stored",
+                "run the stored plan by plan_id",
+            ),
+            Self::Incomparable => (
+                "the stored plan cannot be compared model by model with the current one",
+                "run the stored plan by plan_id, or change range or dataset_ids to plan again",
+            ),
+        }
+    }
+}
+
 impl LabError {
     /// A re-plan of inputs whose stored plan `plan_id` an earlier planner
     /// resolved differently. Plan identity comes from the inputs alone, so the
-    /// stored plan stays as it is; the message and hint carry the current
-    /// planner's `current_verdict` and what the caller can do.
+    /// stored plan stays as it is; the message and hint say how it differs
+    /// (`change`), carry the current planner's `current_verdict` and say
+    /// what the caller can do.
     #[must_use]
-    pub fn stored_plan_superseded(plan_id: &str, current_verdict: &str) -> Self {
+    pub fn stored_plan_superseded(
+        plan_id: &str,
+        change: StoredPlanChange,
+        current_verdict: &str,
+    ) -> Self {
+        let (consequence, remedy) = change.consequence_and_remedy();
         Self::Conflict(format!(
-            "{STORED_PLAN_SUPERSEDED_PREFIX}plan {plan_id} keeps its stored verdict, and a run of \
-             it fails with the current reason; change range or dataset_ids to plan again\
+            "{STORED_PLAN_SUPERSEDED_PREFIX}plan {plan_id}: {consequence}; {remedy}\
              {CURRENT_VERDICT_MARKER}{current_verdict}"
         ))
     }
 }
 
-/// The plan id and current verdict of a [`LabError::stored_plan_superseded`] message.
-fn stored_plan_superseded_parts(message: &str) -> Option<(&str, &str)> {
+/// The plan id, consequence, remedy and current verdict of a
+/// [`LabError::stored_plan_superseded`] message.
+fn stored_plan_superseded_parts(message: &str) -> Option<(&str, &str, &str, &str)> {
     let rest = message.strip_prefix(STORED_PLAN_SUPERSEDED_PREFIX)?;
-    let plan_id = rest.strip_prefix("plan ")?.split_once(' ')?.0;
-    let verdict = rest.split_once(CURRENT_VERDICT_MARKER)?.1;
-    Some((plan_id, verdict))
+    let (plan_id, rest) = rest.strip_prefix("plan ")?.split_once(": ")?;
+    let (explanation, verdict) = rest.split_once(CURRENT_VERDICT_MARKER)?;
+    let (consequence, remedy) = explanation.split_once("; ")?;
+    Some((plan_id, consequence, remedy, verdict))
 }
 
 /// The prefix of `LabError::InsufficientWarmup` messages for a candidate the saved PAPER
@@ -316,7 +367,7 @@ fn invalid_config_hint(message: &str) -> ActionableErrorHint {
 }
 
 fn conflict_hint(message: &str) -> ActionableErrorHint {
-    if let Some((plan_id, verdict)) = stored_plan_superseded_parts(message) {
+    if let Some((plan_id, consequence, remedy, verdict)) = stored_plan_superseded_parts(message) {
         return ActionableErrorHint {
             error_code: "CONFLICT".into(),
             retryable: false,
@@ -324,9 +375,8 @@ fn conflict_hint(message: &str) -> ActionableErrorHint {
             requested: Some(verdict.into()),
             allowed: None,
             minimal_fix_hint: format!(
-                "The stored plan {plan_id} still exists with the verdict of an earlier planner; a run \
-                 of it fails with the current verdict in `requested`. Change `range` or \
-                 `dataset_ids` to plan again ({message})."
+                "The stored plan {plan_id} still exists as an earlier planner wrote it: \
+                 {consequence}. Next: {remedy}. The current verdict is in `requested`."
             ),
         };
     }

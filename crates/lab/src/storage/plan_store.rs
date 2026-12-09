@@ -1,6 +1,6 @@
 use super::{Store, json_error, sql_error, usize_to_i64};
 use crate::contracts::{
-    AdmissionStatus, ContentHash, LabError, PlanId, PlanRequest, ResolvedPlan,
+    AdmissionStatus, ContentHash, LabError, PlanId, PlanRequest, ResolvedPlan, StoredPlanChange,
     experiment_config_digest, strategy_binding, validate_frozen_policy,
 };
 use rusqlite::{OptionalExtension, params};
@@ -92,6 +92,49 @@ fn current_verdict(plan: &ResolvedPlan) -> String {
     }
 }
 
+/// How `current` differs from the stored plan JSON of the same inputs, judged
+/// per model on admission status and blocking reasons.
+fn stored_plan_change(stored_json: &str, current: &ResolvedPlan) -> StoredPlanChange {
+    let Ok(stored) = serde_json::from_str::<ResolvedPlan>(stored_json) else {
+        return StoredPlanChange::Incomparable;
+    };
+    if stored.admissions.len() != current.admissions.len() {
+        return StoredPlanChange::Incomparable;
+    }
+    let mut looser = false;
+    for now in &current.admissions {
+        let Some(before) = stored
+            .admissions
+            .iter()
+            .find(|admission| admission.model_id == now.model_id)
+        else {
+            return StoredPlanChange::Incomparable;
+        };
+        let blocked_now = now.status != AdmissionStatus::Eligible;
+        let blocked_before = before.status != AdmissionStatus::Eligible;
+        if blocked_now
+            && (!blocked_before
+                || now
+                    .reasons
+                    .iter()
+                    .any(|reason| !before.reasons.contains(reason)))
+        {
+            return StoredPlanChange::Stricter;
+        }
+        looser |= blocked_before
+            && (!blocked_now
+                || before
+                    .reasons
+                    .iter()
+                    .any(|reason| !now.reasons.contains(reason)));
+    }
+    if looser {
+        StoredPlanChange::Looser
+    } else {
+        StoredPlanChange::DetailsOnly
+    }
+}
+
 impl Store {
     /// Save one immutable original request and its resolved plan.
     ///
@@ -118,6 +161,7 @@ impl Store {
             if existing_id == plan.id.as_str() && existing.1 != plan_json {
                 return Err(LabError::stored_plan_superseded(
                     plan.id.as_str(),
+                    stored_plan_change(&existing.1, plan),
                     &current_verdict(plan),
                 ));
             }
