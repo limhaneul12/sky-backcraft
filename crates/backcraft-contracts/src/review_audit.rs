@@ -338,18 +338,17 @@ impl ReviewAuditReport {
         residuals: Vec<ReviewAuditResidual>,
         exact_residuals: Vec<ReviewAuditExactResidual>,
     ) -> Result<Self, LabError> {
-        let projection = ReviewAuditReportDigestProjection {
+        let result_digest = Self::result_digest_of(
             kind,
             basis,
             status,
-            evidence_digest: &evidence_digest,
-            evidence_digests: &evidence_digests,
-            approval_evidence_origin: approval_evidence_origin.as_ref(),
-            diagnostics: &diagnostics,
-            residuals: &residuals,
-            exact_residuals: (!exact_residuals.is_empty()).then_some(exact_residuals.as_slice()),
-        };
-        let result_digest = ContentHash::of_value(&projection)?;
+            &evidence_digest,
+            &evidence_digests,
+            approval_evidence_origin.as_ref(),
+            &diagnostics,
+            &residuals,
+            &exact_residuals,
+        )?;
         Ok(Self {
             kind,
             basis,
@@ -369,24 +368,53 @@ impl ReviewAuditReport {
     /// # Errors
     /// Returns a typed data-corruption error for a changed report projection.
     pub fn validate_digest(&self) -> Result<(), LabError> {
-        let expected = super::ContentHash::of_value(&ReviewAuditReportDigestProjection {
-            kind: self.kind,
-            basis: self.basis,
-            status: self.status,
-            evidence_digest: &self.evidence_digest,
-            evidence_digests: &self.evidence_digests,
-            approval_evidence_origin: self.approval_evidence_origin.as_ref(),
-            diagnostics: &self.diagnostics,
-            residuals: &self.residuals,
-            exact_residuals: (!self.exact_residuals.is_empty())
-                .then_some(self.exact_residuals.as_slice()),
-        })?;
+        let expected = Self::result_digest_of(
+            self.kind,
+            self.basis,
+            self.status,
+            &self.evidence_digest,
+            &self.evidence_digests,
+            self.approval_evidence_origin.as_ref(),
+            &self.diagnostics,
+            &self.residuals,
+            &self.exact_residuals,
+        )?;
         if expected != self.result_digest {
             return Err(LabError::DataCorrupt(
                 "review audit result digest mismatch".into(),
             ));
         }
         Ok(())
+    }
+
+    /// The single projection builder shared by sealing and validation, so the
+    /// digested shape cannot drift between them.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per digested report field, mirroring the projection"
+    )]
+    fn result_digest_of(
+        kind: ReviewAuditKind,
+        basis: ReviewAuditBasis,
+        status: ReviewAuditStatus,
+        evidence_digest: &ContentHash,
+        evidence_digests: &[ContentHash],
+        approval_evidence_origin: Option<&MachineContractApprovalOrigin>,
+        diagnostics: &[ReviewAuditDiagnostic],
+        residuals: &[ReviewAuditResidual],
+        exact_residuals: &[ReviewAuditExactResidual],
+    ) -> Result<ContentHash, LabError> {
+        ContentHash::of_value(&ReviewAuditReportDigestProjection {
+            kind,
+            basis,
+            status,
+            evidence_digest,
+            evidence_digests,
+            approval_evidence_origin,
+            diagnostics,
+            residuals,
+            exact_residuals: (!exact_residuals.is_empty()).then_some(exact_residuals),
+        })
     }
 }
 
