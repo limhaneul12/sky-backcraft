@@ -1849,17 +1849,19 @@ async fn run_mcp_serve(
         None
     };
     let public_upbit_exchange = spot_lab::upbit::UpbitExchangeService::credential_free_mock();
-    let send_gate =
-        live_order_control.then(spot_lab::upbit::execution::LiveOrderSendGate::new_disabled);
-    let desktop_upbit_exchange = if desktop_access_token.is_some() || trading_mcp {
-        let exchange = if let Some(gate) = send_gate.clone() {
+    let desktop_upbit_exchange: Option<ControlledExchange> = if desktop_access_token.is_some()
+        || trading_mcp
+    {
+        // The exchange constructor builds the send gate and returns its only
+        // controller; start-up hands it to the control services below.
+        let (exchange, controllers) = if live_order_control {
             if trading_mcp {
                 spot_lab::upbit::UpbitExchangeService::init_from_env_with_policy_and_send_gate(
-                    Some(&data_root), live_policy, gate,
+                    Some(&data_root), live_policy,
                 )
             } else {
                 spot_lab::upbit::UpbitExchangeService::init_from_env_or_mock_with_policy_and_send_gate(
-                    Some(&data_root), live_policy, gate,
+                    Some(&data_root), live_policy,
                 )
             }
         } else if trading_mcp {
@@ -1872,7 +1874,7 @@ async fn run_mcp_serve(
         })?;
         let mut control = spot_lab::control_services::TradingControlService::production_with_policy(
             database.with_priority_default(),
-            exchange.risk_guard().clone(),
+            controllers.risk(),
             exchange.exchange_read_mode(),
             exchange.live_execution_policy(),
         );
@@ -1880,7 +1882,7 @@ async fn run_mcp_serve(
             control = control.with_live_order_send_gate(gate);
         }
         control.synchronize_from_storage().await?;
-        Some(exchange)
+        Some((exchange, controllers))
     } else {
         None
     };
@@ -1890,12 +1892,12 @@ async fn run_mcp_serve(
                 "managed trading consent requires OAuth authentication".into(),
             ));
         };
-        let exchange = desktop_upbit_exchange.as_ref().ok_or_else(|| {
+        let (exchange, controllers) = desktop_upbit_exchange.as_ref().ok_or_else(|| {
             LabError::InvalidConfig(
                 "managed OAuth trading requires the credential-backed exchange service".into(),
             )
         })?;
-        let gate = exchange.live_order_send_gate().ok_or_else(|| {
+        let gate = controllers.send().ok_or_else(|| {
             LabError::InvalidConfig(
                 "managed OAuth trading requires the shared live-order send gate".into(),
             )
@@ -1912,17 +1914,17 @@ async fn run_mcp_serve(
     }
     let automation_private_venue = desktop_upbit_exchange.as_ref().map_or_else(
         spot_lab::upbit::client::UpbitPrivateClient::new_mock,
-        |exchange| exchange.client().clone(),
+        |(exchange, _)| exchange.client().clone(),
     );
-    let automation_risk_guard = desktop_upbit_exchange.as_ref().map_or_else(
-        || public_upbit_exchange.risk_guard().clone(),
-        |exchange| exchange.risk_guard().clone(),
+    let automation_risk_control = desktop_upbit_exchange.as_ref().map_or_else(
+        || public_upbit_exchange.1.risk(),
+        |(_, controllers)| controllers.risk(),
     );
-    let jobs = spot_lab::jobs::JobRuntime::start_with_venue_and_risk_guard(
+    let jobs = spot_lab::jobs::JobRuntime::start_with_venue_and_risk_control(
         database.clone(),
         upbit.clone(),
         automation_private_venue,
-        automation_risk_guard,
+        automation_risk_control,
         data_root.clone(),
         git_revision.clone(),
     )
@@ -2187,6 +2189,11 @@ async fn run_mcp_serve(
     Ok(())
 }
 
+/// An exchange service with the control capabilities its constructor returned.
+type ControlledExchange = (
+    spot_lab::upbit::UpbitExchangeService,
+    spot_lab::upbit::ExchangeControllers,
+);
 type DedicatedLaneHandle = tokio::task::JoinHandle<std::io::Result<()>>;
 type DedicatedLaneOutcome = Result<std::io::Result<()>, tokio::task::JoinError>;
 
@@ -2263,7 +2270,7 @@ fn build_cli_router(
     database: &DatabaseHandle,
     upbit: &UpbitClient,
     job_service: &spot_lab::jobs::JobService,
-    public_upbit_exchange: &spot_lab::upbit::UpbitExchangeService,
+    public_upbit_exchange: &ControlledExchange,
     cancellation: &tokio_util::sync::CancellationToken,
 ) -> axum::Router {
     use rmcp::transport::streamable_http_server::{
@@ -2287,7 +2294,8 @@ fn build_cli_router(
                 cli_upbit.clone(),
                 cli_jobs.clone(),
                 mcp::McpExposure::Cli,
-                cli_exchange.clone(),
+                cli_exchange.0.clone(),
+                &cli_exchange.1,
             ))
         },
         LocalSessionManager::default().into(),
@@ -2424,8 +2432,8 @@ fn build_public_mcp_and_oauth_routers(
     database: &DatabaseHandle,
     upbit: &UpbitClient,
     job_service: &spot_lab::jobs::JobService,
-    public_upbit_exchange: &spot_lab::upbit::UpbitExchangeService,
-    desktop_upbit_exchange: Option<&spot_lab::upbit::UpbitExchangeService>,
+    public_upbit_exchange: &ControlledExchange,
+    desktop_upbit_exchange: Option<&ControlledExchange>,
     config: rmcp::transport::streamable_http_server::StreamableHttpServerConfig,
 ) -> Result<(axum::Router, axum::Router), LabError> {
     use rmcp::transport::streamable_http_server::{
@@ -2457,7 +2465,8 @@ fn build_public_mcp_and_oauth_routers(
                         oauth_upbit.clone(),
                         oauth_jobs.clone(),
                         mcp::McpExposure::OAuth,
-                        oauth_exchange.clone(),
+                        oauth_exchange.0.clone(),
+                        &oauth_exchange.1,
                     );
                     Ok(match &oauth_resource_metadata_url {
                         Some(url) => service.with_remote_trading_oauth(url.clone()),
@@ -2503,7 +2512,8 @@ fn build_public_mcp_and_oauth_routers(
                         bearer_upbit.clone(),
                         bearer_jobs.clone(),
                         exposure,
-                        bearer_exchange.clone(),
+                        bearer_exchange.0.clone(),
+                        &bearer_exchange.1,
                     ))
                 },
                 LocalSessionManager::default().into(),
@@ -2555,7 +2565,8 @@ fn build_public_mcp_and_oauth_routers(
                         mcp_upbit.clone(),
                         mcp_jobs.clone(),
                         exposure,
-                        mcp_exchange.clone(),
+                        mcp_exchange.0.clone(),
+                        &mcp_exchange.1,
                     ))
                 },
                 LocalSessionManager::default().into(),
@@ -2572,7 +2583,8 @@ fn build_public_mcp_and_oauth_routers(
                         public_upbit.clone(),
                         public_jobs.clone(),
                         mcp::McpExposure::PublicNoAuth,
-                        public_exchange.clone(),
+                        public_exchange.0.clone(),
+                        &public_exchange.1,
                     ))
                 },
                 LocalSessionManager::default().into(),
@@ -2596,7 +2608,7 @@ fn build_desktop_router(
     database: &DatabaseHandle,
     upbit: &UpbitClient,
     job_service: &spot_lab::jobs::JobService,
-    desktop_exchange: &spot_lab::upbit::UpbitExchangeService,
+    desktop_exchange: &ControlledExchange,
     oauth_state: Option<spot_lab::oauth::OAuthState>,
     cancellation: &tokio_util::sync::CancellationToken,
     realtime_tasks: &RealtimeEventTasks,
@@ -2626,7 +2638,8 @@ fn build_desktop_router(
                 desktop_upbit.clone(),
                 desktop_jobs.clone(),
                 mcp::McpExposure::Desktop,
-                desktop_exchange_clone.clone(),
+                desktop_exchange_clone.0.clone(),
+                &desktop_exchange_clone.1,
             ))
         },
         LocalSessionManager::default().into(),
@@ -2650,7 +2663,8 @@ fn build_desktop_router(
         database.clone(),
         oauth_state,
         job_service.clone(),
-        desktop_exchange.clone(),
+        desktop_exchange.0.clone(),
+        &desktop_exchange.1,
     );
     axum::Router::new()
         .nest_service("/desktop/mcp", desktop_service)

@@ -53,9 +53,13 @@ fn trading_control_is_fail_closed_durable_and_idempotent() -> Result<(), Box<dyn
         .build()?;
 
     let owner = crate::storage::owner::DatabaseOwner::open(root.clone())?;
-    let risk = RiskGuard::new(RiskConfig::default());
-    let service =
-        TradingControlService::production(owner.handle(), risk.clone(), ExchangeReadMode::Mock);
+    let (risk, risk_control) = RiskGuard::new(RiskConfig::default());
+    let risk_control = std::sync::Arc::new(risk_control);
+    let service = TradingControlService::production(
+        owner.handle(),
+        std::sync::Arc::clone(&risk_control),
+        ExchangeReadMode::Mock,
+    );
     runtime.block_on(async {
         let initial = service.execute(control_status_request()).await?;
         assert_eq!(initial.state, TradingControlState::DisabledByConfig);
@@ -137,10 +141,11 @@ fn trading_control_is_fail_closed_durable_and_idempotent() -> Result<(), Box<dyn
     owner.shutdown()?;
 
     let reopened = crate::storage::owner::DatabaseOwner::open(root.clone())?;
-    let reopened_risk = RiskGuard::new(RiskConfig::default());
+    let (reopened_risk, reopened_risk_control) = RiskGuard::new(RiskConfig::default());
+    let reopened_risk_control = std::sync::Arc::new(reopened_risk_control);
     let reopened_service = TradingControlService::production(
         reopened.handle(),
-        reopened_risk.clone(),
+        std::sync::Arc::clone(&reopened_risk_control),
         ExchangeReadMode::Mock,
     );
     runtime.block_on(async {
@@ -169,9 +174,13 @@ fn cancelled_emergency_reply_still_commits_and_blocks_execution()
     std::fs::create_dir_all(&root)?;
     let owner = crate::storage::owner::DatabaseOwner::open(root.clone())?;
     let database = owner.handle();
-    let risk = RiskGuard::new(RiskConfig::default());
-    let service =
-        TradingControlService::production(database.clone(), risk.clone(), ExchangeReadMode::Mock);
+    let (risk, risk_control) = RiskGuard::new(RiskConfig::default());
+    let risk_control = std::sync::Arc::new(risk_control);
+    let service = TradingControlService::production(
+        database.clone(),
+        std::sync::Arc::clone(&risk_control),
+        ExchangeReadMode::Mock,
+    );
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -265,10 +274,11 @@ fn isolated_mock_control_exercises_approval_and_transitions()
     ));
     std::fs::create_dir_all(&root)?;
     let owner = crate::storage::owner::DatabaseOwner::open(root.clone())?;
-    let risk = RiskGuard::new(RiskConfig::default());
+    let (risk, risk_control) = RiskGuard::new(RiskConfig::default());
+    let risk_control = std::sync::Arc::new(risk_control);
     let service = TradingControlService::isolated_mock_enabled(
         owner.handle(),
-        risk.clone(),
+        std::sync::Arc::clone(&risk_control),
         "trusted-test-approval".into(),
     );
     let runtime = tokio::runtime::Builder::new_current_thread()

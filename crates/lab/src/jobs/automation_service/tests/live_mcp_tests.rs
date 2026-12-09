@@ -884,11 +884,11 @@ fn assert_activation_projection(
 
 async fn start_live_control(
     database: DatabaseHandle,
-    risk_guard: crate::upbit::risk::RiskGuard,
+    risk_control: std::sync::Arc<crate::upbit::risk::RiskGuardController>,
 ) -> TestResult<TradingControlService> {
     let control = TradingControlService::production_with_policy(
         database,
-        risk_guard,
+        risk_control,
         ExchangeReadMode::LiveRead,
         LiveExecutionPolicy::OperatorEnabled,
     );
@@ -1058,8 +1058,11 @@ async fn pending_intent_records_private_readiness_deferral_without_re_evaluation
     let root = TestRoot::new()?;
     let owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
     let database = owner.handle();
-    let risk_guard = crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default());
-    let control = start_live_control(database.clone(), risk_guard.clone()).await?;
+    let (risk_guard, risk_guard_control) =
+        crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default());
+    let risk_guard_control = std::sync::Arc::new(risk_guard_control);
+    let control =
+        start_live_control(database.clone(), std::sync::Arc::clone(&risk_guard_control)).await?;
     let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
     let service = live_service(
         database.clone(),
@@ -1177,13 +1180,17 @@ async fn private_account_not_ready_releases_claimed_live_order_without_venue_eff
     let root = TestRoot::new()?;
     let owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
     let database = owner.handle();
-    let risk_guard = crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default());
-    let control = start_live_control(database.clone(), risk_guard.clone()).await?;
-    let send_gate = LiveOrderSendGate::new_disabled();
+    let (risk_guard, risk_guard_control) =
+        crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default());
+    let risk_guard_control = std::sync::Arc::new(risk_guard_control);
+    let control =
+        start_live_control(database.clone(), std::sync::Arc::clone(&risk_guard_control)).await?;
+    let (_, send_gate_control) = LiveOrderSendGate::new_disabled();
+    let send_gate_control = std::sync::Arc::new(send_gate_control);
     let send_control = LiveOrderControlService::new(
         database.clone(),
         LiveExecutionPolicy::OperatorEnabled,
-        Some(send_gate),
+        Some(std::sync::Arc::clone(&send_gate_control)),
         ExchangeReadMode::Mock,
     );
     assert!(
@@ -1267,7 +1274,7 @@ async fn duplicate_private_trade_is_durably_deduplicated_without_creating_manual
         database.clone(),
         root.0.clone(),
         Arc::clone(&venue_state),
-        crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default()),
+        crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default()).0,
     )?;
     let generation = service
         .inner
@@ -1378,13 +1385,17 @@ async fn private_bootstrap_exact_reads_pending_orders_and_marks_only_bounded_cov
     let root = TestRoot::new()?;
     let owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
     let database = owner.handle();
-    let risk_guard = crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default());
-    let control = start_live_control(database.clone(), risk_guard.clone()).await?;
-    let send_gate = LiveOrderSendGate::new_disabled();
+    let (risk_guard, risk_guard_control) =
+        crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default());
+    let risk_guard_control = std::sync::Arc::new(risk_guard_control);
+    let control =
+        start_live_control(database.clone(), std::sync::Arc::clone(&risk_guard_control)).await?;
+    let (_, send_gate_control) = LiveOrderSendGate::new_disabled();
+    let send_gate_control = std::sync::Arc::new(send_gate_control);
     let send_control = LiveOrderControlService::new(
         database.clone(),
         LiveExecutionPolicy::OperatorEnabled,
-        Some(send_gate),
+        Some(std::sync::Arc::clone(&send_gate_control)),
         ExchangeReadMode::Mock,
     );
     assert!(
@@ -1852,8 +1863,11 @@ async fn run_initial_live_journey(
     serde_json::Value,
 )> {
     let database = owner.handle();
-    let risk_guard = crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default());
-    let control = start_live_control(database.clone(), risk_guard.clone()).await?;
+    let (risk_guard, risk_guard_control) =
+        crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default());
+    let risk_guard_control = std::sync::Arc::new(risk_guard_control);
+    let control =
+        start_live_control(database.clone(), std::sync::Arc::clone(&risk_guard_control)).await?;
     let service = live_service(database.clone(), root, venue_state.clone(), risk_guard)?;
 
     let close_time = first_post_start_close(UtcTimestamp::now()).1;
@@ -2056,11 +2070,12 @@ fn synthetic_live_service_lifecycle_books_partial_fills_and_uses_activation_loss
         .enable_all()
         .build()?;
     let recovered = restored_runtime.block_on(async {
-        let risk_guard =
+        let (risk_guard, risk_guard_control) =
             crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default());
+        let risk_guard_control = std::sync::Arc::new(risk_guard_control);
         let control = TradingControlService::production_with_policy(
             restored.handle(),
-            risk_guard.clone(),
+            std::sync::Arc::clone(&risk_guard_control),
             ExchangeReadMode::LiveRead,
             LiveExecutionPolicy::OperatorEnabled,
         );
@@ -2112,13 +2127,17 @@ async fn live_order_disable_rejects_pending_live_intent_and_preserves_mock_reser
         .initialize(UtcTimestamp::now())
         .await?;
 
-    let risk_guard = crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default());
-    let trading_control = start_live_control(database.clone(), risk_guard.clone()).await?;
-    let gate = LiveOrderSendGate::new_disabled();
+    let (risk_guard, risk_guard_control) =
+        crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default());
+    let risk_guard_control = std::sync::Arc::new(risk_guard_control);
+    let trading_control =
+        start_live_control(database.clone(), std::sync::Arc::clone(&risk_guard_control)).await?;
+    let (gate, gate_control) = LiveOrderSendGate::new_disabled();
+    let gate_control = std::sync::Arc::new(gate_control);
     let live_control = LiveOrderControlService::new(
         database.clone(),
         LiveExecutionPolicy::OperatorEnabled,
-        Some(gate.clone()),
+        Some(std::sync::Arc::clone(&gate_control)),
         ExchangeReadMode::Mock,
     );
     assert!(
@@ -2142,7 +2161,7 @@ async fn live_order_disable_rejects_pending_live_intent_and_preserves_mock_reser
     )?;
     let (live_session_id, live_intent_id) = seed_pending_live_intent(&database, &service).await?;
 
-    let mock_risk_guard =
+    let (mock_risk_guard, _) =
         crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default());
     let (mock_order, _) = super::seed_reserved_mock_order(&database, &mock_risk_guard).await?;
     let disabled = set_live_order_sending(
@@ -2197,13 +2216,17 @@ async fn old_live_intent_cannot_be_reserved_after_disable_then_enable() -> TestR
     let root = TestRoot::new()?;
     let owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
     let database = owner.handle();
-    let risk_guard = crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default());
-    let trading_control = start_live_control(database.clone(), risk_guard.clone()).await?;
-    let gate = LiveOrderSendGate::new_disabled();
+    let (risk_guard, risk_guard_control) =
+        crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default());
+    let risk_guard_control = std::sync::Arc::new(risk_guard_control);
+    let trading_control =
+        start_live_control(database.clone(), std::sync::Arc::clone(&risk_guard_control)).await?;
+    let (gate, gate_control) = LiveOrderSendGate::new_disabled();
+    let gate_control = std::sync::Arc::new(gate_control);
     let live_control = LiveOrderControlService::new(
         database.clone(),
         LiveExecutionPolicy::OperatorEnabled,
-        Some(gate.clone()),
+        Some(std::sync::Arc::clone(&gate_control)),
         ExchangeReadMode::Mock,
     );
     assert!(
@@ -2306,13 +2329,17 @@ async fn disable_then_enable_during_live_decision_account_read_rejects_old_decis
     let root = TestRoot::new()?;
     let owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
     let database = owner.handle();
-    let risk_guard = crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default());
-    let trading_control = start_live_control(database.clone(), risk_guard.clone()).await?;
-    let gate = LiveOrderSendGate::new_disabled();
+    let (risk_guard, risk_guard_control) =
+        crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default());
+    let risk_guard_control = std::sync::Arc::new(risk_guard_control);
+    let trading_control =
+        start_live_control(database.clone(), std::sync::Arc::clone(&risk_guard_control)).await?;
+    let (gate, gate_control) = LiveOrderSendGate::new_disabled();
+    let gate_control = std::sync::Arc::new(gate_control);
     let live_control = LiveOrderControlService::new(
         database.clone(),
         LiveExecutionPolicy::OperatorEnabled,
-        Some(gate.clone()),
+        Some(std::sync::Arc::clone(&gate_control)),
         ExchangeReadMode::Mock,
     );
     assert!(
@@ -2466,8 +2493,11 @@ async fn acknowledged_external_deposit_reads_the_venue_and_leaves_sessions_pause
     let root = TestRoot::new()?;
     let owner = DatabaseOwner::open(root.0.clone())?;
     let database = owner.handle();
-    let risk_guard = crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default());
-    let control = start_live_control(database.clone(), risk_guard.clone()).await?;
+    let (risk_guard, risk_guard_control) =
+        crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default());
+    let risk_guard_control = std::sync::Arc::new(risk_guard_control);
+    let control =
+        start_live_control(database.clone(), std::sync::Arc::clone(&risk_guard_control)).await?;
     let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
     let service = live_service(
         database.clone(),
@@ -2576,8 +2606,11 @@ async fn acknowledgement_refuses_a_venue_for_another_account() -> TestResult {
     let root = TestRoot::new()?;
     let owner = DatabaseOwner::open(root.0.clone())?;
     let database = owner.handle();
-    let risk_guard = crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default());
-    let control = start_live_control(database.clone(), risk_guard.clone()).await?;
+    let (risk_guard, risk_guard_control) =
+        crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default());
+    let risk_guard_control = std::sync::Arc::new(risk_guard_control);
+    let control =
+        start_live_control(database.clone(), std::sync::Arc::clone(&risk_guard_control)).await?;
     let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
     let service = live_service(
         database.clone(),
@@ -2622,8 +2655,11 @@ async fn acknowledgement_retries_the_same_request_after_a_failed_venue_read() ->
     let root = TestRoot::new()?;
     let owner = DatabaseOwner::open(root.0.clone())?;
     let database = owner.handle();
-    let risk_guard = crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default());
-    let control = start_live_control(database.clone(), risk_guard.clone()).await?;
+    let (risk_guard, risk_guard_control) =
+        crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default());
+    let risk_guard_control = std::sync::Arc::new(risk_guard_control);
+    let control =
+        start_live_control(database.clone(), std::sync::Arc::clone(&risk_guard_control)).await?;
     let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
     let service = live_service(
         database.clone(),

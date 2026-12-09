@@ -101,7 +101,7 @@ async fn managed_live_post_fails_before_loopback_request_when_switch_is_off() {
     )
     .unwrap();
     client.live_order_send_gate =
-        Some(crate::upbit::live_order_control::LiveOrderSendGate::new_disabled());
+        Some(crate::upbit::live_order_control::LiveOrderSendGate::new_disabled().0);
     let request = intent(
         AutomationSide::Bid,
         AutomationOrderKind::MarketBuy {
@@ -130,8 +130,9 @@ async fn managed_post_waiting_for_throttle_cannot_survive_off_then_on() {
         LiveExecutionPolicy::OperatorEnabled,
     )
     .unwrap();
-    let gate = crate::upbit::live_order_control::LiveOrderSendGate::new_disabled();
-    assert!(gate.open_if_current(gate.generation()).unwrap());
+    let (gate, gate_control) = crate::upbit::live_order_control::LiveOrderSendGate::new_disabled();
+    let gate_control = std::sync::Arc::new(gate_control);
+    assert!(gate_control.open_if_current(gate.generation()).unwrap());
     client.live_order_send_gate = Some(gate.clone());
     let request = intent(
         AutomationSide::Bid,
@@ -143,8 +144,8 @@ async fn managed_post_waiting_for_throttle_cannot_survive_off_then_on() {
     let sending = client.submit_automation_order(&request);
     tokio::pin!(sending);
     assert!(std::future::poll_fn(|cx| Poll::Ready(sending.as_mut().poll(cx).is_pending())).await);
-    gate.close().unwrap();
-    assert!(gate.open_if_current(gate.generation()).unwrap());
+    gate_control.close().unwrap();
+    assert!(gate_control.open_if_current(gate.generation()).unwrap());
     drop(throttle);
     assert!(matches!(
         sending.await,
@@ -169,8 +170,14 @@ async fn live_post_waiting_for_throttle_cannot_survive_private_generation_recove
         LiveExecutionPolicy::OperatorEnabled,
     )
     .unwrap();
-    let send_gate = crate::upbit::live_order_control::LiveOrderSendGate::new_disabled();
-    assert!(send_gate.open_if_current(send_gate.generation()).unwrap());
+    let (send_gate, send_gate_control) =
+        crate::upbit::live_order_control::LiveOrderSendGate::new_disabled();
+    let send_gate_control = std::sync::Arc::new(send_gate_control);
+    assert!(
+        send_gate_control
+            .open_if_current(send_gate.generation())
+            .unwrap()
+    );
     client.live_order_send_gate = Some(send_gate.clone());
     let fence = client.private_readiness_fence();
     let captured_generation = fence.ready_generation().unwrap();

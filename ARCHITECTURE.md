@@ -51,6 +51,25 @@ stay with the exchange integration; the services that persist and coordinate
 move up to the runtime. This is the only cut that changes ownership rather
 than location.
 
+**The real-money control plane is a capability, not a visibility.** The
+live-order send gate, the risk guard and the trading-control state machine
+decide whether real orders may leave the process. Once the exchange
+integration is its own crate, `pub(crate)` no longer keeps other crates away
+from them, so each is split into a shared handle and a controller. The shared
+`LiveOrderSendGate` and `RiskGuard` are cloneable and only read state or fence
+an order effect. The `LiveOrderSendController` (close, open, drain, transition
+lock) and the `RiskGuardController` (latch Pause and Emergency Stop, apply
+durable readback) are not `Clone` and have no constructor of their own: the
+gate and guard constructors return them once, the exchange service
+constructors pass them out as `ExchangeControllers`, and process start-up hands
+them to the trading-control and live-order control services. No accessor
+produces a controller for an existing gate or guard, so a crate that receives
+only the exchange service can read the latch but cannot open the gate or clear
+an Emergency Stop. Clearing an Emergency Stop without durable readback exists
+only in tests. The transition decision and the state types stay pure and
+public; the only writer of the persisted control state is storage's apply
+path, called from the control services.
+
 **Pure helpers move down, database-bound code moves up.** Candle resampling
 and plan-size arithmetic are pure and are used by several layers, so they live
 in contracts. Planning is split into a pure planner (research) and the part

@@ -841,12 +841,14 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             .map_err(|error| LabError::Internal(format!("start MCP regression client: {error}")))?;
         // The CLI-only authoring/maintenance tools are exercised through the
         // loopback CLI exposure; the Local client above no longer serves them.
+        let (cli_service_exchange, cli_service_controllers) = UpbitExchangeService::credential_free_mock();
         let cli_service = LabMcpService::new_with_exchange(
             service.database.clone(),
             service.upbit.clone(),
             service.jobs.clone(),
             McpExposure::Cli,
-            UpbitExchangeService::credential_free_mock(),
+            cli_service_exchange,
+            &cli_service_controllers,
         );
         let (cli_server_transport, cli_client_transport) = tokio::io::duplex(16_384);
         let cli_server_handle = tokio::spawn(async move {
@@ -943,12 +945,14 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
         assert_ne!(preflight.is_error, Some(true));
         let preflight_value: serde_json::Value = serde_json::from_str(&result_text(preflight))?;
         assert_eq!(preflight_value["within_limits"], true);
+        let (desktop_exchange, desktop_controllers) = UpbitExchangeService::credential_free_mock();
         let desktop = LabMcpService::new_with_exchange(
             service.database.clone(),
             service.upbit.clone(),
             service.jobs.clone(),
             McpExposure::Desktop,
-            UpbitExchangeService::credential_free_mock(),
+            desktop_exchange,
+            &desktop_controllers,
         );
         let closed_orders = desktop
             .upbit_orders_closed(

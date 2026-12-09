@@ -25,14 +25,25 @@ struct LiveOrderSendGateState {
     active_sends: usize,
 }
 
+/// The only handle that opens, closes and drains one [`LiveOrderSendGate`].
+///
+/// [`LiveOrderSendGate::new_disabled`] returns it once, next to the shared
+/// gate. It is not `Clone`; process start-up hands it to the live-order
+/// control service, and no other path produces one for an existing gate.
+pub struct LiveOrderSendController {
+    gate: LiveOrderSendGate,
+}
+
 pub(crate) struct LiveOrderSendLease {
     inner: Arc<LiveOrderSendGateInner>,
 }
 
 impl LiveOrderSendGate {
+    /// Create a closed gate and the one controller that can open, close and
+    /// drain it.
     #[must_use]
-    pub fn new_disabled() -> Self {
-        Self {
+    pub fn new_disabled() -> (Self, LiveOrderSendController) {
+        let gate = Self {
             inner: Arc::new(LiveOrderSendGateInner {
                 state: Mutex::new(LiveOrderSendGateState {
                     enabled: false,
@@ -42,7 +53,9 @@ impl LiveOrderSendGate {
                 drained: Notify::new(),
                 transition: AsyncMutex::new(()),
             }),
-        }
+        };
+        let controller = LiveOrderSendController { gate: gate.clone() };
+        (gate, controller)
     }
 
     #[must_use]
@@ -58,9 +71,37 @@ impl LiveOrderSendGate {
         }
     }
 
+    pub(crate) fn try_lease(&self, expected_generation: Option<u64>) -> Option<LiveOrderSendLease> {
+        let mut state = match self.inner.state.lock() {
+            Ok(state) => state,
+            Err(poisoned) => {
+                let mut state = poisoned.into_inner();
+                state.enabled = false;
+                return None;
+            }
+        };
+        if !state.enabled
+            || expected_generation.is_some_and(|generation| generation != state.generation)
+        {
+            return None;
+        }
+        state.active_sends = state.active_sends.checked_add(1)?;
+        Some(LiveOrderSendLease {
+            inner: Arc::clone(&self.inner),
+        })
+    }
+}
+
+impl LiveOrderSendController {
+    /// The shared gate this controller changes.
+    #[must_use]
+    pub fn gate(&self) -> &LiveOrderSendGate {
+        &self.gate
+    }
+
     /// Close admission synchronously and invalidate every pre-close token.
     pub(crate) fn close(&self) -> Result<u64, LabError> {
-        let mut state = match self.inner.state.lock() {
+        let mut state = match self.gate.inner.state.lock() {
             Ok(state) => state,
             Err(poisoned) => {
                 let mut state = poisoned.into_inner();
@@ -79,7 +120,7 @@ impl LiveOrderSendGate {
 
     /// Open only if no disable or other transition superseded the caller.
     pub(crate) fn open_if_current(&self, expected_generation: u64) -> Result<bool, LabError> {
-        let mut state = match self.inner.state.lock() {
+        let mut state = match self.gate.inner.state.lock() {
             Ok(state) => state,
             Err(poisoned) => {
                 let mut state = poisoned.into_inner();
@@ -105,32 +146,12 @@ impl LiveOrderSendGate {
         Ok(true)
     }
 
-    pub(crate) fn try_lease(&self, expected_generation: Option<u64>) -> Option<LiveOrderSendLease> {
-        let mut state = match self.inner.state.lock() {
-            Ok(state) => state,
-            Err(poisoned) => {
-                let mut state = poisoned.into_inner();
-                state.enabled = false;
-                return None;
-            }
-        };
-        if !state.enabled
-            || expected_generation.is_some_and(|generation| generation != state.generation)
-        {
-            return None;
-        }
-        state.active_sends = state.active_sends.checked_add(1)?;
-        Some(LiveOrderSendLease {
-            inner: Arc::clone(&self.inner),
-        })
-    }
-
     pub(crate) async fn drain(&self) {
         loop {
-            let notified = self.inner.drained.notified();
+            let notified = self.gate.inner.drained.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            let active_sends = match self.inner.state.lock() {
+            let active_sends = match self.gate.inner.state.lock() {
                 Ok(state) => state.active_sends,
                 Err(poisoned) => {
                     let mut state = poisoned.into_inner();
@@ -146,7 +167,7 @@ impl LiveOrderSendGate {
     }
 
     pub(crate) async fn lock_transition(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.inner.transition.lock().await
+        self.gate.inner.transition.lock().await
     }
 }
 
@@ -262,13 +283,13 @@ mod tests {
 
     #[test]
     fn shared_gate_rejects_pre_disable_generations_after_reenable() -> TestResult {
-        let gate = LiveOrderSendGate::new_disabled();
+        let (gate, control) = LiveOrderSendGate::new_disabled();
         let clone = gate.clone();
-        assert!(gate.open_if_current(0)?);
+        assert!(control.open_if_current(0)?);
         let admitted_generation = clone.generation();
         assert!(clone.try_lease(Some(admitted_generation)).is_some());
-        gate.close()?;
-        assert!(gate.open_if_current(gate.generation())?);
+        control.close()?;
+        assert!(control.open_if_current(gate.generation())?);
         assert!(clone.try_lease(Some(admitted_generation)).is_none());
         assert!(clone.try_lease(Some(gate.generation())).is_some());
         Ok(())
@@ -276,17 +297,16 @@ mod tests {
 
     #[tokio::test]
     async fn disable_drain_waits_for_admitted_send_lease() -> TestResult {
-        let gate = LiveOrderSendGate::new_disabled();
-        assert!(gate.open_if_current(0)?);
+        let (gate, control) = LiveOrderSendGate::new_disabled();
+        assert!(control.open_if_current(0)?);
         let lease = gate
             .try_lease(Some(gate.generation()))
             .ok_or("enabled gate did not admit a send lease")?;
-        gate.close()?;
-        let drain_gate = gate.clone();
+        control.close()?;
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let drain = tokio::spawn(async move {
             let _sent = started_tx.send(());
-            drain_gate.drain().await;
+            control.drain().await;
         });
         started_rx.await?;
         assert!(!drain.is_finished());

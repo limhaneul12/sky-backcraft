@@ -8,21 +8,22 @@ use crate::upbit::control::ExchangeReadMode;
 use crate::upbit::execution::LiveExecutionPolicy;
 use crate::upbit::live_order_control::{
     LiveOrderControlAction, LiveOrderControlBegin, LiveOrderControlReceipt,
-    LiveOrderControlRequest, LiveOrderControlResponse, LiveOrderSendGate,
+    LiveOrderControlRequest, LiveOrderControlResponse, LiveOrderSendController,
     PersistedLiveOrderControlOutcome, PersistedLiveOrderControlSnapshot,
 };
+use std::sync::Arc;
 
 const MAX_REQUEST_ID_BYTES: usize = 128;
 const ENABLE_CONFIRMATION: &str = "ENABLE_LIVE_ORDER_SENDING";
 const UNSENT_REJECTION_BATCH: usize = 64;
 
 struct CloseGateOnDrop {
-    gate: LiveOrderSendGate,
+    gate: Arc<LiveOrderSendController>,
     armed: bool,
 }
 
 impl CloseGateOnDrop {
-    fn new(gate: LiveOrderSendGate) -> Self {
+    fn new(gate: Arc<LiveOrderSendController>) -> Self {
         Self { gate, armed: true }
     }
 
@@ -43,7 +44,7 @@ impl Drop for CloseGateOnDrop {
 pub struct LiveOrderControlService {
     database: DatabaseHandle,
     policy: LiveExecutionPolicy,
-    gate: Option<LiveOrderSendGate>,
+    gate: Option<Arc<LiveOrderSendController>>,
     exchange_read_mode: ExchangeReadMode,
 }
 
@@ -52,7 +53,7 @@ impl LiveOrderControlService {
     pub fn new(
         database: DatabaseHandle,
         policy: LiveExecutionPolicy,
-        gate: Option<LiveOrderSendGate>,
+        gate: Option<Arc<LiveOrderSendController>>,
         exchange_read_mode: ExchangeReadMode,
     ) -> Self {
         Self {
@@ -100,8 +101,8 @@ impl LiveOrderControlService {
         let Some(gate) = &self.gate else {
             return self.begin_unavailable(request).await;
         };
-        let expected_generation = gate.generation();
-        let effective_gate_enabled = gate.is_enabled();
+        let expected_generation = gate.gate().generation();
+        let effective_gate_enabled = gate.gate().is_enabled();
         let _transition = gate.lock_transition().await;
         let request_id = request
             .request_id
@@ -171,7 +172,7 @@ impl LiveOrderControlService {
                             .await?;
                         return self.project(outcome.snapshot, Some(outcome.receipt)).await;
                     }
-                    let mut close_if_cancelled = CloseGateOnDrop::new(gate.clone());
+                    let mut close_if_cancelled = CloseGateOnDrop::new(Arc::clone(gate));
                     match self.finish(request_id, true, None).await {
                         Ok(outcome) => {
                             close_if_cancelled.disarm();
@@ -307,7 +308,7 @@ impl LiveOrderControlService {
             .await?;
         let enabled = self.gate.as_ref().map_or_else(
             || self.policy.is_enabled(),
-            |gate| gate.is_enabled() && control.live_trading_enabled,
+            |gate| gate.gate().is_enabled() && control.live_trading_enabled,
         );
         Ok(LiveOrderControlResponse {
             boot_epoch: control.boot_epoch,
@@ -364,7 +365,7 @@ impl LiveOrderControlService {
             .await?;
         let enabled = self.gate.as_ref().map_or_else(
             || self.policy.is_enabled(),
-            |gate| gate.is_enabled() && snapshot.live_trading_enabled,
+            |gate| gate.gate().is_enabled() && snapshot.live_trading_enabled,
         );
         Ok(LiveOrderControlResponse {
             boot_epoch: snapshot.boot_epoch,
@@ -455,7 +456,7 @@ fn validate_request_id(request_id: Option<&str>) -> Result<(), LabError> {
 mod tests {
     use super::*;
     use crate::storage::owner::DatabaseOwner;
-    use crate::upbit::live_order_control::LiveOrderControlOutcome;
+    use crate::upbit::live_order_control::{LiveOrderControlOutcome, LiveOrderSendGate};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -488,9 +489,10 @@ mod tests {
 
     #[test]
     fn uncommitted_enable_guard_closes_on_drop() -> TestResult {
-        let gate = LiveOrderSendGate::new_disabled();
-        assert!(gate.open_if_current(0)?);
-        drop(CloseGateOnDrop::new(gate.clone()));
+        let (gate, gate_control) = LiveOrderSendGate::new_disabled();
+        let gate_control = std::sync::Arc::new(gate_control);
+        assert!(gate_control.open_if_current(0)?);
+        drop(CloseGateOnDrop::new(std::sync::Arc::clone(&gate_control)));
         assert!(!gate.is_enabled());
         Ok(())
     }
@@ -503,11 +505,12 @@ mod tests {
     async fn control_is_confirmed_cas_idempotent_and_restart_off() -> TestResult {
         let root = temporary_root();
         let owner = DatabaseOwner::open_with_live_order_control(root.clone(), true)?;
-        let gate = LiveOrderSendGate::new_disabled();
+        let (_, gate_control) = LiveOrderSendGate::new_disabled();
+        let gate_control = std::sync::Arc::new(gate_control);
         let service = LiveOrderControlService::new(
             owner.handle(),
             LiveExecutionPolicy::OperatorEnabled,
-            Some(gate.clone()),
+            Some(std::sync::Arc::clone(&gate_control)),
             ExchangeReadMode::Mock,
         );
         let initial = service
@@ -708,11 +711,12 @@ mod tests {
         owner.shutdown()?;
 
         let reopened_owner = DatabaseOwner::open_with_live_order_control(root.clone(), true)?;
-        let reopened_gate = LiveOrderSendGate::new_disabled();
+        let (_, reopened_gate_control) = LiveOrderSendGate::new_disabled();
+        let reopened_gate_control = std::sync::Arc::new(reopened_gate_control);
         let reopened = LiveOrderControlService::new(
             reopened_owner.handle(),
             LiveExecutionPolicy::OperatorEnabled,
-            Some(reopened_gate),
+            Some(std::sync::Arc::clone(&reopened_gate_control)),
             ExchangeReadMode::Mock,
         );
         let restarted = reopened
@@ -754,11 +758,12 @@ mod tests {
     async fn replayed_pending_disable_remains_unknown_and_audits_a_new_safe_off() -> TestResult {
         let root = temporary_root();
         let owner = DatabaseOwner::open_with_live_order_control(root.clone(), true)?;
-        let gate = LiveOrderSendGate::new_disabled();
+        let (_, gate_control) = LiveOrderSendGate::new_disabled();
+        let gate_control = std::sync::Arc::new(gate_control);
         let service = LiveOrderControlService::new(
             owner.handle(),
             LiveExecutionPolicy::OperatorEnabled,
-            Some(gate.clone()),
+            Some(std::sync::Arc::clone(&gate_control)),
             ExchangeReadMode::Mock,
         );
         let initial = service
@@ -779,7 +784,7 @@ mod tests {
                 Some(ENABLE_CONFIRMATION),
             ))
             .await?;
-        gate.close()?;
+        gate_control.close()?;
         let epoch = on.boot_epoch.clone();
         let old_sequence = on.sequence;
         owner

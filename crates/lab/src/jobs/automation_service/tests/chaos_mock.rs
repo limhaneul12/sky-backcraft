@@ -162,7 +162,7 @@ async fn test_chaos_dropped_submit_response_deterministic_recovery()
     knobs.drop_submit_response.store(true, Ordering::SeqCst);
     let chaos_venue = Arc::new(ChaosMockVenue::new(mock_venue.clone(), knobs.clone()));
 
-    let risk_guard = RiskGuard::new(RiskConfig::default());
+    let (risk_guard, _) = RiskGuard::new(RiskConfig::default());
     let (order, dispatch, session_id) =
         super::seed_claimed_mock_order(&database, &risk_guard).await?;
 
@@ -259,7 +259,7 @@ async fn test_chaos_duplicate_intent_admission_idempotent() -> Result<(), Box<dy
     let now = UtcTimestamp::now();
     mock_venue.initialize(now).await?;
 
-    let risk_guard = RiskGuard::new(RiskConfig::default());
+    let (risk_guard, _) = RiskGuard::new(RiskConfig::default());
     let (order, _, session_id) =
         super::seed_mock_order_fixture(&database, &risk_guard, false).await?;
 
@@ -319,7 +319,7 @@ async fn test_chaos_out_of_order_and_duplicate_partial_fills()
     knobs.duplicate_trades.store(true, Ordering::SeqCst);
     let chaos_venue = Arc::new(ChaosMockVenue::new(mock_venue.clone(), knobs.clone()));
 
-    let risk_guard = RiskGuard::new(RiskConfig::default());
+    let (risk_guard, _) = RiskGuard::new(RiskConfig::default());
     let (order, dispatch, _session_id) =
         super::seed_claimed_mock_order(&database, &risk_guard).await?;
 
@@ -409,7 +409,7 @@ async fn test_chaos_cancel_fill_race_deterministic_resolution()
     knobs.cancel_loses_to_fill.store(true, Ordering::SeqCst);
     let chaos_venue = Arc::new(ChaosMockVenue::new(mock_venue.clone(), knobs.clone()));
 
-    let risk_guard = RiskGuard::new(RiskConfig::default());
+    let (risk_guard, _) = RiskGuard::new(RiskConfig::default());
     let (order, dispatch, _session_id) =
         super::seed_claimed_mock_order(&database, &risk_guard).await?;
 
@@ -802,7 +802,7 @@ async fn test_chaos_stress_100_cycles_dropped_submit_zero_duplicates()
     let knobs = ChaosKnobs::default();
     let chaos_venue = Arc::new(ChaosMockVenue::new(mock_venue.clone(), knobs.clone()));
 
-    let risk_guard = RiskGuard::new(RiskConfig::default());
+    let (risk_guard, _) = RiskGuard::new(RiskConfig::default());
     let upbit = UpbitClient::synthetic_local("http://127.0.0.1:9")?;
     let service = super::make_service_with_venue_overrides(
         database.clone(),
@@ -1015,7 +1015,7 @@ async fn test_chaos_cancel_fill_race_noop_and_exact_ledger_invariants()
     let knobs = ChaosKnobs::default();
     let chaos_venue = Arc::new(ChaosMockVenue::new(mock_venue.clone(), knobs.clone()));
 
-    let risk_guard = RiskGuard::new(RiskConfig::default());
+    let (risk_guard, _) = RiskGuard::new(RiskConfig::default());
     let upbit = UpbitClient::synthetic_local("http://127.0.0.1:9")?;
     let service = super::make_service_with_venue_overrides(
         database.clone(),
@@ -1261,7 +1261,7 @@ async fn test_chaos_interleaved_out_of_order_partial_fills_and_cancels()
     let knobs = ChaosKnobs::default();
     let chaos_venue = Arc::new(ChaosMockVenue::new(mock_venue.clone(), knobs.clone()));
 
-    let risk_guard = RiskGuard::new(RiskConfig::default());
+    let (risk_guard, _) = RiskGuard::new(RiskConfig::default());
     let upbit = UpbitClient::synthetic_local("http://127.0.0.1:9")?;
     let service = super::make_service_with_venue_overrides(
         database.clone(),
@@ -1560,7 +1560,7 @@ async fn test_chaos_session_stop_cancels_resting_orders_preserves_user_assets()
     let knobs = ChaosKnobs::default();
     let chaos_venue = Arc::new(ChaosMockVenue::new(mock_venue.clone(), knobs.clone()));
 
-    let risk_guard = RiskGuard::new(RiskConfig::default());
+    let (risk_guard, _) = RiskGuard::new(RiskConfig::default());
     let upbit = UpbitClient::synthetic_local("http://127.0.0.1:9")?;
     let service = super::make_service_with_venue_overrides(
         database.clone(),

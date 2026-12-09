@@ -989,21 +989,21 @@ async fn managed_oauth_consent_opens_shared_mock_gate_without_orders_or_sessions
     use crate::storage::owner::DatabaseOwner;
     use crate::upbit::execution::LiveExecutionPolicy;
     use crate::upbit::live_order_control::{
-        LiveOrderControlAction, LiveOrderControlOutcome, LiveOrderControlRequest, LiveOrderSendGate,
+        LiveOrderControlAction, LiveOrderControlOutcome, LiveOrderControlRequest,
     };
 
     let root = OAuthTempRoot::new()?;
     let owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
     let database = owner.handle();
-    let gate = LiveOrderSendGate::new_disabled();
-    let exchange = crate::upbit::UpbitExchangeService::new_mock_with_policy_and_send_gate(
-        LiveExecutionPolicy::OperatorEnabled,
-        gate.clone(),
-    );
+    let (exchange, exchange_controllers) =
+        crate::upbit::UpbitExchangeService::new_mock_with_policy_and_send_gate(
+            LiveExecutionPolicy::OperatorEnabled,
+        );
+    let gate = exchange.live_order_send_gate().ok_or("no send gate")?;
     let live_order_control = LiveOrderControlService::new(
         database.clone(),
         exchange.live_execution_policy(),
-        exchange.live_order_send_gate(),
+        exchange_controllers.send(),
         exchange.exchange_read_mode(),
     );
     let state = full_trading_state()?;
@@ -1282,15 +1282,17 @@ async fn managed_oauth_consent_opens_shared_mock_gate_without_orders_or_sessions
 
     let restarted_owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
     let restarted_database = restarted_owner.handle();
-    let restarted_gate = LiveOrderSendGate::new_disabled();
-    let restarted_exchange = crate::upbit::UpbitExchangeService::new_mock_with_policy_and_send_gate(
-        LiveExecutionPolicy::OperatorEnabled,
-        restarted_gate.clone(),
-    );
+    let (restarted_exchange, restarted_exchange_controllers) =
+        crate::upbit::UpbitExchangeService::new_mock_with_policy_and_send_gate(
+            LiveExecutionPolicy::OperatorEnabled,
+        );
+    let restarted_gate = restarted_exchange
+        .live_order_send_gate()
+        .ok_or("no send gate")?;
     let restarted_control = LiveOrderControlService::new(
         restarted_database.clone(),
         restarted_exchange.live_execution_policy(),
-        restarted_exchange.live_order_send_gate(),
+        restarted_exchange_controllers.send(),
         restarted_exchange.exchange_read_mode(),
     );
     let status = restarted_control
@@ -1345,20 +1347,20 @@ async fn managed_consent_gate_failure_withholds_tokens_without_retry() -> TestRe
     use crate::storage::owner::DatabaseOwner;
     use crate::upbit::execution::LiveExecutionPolicy;
     use crate::upbit::live_order_control::{
-        LiveOrderControlAction, LiveOrderControlOutcome, LiveOrderControlRequest, LiveOrderSendGate,
+        LiveOrderControlAction, LiveOrderControlOutcome, LiveOrderControlRequest,
     };
 
     let root = OAuthTempRoot::new()?;
     let owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
-    let gate = LiveOrderSendGate::new_disabled();
-    let exchange = crate::upbit::UpbitExchangeService::new_mock_with_policy_and_send_gate(
-        LiveExecutionPolicy::Disabled,
-        gate.clone(),
-    );
+    let (exchange, exchange_controllers) =
+        crate::upbit::UpbitExchangeService::new_mock_with_policy_and_send_gate(
+            LiveExecutionPolicy::Disabled,
+        );
+    let gate = exchange.live_order_send_gate().ok_or("no send gate")?;
     let control = LiveOrderControlService::new(
         owner.handle(),
         exchange.live_execution_policy(),
-        exchange.live_order_send_gate(),
+        exchange_controllers.send(),
         exchange.exchange_read_mode(),
     );
     let state = full_trading_state()?;
@@ -1717,7 +1719,6 @@ async fn persistent_refresh_grant_survives_database_owner_restart_without_reopen
 -> TestResult {
     use crate::storage::owner::DatabaseOwner;
     use crate::upbit::execution::LiveExecutionPolicy;
-    use crate::upbit::live_order_control::LiveOrderSendGate;
 
     let root = OAuthTempRoot::new()?;
     let first_owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
@@ -1750,15 +1751,15 @@ async fn persistent_refresh_grant_survives_database_owner_restart_without_reopen
     first_owner.shutdown()?;
 
     let second_owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
-    let gate = LiveOrderSendGate::new_disabled();
-    let exchange = crate::upbit::UpbitExchangeService::new_mock_with_policy_and_send_gate(
-        LiveExecutionPolicy::OperatorEnabled,
-        gate.clone(),
-    );
+    let (exchange, exchange_controllers) =
+        crate::upbit::UpbitExchangeService::new_mock_with_policy_and_send_gate(
+            LiveExecutionPolicy::OperatorEnabled,
+        );
+    let gate = exchange.live_order_send_gate().ok_or("no send gate")?;
     let live_order_control = LiveOrderControlService::new(
         second_owner.handle(),
         exchange.live_execution_policy(),
-        exchange.live_order_send_gate(),
+        exchange_controllers.send(),
         exchange.exchange_read_mode(),
     );
     let restarted = full_trading_state()?

@@ -541,13 +541,15 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
         None,
     )
     .await?;
-    let exchange = UpbitExchangeService::from_fixture_client(private_client);
+    let (exchange, exchange_controllers) =
+        UpbitExchangeService::from_fixture_client(private_client, None);
     let service = LabMcpService::new_with_exchange(
         database.handle(),
         upbit,
         runtime.service(),
         McpExposure::OAuth,
         exchange,
+        &exchange_controllers,
     )
     .with_remote_trading_oauth(TEST_RESOURCE_METADATA_URL.to_owned());
     let mcp_server = start_mcp_http_fixture(service).await?;
@@ -1268,11 +1270,10 @@ async fn managed_live_send_switch_requires_scoped_control_and_reports_current_st
     install_crypto_provider()?;
     let root = TempRoot::new()?;
     let owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
-    let gate = crate::upbit::execution::LiveOrderSendGate::new_disabled();
-    let exchange = UpbitExchangeService::new_mock_with_policy_and_send_gate(
+    let (exchange, exchange_controllers) = UpbitExchangeService::new_mock_with_policy_and_send_gate(
         LiveExecutionPolicy::OperatorEnabled,
-        gate.clone(),
     );
+    let gate = exchange.live_order_send_gate().ok_or("no send gate")?;
     let upbit = UpbitClient::new(crate::identity::UPBIT_PUBLIC_USER_AGENT)?;
     let runtime = JobRuntime::start(owner.handle(), upbit.clone(), root.0.clone(), None).await?;
     let service = LabMcpService::new_with_exchange(
@@ -1281,6 +1282,7 @@ async fn managed_live_send_switch_requires_scoped_control_and_reports_current_st
         runtime.service(),
         McpExposure::OAuth,
         exchange,
+        &exchange_controllers,
     )
     .with_remote_trading_oauth(TEST_RESOURCE_METADATA_URL.to_owned());
     let server = start_mcp_http_fixture(service).await?;
@@ -1347,13 +1349,15 @@ async fn public_and_disabled_oauth_exposures_do_not_emit_scope_challenges()
     let runtime = JobRuntime::start(owner.handle(), upbit.clone(), root.0.clone(), None).await?;
     let private_client =
         UpbitPrivateClient::loopback_fixture(&private_server.url, LiveExecutionPolicy::Disabled)?;
-    let exchange = UpbitExchangeService::from_fixture_client(private_client);
+    let (exchange, exchange_controllers) =
+        UpbitExchangeService::from_fixture_client(private_client, None);
     let disabled_oauth = LabMcpService::new_with_exchange(
         owner.handle(),
         upbit.clone(),
         runtime.service(),
         McpExposure::OAuth,
         exchange.clone(),
+        &exchange_controllers,
     );
     let public = LabMcpService::new_with_exchange(
         owner.handle(),
@@ -1361,6 +1365,7 @@ async fn public_and_disabled_oauth_exposures_do_not_emit_scope_challenges()
         runtime.service(),
         McpExposure::PublicNoAuth,
         exchange,
+        &exchange_controllers,
     );
     let disabled_server = start_mcp_http_fixture(disabled_oauth).await?;
     let public_server = start_mcp_http_fixture(public).await?;
@@ -1427,27 +1432,33 @@ async fn native_desktop_trading_control_uses_trusted_attestation_without_order_e
     let runtime = JobRuntime::start(database.clone(), upbit.clone(), root.0.clone(), None).await?;
     let jobs = runtime.service();
 
-    let hard_off_gate = crate::upbit::execution::LiveOrderSendGate::new_disabled();
-    let hard_off_exchange = UpbitExchangeService::new_mock_with_policy_and_send_gate(
-        LiveExecutionPolicy::Disabled,
-        hard_off_gate.clone(),
-    );
+    let (hard_off_exchange, hard_off_exchange_controllers) =
+        UpbitExchangeService::new_mock_with_policy_and_send_gate(LiveExecutionPolicy::Disabled);
+    let hard_off_gate = hard_off_exchange
+        .live_order_send_gate()
+        .ok_or("no send gate")?;
     let hard_off_service = LabMcpService::new_with_exchange(
         database.clone(),
         upbit.clone(),
         jobs.clone(),
         McpExposure::Desktop,
         hard_off_exchange,
+        &hard_off_exchange_controllers,
     );
     let hard_off_server = start_mcp_http_fixture(hard_off_service).await?;
 
-    let gate = crate::upbit::execution::LiveOrderSendGate::new_disabled();
-    let exchange = UpbitExchangeService::new_mock_with_policy_and_send_gate(
+    let (exchange, exchange_controllers) = UpbitExchangeService::new_mock_with_policy_and_send_gate(
         LiveExecutionPolicy::OperatorEnabled,
-        gate.clone(),
     );
-    let service =
-        LabMcpService::new_with_exchange(database, upbit, jobs, McpExposure::Desktop, exchange);
+    let gate = exchange.live_order_send_gate().ok_or("no send gate")?;
+    let service = LabMcpService::new_with_exchange(
+        database,
+        upbit,
+        jobs,
+        McpExposure::Desktop,
+        exchange,
+        &exchange_controllers,
+    );
     let server = start_mcp_http_fixture(service).await?;
     let hard_off = connect_mcp(&hard_off_server.url, Some("native-desktop-fixture")).await?;
     let desktop = connect_mcp(&server.url, Some("native-desktop-fixture")).await?;
@@ -1703,16 +1714,15 @@ async fn legacy_paused_mock_session_rejects_mcp_resume_while_allowing_stop()
 
     let upbit = UpbitClient::synthetic_local(&private_server.url)?;
     let runtime = JobRuntime::start(database.clone(), upbit.clone(), root.0.clone(), None).await?;
-    let exchange = UpbitExchangeService::new_mock_with_policy_and_send_gate(
-        LiveExecutionPolicy::Disabled,
-        crate::upbit::execution::LiveOrderSendGate::new_disabled(),
-    );
+    let (exchange, exchange_controllers) =
+        UpbitExchangeService::new_mock_with_policy_and_send_gate(LiveExecutionPolicy::Disabled);
     let service = LabMcpService::new_with_exchange(
         database,
         upbit,
         runtime.service(),
         McpExposure::Desktop,
         exchange,
+        &exchange_controllers,
     );
     let mcp_server = start_mcp_http_fixture(service).await?;
     let desktop = connect_mcp(&mcp_server.url, Some("native-desktop-fixture")).await?;

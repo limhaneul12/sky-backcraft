@@ -21,6 +21,7 @@ use crate::jobs::JobService;
 use crate::jobs::mock_venue::PersistentMockVenue;
 use crate::storage::RawObjectInput;
 use crate::storage::owner::{DatabaseHandle, DatabaseOwner};
+use crate::upbit::risk::{RiskConfig, RiskGuard};
 use backcraft_engine::automation::{VenueAdapter, VenueFuture};
 use backcraft_market::market_data::UpbitClient;
 use rust_decimal::Decimal;
@@ -809,7 +810,7 @@ async fn the_public_feed_confirms_a_one_minute_hole_and_the_session_steps_across
         database.clone(),
         UpbitClient::synthetic_local(&format!("http://{rest_address}"))?,
         crate::upbit::client::UpbitPrivateClient::new_mock(),
-        crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default()),
+        Arc::new(RiskGuard::new(RiskConfig::default()).1),
         root.clone(),
         Some("position-journey-real-feed".into()),
         crate::realtime::PublicMarketFeedConfig::loopback_fixture(&ws_endpoint)?,

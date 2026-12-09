@@ -76,7 +76,7 @@ async fn test_risk_guard_violations() {
         max_single_order_krw: Decimal::new(100_000, 0), // 100k ceiling
         ..Default::default()
     };
-    let guard = RiskGuard::new(config);
+    let (guard, control) = RiskGuard::new(config);
     let now = Utc::now();
 
     // Normal passes
@@ -95,16 +95,16 @@ async fn test_risk_guard_violations() {
 
     // Emergency stop
     let stale_status_revision = guard.control_revision();
-    guard.trigger_emergency_stop();
+    control.trigger_emergency_stop();
     assert!(
         guard
             .validate_order("KRW-BTC", Decimal::new(10_000, 0), now)
             .await
             .is_err()
     );
-    assert!(!guard.synchronize_order_admission(stale_status_revision, false, false));
+    assert!(!control.synchronize_order_admission(stale_status_revision, false, false));
     assert!(guard.is_emergency_stopped());
-    guard.clear_emergency_stop();
+    control.clear_emergency_stop();
     let later = now + chrono::Duration::seconds(5);
     assert!(
         guard

@@ -13,7 +13,8 @@ use crate::upbit::control::{
 };
 use crate::upbit::execution::LiveExecutionPolicy;
 use crate::upbit::live_order_control::LiveOrderSendGate;
-use crate::upbit::risk::{RiskGuard, SafetyLatchToken};
+use crate::upbit::risk::{RiskGuardController, SafetyLatchToken};
+use std::sync::Arc;
 
 const MAX_REQUEST_ID_BYTES: usize = 128;
 const MAX_APPROVAL_TOKEN_BYTES: usize = 512;
@@ -21,7 +22,7 @@ const MAX_APPROVAL_TOKEN_BYTES: usize = 512;
 #[derive(Clone)]
 pub struct TradingControlService {
     database: DatabaseHandle,
-    risk_guard: RiskGuard,
+    risk_control: Arc<RiskGuardController>,
     exchange_read_mode: ExchangeReadMode,
     live_execution_policy: LiveExecutionPolicy,
     live_order_send_gate: Option<LiveOrderSendGate>,
@@ -38,12 +39,12 @@ impl TradingControlService {
     #[must_use]
     pub fn production(
         database: DatabaseHandle,
-        risk_guard: RiskGuard,
+        risk_control: Arc<RiskGuardController>,
         exchange_read_mode: ExchangeReadMode,
     ) -> Self {
         Self::production_with_policy(
             database,
-            risk_guard,
+            risk_control,
             exchange_read_mode,
             LiveExecutionPolicy::Disabled,
         )
@@ -52,13 +53,13 @@ impl TradingControlService {
     #[must_use]
     pub fn production_with_policy(
         database: DatabaseHandle,
-        risk_guard: RiskGuard,
+        risk_control: Arc<RiskGuardController>,
         exchange_read_mode: ExchangeReadMode,
         live_execution_policy: LiveExecutionPolicy,
     ) -> Self {
         Self {
             database,
-            risk_guard,
+            risk_control,
             exchange_read_mode,
             live_execution_policy,
             live_order_send_gate: None,
@@ -77,12 +78,12 @@ impl TradingControlService {
     #[must_use]
     pub(crate) fn isolated_mock_enabled(
         database: DatabaseHandle,
-        risk_guard: RiskGuard,
+        risk_control: Arc<RiskGuardController>,
         trusted_approval_token: String,
     ) -> Self {
         Self {
             database,
-            risk_guard,
+            risk_control,
             exchange_read_mode: ExchangeReadMode::Mock,
             live_execution_policy: LiveExecutionPolicy::OperatorEnabled,
             live_order_send_gate: None,
@@ -95,7 +96,7 @@ impl TradingControlService {
     /// # Errors
     /// Returns storage admission, read, or integrity failures.
     pub async fn synchronize_from_storage(&self) -> Result<(), LabError> {
-        let revision = self.risk_guard.control_revision();
+        let revision = self.risk_control.guard().control_revision();
         let snapshot = self
             .database
             .call("restore_trading_control_latch", |store| {
@@ -183,7 +184,7 @@ impl TradingControlService {
     ) -> Result<TradingControlStatus, LabError> {
         validate_request(&request)?;
         if !request.action.is_mutation() {
-            let revision = self.risk_guard.control_revision();
+            let revision = self.risk_control.guard().control_revision();
             let snapshot = self
                 .database
                 .call("trading_control_status", |store| {
@@ -205,15 +206,15 @@ impl TradingControlService {
             .ok_or_else(|| LabError::InvalidConfig("missing validated expected_sequence".into()))?;
         let safety_token = match action {
             TradingControlAction::EmergencyStop => {
-                Some(self.risk_guard.latch_order_admission(true))
+                Some(self.risk_control.latch_order_admission(true))
             }
-            TradingControlAction::Pause => Some(self.risk_guard.latch_order_admission(false)),
+            TradingControlAction::Pause => Some(self.risk_control.latch_order_admission(false)),
             TradingControlAction::Status
             | TradingControlAction::Start
             | TradingControlAction::Resume => None,
         };
         let risk_revision = safety_token.map_or_else(
-            || self.risk_guard.control_revision(),
+            || self.risk_control.guard().control_revision(),
             SafetyLatchToken::revision,
         );
         let approval_valid = match approval_source {
@@ -290,14 +291,14 @@ impl TradingControlService {
         let applied = safety_token.map_or_else(
             || self.synchronize_risk(&snapshot, expected_revision),
             |token| {
-                self.risk_guard
+                self.risk_control
                     .resolve_safety_latch(token, blocked, snapshot.emergency_latched)
             },
         );
         if applied {
             return Ok(snapshot);
         }
-        let revision = self.risk_guard.control_revision();
+        let revision = self.risk_control.guard().control_revision();
         let current = self
             .database
             .call("refresh_trading_control_after_race", |store| {
@@ -328,7 +329,7 @@ impl TradingControlService {
         };
         let blocked = snapshot.order_admission_blocked;
         let _resolved =
-            self.risk_guard
+            self.risk_control
                 .resolve_safety_latch(token, blocked, snapshot.emergency_latched);
     }
 
@@ -337,7 +338,7 @@ impl TradingControlService {
         snapshot: &PersistedControlSnapshot,
         expected_revision: u64,
     ) -> bool {
-        self.risk_guard.synchronize_order_admission(
+        self.risk_control.synchronize_order_admission(
             expected_revision,
             snapshot.order_admission_blocked,
             snapshot.emergency_latched,
@@ -421,7 +422,7 @@ fn validate_request(request: &TradingControlRequest) -> Result<(), LabError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::upbit::risk::RiskConfig;
+    use crate::upbit::risk::{RiskConfig, RiskGuard};
 
     #[test]
     fn stale_status_snapshot_refreshes_after_newer_emergency_admission()
@@ -435,10 +436,11 @@ mod tests {
         ));
         std::fs::create_dir_all(&root)?;
         let owner = crate::storage::owner::DatabaseOwner::open(root.clone())?;
-        let risk = RiskGuard::new(RiskConfig::default());
+        let (risk, risk_control) = RiskGuard::new(RiskConfig::default());
+        let risk_control = std::sync::Arc::new(risk_control);
         let service = TradingControlService::isolated_mock_enabled(
             owner.handle(),
-            risk.clone(),
+            std::sync::Arc::clone(&risk_control),
             "test-approval".into(),
         );
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -491,10 +493,11 @@ mod tests {
         ));
         std::fs::create_dir_all(&root)?;
         let owner = crate::storage::owner::DatabaseOwner::open(root.clone())?;
-        let risk = RiskGuard::new(RiskConfig::default());
+        let (risk, risk_control) = RiskGuard::new(RiskConfig::default());
+        let risk_control = std::sync::Arc::new(risk_control);
         let service = TradingControlService::isolated_mock_enabled(
             owner.handle(),
-            risk.clone(),
+            std::sync::Arc::clone(&risk_control),
             "test-approval".into(),
         );
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -510,13 +513,13 @@ mod tests {
                 order_admission_blocked: false,
                 emergency_latched: false,
             };
-            let pending = risk.latch_order_admission(true);
+            let pending = risk_control.latch_order_admission(true);
             let response = service
                 .authoritative_snapshot(stale_snapshot, stale_revision, None)
                 .await;
             assert!(matches!(response, Err(LabError::OutcomeUnknown(_))));
             assert!(risk.is_emergency_stopped());
-            assert!(risk.resolve_safety_latch(pending, false, false));
+            assert!(risk_control.resolve_safety_latch(pending, false, false));
             Ok::<(), LabError>(())
         })?;
         owner.shutdown()?;
@@ -561,10 +564,11 @@ mod tests {
         std::fs::create_dir_all(&root)?;
         let owner = crate::storage::owner::DatabaseOwner::open(root.clone())?;
         let database = owner.handle();
-        let risk = RiskGuard::new(RiskConfig::default());
+        let (risk, risk_control) = RiskGuard::new(RiskConfig::default());
+        let risk_control = std::sync::Arc::new(risk_control);
         let service = TradingControlService::production(
             database.clone(),
-            risk.clone(),
+            std::sync::Arc::clone(&risk_control),
             ExchangeReadMode::Mock,
         );
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -665,7 +669,7 @@ mod tests {
         let database = owner.handle();
         let before_restart = TradingControlService::production_with_policy(
             database.clone(),
-            RiskGuard::new(RiskConfig::default()),
+            std::sync::Arc::new(RiskGuard::new(RiskConfig::default()).1),
             ExchangeReadMode::LiveRead,
             LiveExecutionPolicy::OperatorEnabled,
         );
@@ -686,7 +690,7 @@ mod tests {
 
             let after_restart = TradingControlService::production_with_policy(
                 database.clone(),
-                RiskGuard::new(RiskConfig::default()),
+                std::sync::Arc::new(RiskGuard::new(RiskConfig::default()).1),
                 ExchangeReadMode::LiveRead,
                 LiveExecutionPolicy::OperatorEnabled,
             );

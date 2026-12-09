@@ -138,12 +138,14 @@ async fn cli_exposure_cannot_call_private_tools_or_read_automation_analysis()
     let owner = DatabaseOwner::open(root.clone())?;
     let upbit = UpbitClient::new(crate::identity::UPBIT_PUBLIC_USER_AGENT)?;
     let jobs = JobRuntime::start(owner.handle(), upbit.clone(), root.clone(), None).await?;
+    let (service_exchange, service_controllers) = UpbitExchangeService::credential_free_mock();
     let service = LabMcpService::new_with_exchange(
         owner.handle(),
         upbit,
         jobs.service(),
         McpExposure::Cli,
-        UpbitExchangeService::credential_free_mock(),
+        service_exchange,
+        &service_controllers,
     );
     let (server_transport, client_transport) = tokio::io::duplex(65_536);
     let server = tokio::spawn(async move {
@@ -268,12 +270,15 @@ async fn authoring_tools_are_unlisted_and_unroutable_on_public_exposures()
             .chain([McpExposure::Desktop, McpExposure::Cli])
         {
             let public = PUBLIC_EXPOSURES.contains(&exposure);
+            let (service_exchange, service_controllers) =
+                UpbitExchangeService::credential_free_mock();
             let service = LabMcpService::new_with_exchange(
                 owner.handle(),
                 upbit.clone(),
                 jobs.service(),
                 exposure,
-                UpbitExchangeService::credential_free_mock(),
+                service_exchange,
+                &service_controllers,
             );
             let (server_transport, client_transport) = tokio::io::duplex(65_536);
             let server = tokio::spawn(async move {

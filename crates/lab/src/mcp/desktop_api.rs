@@ -107,12 +107,13 @@ pub fn router_with_runtime(
     oauth: Option<OAuthState>,
     jobs: crate::jobs::JobService,
     exchange: crate::upbit::UpbitExchangeService,
+    controllers: &crate::upbit::ExchangeControllers,
 ) -> Router {
     let priority_database = database.with_priority_default();
     let mut trading_control =
         crate::control_services::TradingControlService::production_with_policy(
             priority_database.clone(),
-            exchange.risk_guard().clone(),
+            controllers.risk(),
             exchange.exchange_read_mode(),
             exchange.live_execution_policy(),
         );
@@ -122,7 +123,7 @@ pub fn router_with_runtime(
     let live_order_control = crate::control_services::LiveOrderControlService::new(
         priority_database,
         exchange.live_execution_policy(),
-        exchange.live_order_send_gate(),
+        controllers.send(),
         exchange.exchange_read_mode(),
     );
     let state = DesktopApiState {

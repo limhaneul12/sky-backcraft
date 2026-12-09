@@ -337,7 +337,9 @@ async fn shared_public_feed_drives_paper_and_mock_from_one_confirmed_candle()
         database.clone(),
         UpbitClient::synthetic_local(&format!("http://{rest_address}"))?,
         crate::upbit::client::UpbitPrivateClient::new_mock(),
-        crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default()),
+        std::sync::Arc::new(
+            crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default()).1,
+        ),
         root.0.clone(),
         Some("shared-feed-test".into()),
         crate::realtime::PublicMarketFeedConfig::loopback_fixture(&ws_endpoint)?,
@@ -888,7 +890,9 @@ async fn coordinator_bootstraps_cold_mtf_feed_keys_when_durable_candles_are_alre
         database.clone(),
         rest_client,
         crate::upbit::client::UpbitPrivateClient::new_mock(),
-        crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default()),
+        std::sync::Arc::new(
+            crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default()).1,
+        ),
         root.0.clone(),
         Some("cold-mtf-feed-cache-test".into()),
         crate::realtime::PublicMarketFeedConfig::loopback_fixture(&ws_endpoint)?,

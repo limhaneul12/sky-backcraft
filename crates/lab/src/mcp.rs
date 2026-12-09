@@ -24,12 +24,12 @@ use crate::jobs::JobService;
 use crate::oauth::OAuthPermissions;
 use crate::storage::owner::DatabaseHandle;
 use crate::storage::{PolicyDeleteAdmission, ResultPage};
-use crate::upbit::UpbitExchangeService;
 use crate::upbit::client::{UpbitOrderDetail, UpbitTestOrderRequest};
 use crate::upbit::control::TradingControlRequest;
 use crate::upbit::live_order_control::LiveOrderControlRequest;
 use crate::upbit::preview::{OrderPreview, OrderPreviewRequest};
 use crate::upbit::reconciliation::reconcile_order_detail;
+use crate::upbit::{ExchangeControllers, UpbitExchangeService};
 use backcraft_market::market_data::UpbitClient;
 use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler,
@@ -1711,11 +1711,19 @@ impl LabMcpService {
         jobs: JobService,
         exposure: McpExposure,
     ) -> Self {
-        let upbit_exchange = UpbitExchangeService::new_mock();
-        Self::new_with_exchange(database, upbit, jobs, exposure, upbit_exchange)
+        let (upbit_exchange, controllers) = UpbitExchangeService::new_mock();
+        Self::new_with_exchange(
+            database,
+            upbit,
+            jobs,
+            exposure,
+            upbit_exchange,
+            &controllers,
+        )
     }
 
-    /// Build an adapter around the process-owned exchange service.
+    /// Build an adapter around the process-owned exchange service and the
+    /// control capabilities start-up received with it.
     #[must_use]
     pub fn new_with_exchange(
         database: DatabaseHandle,
@@ -1723,6 +1731,7 @@ impl LabMcpService {
         jobs: JobService,
         exposure: McpExposure,
         upbit_exchange: UpbitExchangeService,
+        controllers: &ExchangeControllers,
     ) -> Self {
         let managed_send_gate_bound = upbit_exchange.live_order_send_gate().is_some();
         let mut tool_router = Self::tool_router();
@@ -1736,7 +1745,7 @@ impl LabMcpService {
         let priority_database = database.with_priority_default();
         let mut trading_control = TradingControlService::production_with_policy(
             priority_database.clone(),
-            upbit_exchange.risk_guard().clone(),
+            controllers.risk(),
             upbit_exchange.exchange_read_mode(),
             upbit_exchange.live_execution_policy(),
         );
@@ -1746,7 +1755,7 @@ impl LabMcpService {
         let live_order_control = LiveOrderControlService::new(
             priority_database,
             upbit_exchange.live_execution_policy(),
-            upbit_exchange.live_order_send_gate(),
+            controllers.send(),
             upbit_exchange.exchange_read_mode(),
         );
         Self {
@@ -1764,14 +1773,19 @@ impl LabMcpService {
         }
     }
 
-    /// Provide a custom or pre-configured Upbit exchange service.
+    /// Provide a custom or pre-configured Upbit exchange service and the
+    /// control capabilities its constructor returned.
     #[must_use]
-    pub fn with_exchange(mut self, exchange: UpbitExchangeService) -> Self {
+    pub fn with_exchange(
+        mut self,
+        exchange: UpbitExchangeService,
+        controllers: &ExchangeControllers,
+    ) -> Self {
         self.managed_send_gate_bound = exchange.live_order_send_gate().is_some();
         let priority_database = self.database.with_priority_default();
         self.trading_control = TradingControlService::production_with_policy(
             priority_database.clone(),
-            exchange.risk_guard().clone(),
+            controllers.risk(),
             exchange.exchange_read_mode(),
             exchange.live_execution_policy(),
         );
@@ -1781,7 +1795,7 @@ impl LabMcpService {
         self.live_order_control = LiveOrderControlService::new(
             priority_database,
             exchange.live_execution_policy(),
-            exchange.live_order_send_gate(),
+            controllers.send(),
             exchange.exchange_read_mode(),
         );
         self.upbit_exchange = exchange;

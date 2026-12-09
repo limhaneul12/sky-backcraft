@@ -51,11 +51,11 @@ mod admission_tests {
 
     #[test]
     fn mock_admission_ignores_live_pause_but_honors_emergency_stop() {
-        let guard = RiskGuard::new(RiskConfig::default());
-        let _pause = guard.latch_order_admission(false);
+        let (guard, control) = RiskGuard::new(RiskConfig::default());
+        let _pause = control.latch_order_admission(false);
         assert!(guard.with_mock_order_admission(|| Ok(())).is_ok());
 
-        let _emergency = guard.latch_order_admission(true);
+        let _emergency = control.latch_order_admission(true);
         assert!(guard.with_mock_order_admission(|| Ok(())).is_err());
     }
 }
@@ -88,6 +88,16 @@ pub struct RiskGuard {
     state: Arc<Mutex<RiskState>>,
 }
 
+/// The only handle that changes the order-admission latch of one [`RiskGuard`]:
+/// it latches Pause and Emergency Stop and applies their durable readback.
+///
+/// [`RiskGuard::new`] returns it once, next to the shared guard. It is not
+/// `Clone`; process start-up hands it to the trading-control service, and no
+/// other path produces one for an existing guard.
+pub struct RiskGuardController {
+    guard: RiskGuard,
+}
+
 struct AdmissionState {
     revision: u64,
     emergency_stop: bool,
@@ -112,10 +122,11 @@ struct RiskState {
 }
 
 impl RiskGuard {
-    /// Create a new risk guard with default or custom configuration.
+    /// Create a new risk guard with default or custom configuration, and the
+    /// one controller that can change its order-admission latch.
     #[must_use]
-    pub fn new(config: RiskConfig) -> Self {
-        Self {
+    pub fn new(config: RiskConfig) -> (Self, RiskGuardController) {
+        let guard = Self {
             config,
             admission: Arc::new(SyncMutex::new(AdmissionState {
                 revision: 0,
@@ -128,28 +139,11 @@ impl RiskGuard {
                 current_day: String::new(),
                 daily_volume: Decimal::ZERO,
             })),
-        }
-    }
-
-    /// Trigger the emergency stop switch.
-    #[cfg(test)]
-    pub(crate) fn trigger_emergency_stop(&self) {
-        let _revision = self.latch_order_admission(true);
-        tracing::warn!("EMERGENCY STOP TRIGGERED: Trading execution halted immediately");
-    }
-
-    /// Clear emergency stop.
-    #[cfg(test)]
-    pub(crate) fn clear_emergency_stop(&self) {
-        let mut admission = self
-            .admission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        admission.revision = admission.revision.saturating_add(1);
-        admission.emergency_stop = false;
-        admission.paused = false;
-        admission.pending_safety.clear();
-        tracing::info!("Emergency stop cleared by operator");
+        };
+        let controller = RiskGuardController {
+            guard: guard.clone(),
+        };
+        (guard, controller)
     }
 
     /// Check if emergency stop is active.
@@ -238,75 +232,6 @@ impl RiskGuard {
         self.with_order_admission(|| Ok(()))
     }
 
-    /// Close new-order admission before publishing a durable safety command.
-    #[must_use]
-    pub(crate) fn latch_order_admission(&self, emergency: bool) -> SafetyLatchToken {
-        let mut admission = self
-            .admission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        admission.revision = admission.revision.saturating_add(1);
-        if emergency {
-            admission.emergency_stop = true;
-            admission.paused = false;
-        } else if !admission.emergency_stop {
-            admission.paused = true;
-        }
-        let revision = admission.revision;
-        admission.pending_safety.insert(revision, emergency);
-        SafetyLatchToken(revision)
-    }
-
-    /// Apply durable readback only when no newer local safety operation intervened.
-    #[must_use]
-    pub fn synchronize_order_admission(
-        &self,
-        expected_revision: u64,
-        blocked: bool,
-        emergency: bool,
-    ) -> bool {
-        let mut admission = self
-            .admission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if admission.revision != expected_revision {
-            return false;
-        }
-        if !admission.pending_safety.is_empty() {
-            let pending_emergency = admission.pending_safety.values().any(|value| *value);
-            if (pending_emergency && !emergency) || (!pending_emergency && !blocked) {
-                return false;
-            }
-            admission.pending_safety.clear();
-        }
-        admission.emergency_stop = emergency;
-        admission.paused = blocked && !emergency;
-        true
-    }
-
-    /// Resolve the exact safety latch after its durable command is read back.
-    #[must_use]
-    pub(crate) fn resolve_safety_latch(
-        &self,
-        token: SafetyLatchToken,
-        blocked: bool,
-        emergency: bool,
-    ) -> bool {
-        let mut admission = self
-            .admission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if admission.pending_safety.remove(&token.0).is_none() {
-            return false;
-        }
-        if !admission.pending_safety.is_empty() || admission.revision != token.0 {
-            return false;
-        }
-        admission.emergency_stop = emergency;
-        admission.paused = blocked && !emergency;
-        true
-    }
-
     /// Evaluate an order proposal against all independent risk rules.
     ///
     /// # Errors
@@ -389,5 +314,107 @@ impl RiskGuard {
         state.daily_volume += notional_krw;
 
         Ok(())
+    }
+}
+
+impl RiskGuardController {
+    /// The shared guard this controller changes.
+    #[must_use]
+    pub fn guard(&self) -> &RiskGuard {
+        &self.guard
+    }
+
+    /// Trigger the emergency stop switch.
+    #[cfg(test)]
+    pub(crate) fn trigger_emergency_stop(&self) {
+        let _revision = self.latch_order_admission(true);
+        tracing::warn!("EMERGENCY STOP TRIGGERED: Trading execution halted immediately");
+    }
+
+    /// Clear emergency stop.
+    #[cfg(test)]
+    pub(crate) fn clear_emergency_stop(&self) {
+        let mut admission = self
+            .guard
+            .admission
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        admission.revision = admission.revision.saturating_add(1);
+        admission.emergency_stop = false;
+        admission.paused = false;
+        admission.pending_safety.clear();
+        tracing::info!("Emergency stop cleared by operator");
+    }
+
+    /// Close new-order admission before publishing a durable safety command.
+    #[must_use]
+    pub(crate) fn latch_order_admission(&self, emergency: bool) -> SafetyLatchToken {
+        let mut admission = self
+            .guard
+            .admission
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        admission.revision = admission.revision.saturating_add(1);
+        if emergency {
+            admission.emergency_stop = true;
+            admission.paused = false;
+        } else if !admission.emergency_stop {
+            admission.paused = true;
+        }
+        let revision = admission.revision;
+        admission.pending_safety.insert(revision, emergency);
+        SafetyLatchToken(revision)
+    }
+
+    /// Apply durable readback only when no newer local safety operation intervened.
+    #[must_use]
+    pub fn synchronize_order_admission(
+        &self,
+        expected_revision: u64,
+        blocked: bool,
+        emergency: bool,
+    ) -> bool {
+        let mut admission = self
+            .guard
+            .admission
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if admission.revision != expected_revision {
+            return false;
+        }
+        if !admission.pending_safety.is_empty() {
+            let pending_emergency = admission.pending_safety.values().any(|value| *value);
+            if (pending_emergency && !emergency) || (!pending_emergency && !blocked) {
+                return false;
+            }
+            admission.pending_safety.clear();
+        }
+        admission.emergency_stop = emergency;
+        admission.paused = blocked && !emergency;
+        true
+    }
+
+    /// Resolve the exact safety latch after its durable command is read back.
+    #[must_use]
+    pub(crate) fn resolve_safety_latch(
+        &self,
+        token: SafetyLatchToken,
+        blocked: bool,
+        emergency: bool,
+    ) -> bool {
+        let mut admission = self
+            .guard
+            .admission
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if admission.pending_safety.remove(&token.0).is_none() {
+            return false;
+        }
+        if !admission.pending_safety.is_empty() || admission.revision != token.0 {
+            return false;
+        }
+        admission.emergency_stop = emergency;
+        admission.paused = blocked && !emergency;
+        true
     }
 }

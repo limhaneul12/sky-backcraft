@@ -25,14 +25,43 @@ mod tests;
 use auth::{UpbitCredentials, explicit_configuration_present};
 use client::{ClientError, UpbitPrivateClient};
 use execution::{LiveExecutionPolicy, LiveOrderSendGate};
-use risk::{RiskConfig, RiskGuard};
+use live_order_control::LiveOrderSendController;
+use risk::{RiskConfig, RiskGuard, RiskGuardController};
 use std::path::Path;
+use std::sync::Arc;
 
 /// Unified Upbit Exchange Service managing credentials, client, and risk gates.
 #[derive(Clone)]
 pub struct UpbitExchangeService {
     client: UpbitPrivateClient,
     risk_guard: RiskGuard,
+}
+
+/// The control capabilities of one [`UpbitExchangeService`]: the controller of
+/// its risk guard and, when it was built with one, of its live-order send gate.
+///
+/// Every exchange constructor returns this once, next to the service, and no
+/// accessor of the service produces it. Process start-up hands it to the
+/// trading-control and live-order control services. Cloning shares the same
+/// two controllers; it never creates another.
+#[derive(Clone)]
+pub struct ExchangeControllers {
+    risk: Arc<RiskGuardController>,
+    send: Option<Arc<LiveOrderSendController>>,
+}
+
+impl ExchangeControllers {
+    /// Controller of the exchange's risk guard.
+    #[must_use]
+    pub fn risk(&self) -> Arc<RiskGuardController> {
+        Arc::clone(&self.risk)
+    }
+
+    /// Controller of the exchange's live-order send gate, if it has one.
+    #[must_use]
+    pub fn send(&self) -> Option<Arc<LiveOrderSendController>> {
+        self.send.clone()
+    }
 }
 
 impl UpbitExchangeService {
@@ -42,7 +71,9 @@ impl UpbitExchangeService {
     /// # Errors
     /// Rejects malformed explicit credentials, unreadable configured files, or
     /// failure to construct the authenticated HTTP client.
-    pub fn init_from_env_or_mock(optional_root: Option<&Path>) -> Result<Self, ClientError> {
+    pub fn init_from_env_or_mock(
+        optional_root: Option<&Path>,
+    ) -> Result<(Self, ExchangeControllers), ClientError> {
         let client = match UpbitCredentials::load_from_env_or_file(optional_root) {
             Ok(credentials) => {
                 let client = UpbitPrivateClient::new_live(credentials)?;
@@ -56,7 +87,7 @@ impl UpbitExchangeService {
             Err(error) => return Err(ClientError::Auth(error)),
         };
 
-        Ok(Self::from_client(client))
+        Ok(Self::from_client(client, None))
     }
 
     /// Initialize an authenticated private service with an explicit process policy.
@@ -69,13 +100,13 @@ impl UpbitExchangeService {
     pub fn init_from_env_with_policy(
         optional_root: Option<&Path>,
         policy: LiveExecutionPolicy,
-    ) -> Result<Self, ClientError> {
+    ) -> Result<(Self, ExchangeControllers), ClientError> {
         let credentials =
             UpbitCredentials::load_from_env_or_file(optional_root).map_err(ClientError::Auth)?;
-        Ok(Self::from_client(UpbitPrivateClient::new_live_with_policy(
-            credentials,
-            policy,
-        )?))
+        Ok(Self::from_client(
+            UpbitPrivateClient::new_live_with_policy(credentials, policy)?,
+            None,
+        ))
     }
 
     /// Initialize runtime control with required LIVE credentials, without reading
@@ -86,12 +117,13 @@ impl UpbitExchangeService {
     pub fn init_from_env_with_policy_and_send_gate(
         optional_root: Option<&Path>,
         policy: LiveExecutionPolicy,
-        send_gate: LiveOrderSendGate,
-    ) -> Result<Self, ClientError> {
+    ) -> Result<(Self, ExchangeControllers), ClientError> {
         let credentials = UpbitCredentials::load_from_env_or_root_file(optional_root)
             .map_err(ClientError::Auth)?;
+        let (send_gate, send_control) = LiveOrderSendGate::new_disabled();
         Ok(Self::from_client(
             UpbitPrivateClient::new_live_with_policy_and_send_gate(credentials, policy, send_gate)?,
+            Some(send_control),
         ))
     }
 
@@ -103,8 +135,8 @@ impl UpbitExchangeService {
     pub fn init_from_env_or_mock_with_policy_and_send_gate(
         optional_root: Option<&Path>,
         policy: LiveExecutionPolicy,
-        send_gate: LiveOrderSendGate,
-    ) -> Result<Self, ClientError> {
+    ) -> Result<(Self, ExchangeControllers), ClientError> {
+        let (send_gate, send_control) = LiveOrderSendGate::new_disabled();
         let client = match UpbitCredentials::load_from_env_or_root_file(optional_root) {
             Ok(credentials) => UpbitPrivateClient::new_live_with_policy_and_send_gate(
                 credentials,
@@ -120,41 +152,53 @@ impl UpbitExchangeService {
             }
             Err(error) => return Err(ClientError::Auth(error)),
         };
-        Ok(Self::from_client(client))
+        Ok(Self::from_client(client, Some(send_control)))
     }
 
-    /// Construct an isolated credential-free MOCK service with a shared gate.
+    /// Construct an isolated credential-free MOCK service with its own send gate.
     #[must_use]
     pub fn new_mock_with_policy_and_send_gate(
         policy: LiveExecutionPolicy,
-        send_gate: LiveOrderSendGate,
-    ) -> Self {
-        Self::from_client(UpbitPrivateClient::new_mock_with_policy_and_send_gate(
-            policy, send_gate,
-        ))
+    ) -> (Self, ExchangeControllers) {
+        let (send_gate, send_control) = LiveOrderSendGate::new_disabled();
+        Self::from_client(
+            UpbitPrivateClient::new_mock_with_policy_and_send_gate(policy, send_gate),
+            Some(send_control),
+        )
     }
 
     #[cfg(test)]
     #[must_use]
-    pub(crate) fn new_mock() -> Self {
+    pub(crate) fn new_mock() -> (Self, ExchangeControllers) {
         Self::credential_free_mock()
     }
 
     /// Construct a credential-free exchange projection for public-no-auth routes.
     #[must_use]
-    pub fn credential_free_mock() -> Self {
-        Self::from_client(UpbitPrivateClient::new_mock())
+    pub fn credential_free_mock() -> (Self, ExchangeControllers) {
+        Self::from_client(UpbitPrivateClient::new_mock(), None)
     }
 
-    fn from_client(client: UpbitPrivateClient) -> Self {
-        let risk_guard = RiskGuard::new(RiskConfig::default());
-
-        Self { client, risk_guard }
+    fn from_client(
+        client: UpbitPrivateClient,
+        send_control: Option<LiveOrderSendController>,
+    ) -> (Self, ExchangeControllers) {
+        let (risk_guard, risk_control) = RiskGuard::new(RiskConfig::default());
+        let controllers = ExchangeControllers {
+            risk: Arc::new(risk_control),
+            send: send_control.map(Arc::new),
+        };
+        (Self { client, risk_guard }, controllers)
     }
 
+    /// A service around a test client; `send_control` controls the gate the
+    /// client was built with, if any.
     #[cfg(test)]
-    pub(crate) fn from_fixture_client(client: UpbitPrivateClient) -> Self {
-        Self::from_client(client)
+    pub(crate) fn from_fixture_client(
+        client: UpbitPrivateClient,
+        send_control: Option<LiveOrderSendController>,
+    ) -> (Self, ExchangeControllers) {
+        Self::from_client(client, send_control)
     }
 
     /// Access the underlying private client.

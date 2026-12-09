@@ -14,7 +14,7 @@ use crate::jobs::mock_venue::PersistentMockVenue;
 use crate::jobs::{Inner, JobService};
 use crate::storage::owner::DatabaseOwner;
 use crate::upbit::client::{UpbitAccountBalance, UpbitOrderDetail, UpbitPrivateClient};
-use crate::upbit::risk::{RiskConfig, RiskGuard};
+use crate::upbit::risk::{RiskConfig, RiskGuard, RiskGuardController};
 use backcraft_engine::automation::{
     AutomationOrderAdmission, AutomationOrderDispatch, VenueAdapter, VenueFuture,
     VerifiedMarketRules,
@@ -267,10 +267,11 @@ fn frozen_policy_fills_through_mock_venue_and_restart_does_not_duplicate_it()
         let fault_venue = Arc::new(AcceptThenLoseReplyVenue::new(mock_venue.clone(), 2));
         let submit_count = fault_venue.submit_count.clone();
         let lookup_count = fault_venue.lookup_count.clone();
-        let risk_guard = RiskGuard::new(RiskConfig::default());
+        let (risk_guard, risk_guard_control) = RiskGuard::new(RiskConfig::default());
+        let risk_guard_control = std::sync::Arc::new(risk_guard_control);
         let control = TradingControlService::production(
             database.clone(),
-            risk_guard.clone(),
+            std::sync::Arc::clone(&risk_guard_control),
             ExchangeReadMode::Mock,
         );
         let service = make_service_with_venue_overrides(
@@ -879,7 +880,8 @@ fn queued_owner_claim_observes_fast_emergency_latch_before_store_claim()
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let guard = RiskGuard::new(RiskConfig::default());
+    let (guard, guard_control) = RiskGuard::new(RiskConfig::default());
+    let guard_control = std::sync::Arc::new(guard_control);
     let outcome = runtime.block_on(async {
         let database = owner.handle();
         let (owner_entered_tx, owner_entered_rx) = tokio::sync::oneshot::channel();
@@ -931,7 +933,7 @@ fn queued_owner_claim_observes_fast_emergency_latch_before_store_claim()
                 .await
         });
         claim_queued_rx.await?;
-        let latch = guard.latch_order_admission(true);
+        let latch = guard_control.latch_order_admission(true);
         assert!(latch.revision() > 0);
         release_owner_tx
             .send(())
@@ -967,7 +969,7 @@ pub(super) fn make_service_with_mock_override(
         root,
         automation_mock_venue_override,
         None,
-        RiskGuard::new(RiskConfig::default()),
+        RiskGuard::new(RiskConfig::default()).0,
     )
 }
 
@@ -985,7 +987,7 @@ fn make_service_with_live_override(
         root,
         None,
         Some(automation_live_venue_override),
-        RiskGuard::new(RiskConfig::default()),
+        RiskGuard::new(RiskConfig::default()).0,
     )
 }
 
@@ -1342,16 +1344,16 @@ impl VenueAdapter for CountingLiveVenue {
 
 struct LatchBeforeClaimVenue {
     inner: PersistentMockVenue,
-    risk_guard: RiskGuard,
+    risk_control: Arc<RiskGuardController>,
     chance_calls: Arc<AtomicUsize>,
     submit_calls: Arc<AtomicUsize>,
 }
 
 impl LatchBeforeClaimVenue {
-    fn new(inner: PersistentMockVenue, risk_guard: RiskGuard) -> Self {
+    fn new(inner: PersistentMockVenue, risk_control: Arc<RiskGuardController>) -> Self {
         Self {
             inner,
-            risk_guard,
+            risk_control,
             chance_calls: Arc::new(AtomicUsize::new(0)),
             submit_calls: Arc::new(AtomicUsize::new(0)),
         }
@@ -1376,7 +1378,7 @@ impl VenueAdapter for LatchBeforeClaimVenue {
         market: &'a crate::contracts::MarketId,
     ) -> VenueFuture<'a, VenueOrderChance> {
         let inner = self.inner.clone();
-        let guard = self.risk_guard.clone();
+        let guard = Arc::clone(&self.risk_control);
         let market = market.clone();
         let chance_calls = self.chance_calls.clone();
         Box::pin(async move {
@@ -1468,7 +1470,7 @@ async fn live_order_disable_preserves_reserved_mock_orders()
     ));
     let owner = DatabaseOwner::open_with_live_order_control(root.clone(), true)?;
     let database = owner.handle();
-    let risk_guard = RiskGuard::new(RiskConfig::default());
+    let (risk_guard, _) = RiskGuard::new(RiskConfig::default());
     PersistentMockVenue::new(database.clone())
         .initialize(crate::contracts::UtcTimestamp::now())
         .await?;
@@ -1476,7 +1478,7 @@ async fn live_order_disable_preserves_reserved_mock_orders()
     let service = LiveOrderControlService::new(
         database.clone(),
         LiveExecutionPolicy::OperatorEnabled,
-        Some(LiveOrderSendGate::new_disabled()),
+        Some(std::sync::Arc::new(LiveOrderSendGate::new_disabled().1)),
         ExchangeReadMode::Mock,
     );
     let status = service
@@ -1763,7 +1765,7 @@ fn post_ack_is_validated_then_only_canonical_get_reconciles_fills()
         let database = owner.handle();
         let mock_venue = PersistentMockVenue::new(database.clone());
         mock_venue.initialize(UtcTimestamp::now()).await?;
-        let risk_guard = RiskGuard::new(RiskConfig::default());
+        let (risk_guard, _) = RiskGuard::new(RiskConfig::default());
         let (order, dispatch, session_id) = seed_claimed_mock_order(&database, &risk_guard).await?;
         let adapter = Arc::new(IncompleteSubmitAckVenue {
             inner: mock_venue.clone(),
@@ -1844,7 +1846,7 @@ fn coordinator_reconciles_pending_cancel_each_cycle_without_repeating_delete()
         let database = owner.handle();
         let mock_venue = PersistentMockVenue::new(database.clone());
         mock_venue.initialize(UtcTimestamp::now()).await?;
-        let risk_guard = RiskGuard::new(RiskConfig::default());
+        let (risk_guard, _) = RiskGuard::new(RiskConfig::default());
         let (order, _dispatch, session_id) =
             seed_claimed_mock_order(&database, &risk_guard).await?;
         let now = UtcTimestamp::now();
@@ -1971,7 +1973,7 @@ fn paused_restart_reconciliation_clears_reason_without_auto_resuming()
         let database = owner.handle();
         let mock_venue = PersistentMockVenue::new(database.clone());
         mock_venue.initialize(UtcTimestamp::now()).await?;
-        let risk_guard = RiskGuard::new(RiskConfig::default());
+        let (risk_guard, _) = RiskGuard::new(RiskConfig::default());
         let (order, _dispatch, session_id) =
             seed_claimed_mock_order(&database, &risk_guard).await?;
         let restart_at = UtcTimestamp::now();
@@ -2083,7 +2085,7 @@ fn startup_drains_more_than_one_lifecycle_page_before_reserved_dispatch()
         let database = owner.handle();
         let mock_venue = PersistentMockVenue::new(database.clone());
         mock_venue.initialize(UtcTimestamp::now()).await?;
-        let risk_guard = RiskGuard::new(RiskConfig::default());
+        let (risk_guard, _) = RiskGuard::new(RiskConfig::default());
         let (order, session_id) = seed_reserved_mock_order(&database, &risk_guard).await?;
         let initial_session_id = session_id.clone();
         let initial = database
@@ -2219,7 +2221,7 @@ fn joined_runtime_applies_pending_stop_before_restart_fence_on_two_starts()
         let database = first_owner.handle();
         let mock_venue = PersistentMockVenue::new(database.clone());
         mock_venue.initialize(UtcTimestamp::now()).await?;
-        let risk_guard = RiskGuard::new(RiskConfig::default());
+        let (risk_guard, _) = RiskGuard::new(RiskConfig::default());
         let (order, session_id) = seed_reserved_mock_order(&database, &risk_guard).await?;
         assert_eq!(order.state, AutomationOrderState::Reserved);
 
@@ -2382,7 +2384,8 @@ fn emergency_after_send_claim_blocks_effect_and_preserves_reservation()
         let database = owner.handle();
         let mock_venue = PersistentMockVenue::new(database.clone());
         mock_venue.initialize(UtcTimestamp::now()).await?;
-        let risk_guard = RiskGuard::new(RiskConfig::default());
+        let (risk_guard, risk_guard_control) = RiskGuard::new(RiskConfig::default());
+        let risk_guard_control = std::sync::Arc::new(risk_guard_control);
         let (order, dispatch, session_id) = seed_claimed_mock_order(&database, &risk_guard).await?;
         assert_eq!(order.state, AutomationOrderState::Reserved);
 
@@ -2395,7 +2398,7 @@ fn emergency_after_send_claim_blocks_effect_and_preserves_reservation()
             .ok_or("send claim did not persist its order")?;
         assert_eq!(claimed.state, AutomationOrderState::SubmittedUnknown);
 
-        let emergency_latch = risk_guard.latch_order_admission(true);
+        let emergency_latch = risk_guard_control.latch_order_admission(true);
         assert!(emergency_latch.revision() > 0);
         assert!(matches!(
             risk_guard.authorize_order_effect(),
@@ -2405,7 +2408,7 @@ fn emergency_after_send_claim_blocks_effect_and_preserves_reservation()
 
         let guarded_venue = Arc::new(LatchBeforeClaimVenue::new(
             mock_venue.clone(),
-            risk_guard.clone(),
+            Arc::clone(&risk_guard_control),
         ));
         let submit_calls = guarded_venue.submit_calls.clone();
         let service = make_service_with_venue_overrides(
@@ -2484,10 +2487,11 @@ fn fast_emergency_latch_before_claim_prevents_service_submit()
         let database = owner.handle();
         let mock_venue = PersistentMockVenue::new(database.clone());
         mock_venue.initialize(UtcTimestamp::now()).await?;
-        let risk_guard = RiskGuard::new(RiskConfig::default());
+        let (risk_guard, risk_guard_control) = RiskGuard::new(RiskConfig::default());
+        let risk_guard_control = std::sync::Arc::new(risk_guard_control);
         let guarded_venue = Arc::new(LatchBeforeClaimVenue::new(
             mock_venue.clone(),
-            risk_guard.clone(),
+            Arc::clone(&risk_guard_control),
         ));
         let chance_calls = guarded_venue.chance_calls.clone();
         let submit_calls = guarded_venue.submit_calls.clone();

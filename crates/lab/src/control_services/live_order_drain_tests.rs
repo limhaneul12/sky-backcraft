@@ -30,11 +30,12 @@ async fn managed_disable_waits_for_actual_loopback_post_and_blocks_a_new_one() {
         chrono::Utc::now().timestamp_nanos_opt().unwrap()
     ));
     let owner = DatabaseOwner::open_with_live_order_control(root.clone(), true).unwrap();
-    let gate = LiveOrderSendGate::new_disabled();
+    let (gate, gate_control) = LiveOrderSendGate::new_disabled();
+    let gate_control = std::sync::Arc::new(gate_control);
     let service = LiveOrderControlService::new(
         owner.handle(),
         LiveExecutionPolicy::OperatorEnabled,
-        Some(gate.clone()),
+        Some(std::sync::Arc::clone(&gate_control)),
         ExchangeReadMode::Mock,
     );
     let status = service

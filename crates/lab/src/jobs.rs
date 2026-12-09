@@ -28,7 +28,7 @@ use crate::storage::{AttemptPublication, ModelFactBatch, RootReservation};
 use crate::upbit::client::UpbitPrivateClient;
 use crate::upbit::control::ExchangeReadMode;
 use crate::upbit::execution::LiveExecutionPolicy;
-use crate::upbit::risk::{RiskConfig, RiskGuard};
+use crate::upbit::risk::{RiskConfig, RiskGuard, RiskGuardController};
 use backcraft_engine::automation::{AutomationDueSessionCursor, VenueAdapter};
 use backcraft_market::market_data::UpbitClient;
 #[cfg(test)]
@@ -164,11 +164,14 @@ impl JobRuntime {
         root: PathBuf,
         revision: Option<String>,
     ) -> Result<Self, LabError> {
-        Self::start_with_venue_and_risk_guard(
+        // No control service shares this guard; its controller is used only
+        // for the start-up readback below, so nothing else can latch it.
+        let (_risk_guard, risk_control) = RiskGuard::new(RiskConfig::default());
+        Self::start_with_venue_and_risk_control(
             database,
             upbit,
             automation_live_venue,
-            RiskGuard::new(RiskConfig::default()),
+            Arc::new(risk_control),
             root,
             revision,
         )
@@ -176,14 +179,15 @@ impl JobRuntime {
     }
 
     /// Start the joined runtime using the same process-local safety latch as
-    /// the exchange control service.
+    /// the exchange control service. The controller restores the latch from
+    /// durable state once at start; the runtime keeps only the shared guard.
     /// # Errors
     /// Reports durable recovery, mock venue seed, storage, or runtime admission failures.
-    pub async fn start_with_venue_and_risk_guard(
+    pub async fn start_with_venue_and_risk_control(
         database: DatabaseHandle,
         upbit: UpbitClient,
         automation_live_venue: UpbitPrivateClient,
-        risk_guard: RiskGuard,
+        risk_control: Arc<RiskGuardController>,
         root: PathBuf,
         revision: Option<String>,
     ) -> Result<Self, LabError> {
@@ -195,7 +199,7 @@ impl JobRuntime {
             database,
             upbit,
             automation_live_venue,
-            risk_guard,
+            risk_control,
             root,
             revision,
             feed_config,
@@ -210,7 +214,7 @@ impl JobRuntime {
         database: DatabaseHandle,
         upbit: UpbitClient,
         automation_live_venue: UpbitPrivateClient,
-        risk_guard: RiskGuard,
+        risk_control: Arc<RiskGuardController>,
         root: PathBuf,
         revision: Option<String>,
         feed_config: crate::realtime::PublicMarketFeedConfig,
@@ -219,7 +223,7 @@ impl JobRuntime {
             database,
             upbit,
             automation_live_venue,
-            risk_guard,
+            risk_control,
             root,
             revision,
             Some(feed_config),
@@ -235,11 +239,12 @@ impl JobRuntime {
         database: DatabaseHandle,
         upbit: UpbitClient,
         automation_live_venue: UpbitPrivateClient,
-        risk_guard: RiskGuard,
+        risk_control: Arc<RiskGuardController>,
         root: PathBuf,
         revision: Option<String>,
         feed_config: Option<crate::realtime::PublicMarketFeedConfig>,
     ) -> Result<Self, LabError> {
+        let risk_guard = risk_control.guard().clone();
         let (private_restart_tx, private_restart_requests) = mpsc::channel(1);
         let private_restart_admission = Arc::new(Semaphore::new(1));
         let exchange_read_mode = if automation_live_venue.is_live() {
@@ -249,7 +254,7 @@ impl JobRuntime {
         };
         // OAuth owner-consent is process-local. Fence any durable LIVE control
         // grant before the coordinator can recover or admit automation work.
-        TradingControlService::production(database.clone(), risk_guard.clone(), exchange_read_mode)
+        TradingControlService::production(database.clone(), risk_control, exchange_read_mode)
             .synchronize_from_storage()
             .await?;
         #[cfg(test)]
