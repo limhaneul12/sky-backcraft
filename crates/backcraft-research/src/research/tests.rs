@@ -1,5 +1,5 @@
 use super::*;
-use crate::contracts::{
+use backcraft_contracts::{
     AdmissionStatus, AssetQuantity, BasisPoints, CandleInterval, CandleObservation, CandleRecord,
     CausalExecutionPolicy, CollectRequest, CostSweep, DatasetManifest, DatasetSnapshot,
     DatasetStatus, EvidenceId, EvidenceImport, EvidenceProvenance, EvidencePurpose,
@@ -306,7 +306,7 @@ fn causal_digest_excludes_terminal_decision_but_keeps_terminal_execution_bar() {
             "2024-01-01T08:00:00Z",
         ),
     ];
-    let h4_id = crate::contracts::DatasetId::new("causal-h4-dataset").expect("H4 dataset id");
+    let h4_id = backcraft_contracts::DatasetId::new("causal-h4-dataset").expect("H4 dataset id");
     let mut h4_dataset = dataset.clone();
     h4_dataset.manifest.id = h4_id.clone();
     h4_dataset.manifest.request.request_id =
@@ -465,8 +465,8 @@ fn blocked_published_training_cases_make_all_unavailable_without_hiding_fold() {
             row.initial_equity = None;
             row.final_equity = None;
             row.net_pnl = None;
-            row.net_return = MetricValue::null(crate::contracts::NullReason::DataNotCaptured);
-            row.max_drawdown = MetricValue::null(crate::contracts::NullReason::DataNotCaptured);
+            row.net_return = MetricValue::null(backcraft_contracts::NullReason::DataNotCaptured);
+            row.max_drawdown = MetricValue::null(backcraft_contracts::NullReason::DataNotCaptured);
             rows.push(row);
         }
     }
@@ -532,7 +532,7 @@ fn comparison(
     let final_equity = QuoteAmount::new(initial.get() + net_pnl.get()).expect("final equity");
     RunModelComparison {
         run_id: run_id.clone(),
-        model_id: crate::contracts::ModelId::from_seed(&format!("{run_id}:{policy:?}")),
+        model_id: backcraft_contracts::ModelId::from_seed(&format!("{run_id}:{policy:?}")),
         market: market("KRW-BTC"),
         policy_ref: Some(policy.clone()),
         status: ModelStatus::Completed,
@@ -560,7 +560,7 @@ fn fixture_request() -> (ResearchSuiteRequest, Vec<FrozenPolicyRevision>) {
     let zero = bps(0);
     let template = ExperimentSpec {
         schema_version: "3.0".into(),
-        dataset_ids: vec![crate::contracts::DatasetId::new("dataset-suite").expect("dataset")],
+        dataset_ids: vec![backcraft_contracts::DatasetId::new("dataset-suite").expect("dataset")],
         markets: vec![market("KRW-BTC")],
         range: full_range,
         strategies: Vec::new(),
@@ -596,7 +596,7 @@ fn fixture_request() -> (ResearchSuiteRequest, Vec<FrozenPolicyRevision>) {
             quantity_step: AssetQuantity::new(Decimal::new(1, 2)).expect("quantity"),
             ticks: vec![TickBand {
                 lower_bound: quote("0"),
-                tick: crate::contracts::PriceKrw::new(Decimal::ONE).expect("tick"),
+                tick: backcraft_contracts::PriceKrw::new(Decimal::ONE).expect("tick"),
             }],
             fee_schedule: None,
             trading_state: None,
@@ -682,18 +682,19 @@ fn causal_fixture() -> (ResolvedPlan, DatasetSnapshot) {
                     .expect("close time"),
             );
             CandleObservation {
-                id: crate::contracts::ObservationId::from_seed(&format!("causal-{index}")),
+                id: backcraft_contracts::ObservationId::from_seed(&format!("causal-{index}")),
                 candle: CandleRecord {
                     market: market.code(),
                     interval: CandleInterval::H1,
                     open_time_utc: open,
                     close_time_utc: close,
-                    open: crate::contracts::PriceKrw::new(Decimal::from(100 + index))
+                    open: backcraft_contracts::PriceKrw::new(Decimal::from(100 + index))
                         .expect("open"),
-                    high: crate::contracts::PriceKrw::new(Decimal::from(101 + index))
+                    high: backcraft_contracts::PriceKrw::new(Decimal::from(101 + index))
                         .expect("high"),
-                    low: crate::contracts::PriceKrw::new(Decimal::from(99 + index)).expect("low"),
-                    close: crate::contracts::PriceKrw::new(Decimal::from(100 + index))
+                    low: backcraft_contracts::PriceKrw::new(Decimal::from(99 + index))
+                        .expect("low"),
+                    close: backcraft_contracts::PriceKrw::new(Decimal::from(100 + index))
                         .expect("close"),
                     volume: AssetQuantity::new(Decimal::ONE).expect("volume"),
                     quote_turnover: quote("100"),
@@ -831,16 +832,16 @@ fn interval_observation(
     close: &str,
 ) -> CandleObservation {
     CandleObservation {
-        id: crate::contracts::ObservationId::new(id).expect("observation id"),
+        id: backcraft_contracts::ObservationId::new(id).expect("observation id"),
         candle: CandleRecord {
             market: "KRW-BTC".into(),
             interval,
             open_time_utc: time(open),
             close_time_utc: time(close),
-            open: crate::contracts::PriceKrw::new(Decimal::from(100)).expect("open"),
-            high: crate::contracts::PriceKrw::new(Decimal::from(101)).expect("high"),
-            low: crate::contracts::PriceKrw::new(Decimal::from(99)).expect("low"),
-            close: crate::contracts::PriceKrw::new(Decimal::from(100)).expect("close"),
+            open: backcraft_contracts::PriceKrw::new(Decimal::from(100)).expect("open"),
+            high: backcraft_contracts::PriceKrw::new(Decimal::from(101)).expect("high"),
+            low: backcraft_contracts::PriceKrw::new(Decimal::from(99)).expect("low"),
+            close: backcraft_contracts::PriceKrw::new(Decimal::from(100)).expect("close"),
             volume: AssetQuantity::new(Decimal::ONE).expect("volume"),
             quote_turnover: quote("100"),
             completed: true,
@@ -888,7 +889,7 @@ fn plan_request(
     }
     let template = ExperimentSpec {
         schema_version: "3.0".into(),
-        dataset_ids: vec![crate::contracts::DatasetId::new("dataset-plan").expect("dataset")],
+        dataset_ids: vec![backcraft_contracts::DatasetId::new("dataset-plan").expect("dataset")],
         markets: template_markets,
         range: full_range,
         strategies: Vec::new(),
@@ -913,7 +914,7 @@ fn plan_request(
             participation_cap: Weight::new(Decimal::ONE).expect("weight"),
         },
         protection: None,
-        market_rules: crate::contracts::MarketRuleSnapshot {
+        market_rules: backcraft_contracts::MarketRuleSnapshot {
             id: RuleSnapshotId::new("planner-rules").expect("rules"),
             provenance: RuleProvenance::ExplicitScenario,
             valid_range: full_range,
@@ -922,9 +923,9 @@ fn plan_request(
             assumption_label: "planner fixture rules".into(),
             min_notional: quote("1"),
             quantity_step: AssetQuantity::new(Decimal::new(1, 2)).expect("quantity"),
-            ticks: vec![crate::contracts::TickBand {
+            ticks: vec![backcraft_contracts::TickBand {
                 lower_bound: quote("0"),
-                tick: crate::contracts::PriceKrw::new(Decimal::ONE).expect("tick"),
+                tick: backcraft_contracts::PriceKrw::new(Decimal::ONE).expect("tick"),
             }],
             fee_schedule: None,
             trading_state: None,
@@ -975,7 +976,7 @@ fn planner_admits_the_exact_cell_limit_and_rejects_one_more_fold() {
     // 11 folds make 352 cells; the suite stays rejected.
     assert!(matches!(
         report.admission,
-        crate::contracts::SuitePlanAdmission::Rejected { .. }
+        backcraft_contracts::SuitePlanAdmission::Rejected { .. }
     ));
     // One fold fewer keeps the suite inside the cell limit and matches create.
     let within = plan_request(2, 7, 1, 2, Some((2, 2, 2, 0)));
@@ -986,7 +987,7 @@ fn planner_admits_the_exact_cell_limit_and_rejects_one_more_fold() {
     // 9 x 2 x 2 x 8 = 288 cells -> still rejected.
     assert!(matches!(
         report.admission,
-        crate::contracts::SuitePlanAdmission::Rejected { violations: _ }
+        backcraft_contracts::SuitePlanAdmission::Rejected { violations: _ }
     ));
     let limited = plan_request(2, 7, 1, 2, Some((2, 2, 2, 0)));
     let mut limited = limited;
@@ -996,7 +997,7 @@ fn planner_admits_the_exact_cell_limit_and_rejects_one_more_fold() {
     assert_eq!(report.comparison_cells, 256);
     assert_eq!(
         report.admission,
-        crate::contracts::SuitePlanAdmission::Admitted
+        backcraft_contracts::SuitePlanAdmission::Admitted
     );
     // Planner/create consistency: the same request passes create geometry.
     expand_geometry(&limited).expect("create geometry admits the planned suite");
@@ -1006,12 +1007,12 @@ fn planner_admits_the_exact_cell_limit_and_rejects_one_more_fold() {
 fn planner_rejection_matches_create_rejection_with_numeric_violations() {
     let request = plan_request(3, 7, 1, 2, Some((2, 2, 2, 0)));
     let report = plan_suite(&request).expect("planner runs");
-    let crate::contracts::SuitePlanAdmission::Rejected { violations } = &report.admission else {
+    let backcraft_contracts::SuitePlanAdmission::Rejected { violations } = &report.admission else {
         panic!("oversized suite must be rejected");
     };
     assert!(
         violations.iter().any(|violation| violation.item
-            == crate::contracts::SuitePlanLimitKind::SuiteCells
+            == backcraft_contracts::SuitePlanLimitKind::SuiteCells
             && violation.allowed == 256
             && violation.requested > 256),
         "cell violation carries the numeric excess: {violations:?}"
@@ -1041,7 +1042,7 @@ fn planner_reports_invalid_templates_like_create_would() {
     let report = plan_suite(&request).expect("planner runs");
     assert!(matches!(
         report.admission,
-        crate::contracts::SuitePlanAdmission::Invalid { .. }
+        backcraft_contracts::SuitePlanAdmission::Invalid { .. }
     ));
     // Duplicate sweep axes are invalid, not a limit violation.
     let mut duplicate = plan_request(1, 2, 2, 1, None);
@@ -1049,7 +1050,7 @@ fn planner_reports_invalid_templates_like_create_would() {
     let report = plan_suite(&duplicate).expect("planner runs");
     assert!(matches!(
         report.admission,
-        crate::contracts::SuitePlanAdmission::Invalid { .. }
+        backcraft_contracts::SuitePlanAdmission::Invalid { .. }
     ));
 }
 
@@ -1057,7 +1058,7 @@ fn planner_reports_invalid_templates_like_create_would() {
 fn dynamic_cost_templates_reject_cost_sweeps_at_create_and_planner() {
     let request = plan_request(1, 2, 1, 1, None);
     let mut dynamic = request;
-    dynamic.template.costs.dynamic = Some(crate::contracts::DynamicCostModel::VolatilityAware {
+    dynamic.template.costs.dynamic = Some(backcraft_contracts::DynamicCostModel::VolatilityAware {
         base_slippage_bps: bps(5),
         range_weight: Decimal::from(1_000),
         max_slippage_bps: bps(100),
@@ -1074,7 +1075,7 @@ fn dynamic_cost_templates_reject_cost_sweeps_at_create_and_planner() {
     let report = plan_suite(&dynamic).expect("planner runs");
     assert!(matches!(
         report.admission,
-        crate::contracts::SuitePlanAdmission::Invalid { .. }
+        backcraft_contracts::SuitePlanAdmission::Invalid { .. }
     ));
     // Single-scenario sweeps are still sweeps and stay rejected.
     let mut single = dynamic;

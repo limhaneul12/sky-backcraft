@@ -464,8 +464,9 @@ fn suite_fixture(seed: &str) -> (FrozenResearchSuite, Vec<SuiteCase>) {
             slippage_bps: vec![zero],
         },
     };
-    let frozen = crate::research::freeze(request, vec![frozen_policy]).expect("freeze suite");
-    let cases = crate::research::initial_cases(&frozen).expect("initial cases");
+    let frozen =
+        backcraft_research::research::freeze(request, vec![frozen_policy]).expect("freeze suite");
+    let cases = backcraft_research::research::initial_cases(&frozen).expect("initial cases");
     (frozen, cases)
 }
 

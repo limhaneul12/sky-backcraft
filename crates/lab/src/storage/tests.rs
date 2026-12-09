@@ -2435,7 +2435,7 @@ fn compacted_multi_model_bundle_summary_and_costs_match_detail() {
                 expected_models: 2,
                 comparisons: crate::reporting::build_comparisons(
                     &expected,
-                    &crate::research::causal_input_digest(
+                    &backcraft_research::research::causal_input_digest(
                         &expected.plan,
                         &expected.datasets,
                         expected.evidence.as_ref(),

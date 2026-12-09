@@ -412,7 +412,7 @@ fn shadow_comparison_uses_the_same_cutoffs_with_independent_frozen_policies() {
         .policy_selections
         .push(candidate.reference.clone());
     bundle.plan.policy_revisions.push(candidate);
-    bundle.plan = crate::planning::resolve_with_policies(
+    bundle.plan = backcraft_research::planning::resolve_with_policies(
         &bundle.plan.spec,
         &bundle.datasets,
         None,

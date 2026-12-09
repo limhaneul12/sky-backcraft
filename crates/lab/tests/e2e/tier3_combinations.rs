@@ -1,7 +1,7 @@
 #[test]
 fn t3_02_preflight_and_execution_pipeline() -> Result<(), Box<dyn std::error::Error>> {
     let (plan, dataset, run_id) = super::harness::segmented_replay_fixture()?;
-    let preflight = spot_lab::planning::preflight_experiment_spec(&plan.spec)?;
+    let preflight = backcraft_research::planning::preflight_experiment_spec(&plan.spec)?;
     assert!(preflight.within_limits);
     assert_eq!(
         preflight.request_size.run_events,

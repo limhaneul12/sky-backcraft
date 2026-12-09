@@ -129,7 +129,7 @@ impl JobService {
         let value = match action {
             // Read-only admission preview; touches no durable state.
             ResearchSuiteAction::Plan { request } => {
-                serde_json::to_value(crate::research::plan_suite(&request)?)?
+                serde_json::to_value(backcraft_research::research::plan_suite(&request)?)?
             }
             ResearchSuiteAction::Create { request } => self.create_research_suite(*request).await?,
             ResearchSuiteAction::Get { suite_id } => {
@@ -140,7 +140,7 @@ impl JobService {
                         store.reconcile_research_suite(&suite_id, UtcTimestamp::now())
                     })
                     .await?;
-                serde_json::to_value(crate::research::summarize(&record))?
+                serde_json::to_value(backcraft_research::research::summarize(&record))?
             }
             ResearchSuiteAction::List { offset, limit } => {
                 validate_research_page(limit)?;
@@ -195,7 +195,7 @@ impl JobService {
         &self,
         request: ResearchSuiteRequest,
     ) -> Result<Value, LabError> {
-        let _geometry = crate::research::expand_geometry(&request)?;
+        let _geometry = backcraft_research::research::expand_geometry(&request)?;
         let _verified_inputs =
             crate::plan_preparation::load_inputs(&self.inner.database, &request.template).await?;
         let refs = request.template.policy_selections.clone();
@@ -215,14 +215,16 @@ impl JobService {
                     .collect::<Result<Vec<_>, _>>()
             })
             .await?;
-        let frozen = crate::research::freeze(request, policies)?;
-        let cases = crate::research::initial_cases(&frozen)?;
+        let frozen = backcraft_research::research::freeze(request, policies)?;
+        let cases = backcraft_research::research::initial_cases(&frozen)?;
         let record = self
             .admitted("create_research_suite", move |store| {
                 store.create_research_suite(&frozen, &cases, UtcTimestamp::now())
             })
             .await?;
-        Ok(serde_json::to_value(crate::research::summarize(&record))?)
+        Ok(serde_json::to_value(
+            backcraft_research::research::summarize(&record),
+        )?)
     }
 
     async fn pause_research_suite(&self, suite_id: SuiteId) -> Result<Value, LabError> {
@@ -243,7 +245,9 @@ impl JobService {
             Err(error) => return Err(error),
         };
         self.signal_managed_cancellation(&jobs)?;
-        Ok(serde_json::to_value(crate::research::summarize(&record))?)
+        Ok(serde_json::to_value(
+            backcraft_research::research::summarize(&record),
+        )?)
     }
 
     async fn resume_research_suite(&self, suite_id: SuiteId) -> Result<Value, LabError> {
@@ -263,7 +267,9 @@ impl JobService {
             }
             Err(error) => return Err(error),
         };
-        Ok(serde_json::to_value(crate::research::summarize(&record))?)
+        Ok(serde_json::to_value(
+            backcraft_research::research::summarize(&record),
+        )?)
     }
 
     /// Manage collection cadence; collection itself remains an ordinary durable job.

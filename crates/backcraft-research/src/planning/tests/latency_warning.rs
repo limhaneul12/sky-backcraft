@@ -2,7 +2,7 @@
 //! plan response says so, and the stored plan warnings never change.
 
 use super::{base_plan_warnings, latency_rounding_warning, sample_spec};
-use crate::contracts::CandleInterval;
+use backcraft_contracts::CandleInterval;
 
 fn rounding(execution_resolution: CandleInterval, latency_ms: u64) -> Option<String> {
     let mut spec = sample_spec(None);

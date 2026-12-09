@@ -132,6 +132,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "backcraft-research"
+version = "0.1.0"
+dependencies = [
+ "backcraft-contracts",
+ "backcraft-engine",
+ "chrono",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1793,6 +1805,7 @@ dependencies = [
  "backcraft-contracts",
  "backcraft-engine",
  "backcraft-market",
+ "backcraft-research",
  "chrono",
  "flate2",
  "futures-util",

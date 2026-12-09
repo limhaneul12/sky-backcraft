@@ -1929,7 +1929,7 @@ fn paper_external_source_market_matches_hand_computed_backtest_without_lookahead
         },
         seed: 7,
     };
-    let plan = crate::planning::resolve_with_policies(
+    let plan = backcraft_research::planning::resolve_with_policies(
         &spec,
         &datasets,
         None,

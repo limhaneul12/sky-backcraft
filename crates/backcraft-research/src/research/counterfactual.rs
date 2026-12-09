@@ -3,7 +3,9 @@
 #[cfg(test)]
 mod tests;
 
-use crate::contracts::{
+use crate::research::EvidenceEvaluator;
+use backcraft_contracts::checked::{div as checked_div, mul as checked_mul};
+use backcraft_contracts::{
     AccountMark, ArbitrationPolicy, COUNTERFACTUAL_CONTRACT_VERSION, CandleInterval,
     CandleObservation, ContentHash, CostPolicy, CounterfactualAnalysisRequest,
     CounterfactualCandidateIdentity, CounterfactualCandidateInput, CounterfactualCandidateReport,
@@ -16,8 +18,6 @@ use crate::contracts::{
     PaperEventKind, PortfolioAssetSpec, PortfolioSpec, PositionState, PriceKrw, QuoteAmount,
     ReasonCode, Side, SignalRecord, SignedAmount, UtcRange, UtcTimestamp, Weight,
 };
-use crate::research::EvidenceEvaluator;
-use backcraft_contracts::checked::{div as checked_div, mul as checked_mul};
 use backcraft_engine::engine::accounting::Account;
 use backcraft_engine::engine::execution::{plan_market_arrival, plan_market_request};
 use backcraft_engine::policy_engine::PolicyEvaluator;
@@ -34,9 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// # Errors
 /// Rejects invalid source identities, inconsistent saved facts, incomparable
 /// variant scopes, malformed rules, and arithmetic/evaluator failures.
-pub(crate) fn analyze(
-    request: &CounterfactualAnalysisRequest,
-) -> Result<CounterfactualReport, LabError> {
+pub fn analyze(request: &CounterfactualAnalysisRequest) -> Result<CounterfactualReport, LabError> {
     request.validate_bounds()?;
     let validation_market = request
         .candidates
@@ -174,7 +172,7 @@ struct PreparedCandidate<'a> {
     source_state_mark: Option<&'a AccountMark>,
     source_event_candle_available: bool,
     bars_by_interval: IntervalBars<'a>,
-    actual_order_ids: Vec<crate::contracts::OrderId>,
+    actual_order_ids: Vec<backcraft_contracts::OrderId>,
     actual_fill_ids: Vec<FillId>,
 }
 
@@ -597,7 +595,7 @@ fn sorted_variants(variants: &[CounterfactualVariant]) -> Vec<CounterfactualVari
 
 fn actual_source_trade_ids(
     candidate: &CounterfactualCandidateInput,
-) -> (Vec<crate::contracts::OrderId>, Vec<FillId>) {
+) -> (Vec<backcraft_contracts::OrderId>, Vec<FillId>) {
     let mut order_ids = BTreeSet::new();
     for order in candidate
         .source_event
@@ -624,13 +622,13 @@ fn actual_source_trade_ids(
 fn overlapping_candidate_windows(
     candidates: &[PreparedCandidate<'_>],
     variants: &[CounterfactualVariant],
-    exit: crate::contracts::CounterfactualFixedExit,
+    exit: backcraft_contracts::CounterfactualFixedExit,
 ) -> BTreeSet<usize> {
     let Some(variant) = variants.first() else {
         return BTreeSet::new();
     };
     let mut groups = BTreeMap::<
-        (crate::contracts::PaperSessionId, String),
+        (backcraft_contracts::PaperSessionId, String),
         Vec<(usize, UtcTimestamp, UtcTimestamp)>,
     >::new();
     for (index, candidate) in candidates.iter().enumerate() {
@@ -679,7 +677,7 @@ fn fixed_window_end(
     decision_bars: &[&CandleObservation],
     execution_bars: &[&CandleObservation],
     decision_index: usize,
-    exit: crate::contracts::CounterfactualFixedExit,
+    exit: backcraft_contracts::CounterfactualFixedExit,
 ) -> Result<UtcTimestamp, LabError> {
     let exit_index = decision_index
         .checked_add(usize::try_from(exit.hold_decision_bars).map_err(|_| {
@@ -816,7 +814,7 @@ fn unsupported_candidate_outcome(
             "this bounded entry-opportunity scenario starts from a saved cash state",
         ));
     }
-    let unsupported = if variant.capital_mode == crate::contracts::CapitalMode::SharedPortfolio {
+    let unsupported = if variant.capital_mode == backcraft_contracts::CapitalMode::SharedPortfolio {
         Some((
             CounterfactualUnavailableReason::SharedCapitalUnsupported,
             "candidate variants use independent virtual accounts; shared-capital arbitration is not implemented here",
@@ -957,7 +955,7 @@ fn scenario_window<'a>(
 }
 
 enum EvidenceAvailability<'a> {
-    Available(Option<&'a crate::contracts::EvidenceSnapshot>),
+    Available(Option<&'a backcraft_contracts::EvidenceSnapshot>),
     Unavailable(CounterfactualUnavailableReason, &'static str),
 }
 
@@ -1108,7 +1106,7 @@ fn evaluate_policy_prefix(
     variant: &CounterfactualVariant,
     window: &ScenarioWindow<'_>,
     policy: &mut PolicyEvaluator,
-    evidence_snapshot: Option<&crate::contracts::EvidenceSnapshot>,
+    evidence_snapshot: Option<&backcraft_contracts::EvidenceSnapshot>,
     evidence: &EvidenceEvaluator,
 ) -> Result<PolicyPrefixStage, LabError> {
     let decision_bars = candidate

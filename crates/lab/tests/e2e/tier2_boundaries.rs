@@ -22,7 +22,7 @@ fn t2_09_preflight_rejects_empty_markets() -> Result<(), Box<dyn std::error::Err
         super::harness::replay_spec(spot_lab::contracts::UtcRange::new(ts(0)?, ts(60)?)?)?;
     spec.markets.clear();
     assert!(matches!(
-        spot_lab::planning::preflight_experiment_spec(&spec),
+        backcraft_research::planning::preflight_experiment_spec(&spec),
         Err(spot_lab::contracts::LabError::InvalidConfig(_))
     ));
     Ok(())
@@ -35,7 +35,7 @@ fn t2_09_preflight_accepts_exact_model_threshold() -> Result<(), Box<dyn std::er
     let mut spec = super::harness::replay_spec(UtcRange::new(ts(0)?, ts(end)?)?)?;
     spec.decision_interval = CandleInterval::H4;
     spec.execution_resolution = CandleInterval::H1;
-    let at_cap = spot_lab::planning::preflight_experiment_spec(&spec)?;
+    let at_cap = backcraft_research::planning::preflight_experiment_spec(&spec)?;
     assert_eq!(
         at_cap.request_size.max_model_events,
         Some(at_cap.active_limits.model_events)
@@ -44,7 +44,7 @@ fn t2_09_preflight_accepts_exact_model_threshold() -> Result<(), Box<dyn std::er
 
     spec.range = UtcRange::new(ts(0)?, ts(end + 4 * 3600)?)?;
     spec.market_rules.valid_range = spec.range;
-    let above_cap = spot_lab::planning::preflight_experiment_spec(&spec)?;
+    let above_cap = backcraft_research::planning::preflight_experiment_spec(&spec)?;
     assert!(!above_cap.within_limits);
     let [limit] = above_cap.exceeded_limits.as_slice() else {
         panic!("expected exactly the per-model limit");
@@ -113,7 +113,8 @@ fn planning_blocks_only_quality_errors_in_the_selected_causal_window()
     future.manifest.quality_issues.push(issue.clone());
     spec.dataset_ids.push(future.manifest.id.clone());
     let mut datasets = [dataset, future];
-    let resolved = spot_lab::planning::resolve_with_policies(&spec, &datasets, None, &[])?;
+    let resolved =
+        backcraft_research::planning::resolve_with_policies(&spec, &datasets, None, &[])?;
     assert_eq!(resolved.admissions[0].status, AdmissionStatus::Eligible);
 
     datasets[0].manifest.quality_issues.push(QualityIssue {
@@ -121,7 +122,8 @@ fn planning_blocks_only_quality_errors_in_the_selected_causal_window()
         end: ts(spec.range.start().0.timestamp() + 60)?,
         ..issue
     });
-    let resolved = spot_lab::planning::resolve_with_policies(&spec, &datasets, None, &[])?;
+    let resolved =
+        backcraft_research::planning::resolve_with_policies(&spec, &datasets, None, &[])?;
     assert_eq!(resolved.admissions[0].status, AdmissionStatus::BlockedData);
     assert!(
         resolved.admissions[0]

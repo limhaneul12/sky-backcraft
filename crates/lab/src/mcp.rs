@@ -2545,7 +2545,9 @@ impl LabMcpService {
     )]
     async fn preflight_backtest(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
         let spec: crate::contracts::ExperimentSpec = parse_arguments(arguments)?;
-        result_or_error(crate::planning::preflight_experiment_spec(&spec))
+        result_or_error(backcraft_research::planning::preflight_experiment_spec(
+            &spec,
+        ))
     }
 
     #[tool(
@@ -2909,7 +2911,8 @@ impl LabMcpService {
         }
         match &action {
             crate::contracts::ResearchSuiteAction::Create { request } => {
-                crate::research::expand_geometry(request).map_err(|e| invalid_params(&e))?;
+                backcraft_research::research::expand_geometry(request)
+                    .map_err(|e| invalid_params(&e))?;
             }
             crate::contracts::ResearchSuiteAction::List { limit, .. }
             | crate::contracts::ResearchSuiteAction::Cases { limit, .. }

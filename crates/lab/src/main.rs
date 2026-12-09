@@ -112,7 +112,9 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
                 LabError::InvalidConfig("preflight requires --request <experiment-spec>".into())
             })?;
             let spec = read_config(&path)?;
-            print_json(&spot_lab::planning::preflight_experiment_spec(&spec)?)
+            print_json(&backcraft_research::planning::preflight_experiment_spec(
+                &spec,
+            )?)
         }
         Some("daily-debrief") => {
             use spot_lab::reporting::metrics::KstDailyDebriefReport;
@@ -451,10 +453,10 @@ fn parse_research_command(args: &[String]) -> Result<(ResearchCommand, bool), La
             let action: ResearchSuiteAction = read_config(&path)?;
             match &action {
                 ResearchSuiteAction::Create { request } => {
-                    let _geometry = spot_lab::research::expand_geometry(request)?;
+                    let _geometry = backcraft_research::research::expand_geometry(request)?;
                 }
                 ResearchSuiteAction::Plan { request } => {
-                    let _plan = spot_lab::research::plan_suite(request)?;
+                    let _plan = backcraft_research::research::plan_suite(request)?;
                 }
                 ResearchSuiteAction::List { limit, .. }
                 | ResearchSuiteAction::Cases { limit, .. }
@@ -649,9 +651,9 @@ async fn run_offline_suite(
     match action {
         ResearchSuiteAction::Plan { request } => {
             // Read-only preview works without a database handle.
-            Ok(serde_json::to_value(spot_lab::research::plan_suite(
-                &request,
-            )?)?)
+            Ok(serde_json::to_value(
+                backcraft_research::research::plan_suite(&request)?,
+            )?)
         }
         ResearchSuiteAction::Create { request } => create_offline_suite(*request, database).await,
         ResearchSuiteAction::Get { suite_id } => {
@@ -660,9 +662,9 @@ async fn run_offline_suite(
                     let record = store
                         .get_research_suite(&suite_id)?
                         .ok_or_else(|| LabError::InvalidConfig("unknown research suite".into()))?;
-                    Ok(serde_json::to_value(spot_lab::research::summarize(
-                        &record,
-                    ))?)
+                    Ok(serde_json::to_value(
+                        backcraft_research::research::summarize(&record),
+                    )?)
                 })
                 .await
         }
@@ -706,9 +708,9 @@ async fn run_offline_suite(
                 .call("pause_research_suite_cli", move |store| {
                     let (record, _running_jobs) =
                         store.pause_research_suite(&suite_id, UtcTimestamp::now())?;
-                    Ok(serde_json::to_value(spot_lab::research::summarize(
-                        &record,
-                    ))?)
+                    Ok(serde_json::to_value(
+                        backcraft_research::research::summarize(&record),
+                    )?)
                 })
                 .await
         }
@@ -716,9 +718,9 @@ async fn run_offline_suite(
             database
                 .call("resume_research_suite_cli", move |store| {
                     let record = store.resume_research_suite(&suite_id, UtcTimestamp::now())?;
-                    Ok(serde_json::to_value(spot_lab::research::summarize(
-                        &record,
-                    ))?)
+                    Ok(serde_json::to_value(
+                        backcraft_research::research::summarize(&record),
+                    )?)
                 })
                 .await
         }
@@ -747,16 +749,16 @@ async fn create_offline_suite(
                 .collect::<Result<Vec<_>, LabError>>()
         })
         .await?;
-    let frozen = spot_lab::research::freeze(request, policies)?;
-    let cases = spot_lab::research::initial_cases(&frozen)?;
+    let frozen = backcraft_research::research::freeze(request, policies)?;
+    let cases = backcraft_research::research::initial_cases(&frozen)?;
     let record = database
         .call("create_research_suite_cli", move |store| {
             store.create_research_suite(&frozen, &cases, UtcTimestamp::now())
         })
         .await?;
-    Ok(serde_json::to_value(spot_lab::research::summarize(
-        &record,
-    ))?)
+    Ok(serde_json::to_value(
+        backcraft_research::research::summarize(&record),
+    )?)
 }
 
 async fn run_offline_schedule(

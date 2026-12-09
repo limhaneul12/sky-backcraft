@@ -9,7 +9,7 @@ use crate::contracts::{
     SuiteCaseStatus, SuiteComparisonRow, SuiteId, SuitePhase, SuiteRecord, SuiteStatus,
     SuiteSummary, UtcRange, UtcTimestamp, WalkForwardFold,
 };
-use crate::research::SelectionOutcome;
+use backcraft_research::research::SelectionOutcome;
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::collections::BTreeSet;
 
@@ -27,8 +27,10 @@ impl Store {
         cases: &[SuiteCase],
         now: UtcTimestamp,
     ) -> Result<SuiteRecord, LabError> {
-        let expected_frozen =
-            crate::research::freeze(frozen.request.clone(), frozen.policy_revisions.clone())?;
+        let expected_frozen = backcraft_research::research::freeze(
+            frozen.request.clone(),
+            frozen.policy_revisions.clone(),
+        )?;
         if serde_json::to_value(&expected_frozen).map_err(json_error)?
             != serde_json::to_value(frozen).map_err(json_error)?
         {
@@ -36,7 +38,7 @@ impl Store {
                 "frozen suite body or identity is not canonical".into(),
             ));
         }
-        let expected = crate::research::initial_cases(frozen)?;
+        let expected = backcraft_research::research::initial_cases(frozen)?;
         if serde_json::to_value(&expected).map_err(json_error)?
             != serde_json::to_value(cases).map_err(json_error)?
         {
@@ -171,7 +173,7 @@ impl Store {
             let record = self
                 .get_research_suite(&id)?
                 .ok_or_else(|| LabError::DataCorrupt("listed suite disappeared".into()))?;
-            records.push(crate::research::summarize(&record));
+            records.push(backcraft_research::research::summarize(&record));
         }
         Ok(page(records, offset, total_count))
     }

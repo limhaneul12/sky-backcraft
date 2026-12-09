@@ -1,5 +1,5 @@
 use super::*;
-use crate::contracts::{
+use backcraft_contracts::{
     AccountMark, AccountState, AssetQuantity, BasisPoints, CandleRecord, ContentHash, CostPolicy,
     CounterfactualAnalysisRequest, CounterfactualCandidateDeclaration,
     CounterfactualCandidateInput, CounterfactualCandidateRole, CounterfactualEvidenceInput,
@@ -53,7 +53,7 @@ fn bps(value: &str) -> BasisPoints {
 fn observation(index: usize, open: &str, high: &str, low: &str, close: &str) -> CandleObservation {
     let open_time = time(u32::try_from(index).expect("bar index"));
     let close_time = UtcTimestamp(open_time.0 + chrono::Duration::hours(1));
-    let id = crate::contracts::ObservationId::new(format!("counterfactual-bar-{index}"))
+    let id = backcraft_contracts::ObservationId::new(format!("counterfactual-bar-{index}"))
         .expect("observation id");
     let open_price = PriceKrw::new(dec(open)).expect("open price");
     let volume = if index == 2 { qty("200") } else { qty("1000") };
@@ -104,7 +104,7 @@ fn costs() -> CostPolicy {
 
 fn rules() -> MarketRuleSnapshot {
     MarketRuleSnapshot {
-        id: crate::contracts::RuleSnapshotId::new("counterfactual-rules").expect("rule ID"),
+        id: backcraft_contracts::RuleSnapshotId::new("counterfactual-rules").expect("rule ID"),
         provenance: RuleProvenance::ExplicitScenario,
         valid_range: UtcRange::new(time(0), time(6)).expect("rule range"),
         observed_at: time(0),
@@ -127,7 +127,7 @@ fn frozen_policy(id: &str, strategy: &StrategySpec) -> FrozenPolicyRevision {
         schema_version: "1.0".into(),
         name: id.into(),
         description: "synthetic counterfactual fixture".into(),
-        program: crate::contracts::PolicyProgram::Builtin {
+        program: backcraft_contracts::PolicyProgram::Builtin {
             strategy: strategy.clone(),
         },
     };
@@ -161,7 +161,8 @@ fn paper_start(policy_ref: PolicyRevisionRef) -> PaperSessionStartRequest {
         tick: PriceKrw::new(Decimal::ONE).expect("tick"),
     }];
     PaperSessionStartRequest {
-        request_id: crate::contracts::RequestId::new("counterfactual-source").expect("request ID"),
+        request_id: backcraft_contracts::RequestId::new("counterfactual-source")
+            .expect("request ID"),
         policy_ref,
         decision_interval: CandleInterval::H1,
         execution_resolution: CandleInterval::H1,
@@ -191,10 +192,10 @@ fn candidate() -> CounterfactualCandidateInput {
     let bars = bars();
     let source_policy = frozen_policy("source", &StrategySpec::BuyAndHold);
     let source_signal_id =
-        crate::contracts::SignalId::new("source-signal").expect("source signal ID");
+        backcraft_contracts::SignalId::new("source-signal").expect("source signal ID");
     let context = EventContext {
-        run_id: crate::contracts::RunId::new("source-run").expect("run ID"),
-        model_id: crate::contracts::ModelId::new("source-model").expect("model ID"),
+        run_id: backcraft_contracts::RunId::new("source-run").expect("run ID"),
+        model_id: backcraft_contracts::ModelId::new("source-model").expect("model ID"),
         market: market(),
         event_seq: 2,
         accounting_event_time: time(2),
@@ -304,7 +305,7 @@ fn variant(id: &str, policy: FrozenPolicyRevision) -> CounterfactualVariant {
         variant_id: id.into(),
         policy,
         initial_capital: quote("1000"),
-        capital_mode: crate::contracts::CapitalMode::IndependentModels,
+        capital_mode: backcraft_contracts::CapitalMode::IndependentModels,
         risk: risk(),
         costs: costs(),
         execution: ExecutionPolicy::NextBarOpen {
@@ -500,7 +501,7 @@ fn same_time_signals_keep_distinct_identity_and_overlaps_are_unavailable() {
     let mut second = first.clone();
     let mut second_signal = second.source_event.signals[0].clone();
     second_signal.signal_id =
-        crate::contracts::SignalId::new("source-signal-two").expect("second signal ID");
+        backcraft_contracts::SignalId::new("source-signal-two").expect("second signal ID");
     second_signal.context.event_seq = 3;
     second_signal.state_after = PositionState::Long;
     second.source_event.signals.push(second_signal.clone());
@@ -523,7 +524,7 @@ fn same_time_signals_keep_distinct_identity_and_overlaps_are_unavailable() {
     let mut changed_bar_lineage = first.clone();
     changed_bar_lineage.bars[0]
         .raw_object_ids
-        .push(crate::contracts::RawObjectId::new("additional-raw-evidence").expect("raw ID"));
+        .push(backcraft_contracts::RawObjectId::new("additional-raw-evidence").expect("raw ID"));
     let changed_evidence = analyze(&CounterfactualAnalysisRequest {
         candidates: vec![changed_bar_lineage],
         variants: fixture_request().variants,
@@ -587,7 +588,7 @@ fn required_evidence_is_unavailable_and_unsupported_costs_fail_closed() {
     let mut dynamic_request = fixture_request();
     dynamic_request.variants.truncate(1);
     dynamic_request.variants[0].costs.dynamic =
-        Some(crate::contracts::DynamicCostModel::VolatilityAware {
+        Some(backcraft_contracts::DynamicCostModel::VolatilityAware {
             base_slippage_bps: bps("0"),
             range_weight: Decimal::ONE,
             max_slippage_bps: bps("10"),
@@ -619,7 +620,7 @@ fn required_evidence_is_unavailable_and_unsupported_costs_fail_closed() {
 
     let mut shared_request = fixture_request();
     shared_request.variants.truncate(1);
-    shared_request.variants[0].capital_mode = crate::contracts::CapitalMode::SharedPortfolio;
+    shared_request.variants[0].capital_mode = backcraft_contracts::CapitalMode::SharedPortfolio;
     let shared_report = analyze(&shared_request).expect("unsupported shared capital report");
     assert_eq!(
         shared_report.candidates[0].variant_outcomes[0].unavailable_reason,

@@ -68,7 +68,7 @@ fn t1_09_preflight_projects_execution_and_decision_events() -> Result<(), Box<dy
     use spot_lab::contracts::{CandleInterval, UtcRange};
     let mut spec = super::harness::replay_spec(UtcRange::new(ts(0)?, ts(3600)?)?)?;
     spec.decision_interval = CandleInterval::M5;
-    let result = spot_lab::planning::preflight_experiment_spec(&spec)?;
+    let result = backcraft_research::planning::preflight_experiment_spec(&spec)?;
     assert_eq!(result.request_size.model_count, Some(1));
     assert_eq!(result.request_size.run_events, Some(12 * 12 + 60));
     assert!(result.within_limits);
@@ -86,7 +86,7 @@ fn t1_09_preflight_reports_only_the_exceeded_run_cap() -> Result<(), Box<dyn std
         entry_length: 20,
         exit_length: 10,
     });
-    let result = spot_lab::planning::preflight_experiment_spec(&spec)?;
+    let result = backcraft_research::planning::preflight_experiment_spec(&spec)?;
     assert!(!result.within_limits);
     assert_eq!(result.request_size.max_model_events, Some(78_000));
     assert_eq!(result.request_size.run_events, Some(468_000));

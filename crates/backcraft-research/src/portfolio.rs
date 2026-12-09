@@ -6,10 +6,10 @@
 //! `equity - initial == realized + unrealized - fees` is re-checked at every
 //! completed mark. Long/cash only; no leverage, short or margin.
 
-use crate::contracts::checked::{
+use backcraft_contracts::checked::{
     add as checked_add, div as checked_div, mul as checked_mul, sub as checked_sub,
 };
-use crate::contracts::{
+use backcraft_contracts::{
     AdmissionStatus, ArbitrationPolicy, AssetQuantity, BasisPoints, BenchmarkDrawdownMethod,
     BenchmarkKind, BenchmarkResult, CandleObservation, ContentHash, DatasetSnapshot, LabError,
     MAX_PORTFOLIO_EVENTS, MarketId, ModelId, PortfolioAttribution, PortfolioFillRecord,
@@ -30,7 +30,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// Aggregate equity identity tolerance; mirrors the single-model engine.
-const NUMERIC_TOLERANCE: Decimal = crate::contracts::NUMERIC_TOLERANCE;
+const NUMERIC_TOLERANCE: Decimal = backcraft_contracts::NUMERIC_TOLERANCE;
 
 #[cfg(test)]
 mod tests;
@@ -298,7 +298,10 @@ pub fn run_portfolio(
 /// Validate the plan-level shape of a continuous portfolio split.
 ///
 /// The loaded market grids are checked separately before either replay phase.
-pub(crate) fn validate_split(plan: &ResolvedPlan, split_at: UtcTimestamp) -> Result<(), LabError> {
+///
+/// # Errors
+/// [`LabError::InvalidConfig`] when the split does not fit the plan.
+pub fn validate_split(plan: &ResolvedPlan, split_at: UtcTimestamp) -> Result<(), LabError> {
     let range = plan.spec.range;
     if split_at <= range.start() || split_at >= range.end() {
         return Err(LabError::InvalidConfig(
@@ -319,7 +322,7 @@ pub(crate) fn validate_split(plan: &ResolvedPlan, split_at: UtcTimestamp) -> Res
             "continuous portfolio split must precede the final scheduled decision close".into(),
         ));
     }
-    let split_range = crate::contracts::UtcRange::new(range.start(), split_at)?;
+    let split_range = backcraft_contracts::UtcRange::new(range.start(), split_at)?;
     split_range.aligned(plan.spec.decision_interval)?;
     split_range.aligned(plan.spec.execution_resolution)?;
     Ok(())
@@ -338,7 +341,7 @@ pub(crate) fn validate_split(plan: &ResolvedPlan, split_at: UtcTimestamp) -> Res
     clippy::too_many_arguments,
     reason = "same portfolio inputs as run_portfolio plus the requested split boundary"
 )]
-pub(crate) fn run_portfolio_split_continuous(
+pub fn run_portfolio_split_continuous(
     plan: &ResolvedPlan,
     datasets: &[DatasetSnapshot],
     spec: &PortfolioSpec,
@@ -387,15 +390,15 @@ fn run_portfolio_with_split(
             "portfolio v1 requires zero configured latency".into(),
         ));
     }
-    if plan.spec.capital_mode != Some(crate::contracts::CapitalMode::SharedPortfolio) {
+    if plan.spec.capital_mode != Some(backcraft_contracts::CapitalMode::SharedPortfolio) {
         return Err(LabError::InvalidConfig(
             "the portfolio runner requires SHARED_PORTFOLIO capital mode on the frozen plan".into(),
         ));
     }
     if matches!(
         plan.spec.execution,
-        crate::contracts::ExecutionPolicy::PassiveBuy { .. }
-            | crate::contracts::ExecutionPolicy::PassiveLimit { .. }
+        backcraft_contracts::ExecutionPolicy::PassiveBuy { .. }
+            | backcraft_contracts::ExecutionPolicy::PassiveLimit { .. }
     ) {
         return Err(LabError::InvalidConfig(
             "portfolio v1 executes every fill as a next-bar-open taker; passive execution is not supported"
@@ -404,11 +407,11 @@ fn run_portfolio_with_split(
     }
     backcraft_engine::engine::validate_frozen_datasets(plan, datasets)?;
     let participation_cap = match plan.spec.execution {
-        crate::contracts::ExecutionPolicy::NextBarOpen { participation_cap }
-        | crate::contracts::ExecutionPolicy::PassiveBuy {
+        backcraft_contracts::ExecutionPolicy::NextBarOpen { participation_cap }
+        | backcraft_contracts::ExecutionPolicy::PassiveBuy {
             participation_cap, ..
         }
-        | crate::contracts::ExecutionPolicy::PassiveLimit {
+        | backcraft_contracts::ExecutionPolicy::PassiveLimit {
             participation_cap, ..
         } => participation_cap,
     };
@@ -1152,7 +1155,7 @@ fn market_slots(
                 asset.market
             )));
         }
-        let binding: StrategyBinding = crate::contracts::strategy_binding(plan, admission)?;
+        let binding: StrategyBinding = backcraft_contracts::strategy_binding(plan, admission)?;
         let strategy_kind = binding.kind();
         let evaluator = PolicyEvaluator::compile(
             binding,
@@ -2231,8 +2234,8 @@ fn execute_fill(
         notional: QuoteAmount::new(notional)?,
         fee: QuoteAmount::new(fee)?,
         fee_bps,
-        price_cost: crate::contracts::SignedAmount::new(price_cost_quote)?,
-        price_difference_per_unit: Some(crate::contracts::SignedAmount::new(price_cost)?),
+        price_cost: backcraft_contracts::SignedAmount::new(price_cost_quote)?,
+        price_difference_per_unit: Some(backcraft_contracts::SignedAmount::new(price_cost)?),
         reserved_cash: QuoteAmount::new(Decimal::ZERO)?,
         decision_time,
         execution_time,
@@ -2292,8 +2295,8 @@ fn attribution(
                 buy_notional: QuoteAmount::new(slot.buy_notional)?,
                 sell_notional: QuoteAmount::new(slot.sell_notional)?,
                 fees: QuoteAmount::new(slot.fees)?,
-                realized_pnl: crate::contracts::SignedAmount::new(slot.realized)?,
-                unrealized_pnl: crate::contracts::SignedAmount::new(unrealized)?,
+                realized_pnl: backcraft_contracts::SignedAmount::new(slot.realized)?,
+                unrealized_pnl: backcraft_contracts::SignedAmount::new(unrealized)?,
                 closed_trades: slot.closed_trades,
                 max_weight_seen: Weight::new(slot.max_weight_seen)?,
                 exposure_seconds: slot.exposure_seconds,
@@ -2349,7 +2352,7 @@ fn totals(
             checked_div(gross, cash.initial, "turnover")?
         },
         total_fees: QuoteAmount::new(slots.iter().map(|slot| slot.fees).sum::<Decimal>())?,
-        price_cost_drag: crate::contracts::SignedAmount::new(
+        price_cost_drag: backcraft_contracts::SignedAmount::new(
             state
                 .fills
                 .iter()

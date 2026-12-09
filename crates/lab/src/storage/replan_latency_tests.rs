@@ -31,7 +31,7 @@ fn replanning_a_stored_rounded_latency_spec_succeeds_and_returns_the_note() {
             spec: bundle.plan.spec.clone(),
             ..request.clone()
         };
-        let mut stored = crate::planning::resolve_with_policies(
+        let mut stored = backcraft_research::planning::resolve_with_policies(
             &request.spec,
             &bundle.datasets,
             None,

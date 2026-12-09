@@ -231,7 +231,7 @@ fn r3a_cost_basis_profit_protection_runs_and_passes_independent_verify_run() {
         assumption_label: "r3a 5bps test".into(),
         dynamic: None,
     };
-    let plan = crate::planning::resolve_with_policies(
+    let plan = backcraft_research::planning::resolve_with_policies(
         &spec,
         std::slice::from_ref(&dataset),
         None,
@@ -458,7 +458,7 @@ fn build_scalp_latency_plan(dataset: &DatasetSnapshot) -> ResolvedPlan {
         assumption_label: "scalp latency test".into(),
         dynamic: None,
     };
-    crate::planning::resolve_with_policies(
+    backcraft_research::planning::resolve_with_policies(
         &spec,
         std::slice::from_ref(dataset),
         None,

@@ -714,7 +714,7 @@ impl JobService {
                     break;
                 }
             }
-            let outcome = crate::research::select_winner(record, fold.index, &rows)?;
+            let outcome = backcraft_research::research::select_winner(record, fold.index, &rows)?;
             let id = suite_id.clone();
             self.admitted("commit_fold_selection", move |store| {
                 store.commit_fold_selection(&id, fold.index, &expected_runs, &outcome)
@@ -780,7 +780,7 @@ impl JobService {
         case: SuiteCase,
         now: UtcTimestamp,
     ) -> Result<bool, LabError> {
-        let spec = crate::research::case_spec(record, &case)?;
+        let spec = backcraft_research::research::case_spec(record, &case)?;
         let plan_request_id = RequestId::from_seed(&format!(
             "research-plan:{}",
             crate::contracts::ContentHash::of_value(&spec)?
@@ -1148,8 +1148,9 @@ mod backpressure_tests {
                     slippage_bps: vec![zero],
                 },
             };
-            let frozen_suite = crate::research::freeze(suite_request, vec![policy_snapshot])?;
-            let suite_cases = crate::research::initial_cases(&frozen_suite)?;
+            let frozen_suite =
+                backcraft_research::research::freeze(suite_request, vec![policy_snapshot])?;
+            let suite_cases = backcraft_research::research::initial_cases(&frozen_suite)?;
             let suite_id = frozen_suite.id.clone();
 
             let sched_id_for_defer = schedule_id.clone();

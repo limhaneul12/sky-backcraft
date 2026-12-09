@@ -89,7 +89,7 @@ impl JobService {
                     },
                     |request| {
                         Ok(serde_json::to_value(
-                            crate::research::counterfactual::analyze(&request)?,
+                            backcraft_research::research::counterfactual::analyze(&request)?,
                         )?)
                     },
                 )

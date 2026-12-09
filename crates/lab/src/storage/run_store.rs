@@ -327,7 +327,7 @@ impl Store {
         .map_err(|_| LabError::ResourceLimit("completed model count overflow".into()))?;
         let total_models = u64::try_from(bundle.models.len())
             .map_err(|_| LabError::ResourceLimit("model count overflow".into()))?;
-        let causal_input_digest = crate::research::causal_input_digest(
+        let causal_input_digest = backcraft_research::research::causal_input_digest(
             &bundle.plan,
             &bundle.datasets,
             bundle.evidence.as_ref(),

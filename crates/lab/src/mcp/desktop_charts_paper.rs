@@ -1414,7 +1414,7 @@ mod tests {
         let validation = crate::reporting::verify_run(&expected);
         let comparisons = crate::reporting::build_comparisons(
             &expected,
-            &crate::research::causal_input_digest(
+            &backcraft_research::research::causal_input_digest(
                 &expected.plan,
                 &expected.datasets,
                 expected.evidence.as_ref(),

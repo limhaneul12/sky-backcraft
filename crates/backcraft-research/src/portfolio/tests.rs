@@ -1,5 +1,5 @@
 use super::*;
-use crate::contracts::{
+use backcraft_contracts::{
     CandleInterval, CandleRecord, CollectRequest, DatasetId, DatasetManifest, DatasetStatus,
     ExecutionPolicy, MarketDataOrigin, MarketRuleSnapshot, ObservationId, PlanId,
     PortfolioAssetSpec, RegimeClassifierSpec, RegimeEntryAction, RegimeGateAction, RegimeGateRule,
@@ -48,9 +48,9 @@ fn rules() -> MarketRuleSnapshot {
     }
 }
 
-fn zero_costs() -> crate::contracts::CostPolicy {
+fn zero_costs() -> backcraft_contracts::CostPolicy {
     let zero = BasisPoints::new(Decimal::ZERO).expect("zero bps");
-    crate::contracts::CostPolicy {
+    backcraft_contracts::CostPolicy {
         buy_fee_bps: zero,
         sell_fee_bps: zero,
         maker_fee_bps: zero,
@@ -139,18 +139,18 @@ fn plan(markets: &[&str], strategy: StrategySpec) -> ResolvedPlan {
     let range = UtcRange::new(start, end).expect("range");
     let mut admissions = Vec::new();
     for market in &market_ids {
-        admissions.push(crate::contracts::ModelAdmission {
+        admissions.push(backcraft_contracts::ModelAdmission {
             model_id: ModelId::from_seed(&format!("portfolio:{}", market.code())),
             market: market.clone(),
             strategy: strategy.kind(),
             policy_ref: None,
-            status: crate::contracts::AdmissionStatus::Eligible,
+            status: backcraft_contracts::AdmissionStatus::Eligible,
             reasons: Vec::new(),
         });
     }
     ResolvedPlan {
         id: PlanId::new("plan-portfolio").expect("plan id"),
-        spec: crate::contracts::ExperimentSpec {
+        spec: backcraft_contracts::ExperimentSpec {
             schema_version: SCHEMA_VERSION.into(),
             dataset_ids: markets
                 .iter()
@@ -161,7 +161,7 @@ fn plan(markets: &[&str], strategy: StrategySpec) -> ResolvedPlan {
             strategies: vec![strategy],
             policy_selections: Vec::new(),
             causal_execution: None,
-            capital_mode: Some(crate::contracts::CapitalMode::SharedPortfolio),
+            capital_mode: Some(backcraft_contracts::CapitalMode::SharedPortfolio),
             decision_interval: CandleInterval::H1,
             execution_resolution: CandleInterval::H1,
             latency_ms: 0,
@@ -175,9 +175,9 @@ fn plan(markets: &[&str], strategy: StrategySpec) -> ResolvedPlan {
             market_rules_history: Vec::new(),
             terminal_policy: TerminalPolicy::LiquidateScenario,
             evidence_snapshot_id: None,
-            pit_policy: crate::contracts::PitPolicy::StrictPit,
+            pit_policy: backcraft_contracts::PitPolicy::StrictPit,
             evidence_unavailable:
-                crate::contracts::EvidenceUnavailablePolicy::CashWithMatchedControl,
+                backcraft_contracts::EvidenceUnavailablePolicy::CashWithMatchedControl,
             report_clock: ReportClock {
                 timezone: "UTC".into(),
                 min_annualization_days: 1,
@@ -221,7 +221,7 @@ fn portfolio_spec(
                 max_weight: Weight::new(decimal(cap)).expect("cap"),
             })
             .collect(),
-        risk: crate::contracts::PortfolioRiskPolicy {
+        risk: backcraft_contracts::PortfolioRiskPolicy {
             max_gross_exposure: Weight::new(decimal(gross)).expect("gross"),
             min_cash_weight: Weight::new(decimal(reserve)).expect("reserve"),
             drawdown_stop: Weight::new(decimal(stop)).expect("stop"),
@@ -276,7 +276,7 @@ fn adaptive_gate(
 fn raw_regime_observations(
     data: &DatasetSnapshot,
     spec: &RegimeClassifierSpec,
-) -> Vec<crate::contracts::RegimeObservation> {
+) -> Vec<backcraft_contracts::RegimeObservation> {
     let mut classifier = RegimeClassifier::new(
         spec.clone(),
         data.manifest.request.markets[0].clone(),
@@ -804,7 +804,7 @@ fn regime_gating_changes_the_executed_path() {
         ArbitrationPolicy::Priority,
     );
     let gated_spec = RegimeGateSpec {
-        classifier: crate::contracts::RegimeClassifierSpec {
+        classifier: backcraft_contracts::RegimeClassifierSpec {
             revision: "test-gate-v1".into(),
             sma_long: 6,
             sma_mid: 2,
@@ -815,11 +815,11 @@ fn regime_gating_changes_the_executed_path() {
             high_vol_annualized: None,
             low_vol_annualized: None,
         },
-        rules: crate::contracts::RegimeGateRule {
-            trend_up: crate::contracts::RegimeGateAction::Enabled,
-            trend_down: crate::contracts::RegimeGateAction::Disabled,
-            chop: crate::contracts::RegimeGateAction::Disabled,
-            unknown: crate::contracts::RegimeGateAction::Disabled,
+        rules: backcraft_contracts::RegimeGateRule {
+            trend_up: backcraft_contracts::RegimeGateAction::Enabled,
+            trend_down: backcraft_contracts::RegimeGateAction::Disabled,
+            chop: backcraft_contracts::RegimeGateAction::Disabled,
+            unknown: backcraft_contracts::RegimeGateAction::Disabled,
         },
     };
     let always = run(&plan, std::slice::from_ref(&xrp), &always_on);
@@ -1458,7 +1458,7 @@ fn portfolio_rejects_passive_execution_plans_fail_closed() {
     plan.spec.execution = ExecutionPolicy::PassiveBuy {
         offset_bps: BasisPoints::new(decimal("10")).expect("offset"),
         penetration_ticks: 1,
-        fill_fraction: crate::contracts::PassiveFraction::Half,
+        fill_fraction: backcraft_contracts::PassiveFraction::Half,
         ttl_execution_bars: 1,
         participation_cap: Weight::new(Decimal::ONE).expect("cap"),
     };
@@ -1494,7 +1494,7 @@ fn shared_portfolio_plans_refuse_per_model_execution_and_require_the_mode() {
     // A SHARED_PORTFOLIO plan must not run through per-model backtests...
     let btc = dataset("KRW-BTC", &FLAT_PRICES);
     let mut plan = plan(&["KRW-BTC"], StrategySpec::BuyAndHold);
-    plan.spec.capital_mode = Some(crate::contracts::CapitalMode::SharedPortfolio);
+    plan.spec.capital_mode = Some(backcraft_contracts::CapitalMode::SharedPortfolio);
     let admission = plan.admissions[0].clone();
     let result = run_model(
         &plan,
@@ -1536,7 +1536,7 @@ fn shared_portfolio_plans_refuse_per_model_execution_and_require_the_mode() {
 }
 
 fn setup_completion_costs(plan: &mut ResolvedPlan) {
-    plan.spec.capital_mode = Some(crate::contracts::CapitalMode::SharedPortfolio);
+    plan.spec.capital_mode = Some(backcraft_contracts::CapitalMode::SharedPortfolio);
     plan.spec.initial_cash = quote("300000");
     plan.spec.costs.buy_fee_bps = BasisPoints::new(decimal("5")).expect("fee");
     plan.spec.costs.sell_fee_bps = BasisPoints::new(decimal("5")).expect("fee");
@@ -1731,7 +1731,7 @@ fn single_market_portfolio_and_engine_reconcile_fills_fees_and_terminal_equity()
     .expect("single-market engine run should succeed");
 
     let mut portfolio_plan = engine_plan;
-    portfolio_plan.spec.capital_mode = Some(crate::contracts::CapitalMode::SharedPortfolio);
+    portfolio_plan.spec.capital_mode = Some(backcraft_contracts::CapitalMode::SharedPortfolio);
     let spec = portfolio_spec(
         "300000",
         &[("KRW-BTC", "1.00")],
@@ -1791,11 +1791,11 @@ fn single_market_portfolio_and_engine_reconcile_oco_protection_fills_and_equity(
     let mut engine_plan = plan(&["KRW-BTC"], StrategySpec::BuyAndHold);
     engine_plan.spec.capital_mode = None;
     engine_plan.spec.initial_cash = quote("300000");
-    engine_plan.spec.protection = Some(crate::contracts::PositionProtectionPolicy {
+    engine_plan.spec.protection = Some(backcraft_contracts::PositionProtectionPolicy {
         hard_stop_loss_bps: Some(500),
         take_profit_bps: Some(1_500),
         trailing_stop_bps: None,
-        intrabar_path: crate::contracts::IntrabarPathPolicy::PessimisticFirst,
+        intrabar_path: backcraft_contracts::IntrabarPathPolicy::PessimisticFirst,
     });
 
     let run_id = RunId::new("run-prot-eq").expect("run id");
@@ -1812,7 +1812,7 @@ fn single_market_portfolio_and_engine_reconcile_oco_protection_fills_and_equity(
     .expect("single-market engine protection run should succeed");
 
     let mut portfolio_plan = engine_plan;
-    portfolio_plan.spec.capital_mode = Some(crate::contracts::CapitalMode::SharedPortfolio);
+    portfolio_plan.spec.capital_mode = Some(backcraft_contracts::CapitalMode::SharedPortfolio);
     let spec = portfolio_spec(
         "300000",
         &[("KRW-BTC", "1.00")],

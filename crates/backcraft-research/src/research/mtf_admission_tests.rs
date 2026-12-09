@@ -2,12 +2,12 @@
 //! admission of recorded no-trade spans and missing decision bars, and causal
 //! digests across derived and native layouts.
 
-use crate::contracts::policy::{
+use backcraft_contracts::policy::{
     BoolExpr, CompareOp, FrozenPolicyRevision, NumericExpr, PolicyDefinition, PolicyIndicator,
     PolicyIndicatorKind, PolicyOrigin, PolicyProgram, PolicyRevisionRef, PolicyRule,
     PolicySignalExpiry, PolicyTarget, RulesProgram,
 };
-use crate::contracts::{
+use backcraft_contracts::{
     AdmissionStatus, AssetQuantity, CandleInterval, CandleObservation, CandleRecord,
     CausalExecutionPolicy, ContentHash, DatasetSnapshot, LabError, MarketId, ModelStatus, PriceKrw,
     QuoteAmount, ResolvedPlan, RunId, Side, StrategyKind, UtcRange, UtcTimestamp,
@@ -23,7 +23,7 @@ fn mtf_m1_observations() -> Vec<CandleObservation> {
             let open_time = UtcTimestamp(origin.0 + chrono::Duration::minutes(minute));
             let close = Decimal::from(100 + minute);
             CandleObservation {
-                id: crate::contracts::ObservationId::from_seed(&format!("mtf-m1-{minute}")),
+                id: backcraft_contracts::ObservationId::from_seed(&format!("mtf-m1-{minute}")),
                 candle: CandleRecord {
                     market: "KRW-BTC".into(),
                     interval: CandleInterval::M1,
@@ -142,7 +142,7 @@ fn run_mtf_layout(
     (
         ResolvedPlan,
         Vec<DatasetSnapshot>,
-        crate::contracts::ModelLedger,
+        backcraft_contracts::ModelLedger,
     ),
     Box<dyn std::error::Error>,
 > {
@@ -154,9 +154,9 @@ fn run_mtf_layout(
             (CandleInterval::M15, "dataset-mtf-m15"),
             (CandleInterval::H1, "dataset-mtf-h1"),
         ] {
-            let mut native = crate::contracts::resample(&m1, interval)?;
+            let mut native = backcraft_contracts::resample(&m1, interval)?;
             for (index, observation) in native.iter_mut().enumerate() {
-                observation.id = crate::contracts::ObservationId::from_seed(&format!(
+                observation.id = backcraft_contracts::ObservationId::from_seed(&format!(
                     "native-{interval:?}-{index}"
                 ));
                 observation.content_digest = ContentHash::of_value(&observation.candle)?;
@@ -195,8 +195,8 @@ fn mtf_plan(
 ) -> Result<ResolvedPlan, Box<dyn std::error::Error>> {
     let definition = mtf_definition(reverse_declarations);
     let reference = PolicyRevisionRef {
-        policy_id: crate::contracts::PolicyId::new("policy-mtf-closure")?,
-        revision_id: crate::contracts::PolicyRevisionId::new(if reverse_declarations {
+        policy_id: backcraft_contracts::PolicyId::new("policy-mtf-closure")?,
+        revision_id: backcraft_contracts::PolicyRevisionId::new(if reverse_declarations {
             "policy-revision-mtf-reversed"
         } else {
             "policy-revision-mtf"
@@ -223,7 +223,7 @@ fn mtf_plan(
     spec.strategies.clear();
     spec.policy_selections = vec![reference];
     spec.causal_execution = Some(CausalExecutionPolicy::DeclaredPolicyWarmup);
-    spec.capital_mode = Some(crate::contracts::CapitalMode::IndependentModels);
+    spec.capital_mode = Some(backcraft_contracts::CapitalMode::IndependentModels);
     spec.decision_interval = decision_interval;
     spec.execution_resolution = CandleInterval::M1;
     Ok(crate::planning::resolve_with_policies(
@@ -244,9 +244,9 @@ fn mtf_m1_with_no_trade_span(start: &str, end: &str) -> DatasetSnapshot {
         .collect();
     let missing = (end.0 - start.0).num_minutes();
     let mut dataset = mtf_dataset("dataset-mtf-m1-quiet", rows);
-    dataset.manifest.quality_issues = vec![crate::contracts::QualityIssue {
-        kind: crate::contracts::QualityKind::ZeroVolume,
-        severity: crate::contracts::QualitySeverity::Warning,
+    dataset.manifest.quality_issues = vec![backcraft_contracts::QualityIssue {
+        kind: backcraft_contracts::QualityKind::ZeroVolume,
+        severity: backcraft_contracts::QualitySeverity::Warning,
         market: MarketId::parse_upbit("KRW-BTC").expect("market"),
         start,
         end,
@@ -353,9 +353,10 @@ fn decision_interval_without_stored_bars_is_blocked_at_admission() {
 
     // Stored M5 bars next to the M1 execution data keep the same policy eligible.
     let m1 = mtf_m1_observations();
-    let mut native = crate::contracts::resample(&m1, CandleInterval::M5).expect("resample");
+    let mut native = backcraft_contracts::resample(&m1, CandleInterval::M5).expect("resample");
     for (index, observation) in native.iter_mut().enumerate() {
-        observation.id = crate::contracts::ObservationId::from_seed(&format!("native-m5-{index}"));
+        observation.id =
+            backcraft_contracts::ObservationId::from_seed(&format!("native-m5-{index}"));
         observation.content_digest = ContentHash::of_value(&observation.candle).expect("digest");
         observation.constituent_ids.clear();
     }
@@ -475,7 +476,7 @@ fn h1_m15_m5_policy_runs_on_m1_for_derived_and_native_layouts() {
     future.candle.open_time_utc = derived_plan.spec.range.end();
     future.candle.close_time_utc =
         UtcTimestamp(derived_plan.spec.range.end().0 + chrono::Duration::minutes(1));
-    future.id = crate::contracts::ObservationId::from_seed("future-m1");
+    future.id = backcraft_contracts::ObservationId::from_seed("future-m1");
     future.content_digest = ContentHash::of_bytes(b"future-m1");
     with_future[0].observations.push(future);
     assert_eq!(

@@ -121,7 +121,7 @@ pub fn segmented_replay_fixture() -> Result<
         },
         observations,
     };
-    let plan = spot_lab::planning::resolve_with_policies(
+    let plan = backcraft_research::planning::resolve_with_policies(
         &spec,
         std::slice::from_ref(&dataset),
         None,

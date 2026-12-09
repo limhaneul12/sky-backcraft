@@ -624,7 +624,7 @@ impl JobService {
                     ));
                 }
                 if let Some(split_at) = request.split_at_utc {
-                    crate::portfolio::validate_split(&plan.resolved, split_at)?;
+                    backcraft_research::portfolio::validate_split(&plan.resolved, split_at)?;
                 }
             }
             JobPayload::Export { .. } | JobPayload::Verify { .. } => {}
@@ -1136,7 +1136,7 @@ impl JobService {
             return Err(LabError::InputHashMismatch("frozen plan mismatch".into()));
         }
         if let Some(split_at) = request.split_at_utc {
-            crate::portfolio::validate_split(&stored.resolved, split_at)?;
+            backcraft_research::portfolio::validate_split(&stored.resolved, split_at)?;
         }
         let (datasets, _evidence) =
             crate::plan_preparation::load_inputs(&self.inner.database, &stored.resolved.spec)
@@ -1151,7 +1151,7 @@ impl JobService {
         let (ledger, benchmarks) = tokio::task::spawn_blocking(move || {
             let cancelled = || token.is_cancelled();
             let ledger = if let Some(split_at) = split_at {
-                crate::portfolio::run_portfolio_split_continuous(
+                backcraft_research::portfolio::run_portfolio_split_continuous(
                     &plan,
                     &datasets,
                     &spec,
@@ -1162,7 +1162,7 @@ impl JobService {
                     split_at,
                 )?
             } else {
-                crate::portfolio::run_portfolio(
+                backcraft_research::portfolio::run_portfolio(
                     &plan,
                     &datasets,
                     &spec,
@@ -1172,8 +1172,9 @@ impl JobService {
                     &cancelled,
                 )?
             };
-            let benchmarks =
-                crate::portfolio::portfolio_benchmarks(&plan, &datasets, &spec, &ledger)?;
+            let benchmarks = backcraft_research::portfolio::portfolio_benchmarks(
+                &plan, &datasets, &spec, &ledger,
+            )?;
             Ok::<_, LabError>((
                 ledger,
                 serde_json::to_value(&benchmarks).map_err(|error| {
@@ -1389,7 +1390,7 @@ impl JobService {
                 let blocked = bundle.models.len() - completed;
                 let count = u64::try_from(bundle.models.len())
                     .map_err(|_| LabError::ResourceLimit("model count overflow".into()))?;
-                let causal_digest = crate::research::causal_input_digest_with_cache(
+                let causal_digest = backcraft_research::research::causal_input_digest_with_cache(
                     &bundle.plan,
                     &bundle.datasets,
                     bundle.evidence.as_ref(),

@@ -2,7 +2,7 @@
 
 pub mod counterfactual;
 
-use crate::contracts::{
+use backcraft_contracts::{
     ContentHash, CostPolicy, DatasetSnapshot, EligibleEvidence, EvidenceSnapshot, ExperimentSpec,
     FrozenPolicyRevision, FrozenResearchSuite, LabError, MAX_RUN_EVENTS, MAX_SUITE_CELLS,
     MAX_SUITE_FOLDS, MAX_SUITE_RUNS, MAX_SUITE_SCENARIOS, ModelStatus, ObservationId,
@@ -16,7 +16,7 @@ use rust_decimal::Decimal;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub use crate::contracts::{PLANNED_BYTES_PER_EVENT, UnavailableCandidate};
+pub use backcraft_contracts::{PLANNED_BYTES_PER_EVENT, UnavailableCandidate};
 
 #[cfg(test)]
 mod cross_market_tests;
@@ -29,7 +29,7 @@ mod tests;
 #[derive(Debug, Clone, Serialize)]
 pub struct ResearchGeometry {
     pub scenarios: Vec<CostPolicy>,
-    pub folds: Vec<crate::contracts::WalkForwardFold>,
+    pub folds: Vec<backcraft_contracts::WalkForwardFold>,
     pub planned_runs: u32,
     pub planned_comparison_cells: u32,
     pub estimated_events: u64,
@@ -43,11 +43,11 @@ pub struct ResearchGeometry {
 /// Returns the create-time validation error for structurally invalid requests.
 pub fn plan_suite(
     request: &ResearchSuiteRequest,
-) -> Result<crate::contracts::SuitePlanReport, LabError> {
+) -> Result<backcraft_contracts::SuitePlanReport, LabError> {
     let candidates = u64::try_from(request.template.policy_selections.len())
         .map_err(|_| LabError::ResourceLimit("candidate count exceeds u64".into()))?;
     let shape = plan_suite_shape(request, candidates)?;
-    Ok(crate::contracts::SuitePlanReport {
+    Ok(backcraft_contracts::SuitePlanReport {
         candidates: u32::try_from(shape.candidates)
             .map_err(|_| LabError::ResourceLimit("candidate count exceeds u32".into()))?,
         markets: u32::try_from(shape.markets)
@@ -105,7 +105,7 @@ struct CausalInputProjection<'a> {
 struct CausalConfigProjection<'a> {
     spec_without_input_ids: ExperimentSpec,
     policy_revisions: &'a [FrozenPolicyRevision],
-    admissions: &'a [crate::contracts::ModelAdmission],
+    admissions: &'a [backcraft_contracts::ModelAdmission],
 }
 
 #[derive(Serialize)]
@@ -117,7 +117,7 @@ struct CausalObservation<'a> {
 #[derive(Serialize)]
 struct CausalEvidence {
     market: String,
-    decision_time: crate::contracts::UtcTimestamp,
+    decision_time: backcraft_contracts::UtcTimestamp,
     eligible: Vec<CausalEligibleEvidence>,
 }
 
@@ -144,8 +144,8 @@ pub fn expand_geometry(request: &ResearchSuiteRequest) -> Result<ResearchGeometr
     request.template.validate()?;
     if request.template.schema_version != "3.0"
         || request.template.causal_execution
-            != Some(crate::contracts::CausalExecutionPolicy::DeclaredPolicyWarmup)
-        || request.template.pit_policy != crate::contracts::PitPolicy::StrictPit
+            != Some(backcraft_contracts::CausalExecutionPolicy::DeclaredPolicyWarmup)
+        || request.template.pit_policy != backcraft_contracts::PitPolicy::StrictPit
     {
         return Err(LabError::InvalidConfig(
             "research suites require v3 declared-policy warmup and STRICT_PIT".into(),
@@ -310,8 +310,8 @@ pub fn causal_input_digest_with_cache(
     }
     if plan.spec.schema_version != "3.0"
         || plan.spec.causal_execution
-            != Some(crate::contracts::CausalExecutionPolicy::DeclaredPolicyWarmup)
-        || plan.spec.pit_policy != crate::contracts::PitPolicy::StrictPit
+            != Some(backcraft_contracts::CausalExecutionPolicy::DeclaredPolicyWarmup)
+        || plan.spec.pit_policy != backcraft_contracts::PitPolicy::StrictPit
     {
         return Err(LabError::InvalidConfig(
             "causal input digest requires a v3 STRICT_PIT plan".into(),
@@ -325,7 +325,7 @@ pub fn causal_input_digest_with_cache(
     let mut observations = BTreeMap::<ObservationId, ContentHash>::new();
     let mut evidence_points = BTreeMap::new();
     for admission in &plan.admissions {
-        if admission.status != crate::contracts::AdmissionStatus::Eligible {
+        if admission.status != backcraft_contracts::AdmissionStatus::Eligible {
             continue;
         }
         let market_code = admission.market.code();
@@ -461,8 +461,8 @@ pub fn causal_input_digest_with_cache(
 
 fn insert_causal_observations(
     output: &mut BTreeMap<ObservationId, ContentHash>,
-    observations: &[crate::contracts::CandleObservation],
-    include: impl Fn(&crate::contracts::CandleObservation) -> bool,
+    observations: &[backcraft_contracts::CandleObservation],
+    include: impl Fn(&backcraft_contracts::CandleObservation) -> bool,
 ) -> Result<(), LabError> {
     for observation in observations
         .iter()
@@ -694,7 +694,7 @@ pub fn summarize(record: &SuiteRecord) -> SuiteSummary {
     }
 }
 
-fn fold_winner_consistency(folds: &[crate::contracts::WalkForwardFold]) -> Option<f64> {
+fn fold_winner_consistency(folds: &[backcraft_contracts::WalkForwardFold]) -> Option<f64> {
     let mut counts = BTreeMap::<&PolicyRevisionRef, usize>::new();
     let mut decided = 0_usize;
     for winner in folds.iter().filter_map(|fold| fold.winner.as_ref()) {
@@ -711,9 +711,9 @@ fn fold_winner_consistency(folds: &[crate::contracts::WalkForwardFold]) -> Optio
 #[must_use]
 pub fn evaluate_suite_stability(
     record: &SuiteRecord,
-    comparisons: &[crate::contracts::SuiteComparisonRow],
-) -> crate::contracts::SuiteStabilityMetrics {
-    use crate::contracts::{MetricValue, NullReason, SuiteStabilityMetrics};
+    comparisons: &[backcraft_contracts::SuiteComparisonRow],
+) -> backcraft_contracts::SuiteStabilityMetrics {
+    use backcraft_contracts::{MetricValue, NullReason, SuiteStabilityMetrics};
     use rust_decimal::prelude::ToPrimitive;
 
     let winner_consistency_ratio = fold_winner_consistency(&record.folds).map_or_else(
@@ -880,7 +880,7 @@ fn walk_forward_folds(
     evaluation_bars: u32,
     step_bars: u32,
     embargo_bars: u32,
-) -> Result<(Vec<crate::contracts::WalkForwardFold>, Option<UtcRange>), LabError> {
+) -> Result<(Vec<backcraft_contracts::WalkForwardFold>, Option<UtcRange>), LabError> {
     if selection_bars == 0 || evaluation_bars == 0 || step_bars < evaluation_bars {
         return Err(LabError::InvalidConfig(
             "walk-forward requires positive selection/evaluation and step >= evaluation bars"
@@ -899,7 +899,7 @@ fn walk_forward_folds(
             break;
         }
         let index = u32_count(folds.len(), "walk-forward folds")?;
-        folds.push(crate::contracts::WalkForwardFold {
+        folds.push(backcraft_contracts::WalkForwardFold {
             index,
             selection_range: UtcRange::new(selection_start, selection_end)?,
             evaluation_range: UtcRange::new(evaluation_start, evaluation_end)?,
@@ -928,7 +928,7 @@ fn walk_forward_folds(
 
 fn estimate_suite_events(
     request: &ResearchSuiteRequest,
-    folds: &[crate::contracts::WalkForwardFold],
+    folds: &[backcraft_contracts::WalkForwardFold],
     scenario_count: usize,
 ) -> Result<u64, LabError> {
     let candidates = request.template.policy_selections.len();
@@ -1041,7 +1041,7 @@ fn validate_case_geometry(record: &SuiteRecord, case: &SuiteCase) -> Result<(), 
 fn fold(
     record: &SuiteRecord,
     fold_index: Option<u32>,
-) -> Result<&crate::contracts::WalkForwardFold, LabError> {
+) -> Result<&backcraft_contracts::WalkForwardFold, LabError> {
     let index = fold_index
         .ok_or_else(|| LabError::InputHashMismatch("walk-forward case lacks fold index".into()))?;
     record
@@ -1188,7 +1188,7 @@ fn index_training_rows<'a>(
         .template
         .markets
         .iter()
-        .map(crate::contracts::MarketId::code)
+        .map(backcraft_contracts::MarketId::code)
         .collect::<BTreeSet<_>>();
     let mut indexed = BTreeMap::new();
     for row in rows {

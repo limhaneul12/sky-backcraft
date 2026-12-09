@@ -1,16 +1,16 @@
 //! Cross-market policies through plan admission: strict causality, point-in-time
 //! invariance of the causal digest and fail-closed admission.
 
-use crate::contracts::policy::{
+use backcraft_contracts::policy::{
     BoolExpr, CompareOp, NumericExpr, PolicyDefinition, PolicyIndicator, PolicyIndicatorKind,
     PolicyProgram, PolicyTarget, RulesProgram,
 };
-use crate::contracts::policy::{PolicyRule, PolicySignalExpiry};
-use crate::contracts::{
+use backcraft_contracts::policy::{PolicyRule, PolicySignalExpiry};
+use backcraft_contracts::{
     AdmissionStatus, CandleInterval, CandleObservation, ContentHash, DatasetSnapshot,
     FrozenPolicyRevision, LabError, MarketId, ObservationId, ReasonCode, UtcTimestamp, Weight,
 };
-use crate::contracts::{AssetQuantity, PriceKrw, QuoteAmount};
+use backcraft_contracts::{AssetQuantity, PriceKrw, QuoteAmount};
 use backcraft_engine::policy_engine::test_support::{revision_for, time};
 use backcraft_engine::policy_engine::{PolicyEvaluator, PreparedBarCache};
 use chrono::Duration;
@@ -23,7 +23,7 @@ use rust_decimal::Decimal;
 )]
 fn cross_market_backtest_enforces_strict_causality_pit_invariance_and_fail_closed_admission()
 -> Result<(), Box<dyn std::error::Error>> {
-    use crate::contracts::{
+    use backcraft_contracts::{
         BasisPoints, CausalExecutionPolicy, CollectRequest, CostPolicy, DatasetId, DatasetManifest,
         DatasetStatus, EvidenceUnavailablePolicy, ExecutionPolicy, ExperimentSpec,
         MarketDataOrigin, MarketRuleSnapshot, PitPolicy, PolicyId, PolicyOrigin, PolicyRevisionId,
@@ -72,7 +72,7 @@ fn cross_market_backtest_enforces_strict_causality_pit_invariance_and_fail_close
         condition_roles: Vec::new(),
     };
     let policy_def = PolicyDefinition {
-        schema_version: crate::contracts::POLICY_SCHEMA_VERSION.into(),
+        schema_version: backcraft_contracts::POLICY_SCHEMA_VERSION.into(),
         name: "xrp_with_btc_h1_filter".into(),
         description: "cross-market causal BTC H1 SMA(2) regime filter".into(),
         program: PolicyProgram::Rules { program },
@@ -395,7 +395,7 @@ fn cross_market_backtest_enforces_strict_causality_pit_invariance_and_fail_close
     let buy_fills: Vec<_> = ledger
         .fills
         .iter()
-        .filter(|fill| fill.side == crate::contracts::Side::Buy)
+        .filter(|fill| fill.side == backcraft_contracts::Side::Buy)
         .collect();
     assert_eq!(buy_fills.len(), 1);
     assert_eq!(
@@ -467,7 +467,7 @@ fn make_cross_bar(
 ) -> Result<CandleObservation, LabError> {
     let close_time = UtcTimestamp(open.0 + interval.duration());
     let price = PriceKrw::new(Decimal::from(close_price))?;
-    let candle = crate::contracts::CandleRecord {
+    let candle = backcraft_contracts::CandleRecord {
         market: market.code(),
         interval,
         open_time_utc: open,
@@ -480,7 +480,7 @@ fn make_cross_bar(
         quote_turnover: QuoteAmount::new(Decimal::from(close_price * 10_000))?,
         completed: true,
     };
-    let digest = crate::contracts::observation_digest(&candle)?;
+    let digest = backcraft_contracts::observation_digest(&candle)?;
     Ok(CandleObservation {
         id: ObservationId::new(id)?,
         candle,

@@ -6,8 +6,8 @@ use crate::contracts::{
     ContentHash, DatasetSnapshot, EvidenceSnapshot, ExperimentSpec, LabError, PlanRequest,
     ResolvedPlan, dataset_digests, dataset_id,
 };
-use crate::planning::resolve_with_policies;
 use crate::storage::owner::DatabaseHandle;
+use backcraft_research::planning::resolve_with_policies;
 
 /// Read and verify frozen input objects before exposing an executable plan.
 ///
@@ -21,7 +21,9 @@ pub async fn prepare(
 ) -> Result<ResolvedPlan, LabError> {
     let mut plan = prepare_with_causal_digest(database, request).await?.0;
     plan.warnings
-        .extend(crate::planning::latency_rounding_warning(&plan.spec));
+        .extend(backcraft_research::planning::latency_rounding_warning(
+            &plan.spec,
+        ));
     Ok(plan)
 }
 
@@ -49,7 +51,8 @@ pub(crate) async fn prepare_with_causal_digest(
         })
         .await?;
     let plan = resolve_with_policies(&request.spec, &datasets, evidence.as_ref(), &policies)?;
-    let causal_digest = crate::research::causal_input_digest(&plan, &datasets, evidence.as_ref())?;
+    let causal_digest =
+        backcraft_research::research::causal_input_digest(&plan, &datasets, evidence.as_ref())?;
     let saved = plan.clone();
     database
         .call("save_plan", move |store| store.save_plan(&request, &saved))

@@ -4,7 +4,7 @@
 //! run's own drawdown never samples.
 
 use super::{FLAT_PRICES, dataset, decimal, plan, portfolio_spec, run, time};
-use crate::contracts::{
+use backcraft_contracts::{
     ArbitrationPolicy, BenchmarkDrawdownMethod, BenchmarkKind, BenchmarkResult, CandleInterval,
     MarketId, StrategySpec, UtcRange,
 };

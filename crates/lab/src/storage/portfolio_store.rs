@@ -146,7 +146,7 @@ impl Store {
             ));
         }
         if let Some(split_at) = request.split_at_utc {
-            crate::portfolio::validate_split(&stored_plan.resolved, split_at)?;
+            backcraft_research::portfolio::validate_split(&stored_plan.resolved, split_at)?;
         }
         let projections =
             crate::reporting::portfolio_projection::build(ledger, &stored_plan.resolved)?;

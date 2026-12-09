@@ -1,6 +1,6 @@
 //! Typed dataset admission and frozen input planning; no strategy interpretation.
 
-use crate::contracts::{
+use backcraft_contracts::{
     AdmissionStatus, BacktestPreflightResponse, CandleInterval, ContentHash, DatasetId,
     DatasetSnapshot, EvidenceSnapshot, ExperimentSpec, FrozenPolicyRevision, LabError, LimitItem,
     LimitReport, MAX_DATASET_ROWS, MarketId, ModelAdmission, ModelId, PlanId, PolicyRevisionRef,
@@ -124,7 +124,7 @@ pub fn resolve_with_policies(
 fn base_plan_warnings(spec: &ExperimentSpec) -> Vec<String> {
     let mut warnings =
         vec!["HISTORICAL_REPLAY / BAR_CLOSE_ASSUMED; all fills are SIMULATED_ONLY".into()];
-    if spec.capital_mode != Some(crate::contracts::CapitalMode::SharedPortfolio) {
+    if spec.capital_mode != Some(backcraft_contracts::CapitalMode::SharedPortfolio) {
         warnings.push(
             "independent cash account for each asset-strategy; not a shared-capital portfolio"
                 .into(),
@@ -423,7 +423,7 @@ fn data_reasons(
         &mut reasons,
     );
 
-    if spec.capital_mode != Some(crate::contracts::CapitalMode::SharedPortfolio) {
+    if spec.capital_mode != Some(backcraft_contracts::CapitalMode::SharedPortfolio) {
         // Per-model ledgers persist decision and execution bars by stored
         // observation id; a bar resampled at run time has no stored row.
         for (role, interval) in [
@@ -496,7 +496,7 @@ fn check_prepared_stream(
     interval: CandleInterval,
     window: impl Into<backcraft_engine::policy_engine::SourceWindow>,
     reasons: &mut Vec<String>,
-) -> Option<Vec<crate::contracts::CandleObservation>> {
+) -> Option<Vec<backcraft_contracts::CandleObservation>> {
     let window = window.into();
     let range = window.range();
     match backcraft_engine::policy_engine::prepare_interval_bars(datasets, market, interval, window)
@@ -566,7 +566,7 @@ fn has_coverage(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contracts::{
+    use backcraft_contracts::{
         AssetQuantity, BasisPoints, CandleInterval, CapitalMode, CostPolicy, DatasetId,
         EvidenceUnavailablePolicy, ExecutionPolicy, MarketId, MarketRuleSnapshot, PriceKrw,
         QuoteAmount, ReportClock, RuleProvenance, RuleSnapshotId, SCHEMA_VERSION, StrategySpec,
@@ -629,7 +629,7 @@ mod tests {
             market_rules_history: Vec::new(),
             terminal_policy: TerminalPolicy::LiquidateScenario,
             evidence_snapshot_id: None,
-            pit_policy: crate::contracts::PitPolicy::StrictPit,
+            pit_policy: backcraft_contracts::PitPolicy::StrictPit,
             evidence_unavailable: EvidenceUnavailablePolicy::CashWithMatchedControl,
             report_clock: ReportClock {
                 timezone: "UTC".into(),
