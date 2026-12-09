@@ -34,6 +34,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 const LIVEOPS_SESSION_LIST_LIMIT: u32 = 50;
+/// Session pages the roster reads before reporting `roster_truncated`.
+const LIVEOPS_SESSION_SCAN_PAGES: usize = 20;
 const LIVEOPS_LEDGER_LIMIT: u32 = 50;
 const LIVEOPS_DECISION_LIMIT: usize = 20;
 const LIVEOPS_DECISION_LOOKBACK_HOURS: i64 = 48;
@@ -313,6 +315,10 @@ pub struct LiveOpsBundleResponse {
     pub trading_control: Option<TradingControlStatus>,
     pub live_order_control: Option<LiveOrderControlResponse>,
     pub roster: Vec<LiveRosterRowDto>,
+    /// True when sessions beyond the scan bound (`LIVEOPS_SESSION_SCAN_PAGES`
+    /// pages of `LIVEOPS_SESSION_LIST_LIMIT`, newest first) were not read, so
+    /// older LIVE sessions may be missing from `roster`.
+    pub roster_truncated: bool,
     pub active_session: Option<AutomationSessionView>,
     pub active_strategy_name: Option<String>,
     pub dashboard: Option<AutomationOperationalDashboard>,
@@ -426,8 +432,8 @@ pub(super) async fn live_ops_bundle(
 
     let realtime_status = state.jobs.as_ref().map(JobService::realtime_status);
 
-    let sessions_page = match load_automation_sessions(&state, now).await {
-        Ok(page) => page,
+    let (sessions, roster_truncated) = match load_automation_sessions(&state, now).await {
+        Ok(read) => read,
         Err(error) => return super::lab_error_response(&error),
     };
 
@@ -446,7 +452,7 @@ pub(super) async fn live_ops_bundle(
         Err(error) => return super::lab_error_response(&error),
     };
 
-    let roster = build_live_roster(&sessions_page.items, &policy_names, live_send_state.state);
+    let roster = build_live_roster(&sessions, &policy_names, live_send_state.state);
 
     let selected_row = select_active_roster_row(&roster, request.selected_session_id.as_deref());
     let active_strategy_name = selected_row.map(|row| row.strategy_name.clone());
@@ -543,6 +549,7 @@ pub(super) async fn live_ops_bundle(
         trading_control,
         live_order_control,
         roster,
+        roster_truncated,
         active_session,
         active_strategy_name,
         dashboard,
@@ -558,14 +565,47 @@ pub(super) async fn live_ops_bundle(
     super::json_response(StatusCode::OK, &response)
 }
 
+/// Sessions of every mode, newest first, read page by page so LIVE sessions
+/// behind newer MOCK ones are not dropped. Reads at most
+/// `LIVEOPS_SESSION_SCAN_PAGES` pages; the flag is true when sessions remain
+/// unread. A session seen twice (pages shift when one starts meanwhile) is
+/// kept once.
 async fn load_automation_sessions(
     state: &super::DesktopApiState,
+    now: UtcTimestamp,
+) -> Result<(Vec<AutomationSessionView>, bool), LabError> {
+    let mut sessions = Vec::new();
+    let mut seen = HashSet::new();
+    let mut offset = 0;
+    for _ in 0..LIVEOPS_SESSION_SCAN_PAGES {
+        let page = load_automation_session_page(state, offset, now).await?;
+        for session in page.items {
+            if seen.insert(session.session_id.clone()) {
+                sessions.push(session);
+            }
+        }
+        match page.next_offset {
+            Some(next) if next > offset => offset = next,
+            Some(_) => {
+                return Err(LabError::DataCorrupt(
+                    "automation session page did not advance".into(),
+                ));
+            }
+            None => return Ok((sessions, false)),
+        }
+    }
+    Ok((sessions, true))
+}
+
+async fn load_automation_session_page(
+    state: &super::DesktopApiState,
+    offset: u32,
     now: UtcTimestamp,
 ) -> Result<AutomationSessionPage, LabError> {
     if let Some(jobs) = &state.jobs {
         let value = jobs
             .automation_session_query(AutomationSessionQuery::List {
-                offset: 0,
+                offset,
                 limit: LIVEOPS_SESSION_LIST_LIMIT,
             })
             .await?;
@@ -575,7 +615,7 @@ async fn load_automation_sessions(
         .database
         .call("desktop_ui_live_ops_sessions", move |store| {
             store.automation_list_sessions_with_policy(
-                0,
+                offset,
                 LIVEOPS_SESSION_LIST_LIMIT,
                 now,
                 LiveExecutionPolicy::Disabled,
@@ -2887,6 +2927,8 @@ fn ratio_percent_u32(used: Option<u32>, limit: Option<u32>) -> Option<f64> {
 mod tests {
     #[path = "../desktop_liveops_live_send_tests.rs"]
     mod live_send;
+    #[path = "../desktop_liveops_roster_scan_tests.rs"]
+    mod roster_scan;
 
     use super::{
         ConditionOutcomeStatusDto, ConditionOutcomeToneDto, GateCellIdDto, GateRawReasonDto,
