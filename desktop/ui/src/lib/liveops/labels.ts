@@ -154,7 +154,7 @@ export function labelOfConditionReason(reason: PolicyConditionReason | string): 
     case 'RISK_LIMIT_BLOCKED':
       return '위험 한도 차단';
     default:
-      return '기타 사유';
+      return `알 수 없는 사유 (${reason})`;
   }
 }
 
@@ -252,7 +252,8 @@ export function labelOfConditionTraceCapture(capture: string | null | undefined)
   }
 }
 
-function labelOfRawBlockCode(code: string): string {
+/** The Korean label of a backend block code, or `null` when this build does not know the code. */
+export function knownBlockCodeLabel(code: string): string | null {
   if (code.startsWith('FINALIZED_FEED_NOT_FRESH')) {
     return '확정 시세 지연';
   }
@@ -306,8 +307,13 @@ function labelOfRawBlockCode(code: string): string {
     case 'EFFECT_AUTHORIZATION_BLOCKED':
       return '실행 권한 차단';
     default:
-      return '기타 사유';
+      return null;
   }
+}
+
+/** An unknown code is shown as itself, never as a generic \"other reason\". */
+function labelOfRawBlockCode(code: string): string {
+  return knownBlockCodeLabel(code) ?? `알 수 없는 사유 (${code})`;
 }
 
 export function labelOfBlockReason(reason: EntryBlockCategory | string): string {
@@ -322,25 +328,23 @@ export function labelOfBlockReason(reason: EntryBlockCategory | string): string 
     return labelOfRawBlockCode(reason.ADMISSION_BLOCKED.reason);
   }
   if ('DATA_BLOCKED_OR_STALE' in reason) {
-    const mapped = labelOfRawBlockCode(reason.DATA_BLOCKED_OR_STALE.detail);
-    return mapped === '기타 사유' ? '시세 지연 또는 중단' : mapped;
+    return knownBlockCodeLabel(reason.DATA_BLOCKED_OR_STALE.detail) ?? '시세 지연 또는 중단';
   }
   if ('INSUFFICIENT_RISK_BUDGET' in reason) {
-    const mapped = labelOfRawBlockCode(reason.INSUFFICIENT_RISK_BUDGET.reason);
-    return mapped === '기타 사유' ? '위험 한도 소진' : mapped;
+    return knownBlockCodeLabel(reason.INSUFFICIENT_RISK_BUDGET.reason) ?? '위험 한도 소진';
   }
-  return '기타 사유';
+  return '알 수 없는 사유';
 }
 
 export function isKnownBlockReason(reason: EntryBlockCategory | string): boolean {
   if (typeof reason === 'string') {
-    return labelOfRawBlockCode(reason) !== '기타 사유';
+    return knownBlockCodeLabel(reason) !== null;
   }
   if ('POLICY_ENTRY_LIMIT_EXHAUSTED' in reason) {
     return true;
   }
   if ('ADMISSION_BLOCKED' in reason) {
-    return labelOfRawBlockCode(reason.ADMISSION_BLOCKED.reason) !== '기타 사유';
+    return knownBlockCodeLabel(reason.ADMISSION_BLOCKED.reason) !== null;
   }
   if ('DATA_BLOCKED_OR_STALE' in reason) {
     return true;

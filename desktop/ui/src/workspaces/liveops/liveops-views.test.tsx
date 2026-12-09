@@ -881,7 +881,7 @@ describe('LiveOpsWorkspace — 1-trip /desktop/ui/live-ops-bundle binding & lazy
     expect(screen.getByText(/S3 RSI 눌림목/)).toBeInTheDocument();
     const gateSection = screen.getByLabelText('신규 진입 준비도');
     expect(
-      within(gateSection).getByText('신규 진입 보류 · 사유 1건 — 실주문 전송 꺼짐'),
+      within(gateSection).getByText('신규 진입 보류 · 실주문 전송이 꺼져 있습니다'),
     ).toBeInTheDocument();
     expect(within(gateSection).queryByText('₩5,000')).not.toBeInTheDocument();
     expect(within(gateSection).getAllByText('••••••').length).toBeGreaterThanOrEqual(2);

@@ -1130,7 +1130,7 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
     expect(within(gateSection).getByText('2 / 3회')).toBeInTheDocument();
     await waitFor(() =>
       expect(
-        within(gateSection).getByText('신규 진입 보류 · 사유 1건 — 실주문 전송 꺼짐'),
+        within(gateSection).getByText('신규 진입 보류 · 실주문 전송이 꺼져 있습니다'),
       ).toBeInTheDocument(),
     );
 

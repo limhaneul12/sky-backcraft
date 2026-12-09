@@ -810,7 +810,11 @@ export function LiveOpsWorkspace() {
               <PositionManagementBanner management={positionManagement} nowMs={nowMs} />
             ) : null}
 
-            <ReadinessGate model={gateModel} />
+            <ReadinessGate
+              model={gateModel}
+              accountFlow={activeSession.account_risk?.external_account_flow ?? null}
+              balanceMasked={balanceMasked}
+            />
 
             <div
               className="shrink-0 overflow-hidden"

@@ -509,7 +509,7 @@ const NOT_RESUMABLE_RECOVERY: ReadonlySet<string> = new Set([
   'PROVIDER_ABSENCE_CONFIRMATION_TIMEOUT',
 ]);
 
-function recoveryRestore(code: string | null): string {
+export function recoveryRestore(code: string | null): string {
   if (code === null) return '복구 사유가 기록되지 않았습니다. 세션 상태를 확인하고, 해소되지 않으면 새 세션을 시작하세요';
   const head = recoveryHead(code);
   if (NOT_RESUMABLE_RECOVERY.has(head)) {
