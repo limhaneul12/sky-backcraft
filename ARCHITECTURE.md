@@ -87,7 +87,7 @@ behaviour. Every stage is accepted only if:
 | Stage | Content | State |
 |---|---|---|
 | 1 | Extract `backcraft-contracts` | done |
-| 2 | Move pure helpers into contracts; move decision-analysis DTOs to reporting and feed telemetry to market | planned |
+| 2 | Move pure helpers into contracts; move decision-analysis DTOs to reporting and feed telemetry to market | done |
 | 3 | Merge the database owner into storage | planned |
 | 4 | Move control services to the runtime; split planning and collection publish paths | planned |
 | 5 | Relocate tests that would create dev-dependency cycles | planned |
