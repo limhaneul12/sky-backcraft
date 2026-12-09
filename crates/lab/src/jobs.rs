@@ -1,6 +1,5 @@
 //! Durable SQLite queue, one owned runner, and explicit cancellation acknowledgements.
 
-#[path = "automation/service.rs"]
 mod automation_service;
 mod coordinator;
 #[cfg(test)]

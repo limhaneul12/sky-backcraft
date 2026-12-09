@@ -30,11 +30,9 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 #[cfg(test)]
-#[path = "tests/live_mcp_tests.rs"]
 mod live_mcp_tests;
 
 #[cfg(test)]
-#[path = "tests/chaos_mock.rs"]
 mod chaos_mock;
 
 fn position(quantity: &str, weight: &str, equity: &str) -> AutomationAccountPosition {

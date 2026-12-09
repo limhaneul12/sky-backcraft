@@ -4916,14 +4916,11 @@ fn bounded_reason(reason: &str) -> String {
 }
 
 #[cfg(test)]
-#[path = "service/tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "service/gap_tests.rs"]
 mod gap_tests;
 #[cfg(test)]
-#[path = "service/position_journey_tests.rs"]
 mod position_journey_tests;
 
 #[cfg(test)]
