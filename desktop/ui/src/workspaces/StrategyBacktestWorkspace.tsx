@@ -29,8 +29,8 @@ import { McpToolError } from '@/lib/api';
 import {
   decimalSign,
   formatKrw,
+  formatClock,
   formatPercentFromRatio,
-  formatUtcShort,
   triggerCsvDownload,
 } from '@/lib/decimal';
 import { useWorkbench } from '@/state/workbench';
@@ -43,6 +43,12 @@ import {
   StatusBadge,
 } from '@/components/ui/Primitives';
 import { ResearchMultiPaneChart } from '@/components/ResearchMultiPaneChart';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { DirectionValue } from '@/components/ui/DirectionValue';
+import { EvidenceLine } from '@/components/ui/EvidenceLine';
+import { OverflowMenu } from '@/components/ui/OverflowMenu';
+import { deriveQueryStatus, QueryState } from '@/components/ui/QueryState';
+import { StatusGlyph } from '@/components/ui/StatusGlyph';
 
 type OriginFilter = 'all' | 'user' | 'builtin';
 type LedgerSection = 'fills' | 'orders' | 'episodes' | 'signals';
@@ -209,7 +215,7 @@ function formatRunOptionLabel(
   const firstRef = run.policy_revisions?.[0];
   const policyLabel = firstRef ? policyNameById.get(firstRef.policy_id) : null;
   const statusLabel = JOB_STATUS_KO[run.status] ?? run.status;
-  const dateLabel = formatUtcShort(run.created_at);
+  const dateLabel = formatClock(run.created_at);
   return policyLabel
     ? `${dateLabel} · ${policyLabel} (${statusLabel})`
     : `${dateLabel} · 모델 ${run.model_count}개 (${statusLabel})`;
@@ -236,6 +242,7 @@ export function StrategyBacktestWorkspace() {
     setFocusedPolicyId,
     inspectEvidence,
     pushToast,
+    balanceMasked,
   } = useWorkbench();
   const queryClient = useQueryClient();
 
@@ -250,6 +257,10 @@ export function StrategyBacktestWorkspace() {
   const [showDefinition, setShowDefinition] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  // Tier T2: every delete names what goes and how many before it runs.
+  const [confirm, setConfirm] = useState<
+    { kind: 'prune' } | { kind: 'policy'; policy: PolicyOverviewEntry } | { kind: 'run' } | null
+  >(null);
 
   const ledgerParentRef = useRef<HTMLDivElement>(null);
 
@@ -482,6 +493,23 @@ export function StrategyBacktestWorkspace() {
     bundleQuery.data?.equity_chart?.max_drawdown_ratio ??
     null;
 
+  const policiesStatus = deriveQueryStatus({
+    isPending: policiesQuery.isPending,
+    isError: policiesQuery.isError,
+    hasData: policiesQuery.data !== undefined,
+    isEmpty: policies.length === 0,
+  });
+  const runsStatus = deriveQueryStatus({
+    isPending: runsQuery.isPending,
+    isError: runsQuery.isError,
+    hasData: runsQuery.data !== undefined,
+    isEmpty: runs.length === 0,
+  });
+  const bundleFailed = bundleQuery.isError && !bundleQuery.data;
+  const bundleReceivedAt =
+    bundleQuery.dataUpdatedAt > 0 ? new Date(bundleQuery.dataUpdatedAt).toISOString() : null;
+  const activeRunEntry = runs.find((r) => r.run_id === activeRunId) ?? null;
+
   if (!client) {
     return <OfflineGuardBanner workspaceTitle="전략 · 백테스트" />;
   }
@@ -656,16 +684,47 @@ export function StrategyBacktestWorkspace() {
     );
   };
 
-  const returnSign = decimalSign(activeModel?.total_return_ratio);
-  const returnColorClass =
-    returnSign === 'positive'
-      ? 'text-[var(--pnl-pos)]'
-      : returnSign === 'negative'
-        ? 'text-[var(--pnl-neg)]'
-        : 'text-[var(--foreground)]';
+  const drawdownKnown = decimalSign(maxDrawdownRatio) !== 'unknown';
+  const confirmCopy = (() => {
+    if (!confirm) return null;
+    if (confirm.kind === 'prune') {
+      return {
+        title: '미참조 전략과 백테스트를 정리',
+        description:
+          '어떤 모의투자·실투자도 쓰지 않는 사용자 전략과 그 백테스트 기록을 이 기기에서 지웁니다. 기본 내장 전략과 사용 중인 전략은 남습니다.',
+        count: policiesQuery.data?.unreferenced_user_count ?? null,
+        countUnit: '개 전략',
+        confirmLabel: '미참조 전략·백테스트 삭제',
+      };
+    }
+    if (confirm.kind === 'policy') {
+      return {
+        title: '전략 삭제',
+        description: `${confirm.policy.name} · ${confirm.policy.policy_id}`,
+        count: 1,
+        countUnit: '개 전략',
+        confirmLabel: '전략 1개 삭제',
+      };
+    }
+    return {
+      title: '선택한 백테스트 기록 삭제',
+      description: activeRunId ?? undefined,
+      count: 1,
+      countUnit: '건',
+      confirmLabel: '백테스트 1건 삭제',
+    };
+  })();
+  const runConfirmed = async () => {
+    const pending = confirm;
+    if (!pending) return;
+    if (pending.kind === 'prune') await handlePruneUnreferenced();
+    else if (pending.kind === 'policy') await handleDeletePolicy(pending.policy);
+    else await handleDeleteActiveRun();
+    setConfirm(null);
+  };
 
   return (
-    <section className="flex-1 flex min-h-0 min-w-0 overflow-hidden text-xs">
+    <section className="flex-1 flex min-h-0 min-w-0 overflow-hidden text-body">
       {/* LEFT SIDEBAR: AI REGISTERED STRATEGIES */}
       <aside
         aria-label="AI 등록 전략"
@@ -675,9 +734,9 @@ export function StrategyBacktestWorkspace() {
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 min-w-0">
               <Sparkles className="w-3.5 h-3.5 text-[var(--primary)] shrink-0" />
-              <h2 className="text-[13px] font-semibold truncate">AI 등록 전략</h2>
+              <h2 className="text-section font-semibold truncate">AI 등록 전략</h2>
             </div>
-            <StatusBadge tone="muted">{policies.length}개</StatusBadge>
+            <StatusBadge tone="muted">{policiesQuery.data ? `${policies.length}개` : '—'}</StatusBadge>
           </div>
 
           <div className="relative">
@@ -688,16 +747,16 @@ export function StrategyBacktestWorkspace() {
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="전략 이름·지표 검색…"
               aria-label="전략 검색"
-              className="control-field w-full h-7 pl-7 pr-2 text-xs"
+              className="control-field w-full h-7 pl-7 pr-2 text-body"
             />
           </div>
 
-          <div className="flex items-center gap-1 text-[11px]" role="group" aria-label="전략 출처 필터">
+          <div className="flex items-center gap-1 text-caption" role="group" aria-label="전략 출처 필터">
             {(
               [
-                ['all', `전체 ${policies.length}`],
-                ['user', `내 전략(USER) ${userPolicyCount}`],
-                ['builtin', `기본 내장 ${builtinPolicyCount}`],
+                ['all', `전체 ${policiesQuery.data ? policies.length : '—'}`],
+                ['user', `내 전략(USER) ${policiesQuery.data ? userPolicyCount : '—'}`],
+                ['builtin', `기본 내장 ${policiesQuery.data ? builtinPolicyCount : '—'}`],
               ] as Array<[OriginFilter, string]>
             ).map(([filterKey, label]) => (
               <button
@@ -719,8 +778,8 @@ export function StrategyBacktestWorkspace() {
           <button
             type="button"
             disabled={actionBusy}
-            onClick={() => void handlePruneUnreferenced()}
-            className="w-full h-7 px-2 rounded border border-[var(--border-strong)] bg-[var(--background)] hover:border-[var(--error)] hover:text-[var(--error)] text-[11px] font-medium inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-40"
+            onClick={() => setConfirm({ kind: 'prune' })}
+            className="w-full h-7 px-2 rounded border border-[var(--border-strong)] bg-[var(--background)] hover:border-[var(--error)] hover:text-[var(--error)] text-caption font-medium inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-40"
           >
             <Trash2 className="w-3 h-3" />
             <span>미참조 전략·백테스트 정리</span>
@@ -745,15 +804,21 @@ export function StrategyBacktestWorkspace() {
               <span>전체 백테스트 보기</span>
             </span>
             <StatusBadge tone={selectedPolicyId === null ? 'info' : 'muted'}>
-              {runs.length}건
+              {runsQuery.data ? `${runs.length}건` : '—'}
             </StatusBadge>
           </button>
         </div>
 
         {/* Strategy cards */}
         <div className="flex-1 min-h-0 overflow-y-auto scroll-thin p-2 space-y-2">
-          {policiesQuery.isLoading ? (
-            <div className="p-3 text-center text-[var(--muted-foreground)]">전략 목록 조회 중…</div>
+          {policiesStatus === 'loading' || (policiesStatus === 'error' && !policiesQuery.data) ? (
+            <QueryState
+              status={policiesStatus}
+              subject="전략 목록"
+              error={policiesQuery.error}
+              onRetry={() => void policiesQuery.refetch()}
+              skeletonRows={3}
+            />
           ) : filteredPolicies.length === 0 ? (
             <div className="p-3 text-center text-[var(--muted-foreground)] leading-relaxed">
               {policies.length === 0
@@ -761,7 +826,18 @@ export function StrategyBacktestWorkspace() {
                 : '검색 조건에 맞는 전략이 없습니다.'}
             </div>
           ) : (
-            filteredPolicies.map((policy) => {
+            <>
+              {policiesStatus === 'error' ? (
+                <QueryState
+                  status="error"
+                  hasData
+                  subject="전략 목록"
+                  error={policiesQuery.error}
+                  lastKnownAtMs={policiesQuery.dataUpdatedAt || null}
+                  onRetry={() => void policiesQuery.refetch()}
+                />
+              ) : null}
+              {filteredPolicies.map((policy) => {
               const isSelected = selectedPolicyId === policy.policy_id;
               const canDelete = policy.origin === 'USER' && !policy.referenced;
               return (
@@ -797,10 +873,10 @@ export function StrategyBacktestWorkspace() {
                         disabled={actionBusy}
                         onClick={(e) => {
                           e.stopPropagation();
-                          void handleDeletePolicy(policy);
+                          setConfirm({ kind: 'policy', policy });
                         }}
                         aria-label={`${policy.name} 삭제`}
-                        className="shrink-0 h-5 px-1.5 rounded badge-err text-[10px] hover:opacity-90 disabled:opacity-40"
+                        className="shrink-0 h-6 px-1.5 rounded badge-err text-caption hover:opacity-90 disabled:opacity-40"
                       >
                         삭제
                       </button>
@@ -821,13 +897,13 @@ export function StrategyBacktestWorkspace() {
                       {policy.indicators_summary.slice(0, 4).map((ind, idx) => (
                         <span
                           key={`${policy.policy_id}-ind-${idx}`}
-                          className="px-1.5 py-0.5 rounded bg-[var(--background)] border border-[var(--border)] text-[10px] text-[var(--foreground)] num"
+                          className="px-1.5 py-0.5 rounded bg-[var(--background)] border border-[var(--border)] text-caption text-[var(--foreground)] num"
                         >
                           {ind}
                         </span>
                       ))}
                       {policy.indicators_summary.length > 4 ? (
-                        <span className="px-1 py-0.5 text-[10px] text-[var(--muted-foreground)] num">
+                        <span className="px-1 py-0.5 text-caption text-[var(--muted-foreground)] num">
                           +{policy.indicators_summary.length - 4}
                         </span>
                       ) : null}
@@ -835,12 +911,12 @@ export function StrategyBacktestWorkspace() {
                   ) : null}
 
                   {(policy.rules_summary || policy.description) ? (
-                    <p className="text-[11px] text-[var(--muted-foreground)] line-clamp-2 leading-snug">
+                    <p className="text-caption text-[var(--muted-foreground)] line-clamp-2 leading-snug">
                       {policy.rules_summary || policy.description}
                     </p>
                   ) : null}
 
-                  <div className="pt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-[var(--muted-foreground)] num">
+                  <div className="pt-0.5 flex flex-wrap items-center gap-1.5 text-caption text-[var(--muted-foreground)] num">
                     <span>백테스트 {policy.run_count}회</span>
                     {policy.active_paper_count > 0 ? (
                       <StatusBadge tone="info" mono={false}>
@@ -855,7 +931,8 @@ export function StrategyBacktestWorkspace() {
                   </div>
                 </div>
               );
-            })
+            })}
+            </>
           )}
         </div>
       </aside>
@@ -867,7 +944,7 @@ export function StrategyBacktestWorkspace() {
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="min-w-0 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-sm font-semibold text-[var(--foreground)] truncate">
+                <h1 className="text-section font-semibold text-[var(--foreground)] truncate">
                   {selectedPolicy ? selectedPolicy.name : '전략 · 백테스트'}
                 </h1>
                 {selectedPolicy ? (
@@ -887,7 +964,7 @@ export function StrategyBacktestWorkspace() {
               </div>
 
               {selectedPolicy ? (
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--muted-foreground)]">
+                <div className="flex flex-wrap items-center gap-1.5 text-caption text-[var(--muted-foreground)]">
                   {selectedPolicy.indicators_summary.map((ind, idx) => (
                     <span
                       key={`hdr-ind-${idx}`}
@@ -902,7 +979,7 @@ export function StrategyBacktestWorkspace() {
                   ) : null}
                 </div>
               ) : (
-                <p className="text-[11px] text-[var(--muted-foreground)]">
+                <p className="text-caption text-[var(--muted-foreground)]">
                   AI가 MCP로 등록한 전략과 완료된 과거 백테스트 수익률·차트·체결 내역을 읽기 전용으로 확인합니다.
                 </p>
               )}
@@ -913,7 +990,7 @@ export function StrategyBacktestWorkspace() {
                 <button
                   type="button"
                   onClick={() => setShowDefinition((prev) => !prev)}
-                  className="h-7 px-2.5 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] inline-flex items-center gap-1 text-[11px]"
+                  className="h-7 px-2.5 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] inline-flex items-center gap-1 text-caption"
                 >
                   {showDefinition ? (
                     <ChevronDown className="w-3.5 h-3.5" />
@@ -927,7 +1004,7 @@ export function StrategyBacktestWorkspace() {
               <button
                 type="button"
                 onClick={handleRefreshAll}
-                className="h-7 px-2.5 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] inline-flex items-center gap-1 text-[11px]"
+                className="h-7 px-2.5 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] inline-flex items-center gap-1 text-caption"
                 title="새로고침"
               >
                 <RefreshCw className="w-3 h-3" />
@@ -938,7 +1015,7 @@ export function StrategyBacktestWorkspace() {
 
           {/* Optional collapsible read-only Strategy Definition */}
           {selectedPolicy && showDefinition ? (
-            <div className="p-2.5 rounded border border-[var(--border)] bg-[var(--background)] space-y-2 text-[11px]">
+            <div className="p-2.5 rounded border border-[var(--border)] bg-[var(--background)] space-y-2 text-caption">
               <div className="flex items-center justify-between gap-2">
                 <div className="font-semibold text-[var(--foreground)] inline-flex items-center gap-1.5">
                   <FileText className="w-3.5 h-3.5 text-[var(--primary)]" />
@@ -1003,7 +1080,7 @@ export function StrategyBacktestWorkspace() {
                   setSelectedRunId(e.target.value || null);
                   setSelectedModelId(null);
                 }}
-                className="h-7 px-2 rounded border border-[var(--border)] bg-[var(--background)] text-[11px] max-w-[300px]"
+                className="h-7 px-2 rounded border border-[var(--border)] bg-[var(--background)] text-caption max-w-[300px]"
                 aria-label="백테스트 실행 선택"
               >
                 {visibleRuns.length === 0 ? (
@@ -1021,7 +1098,7 @@ export function StrategyBacktestWorkspace() {
                 <select
                   value={activeModel?.model_id ?? ''}
                   onChange={(e) => setSelectedModelId(e.target.value)}
-                  className="h-7 px-2 rounded border border-[var(--border)] bg-[var(--background)] text-[11px] max-w-[260px]"
+                  className="h-7 px-2 rounded border border-[var(--border)] bg-[var(--background)] text-caption max-w-[260px]"
                   aria-label="모델 선택"
                 >
                   {summary.models.map((m) => (
@@ -1038,22 +1115,24 @@ export function StrategyBacktestWorkspace() {
                 type="button"
                 disabled={!activeModel || !summary || actionBusy}
                 onClick={() => void handleExportExactCsv()}
-                className="h-7 px-2.5 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] inline-flex items-center gap-1 text-[11px] disabled:opacity-40"
+                className="h-7 px-2.5 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] inline-flex items-center gap-1 text-caption disabled:opacity-40"
               >
                 <Download className="w-3 h-3" />
                 <span>CSV 내보내기</span>
               </button>
 
               {activeRunId ? (
-                <button
-                  type="button"
-                  disabled={actionBusy}
-                  onClick={() => void handleDeleteActiveRun()}
-                  className="h-7 px-2.5 rounded badge-err inline-flex items-center gap-1 text-[11px] disabled:opacity-40"
-                >
-                  <Trash2 className="w-3 h-3" />
-                  <span>선택 백테스트 삭제</span>
-                </button>
+                <OverflowMenu
+                  label="백테스트 관리"
+                  items={[
+                    {
+                      label: '선택 백테스트 삭제…',
+                      onSelect: () => setConfirm({ kind: 'run' }),
+                      disabled: actionBusy,
+                      danger: true,
+                    },
+                  ]}
+                />
               ) : null}
             </div>
           </div>
@@ -1066,9 +1145,29 @@ export function StrategyBacktestWorkspace() {
         ) : null}
 
         {/* Empty State or Backtest Dashboard */}
+        {runsStatus === 'error' && runsQuery.data ? (
+          <div className="shrink-0 px-4 pt-3">
+            <QueryState
+              status="error"
+              hasData
+              subject="백테스트 목록"
+              error={runsQuery.error}
+              lastKnownAtMs={runsQuery.dataUpdatedAt || null}
+              onRetry={() => void runsQuery.refetch()}
+            />
+          </div>
+        ) : null}
+
         {!activeRunId ? (
-          <div className="flex-1 flex items-center justify-center p-6">
-            {selectedPolicy && runs.length > 0 ? (
+          <div className="flex-1 p-6">
+            {runsStatus === 'loading' || (runsStatus === 'error' && !runsQuery.data) ? (
+              <QueryState
+                status={runsStatus}
+                subject="백테스트 목록"
+                error={runsQuery.error}
+                onRetry={() => void runsQuery.refetch()}
+              />
+            ) : selectedPolicy && runs.length > 0 ? (
               <EmptyState
                 title={`"${selectedPolicy.name}" 전략의 백테스트 기록이 아직 없습니다`}
                 description="AI 에이전트(MCP)에게 이 전략으로 과거 데이터 백테스트를 실행하도록 요청하면 수익률 지표, 캔들·자산 차트, 체결 내역이 이곳에 자동으로 표시됩니다."
@@ -1093,6 +1192,15 @@ export function StrategyBacktestWorkspace() {
               />
             )}
           </div>
+        ) : bundleFailed ? (
+          <div className="flex-1 p-6">
+            <QueryState
+              status="error"
+              subject="백테스트 결과"
+              error={bundleQuery.error}
+              onRetry={() => void bundleQuery.refetch()}
+            />
+          </div>
         ) : (
           <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
             {/* 6-Card Exact Decimal KPI Strip */}
@@ -1101,26 +1209,27 @@ export function StrategyBacktestWorkspace() {
               className="shrink-0 grid grid-cols-2 md:grid-cols-6 border-b border-[var(--border)] bg-[var(--card)] divide-x divide-[var(--border)]"
             >
               <div className="px-3 py-2">
-                <div className="text-[11px] text-[var(--muted-foreground)]">누적 수익률</div>
-                <div className={`num text-sm font-semibold mt-0.5 ${returnColorClass}`}>
-                  {formatPercentFromRatio(activeModel?.total_return_ratio, { signed: true })}
+                <div className="text-caption text-[var(--muted-foreground)]">누적 수익률</div>
+                <div className="mt-0.5">
+                  <DirectionValue ratio={activeModel?.total_return_ratio} className="num-lg" />
                 </div>
               </div>
               <div className="px-3 py-2">
-                <div className="text-[11px] text-[var(--muted-foreground)]">최대 낙폭 (MDD)</div>
-                <div className="num text-sm font-semibold text-[var(--error)] mt-0.5">
+                <div className="text-caption text-[var(--muted-foreground)]">최대 낙폭 (MDD)</div>
+                <div className={`num-lg mt-0.5 ${drawdownKnown ? 'text-[var(--dir-down)]' : 'text-[var(--meta)]'}`}>
+                  {drawdownKnown ? <span aria-hidden="true" className="mr-0.5">↓</span> : null}
                   {formatPercentFromRatio(maxDrawdownRatio)}
                 </div>
               </div>
               <div className="px-3 py-2">
-                <div className="text-[11px] text-[var(--muted-foreground)]">순손익 (Net PnL)</div>
-                <div className="text-sm font-semibold mt-0.5">
+                <div className="text-caption text-[var(--muted-foreground)]">순손익 (Net PnL)</div>
+                <div className="num-lg mt-0.5">
                   <MoneyValue value={netPnlDecimal} decimals={2} signed colored />
                 </div>
               </div>
               <div className="px-3 py-2">
-                <div className="text-[11px] text-[var(--muted-foreground)]">총 수수료</div>
-                <div className="text-sm font-medium mt-0.5">
+                <div className="text-caption text-[var(--muted-foreground)]">총 수수료</div>
+                <div className="text-section font-medium mt-0.5">
                   <MoneyValue
                     value={bundleQuery.data?.model_costs?.total_fees ?? activeModel?.total_fees}
                     decimals={2}
@@ -1128,21 +1237,75 @@ export function StrategyBacktestWorkspace() {
                 </div>
               </div>
               <div className="px-3 py-2">
-                <div className="text-[11px] text-[var(--muted-foreground)]">체결 / 에피소드 수</div>
-                <div className="num text-sm font-medium mt-0.5">
+                <div className="text-caption text-[var(--muted-foreground)]">체결 / 에피소드 수</div>
+                <div className="num text-section font-medium mt-0.5">
                   {activeModel ? `${activeModel.fill_count}건 / ${activeModel.episode_count}회` : '—'}
                 </div>
               </div>
               <div className="px-3 py-2">
-                <div className="text-[11px] text-[var(--muted-foreground)]">승률</div>
-                <div className="num text-sm font-semibold mt-0.5">
+                <div className="text-caption text-[var(--muted-foreground)]">승률</div>
+                <div className="num text-section font-semibold mt-0.5">
                   {formatPercentFromRatio(activeModel?.win_rate)}
                 </div>
                 {activeModel?.closed_positions != null ? (
-                  <div className="text-[10px] text-[var(--muted-foreground)] num">
+                  <div className="text-caption text-[var(--muted-foreground)] num">
                     종결 {activeModel.closed_positions}건
                   </div>
                 ) : null}
+              </div>
+            </div>
+
+            {/* Evidence and assumptions: which run produced this and what it was told. Fields the
+                projection does not carry yet (B6 backtest provenance) show as missing, never guessed. */}
+            <div className="shrink-0 px-4 py-2 border-b border-[var(--border)] bg-[var(--card)] space-y-0.5">
+              <EvidenceLine
+                fields={[
+                  { label: '실행', value: summary?.run_id ?? null, mono: true },
+                  { label: '모델', value: activeModel?.model_id ?? null, mono: true },
+                  {
+                    label: '정책',
+                    value: activeModel?.policy_ref
+                      ? `${activeModel.policy_ref.policy_id}@${activeModel.policy_ref.revision_id}`
+                      : null,
+                    mono: true,
+                  },
+                  { label: '계획', value: summary?.plan_id ?? null, mono: true },
+                  {
+                    label: '입력 digest',
+                    value: summary?.input_digest ? summary.input_digest.slice(0, 12) : null,
+                    title: summary?.input_digest,
+                    mono: true,
+                  },
+                  { label: '실행 시각', at: activeRunEntry?.created_at ?? null },
+                ]}
+                receivedAt={bundleReceivedAt}
+                stale={bundleQuery.isError}
+              />
+              <div
+                aria-label="백테스트 가정"
+                className="flex flex-wrap items-center gap-x-2 text-caption text-[var(--meta)]"
+              >
+                <span className="font-medium text-[var(--muted-foreground)]">가정</span>
+                <EvidenceLine
+                  fields={[
+                    {
+                      label: '초기 자본',
+                      value: activeModel?.initial_cash
+                        ? formatKrw(activeModel.initial_cash, { decimals: 2, masked: balanceMasked })
+                        : null,
+                    },
+                    {
+                      label: '비용 귀속 단위',
+                      value: bundleQuery.data?.model_costs?.price_cost_attribution_unit ?? null,
+                    },
+                    // B6: fee rate, slippage model, fill assumption and data period are not in the
+                    // result projection. They render as missing until the backend supplies them.
+                    { label: '수수료율', value: null },
+                    { label: '슬리피지', value: null },
+                    { label: '체결 가정', value: null },
+                    { label: '데이터 기간', value: null },
+                  ]}
+                />
               </div>
             </div>
 
@@ -1160,11 +1323,11 @@ export function StrategyBacktestWorkspace() {
                       {activeModel ? resolveModelStrategyName(activeModel, policyNameById) : '—'}
                     </span>
                     {bundleQuery.isLoading ? (
-                      <span className="text-[11px] text-[var(--muted-foreground)]">차트 불러오는 중…</span>
+                      <StatusGlyph kind="progress" label="차트 조회 중" className="text-caption text-[var(--muted-foreground)]" />
                     ) : null}
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--muted-foreground)]">
+                  <div className="flex flex-wrap items-center gap-3 text-caption text-[var(--muted-foreground)]">
                     <label className="inline-flex items-center gap-1 cursor-pointer">
                       <input
                         type="checkbox"
@@ -1228,13 +1391,13 @@ export function StrategyBacktestWorkspace() {
                       </button>
                     ))}
                   </div>
-                  <span className="text-[11px] text-[var(--muted-foreground)] num">
+                  <span className="text-caption text-[var(--muted-foreground)] num">
                     {ledgerRows.length}건 · 행 클릭 시 상세 원문 표시
                   </span>
                 </div>
 
                 {/* Clean Korean Column Header */}
-                <div className="px-3 h-7 bg-[var(--background)] border-b border-[var(--border)] flex items-center gap-2 text-[11px] font-medium text-[var(--muted-foreground)]">
+                <div className="px-3 h-7 bg-[var(--background)] border-b border-[var(--border)] flex items-center gap-2 text-caption font-medium text-[var(--muted-foreground)]">
                   {ledgerSection === 'fills' ? (
                     <>
                       <span className="w-32 shrink-0">체결 시각</span>
@@ -1309,7 +1472,7 @@ export function StrategyBacktestWorkspace() {
                               inspectEvidence(
                                 {
                                   kind: `백테스트 원장 · ${ledgerSection.toUpperCase()}`,
-                                  title: `${market} · ${formatUtcShort(ts)}`,
+                                  title: `${market} · ${formatClock(ts)}`,
                                   immutableIds: [{ label: 'id', value: rowId }],
                                   rawJson: row,
                                 },
@@ -1324,12 +1487,12 @@ export function StrategyBacktestWorkspace() {
                               height: `${vRow.size}px`,
                               transform: `translateY(${vRow.start}px)`,
                             }}
-                            className="px-3 flex items-center gap-2 border-b border-[var(--border)] hover:bg-[var(--content)] text-left text-[11px]"
+                            className="px-3 flex items-center gap-2 border-b border-[var(--border)] hover:bg-[var(--content)] text-left text-caption"
                           >
                             {ledgerSection === 'fills' ? (
                               <>
                                 <span className="w-32 shrink-0 num text-[var(--muted-foreground)] truncate">
-                                  {formatUtcShort(ts)}
+                                  {formatClock(ts)}
                                 </span>
                                 <span className="w-24 shrink-0 num font-medium truncate">{market}</span>
                                 <span className="w-16 shrink-0">
@@ -1362,7 +1525,7 @@ export function StrategyBacktestWorkspace() {
                             ) : ledgerSection === 'orders' ? (
                               <>
                                 <span className="w-32 shrink-0 num text-[var(--muted-foreground)] truncate">
-                                  {formatUtcShort(ts)}
+                                  {formatClock(ts)}
                                 </span>
                                 <span className="w-24 shrink-0 num font-medium truncate">{market}</span>
                                 <span className="w-16 shrink-0">
@@ -1405,7 +1568,7 @@ export function StrategyBacktestWorkspace() {
                             ) : ledgerSection === 'episodes' ? (
                               <>
                                 <span className="w-32 shrink-0 num text-[var(--muted-foreground)] truncate">
-                                  {formatUtcShort(ts)}
+                                  {formatClock(ts)}
                                 </span>
                                 <span className="w-24 shrink-0 num font-medium truncate">{market}</span>
                                 <span className="w-20 shrink-0">
@@ -1438,7 +1601,7 @@ export function StrategyBacktestWorkspace() {
                             ) : (
                               <>
                                 <span className="w-32 shrink-0 num text-[var(--muted-foreground)] truncate">
-                                  {formatUtcShort(ts)}
+                                  {formatClock(ts)}
                                 </span>
                                 <span className="w-24 shrink-0 num font-medium truncate">{market}</span>
                                 <span className="w-16 shrink-0">
@@ -1497,6 +1660,20 @@ export function StrategyBacktestWorkspace() {
           </div>
         )}
       </div>
+
+      {confirmCopy ? (
+        <ConfirmDialog
+          open
+          title={confirmCopy.title}
+          description={confirmCopy.description}
+          count={confirmCopy.count}
+          countUnit={confirmCopy.countUnit}
+          confirmLabel={confirmCopy.confirmLabel}
+          busy={actionBusy}
+          onConfirm={() => void runConfirmed()}
+          onClose={() => setConfirm(null)}
+        />
+      ) : null}
     </section>
   );
 }

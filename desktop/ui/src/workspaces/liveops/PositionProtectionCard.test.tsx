@@ -35,15 +35,15 @@ describe('DirectionValue', () => {
     const up = container.querySelector('[data-direction]')!;
     expect(up).toHaveAttribute('data-direction', 'positive');
     expect(up.className).toContain('--dir-up');
-    expect(up).toHaveTextContent('▲+₩12,300 (+1.23%)');
+    expect(up).toHaveTextContent('↑+₩12,300 (+1.23%)');
     rerender(<DirectionValue amount="-500" ratio="-0.005" />);
     const down = container.querySelector('[data-direction]')!;
     expect(down.className).toContain('--dir-down');
-    expect(down).toHaveTextContent('▼−₩500 (−0.50%)');
+    expect(down).toHaveTextContent('↓−₩500 (−0.50%)');
   });
   it('masks the amount under privacy but keeps the percent', () => {
     const { container } = render(<DirectionValue amount="12300" ratio="0.0123" masked />);
-    expect(container).toHaveTextContent('▲•••••• (+1.23%)');
+    expect(container).toHaveTextContent('↑•••••• (+1.23%)');
   });
   it('shows nothing known as a dash, not zero', () => {
     const { container } = render(<DirectionValue amount={null} ratio={undefined} />);

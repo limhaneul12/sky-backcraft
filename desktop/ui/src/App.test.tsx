@@ -1895,6 +1895,16 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
       // 1-trip run-chart-bundle populates backend Net PnL, MDD, EMA 20/60 overlays & markers with zero legacy result_query(summary) waterfall
       await waitFor(() => expect(screen.getByText('−2.50%')).toBeInTheDocument());
       expect(legacySummaryCalls).toBe(0);
+      // Return is a direction (red up, blue down) with an arrow; the drawdown is a fall.
+      expect(screen.getByText('+4.50%')).toHaveAttribute('data-direction', 'positive');
+      expect(screen.getByText('−2.50%').className).toContain('--dir-down');
+      // Evidence and assumptions: what the projection carries is shown, the rest is missing.
+      const assumptions = screen.getByLabelText('백테스트 가정');
+      expect(assumptions).toHaveTextContent('초기 자본');
+      expect(assumptions).toHaveTextContent('수수료율 —');
+      expect(assumptions).toHaveTextContent('데이터 기간 —');
+      expect(screen.getAllByTestId('evidence-line')[0]).toHaveTextContent('model-btc-trend');
+      expect(screen.getAllByTestId('evidence-line')[0]).toHaveTextContent('pol-trend@rev-1');
       expect(bundleCalls).toHaveLength(1);
       expect(bundleCalls[0]).toMatchObject({ run_id: 'run-btc-01', max_points: 600 });
       expect(chartSeriesDataCalls).toContainEqual([
@@ -1927,6 +1937,10 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
 
       // 1-call atomic strategies_and_runs prune
       fireEvent.click(screen.getByRole('button', { name: '미참조 전략·백테스트 정리' }));
+      expect(pruneCalls).toEqual([]);
+      fireEvent.click(
+        within(screen.getByRole('dialog')).getByRole('button', { name: '미참조 전략·백테스트 삭제' }),
+      );
       await waitFor(() =>
         expect(pruneCalls).toEqual([
           { target: 'strategies_and_runs', keep_recent: 0, compact: false },

@@ -128,7 +128,7 @@ State colours describe the system, not the market. Each state has a unique shape
 
 ### Direction (price, PnL, candles)
 
-`--dir-up` and `--dir-down` are separate tokens from state. The product follows the Korean market convention: red is up, blue is down (`#ff6b6b` / `#c62828` up, `#6ea8ff` / `#1d4ed8` down). Direction is always printed with a sign and an arrow (`↑` `↓`, never the status shapes), so colour is redundant. Red as a state (error, E-STOP) is a different token with a different shape. `--pnl-pos` and `--pnl-neg` still hold the older green/red pair until the workspaces that use them move to the direction tokens.
+`--dir-up` and `--dir-down` are separate tokens from state. The product follows the Korean market convention: red is up, blue is down (`#ff6b6b` / `#c62828` up, `#6ea8ff` / `#1d4ed8` down). Direction is always printed with a sign and an arrow (`↑` `↓`, never the status shapes), so colour is redundant. Red as a state (error, E-STOP) is a different token with a different shape. `MoneyValue colored`, the return and drawdown figures and the chart all use these tokens. `--pnl-pos` and `--pnl-neg` remain defined but no component reads them.
 
 ### Primary and Authority
 
@@ -228,8 +228,11 @@ A fail-closed block is not a fault: it is the system working, so it is shown as 
 ### 1. `전략 · 백테스트` (`strategy`)
 
 - **Pure AI Research Observer** — zero policy AST builders, JSON editors, candle collection forms, or backtest launchers.
-- **Left Strategy Roster (`AI 등록 전략`)**: search and origin filters (`전체`, `내 전략(USER)`, `기본 내장`), `"전체 백테스트 보기"` switch, and a 1-click **`미참조 전략·백테스트 정리`** button. Each strategy card shows the human strategy name, plain-Korean indicator/rule summary chips (`indicators_summary`, `rules_summary`), backtest count, active paper/live session counts, and a 1-click `삭제` button for unreferenced `USER` policies (`POST /desktop/ui/resource-delete`).
-- **Main Backtest Viewer**: run and model selector, `CSV 내보내기` (exact Decimal), `선택 백테스트 삭제`, 6-card exact Decimal KPI strip (cumulative return, MDD, net PnL, total fees, fills/episodes, win rate), synchronized TradingView `lightweight-charts` multi-pane candlestick + indicator + confirmed-fill marker + equity/drawdown chart, and a `@tanstack/react-virtual` ledger (`체결 내역`, `주문`, `에피소드`, `시그널 · 차단 사유`).
+- **Left Strategy Roster (`AI 등록 전략`)**: search and origin filters, the `"전체 백테스트 보기"` switch, `미참조 전략·백테스트 정리` and, for unreferenced `USER` policies, `삭제`. Each strategy card shows the human strategy name, plain-Korean indicator and rule summaries, backtest count and active paper/live counts. Every delete opens a T2 confirmation that names what goes and how many; the run delete lives in a `⋯` menu next to `CSV 내보내기`, not beside it. Counts read "—" until the list has loaded.
+- **Read states**: policies, runs and the result bundle each use the shared read-state primitive. A failed read shows "불러오지 못했습니다" with retry and the raw message, never "등록된 전략이 없습니다" or "백테스트 결과가 아직 없습니다"; a failed refresh keeps the last values under an attention strip.
+- **Main Backtest Viewer**: run and model selectors, `CSV 내보내기` (exact Decimal), a 6-card KPI strip (return and drawdown in the direction register with arrow and sign, net PnL, fees, fills/episodes, win rate; `num-lg` figures), then two caption rows. The evidence row names run, model, `policy@revision`, plan, input digest, run time and received time (KST). The assumptions row shows initial capital and the cost attribution unit; fee rate, slippage model, fill assumption and data period are not in the result projection yet (backend request B6) and read "—" instead of being guessed.
+- **Chart (the centrepiece)**: price, equity and drawdown panes with a shared time axis. Axis labels are KST (a date at day boundaries, the clock inside a day; the crosshair prints the full KST instant), price ticks carry thousands separators and the pane titles say 원, the grid is horizontal hairlines only, candles, markers and the drawdown fill use `--dir-up` and `--dir-down` read from the theme, and one legend above the panes names up/buy, down/sell, EMA 20 and EMA 60. Axis text is 12px.
+- **Ledger**: `@tanstack/react-virtual` tabs (`체결 내역`, `주문`, `에피소드`, `시그널 · 차단 사유`) with KST times.
 
 ### 2. `모의투자` (`paper`)
 

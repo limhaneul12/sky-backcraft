@@ -22,6 +22,67 @@ import { parseDecimal } from '@/lib/decimal';
 
 export type ChartFillMarker = ChartMarkerDto;
 
+const KST = 'Asia/Seoul';
+
+/** A colour token from the document, with a fallback for environments without styles. */
+function token(name: string, fallback: string): string {
+  if (typeof document === 'undefined') return fallback;
+  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return value || fallback;
+}
+
+function kstParts(unixSeconds: number): Record<string, string> {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: KST,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(unixSeconds * 1000));
+  const out: Record<string, string> = {};
+  for (const part of parts) out[part.type] = part.value;
+  return out;
+}
+
+/**
+ * Axis tick, always KST. The library marks which ticks are day, month or year boundaries
+ * (type 0 to 2); those print the KST date and the rest print the KST clock, so a run of
+ * "09:00" ticks across several days is never ambiguous.
+ */
+export function formatKstTick(time: unknown, tickMarkType?: number): string {
+  const seconds = typeof time === 'number' ? time : NaN;
+  if (!Number.isFinite(seconds)) return '';
+  const p = kstParts(seconds);
+  const boundary = tickMarkType !== undefined ? tickMarkType <= 2 : p.hour === '00' && p.minute === '00';
+  return boundary ? `${p.month}-${p.day}` : `${p.hour}:${p.minute}`;
+}
+
+/** Crosshair label: the full KST instant. */
+export function formatKstCrosshair(time: unknown): string {
+  const seconds = typeof time === 'number' ? time : NaN;
+  if (!Number.isFinite(seconds)) return '';
+  const p = kstParts(seconds);
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute} KST`;
+}
+
+/**
+ * Price tick with thousands separators and the digits the magnitude needs: whole won above
+ * 1,000, up to four decimals below. Formatting only; the plotted values are untouched.
+ */
+export function formatKrwTick(price: number): string {
+  if (!Number.isFinite(price)) return '';
+  const abs = Math.abs(price);
+  const decimals = abs >= 1000 ? 0 : abs >= 100 ? 1 : abs >= 1 ? 2 : 4;
+  return price.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: decimals });
+}
+
+export function formatPercentTick(value: number): string {
+  if (!Number.isFinite(value)) return '';
+  return `${value.toFixed(1)}%`;
+}
+
 interface ResearchMultiPaneChartProps {
   candles: CandleRecord[];
   equityPoints: EquityChartPoint[];
@@ -66,6 +127,7 @@ function buildSeriesMarkers(
   markers: ChartMarkerDto[],
   upColor: string,
   downColor: string,
+  neutralColor: string,
 ): SeriesMarker<Time>[] {
   const out: SeriesMarker<Time>[] = [];
   for (const m of markers) {
@@ -75,7 +137,7 @@ function buildSeriesMarkers(
       time: t,
       position: m.side === 'BUY' ? 'belowBar' : 'aboveBar',
       shape: m.side === 'BUY' ? 'arrowUp' : m.side === 'SELL' ? 'arrowDown' : 'circle',
-      color: m.side === 'BUY' ? upColor : m.side === 'SELL' ? downColor : '#e5a93c',
+      color: m.side === 'BUY' ? upColor : m.side === 'SELL' ? downColor : neutralColor,
       text: m.text,
     });
   }
@@ -104,27 +166,40 @@ export function ResearchMultiPaneChart({
     if (!eqEl || !ddEl) return;
 
     const isDark = theme === 'dark';
-    const bg = isDark ? '#141517' : '#ffffff';
-    const text = isDark ? '#969da8' : '#4f5664';
-    const grid = isDark ? '#232730' : '#e5e8ef';
-    const border = isDark ? '#2c313a' : '#d8dce3';
-    const upColor = isDark ? '#4cc38a' : '#146e42';
-    const downColor = isDark ? '#ef6b6b' : '#b32417';
-    const primary = isDark ? '#4f8ff7' : '#2563eb';
-    const secondary = isDark ? '#a87ffb' : '#7c3aed';
+    // Colours come from the design tokens so the chart follows the theme and the direction
+    // pair (red up, blue down) is the same as everywhere else. Fallbacks keep tests stable.
+    const bg = token('--background', isDark ? '#141517' : '#ffffff');
+    const text = token('--muted-foreground', isDark ? '#969da8' : '#4f5664');
+    // Restrained grid: horizontal hairlines only, near the background.
+    const grid = token('--border', isDark ? '#232730' : '#e5e8ef');
+    const border = token('--border-strong', isDark ? '#2c313a' : '#d8dce3');
+    const upColor = token('--dir-up', isDark ? '#ff6b6b' : '#c62828');
+    const downColor = token('--dir-down', isDark ? '#6ea8ff' : '#1d4ed8');
+    const primary = token('--primary', isDark ? '#4f8ff7' : '#2563eb');
+    const secondary = token('--unknown', isDark ? '#a87ffb' : '#7c3aed');
+    const markerNeutral = token('--warn', '#e5a93c');
 
     const commonLayout = {
       background: { type: ColorType.Solid, color: bg },
       textColor: text,
-      fontSize: 11,
+      fontSize: 12,
       fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+    };
+    const commonGrid = { vertLines: { visible: false }, horzLines: { color: grid } };
+    const priceLocalization = { priceFormatter: formatKrwTick, timeFormatter: formatKstCrosshair };
+    const percentLocalization = { priceFormatter: formatPercentTick, timeFormatter: formatKstCrosshair };
+    const commonTimeScale = {
+      borderColor: border,
+      timeVisible: true,
+      secondsVisible: false,
+      tickMarkFormatter: formatKstTick,
     };
 
     const charts: IChartApi[] = [];
     const parsedEma20 = showEma ? parseOverlaySeries(ema20) : [];
     const parsedEma60 = showEma ? parseOverlaySeries(ema60) : [];
     const preparedMarkers =
-      showMarkers && markers.length > 0 ? buildSeriesMarkers(markers, upColor, downColor) : [];
+      showMarkers && markers.length > 0 ? buildSeriesMarkers(markers, upColor, downColor, markerNeutral) : [];
 
     const attachEmaOverlays = (chart: IChartApi) => {
       if (!showEma) return;
@@ -133,6 +208,7 @@ export function ResearchMultiPaneChart({
           color: primary,
           lineWidth: 1,
           priceLineVisible: false,
+          lastValueVisible: false,
         });
         emaFast.setData(parsedEma20);
       }
@@ -141,6 +217,7 @@ export function ResearchMultiPaneChart({
           color: secondary,
           lineWidth: 1,
           priceLineVisible: false,
+          lastValueVisible: false,
         });
         emaSlow.setData(parsedEma60);
       }
@@ -151,12 +228,13 @@ export function ResearchMultiPaneChart({
     if (priceEl && candles.length > 0) {
       priceChart = createChart(priceEl, {
         layout: commonLayout,
+        localization: priceLocalization,
         width: priceEl.clientWidth || 640,
         height: 220,
-        grid: { vertLines: { color: grid }, horzLines: { color: grid } },
+        grid: commonGrid,
         crosshair: { mode: CrosshairMode.Normal },
         rightPriceScale: { borderColor: border },
-        timeScale: { borderColor: border, timeVisible: true, secondsVisible: false },
+        timeScale: commonTimeScale,
       });
 
       const candleSeries = priceChart.addSeries(CandlestickSeries, {
@@ -200,18 +278,20 @@ export function ResearchMultiPaneChart({
     // 2. Equity Curve Pane
     const eqChart = createChart(eqEl, {
       layout: commonLayout,
+      localization: priceLocalization,
       width: eqEl.clientWidth || 640,
       height: 150,
-      grid: { vertLines: { color: grid }, horzLines: { color: grid } },
+      grid: commonGrid,
       crosshair: { mode: CrosshairMode.Normal },
       rightPriceScale: { borderColor: border },
-      timeScale: { borderColor: border, timeVisible: true, secondsVisible: false },
+      timeScale: commonTimeScale,
     });
     const eqSeries = eqChart.addSeries(AreaSeries, {
       lineColor: primary,
-      topColor: isDark ? 'rgba(79, 143, 247, 0.24)' : 'rgba(37, 99, 235, 0.18)',
+      topColor: isDark ? 'rgba(79, 143, 247, 0.20)' : 'rgba(37, 99, 235, 0.14)',
       bottomColor: 'rgba(79, 143, 247, 0.0)',
       lineWidth: 2,
+      priceLineVisible: false,
     });
 
     const parsedEq: Array<{ time: UTCTimestamp; value: number }> = [];
@@ -241,15 +321,16 @@ export function ResearchMultiPaneChart({
     if (!priceChart && priceEl && uniqueMarks.length > 0) {
       priceChart = createChart(priceEl, {
         layout: commonLayout,
+        localization: priceLocalization,
         width: priceEl.clientWidth || 640,
         height: 200,
-        grid: { vertLines: { color: grid }, horzLines: { color: grid } },
+        grid: commonGrid,
         crosshair: { mode: CrosshairMode.Normal },
         rightPriceScale: { borderColor: border },
-        timeScale: { borderColor: border, timeVisible: true, secondsVisible: false },
+        timeScale: commonTimeScale,
       });
       const markSeries = priceChart.addSeries(LineSeries, {
-        color: isDark ? '#ebedf0' : '#17191d',
+        color: token('--foreground', isDark ? '#ebedf0' : '#17191d'),
         lineWidth: 2,
       });
       markSeries.setData(uniqueMarks.map((p) => ({ time: p.time, value: p.close })));
@@ -273,17 +354,19 @@ export function ResearchMultiPaneChart({
     // 3. Drawdown (%) Pane
     const ddChart = createChart(ddEl, {
       layout: commonLayout,
+      localization: percentLocalization,
       width: ddEl.clientWidth || 640,
       height: 110,
-      grid: { vertLines: { color: grid }, horzLines: { color: grid } },
+      grid: commonGrid,
       crosshair: { mode: CrosshairMode.Normal },
       rightPriceScale: { borderColor: border },
-      timeScale: { borderColor: border, timeVisible: true, secondsVisible: false },
+      timeScale: commonTimeScale,
     });
     const ddSeries = ddChart.addSeries(AreaSeries, {
+      // A drawdown is a fall: the down colour, not the error colour.
       lineColor: downColor,
-      topColor: 'rgba(239, 107, 107, 0.0)',
-      bottomColor: isDark ? 'rgba(239, 107, 107, 0.25)' : 'rgba(179, 36, 23, 0.18)',
+      topColor: 'rgba(110, 168, 255, 0.0)',
+      bottomColor: isDark ? 'rgba(110, 168, 255, 0.22)' : 'rgba(29, 78, 216, 0.14)',
       lineWidth: 1,
     });
     ddSeries.setData(uniqueDd);
@@ -328,14 +411,38 @@ export function ResearchMultiPaneChart({
   const hasPricePane = candles.length > 0 || equityPoints.some((pt) => Boolean(pt.mark_price));
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-2" data-testid="research-chart">
+      {/* Legend: what each colour on the price pane means, drawn once. */}
+      <ul aria-label="차트 범례" className="flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-caption text-[var(--muted-foreground)]">
+        <li className="inline-flex items-center gap-1.5">
+          <span aria-hidden="true" className="inline-block w-3 h-3 rounded-sm" style={{ background: 'var(--dir-up)' }} />
+          상승 · 매수 ↑
+        </li>
+        <li className="inline-flex items-center gap-1.5">
+          <span aria-hidden="true" className="inline-block w-3 h-3 rounded-sm" style={{ background: 'var(--dir-down)' }} />
+          하락 · 매도 ↓
+        </li>
+        {showEma ? (
+          <>
+            <li className="inline-flex items-center gap-1.5">
+              <span aria-hidden="true" className="inline-block w-4 h-0.5 bg-[var(--primary)]" />
+              EMA 20
+            </li>
+            <li className="inline-flex items-center gap-1.5">
+              <span aria-hidden="true" className="inline-block w-4 h-0.5 bg-[var(--unknown)]" />
+              EMA 60
+            </li>
+          </>
+        ) : null}
+        <li className="ml-auto">시간축 KST · 가격 단위 원</li>
+      </ul>
       {hasPricePane ? (
         <div className="rounded border border-[var(--border)] overflow-hidden bg-[var(--background)]">
-          <div className="px-2.5 py-1 border-b border-[var(--border)] bg-[var(--content)] text-[11px] text-[var(--muted-foreground)] flex justify-between">
+          <div className="px-2.5 py-1 border-b border-[var(--border)] bg-[var(--content)] text-caption text-[var(--meta)] flex justify-between">
             <span>
               {candles.length > 0
-                ? '캔들 · 지표 오버레이 · 확정 체결/차단 마커'
-                : '마크 가격 · EMA 오버레이 · 확정 체결/차단 마커'}
+                ? '가격 (원) · 캔들 · 지표 오버레이 · 확정 체결/차단 마커'
+                : '마크 가격 (원) · EMA 오버레이 · 확정 체결/차단 마커'}
             </span>
             <span className="num">{candles.length > 0 ? `${candles.length} bars` : `${equityPoints.length} marks`}</span>
           </div>
@@ -344,16 +451,16 @@ export function ResearchMultiPaneChart({
       ) : null}
 
       <div className="rounded border border-[var(--border)] overflow-hidden bg-[var(--background)]">
-        <div className="px-2.5 py-1 border-b border-[var(--border)] bg-[var(--content)] text-[11px] text-[var(--muted-foreground)] flex justify-between">
-          <span>자산 곡선 (Equity · KRW) — 단일 불변 실행/모델 전용 (타 기간·타 마켓 병합 없음)</span>
+        <div className="px-2.5 py-1 border-b border-[var(--border)] bg-[var(--content)] text-caption text-[var(--meta)] flex justify-between">
+          <span>자산 곡선 (원) — 단일 불변 실행/모델 전용 (타 기간·타 마켓 병합 없음)</span>
           <span className="num">{equityPoints.length} marks</span>
         </div>
         <div ref={equityContainerRef} className="w-full h-[150px]" />
       </div>
 
       <div className="rounded border border-[var(--border)] overflow-hidden bg-[var(--background)]">
-        <div className="px-2.5 py-1 border-b border-[var(--border)] bg-[var(--content)] text-[11px] text-[var(--muted-foreground)] flex justify-between">
-          <span>낙폭 (Drawdown %)</span>
+        <div className="px-2.5 py-1 border-b border-[var(--border)] bg-[var(--content)] text-caption text-[var(--meta)] flex justify-between">
+          <span>낙폭 (%)</span>
           <span className="num">시간축 동기화</span>
         </div>
         <div ref={ddContainerRef} className="w-full h-[110px]" />

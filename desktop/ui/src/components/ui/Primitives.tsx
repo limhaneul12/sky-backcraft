@@ -33,16 +33,23 @@ export function MoneyValue({
     includeSymbol,
   });
   const sign = decimalSign(value);
+  // Direction, not good or bad: red up and blue down (Upbit's convention), never green and red.
   const colorClass = !colored
     ? ''
     : sign === 'positive'
-      ? 'text-[var(--pnl-pos)]'
+      ? 'text-[var(--dir-up)]'
       : sign === 'negative'
-        ? 'text-[var(--pnl-neg)]'
+        ? 'text-[var(--dir-down)]'
         : 'text-[var(--muted-foreground)]';
+  const arrow = colored && sign === 'positive' ? '↑' : colored && sign === 'negative' ? '↓' : '';
 
   return (
     <span className={`num ${colorClass} ${className}`} title={balanceMasked ? '잔고 마스킹 활성화됨' : String(value ?? '')}>
+      {arrow ? (
+        <span aria-hidden="true" className="mr-0.5">
+          {arrow}
+        </span>
+      ) : null}
       {formatted}
     </span>
   );

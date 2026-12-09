@@ -2,8 +2,8 @@ import { decimalSign, formatKrw, formatPercentFromRatio, type DecimalInput } fro
 
 /**
  * A signed gain or loss in the direction register: red up, blue down (never green and red, which
- * would read as good and bad). Colour is never alone: the arrow and the sign carry the direction
- * too. Under privacy the amount is masked and the percent stays, because a ratio does not
+ * would read as good and bad). Colour is never alone: an arrow (↑ ↓, never ▲ ▼, which belong to
+ * status) and the sign carry the direction too. Under privacy the amount is masked and the percent stays, because a ratio does not
  * reveal the balance.
  *
  * A missing amount and a missing percent render as "—" (unknown is not zero).
@@ -33,7 +33,7 @@ export function DirectionValue({
   }
   const tone =
     sign === 'positive' ? 'text-[var(--dir-up)]' : sign === 'negative' ? 'text-[var(--dir-down)]' : 'text-[var(--muted-foreground)]';
-  const arrow = sign === 'positive' ? '▲' : sign === 'negative' ? '▼' : '';
+  const arrow = sign === 'positive' ? '↑' : sign === 'negative' ? '↓' : '';
   const parts: string[] = [];
   if (amountSign !== 'unknown') parts.push(formatKrw(amount, { signed: true, masked, decimals }));
   if (decimalSign(ratio ?? null) !== 'unknown') {

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { McpDesktopClient } from '@/lib/api';
 import { WorkbenchProvider } from '@/state/workbench';
 import { PaperArenaWorkspace } from './PaperArenaWorkspace';
+import { StrategyBacktestWorkspace } from './StrategyBacktestWorkspace';
 
 function renderPaper(fetchFn: typeof fetch) {
   const client = new McpDesktopClient({ baseUrl: 'http://127.0.0.1:49999', token: 'a'.repeat(64), fetchFn });
@@ -41,5 +42,30 @@ describe('PaperArenaWorkspace read states', () => {
     renderPaper(() => hang);
     expect(screen.getAllByRole('status', { name: /조회 중/ }).length).toBeGreaterThan(0);
     expect(screen.queryByRole('button', { name: '세션 목록 정리' })).not.toBeInTheDocument();
+  });
+});
+
+describe('StrategyBacktestWorkspace read states', () => {
+  it('failed policy and run reads say so with retry and never read as an empty registry', async () => {
+    const client = new McpDesktopClient({
+      baseUrl: 'http://127.0.0.1:49999',
+      token: 'a'.repeat(64),
+      fetchFn: async () => json({ error: 'sqlite busy' }, 500),
+    });
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <WorkbenchProvider initialClient={client} initialTransportMode="TAURI_CONNECTED" initialWorkspace="strategy" disableAutoBootstrap>
+          <StrategyBacktestWorkspace />
+        </WorkbenchProvider>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(screen.getAllByTestId('query-error').length).toBe(2));
+    expect(screen.getByText(/전략 목록 · 불러오지 못했습니다/)).toBeInTheDocument();
+    expect(screen.getByText(/백테스트 목록 · 불러오지 못했습니다/)).toBeInTheDocument();
+    expect(screen.queryByText(/등록된 전략이 없습니다/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/완료된 백테스트 결과가 아직 없습니다/)).not.toBeInTheDocument();
+    // Counts are unknown, not zero.
+    expect(screen.queryByText('0건')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: '재조회' }).length).toBe(2);
   });
 });
