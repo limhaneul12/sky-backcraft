@@ -1636,21 +1636,43 @@ async fn collection_schedule_mutations_report_distinguishable_receipts()
 }
 
 /// An operator pause and resume that land between the coordinator's read of a
-/// due schedule and its admission make the admission conflict stale. The next
-/// pass decides again; the schedule is not producer-blocked. One runtime
-/// thread makes the coordinator's gate acquisition and its storage enqueue one
-/// uninterrupted step as seen from this test task.
+/// due schedule and its admission make the admission stale. The next pass
+/// decides again and admits; the schedule is not producer-blocked.
 #[tokio::test(flavor = "current_thread")]
 async fn admission_conflict_from_a_pause_and_resume_race_does_not_block_the_schedule()
 -> Result<(), Box<dyn std::error::Error>> {
+    pause_and_resume_around_a_queued_admission("schedule-stale-conflict", false).await
+}
+
+/// The same race with the resume stamped at the read record's own next-action
+/// clock: the stored record ends byte-identical to the one the coordinator
+/// read, so no comparison after the fact can tell the admission was stale.
+#[tokio::test(flavor = "current_thread")]
+async fn a_pause_and_resume_that_restore_the_read_record_do_not_block_the_schedule()
+-> Result<(), Box<dyn std::error::Error>> {
+    pause_and_resume_around_a_queued_admission("schedule-identical-conflict", true).await
+}
+
+/// Queue the coordinator's admission of a stale read behind a held storage
+/// owner, pause before it and resume after it. One runtime thread makes the
+/// coordinator's gate acquisition and its storage enqueue one uninterrupted
+/// step as seen from the test task.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one race orders the read, pause, held admission, resume and the next pass"
+)]
+async fn pause_and_resume_around_a_queued_admission(
+    name: &str,
+    restore_read_record: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     use futures_util::FutureExt;
-    let root = TempRoot::new("schedule-stale-conflict");
+    let root = TempRoot::new(name);
     let owner = DatabaseOwner::open(root.0.clone())?;
     let database = owner.handle();
     let server = start_fixture(false).await?;
     let client = UpbitClient::synthetic_local(&server.base_url)?;
     // A creation clock far ahead keeps the runtime's own wall-clock pass from
-    // ever finding this schedule due; only the stale pass below admits.
+    // ever finding this schedule due; only the passes below act on it.
     let created_at = UtcTimestamp(
         UtcTimestamp::now()
             .0
@@ -1665,7 +1687,7 @@ async fn admission_conflict_from_a_pause_and_resume_race_does_not_block_the_sche
     );
     let frozen = backcraft_engine::scheduling::create_schedule(
         crate::contracts::CollectionScheduleRequest {
-            request_id: crate::contracts::RequestId::new("schedule-stale-conflict")?,
+            request_id: crate::contracts::RequestId::new(name)?,
             markets: vec![MarketId::parse_upbit("KRW-BTC")?],
             interval: CandleInterval::H1,
             lookback_bars: 2,
@@ -1687,6 +1709,12 @@ async fn admission_conflict_from_a_pause_and_resume_race_does_not_block_the_sche
                 .ok_or_else(|| LabError::Internal("created schedule disappeared".into()))
         })
         .await?;
+    let read_digest = crate::contracts::ContentHash::of_value(&stale)?;
+    let resume_at = if restore_read_record {
+        stale.next_action_at
+    } else {
+        fire_clock
+    };
     let runtime = JobRuntime::start(database.clone(), client, root.0.clone(), None).await?;
     let service = runtime.service();
     let id = schedule_id.clone();
@@ -1724,7 +1752,7 @@ async fn admission_conflict_from_a_pause_and_resume_race_does_not_block_the_sche
     }
     let id = schedule_id.clone();
     let resume = database.call("resume_stale_conflict_fixture", move |store| {
-        store.resume_collection_schedule(&id, fire_clock)
+        store.resume_collection_schedule(&id, resume_at)
     });
     tokio::pin!(resume);
     assert!((&mut resume).now_or_never().is_none(), "resume is queued");
@@ -1742,6 +1770,24 @@ async fn admission_conflict_from_a_pause_and_resume_race_does_not_block_the_sche
         .expect("schedule");
     assert_eq!(current.status, CollectionScheduleStatus::Active);
     assert!(current.failure.is_none(), "{:?}", current.failure);
+    assert_eq!(
+        crate::contracts::ContentHash::of_value(&current)? == read_digest,
+        restore_read_record
+    );
+    assert!(
+        service
+            .advance_schedule_checked(current, fire_clock)
+            .await?,
+        "the next pass admits"
+    );
+    let id = schedule_id.clone();
+    let admitted = database
+        .call("read_admitted_fixture", move |store| {
+            store.get_collection_schedule(&id)
+        })
+        .await?
+        .expect("schedule");
+    assert!(admitted.in_flight.is_some(), "{admitted:?}");
     runtime.shutdown().await?;
     let _stopped = server.stop.send(());
     server.task.await??;

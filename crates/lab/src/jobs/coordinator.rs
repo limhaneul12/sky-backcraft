@@ -565,9 +565,11 @@ impl JobService {
     ) -> Result<bool, LabError> {
         let id = record.id.clone();
         // A conflict is a producer failure only against the record it was
-        // computed from. An operator pause/resume or another pass that moved the
-        // stored record in between makes the conflict a stale read: the next
-        // pass re-reads and decides again instead of blocking the schedule.
+        // computed from. Admission compares the stored record with the read
+        // one in its own storage call and admits nothing on a change, so an
+        // operator pause/resume in between never reaches here as a conflict.
+        // A record that moved after a conflict is still a stale read: the
+        // next pass re-reads and decides again instead of blocking.
         let read_digest = crate::contracts::ContentHash::of_value(&record)?;
         match self.advance_schedule(record, now).await {
             Ok(admitted) => Ok(admitted),
@@ -877,13 +879,13 @@ impl JobService {
             let id = record.id.clone();
             let old_fire = record.in_flight.clone();
             match self
-                .admitted("retry_schedule_fire", move |store| {
+                .admit_if_unchanged("retry_schedule_fire", &record, move |store| {
                     store.retry_collection_schedule_fire(&id, now)
                 })
                 .await
             {
-                Ok(_) => return Ok(true),
-                Err(LabError::CapacityExceeded(_)) => return Ok(false),
+                Ok(Some(_)) => return Ok(true),
+                Ok(None) | Err(LabError::CapacityExceeded(_)) => return Ok(false),
                 Err(error @ LabError::OutcomeUnknown(_)) => {
                     let old = old_fire
                         .ok_or_else(|| LabError::DataCorrupt("retry fire disappeared".into()))?;
@@ -927,13 +929,13 @@ impl JobService {
             } => {
                 let id = record.id.clone();
                 let result = self
-                    .admitted("admit_schedule_fire", move |store| {
+                    .admit_if_unchanged("admit_schedule_fire", &record, move |store| {
                         store.admit_collection_schedule_fire(&id, boundary, submission, now)
                     })
                     .await;
                 match result {
-                    Ok(_) => Ok(true),
-                    Err(LabError::CapacityExceeded(_)) => Ok(false),
+                    Ok(Some(_)) => Ok(true),
+                    Ok(None) | Err(LabError::CapacityExceeded(_)) => Ok(false),
                     Err(error @ LabError::OutcomeUnknown(_)) => {
                         let id: ScheduleId = record.id;
                         let linked = self
@@ -957,6 +959,37 @@ impl JobService {
                 }
             }
         }
+    }
+
+    /// Run a schedule admission only while the stored schedule is still the
+    /// `record` the pass decided from; otherwise admit nothing (`None`). The
+    /// comparison runs in the admission's own storage call, so a pause, resume
+    /// or other pass in between is seen even when it leaves the stored record
+    /// byte-identical afterwards.
+    async fn admit_if_unchanged<T, F>(
+        &self,
+        operation: &'static str,
+        record: &CollectionScheduleRecord,
+        work: F,
+    ) -> Result<Option<T>, LabError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut backcraft_storage::storage::Store) -> Result<T, LabError> + Send + 'static,
+    {
+        let id = record.id.clone();
+        let read_digest = crate::contracts::ContentHash::of_value(record)?;
+        self.admitted(operation, move |store| {
+            let unchanged = match store.get_collection_schedule(&id)? {
+                Some(current) => crate::contracts::ContentHash::of_value(&current)? == read_digest,
+                None => false,
+            };
+            if unchanged {
+                work(store).map(Some)
+            } else {
+                Ok(None)
+            }
+        })
+        .await
     }
 }
 
