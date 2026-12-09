@@ -8,9 +8,20 @@ description: Sky Backcraft의 기존 독립 모델·공유 포트폴리오·regi
 기존 실행을 정확히 설명하고, 요청받은 파일은 **클라이언트에 실제 수신한 뒤** 전달한다.
 결과 분석만 요청받았다면 새 백테스트나 정책 수정을 시작하지 않는다.
 
+## CLI로 실행하는 도구
+
+- 이 스킬의 `paper_review_query`와 함께 쓰는 `portfolio_backtest`(`get`/`facts`/`list`)는 공개 MCP 목록에 없다(`lab_status.cli_only_tools`). 서버가 있는 컴퓨터의 셸에서 `spot-lab` CLI로 실행한다. `cli_only_tools`가 비어 있는 연결에서는 MCP로 바로 부른다. `result_query`, `history_query`, `paper_session_query`, `artifact_query` 등은 MCP로 부르고, 같은 이름으로 `spot-lab call`에도 쓸 수 있다.
+- `spot-lab tools`: 도구마다 이름, `read`/`write`/`destructive`, 요약을 한 줄씩 출력한다.
+- `spot-lab tool-schema <tool> [--action <name>]`: 입력 JSON Schema 한 줄. 예: `spot-lab tool-schema paper_review_query --action decision`.
+- `spot-lab call <tool> --request <file | ->`: 요청 JSON을 임시 파일에 쓰고 경로를 넘기거나, `--request -`로 stdin에 넘긴다. 성공하면 결과 JSON 한 줄을 stdout에 쓰고 종료 코드 0이다(`--pretty`는 들여쓰기). 도구 오류는 stderr에 JSON(`{"error","hint","tool"}` 또는 `{"code":-32602,"message",...}`)을 쓰고 종료 코드 1이다.
+- 데이터 루트는 `--data-root`, 없으면 비어 있지 않은 `SPOT_LAB_DATA_ROOT`, 없으면 `data`다. CLI는 그 루트의 `.cli-endpoint.json`으로 실행 중인 서버를 찾는다. 데스크톱 앱의 루트는 `~/Library/Application Support/Sky Backcraft/research`다. 서버가 없으면 `NETWORK_UNAVAILABLE: no running spot-lab server owns data root …`가 나오며, 사용자에게 알린다. HTTP 프록시 변수가 있으면 `NO_PROXY=127.0.0.1`이 필요하다.
+- 도구를 처음 부르기 전에 [paper_review_query](references/cli-paper_review_query.md) 또는 [portfolio_backtest](../backcraft-research/references/cli-portfolio_backtest.md)를 읽는다.
+- 셸이 없는 에이전트는 실행할 명령과 요청 JSON을 그대로 사용자나 운영자에게 주고 결과를 붙여 달라고 요청한다. 실행한 척하거나 다른 MCP 도구로 대신하지 않는다.
+- 같은 데이터 루트를 서버가 소유하면 서버를 거치는 `spot-lab call`/`tools`/`tool-schema`만 쓴다. 루트를 직접 여는 명령(`daily-debrief-receipt` 등)은 실행하지 않는다. `verify-export`, `metrics-review` 같은 `--directory` 명령은 수신한 로컬 파일만 읽는다.
+
 ## 실행 찾기와 비교
 
-- 현재 MCP 도구/스키마를 확인한다. 주어진 `run_id`가 있으면 바로 조회한다. 없으면 `history_query(action="runs")`에서 찾고 후보가 여럿이면 날짜·시장·정책으로 좁힌다. 표시 이름이나 과거 예제 ID로 추정하지 않는다.
+- 현재 MCP 도구/스키마(CLI 전용 도구는 `spot-lab tool-schema`)를 확인한다. 주어진 `run_id`가 있으면 바로 조회한다. 없으면 `history_query(action="runs")`에서 찾고 후보가 여럿이면 날짜·시장·정책으로 좁힌다. 표시 이름이나 과거 예제 ID로 추정하지 않는다.
 - 먼저 실행의 capital_mode와 종류를 확인한다. 독립 모델 실행은 `result_query({action:"summary", run_id})`, 공유 portfolio run은 `portfolio_summary`와 `portfolio_backtest(get)`을 사용한다. 실시간 모의투자(Upbit WebSocket + 단절 시 REST 자동 보충)를 조회하는 `paper_session_query`(`list`/`get`)는 `capital_mode: "INDEPENDENT_MODELS"`로 마켓별 독립 자본·수수료를 식별한다. 공유 실행이 일반 runs 이력에서 안 보이면 `portfolio_backtest(list)`로 찾는다. 조회 종류를 바꾸기 위해 새 run을 만들지 않는다.
 - 독립 summary의 `market`, `strategy`, `policy_ref`, `status`, `initial_cash`, `terminal_equity`, `total_return_ratio`, `total_fees`, `fill_count`, `closed_positions`, `open_positions`, `win_rate`, `payoff_ratio_r`, `breakeven_win_rate`, `max_consecutive_losses`, 사유를 사용한다. review의 `equity_metrics`에서는 수익률·MDD·Sharpe·Sortino와 함께 과적합/낙폭 깊이 지표인 `calmar`(연환산 수익률 ÷ 최대낙폭)와 `ulcer_index`(구간 전체 고점 대비 낙폭의 RMS)를 확인할 수 있다. family가 같아도 다른 revision/model은 별개다. 독립 모델의 기말자산을 합쳐 공유 포트폴리오 수익률로 보고하지 않는다. 공유 실행은 실제 한 cash pool의 결과를 읽는다.
 - `total_return_ratio`는 비율이다. 퍼센트 표시는 ×100하고 원본 JSON 값과 단위를 보존한다. `null`과 `financial_null_reason`은 0/무손실로 바꾸지 않는다. 반대로 실제 완료됐지만 매매가 없었던 모델의 0 수익률은 차단 모델과 구분한다.
@@ -92,10 +103,11 @@ manifest의 정확한 ID·해시로 나머지 파일을 읽는다. 구버전 수
   found/session_id/policy_ref를 확인하고 `session.sequence`가 cutoff와 같을 때만
   그 현재 검증 결과를 해당 prefix에 연결한다. 다르면 검증 범위를 분리한다.
 - 기존 `list/get/events`는 polling/reconciliation으로 원장을 진행시킬 수 있다.
-  순수 복기 요청에 대한 fallback으로 호출하지 않는다. 읽기 전용 전용 도구인
-  `paper_review_query`(`list`/`get`/`events`/`request`/`evaluations`/`decision`/`shadow`)가 제공되면
-  원장 부작용 없이 세션 목록·상세·이벤트·요청 영수증·조건별 평가(`evaluations`)·가상 대조(`shadow`)를
-  조회할 수 있다. `review_events`와 `paper_review_query`가 모두 없으면
+  순수 복기 요청에 대한 fallback으로 호출하지 않는다. 저장된 판단 복기는 읽기 전용
+  `paper_review_query`(`decision`/`audit_rules`/`audit_indicators`/`compare_contract`/`shadow`/`counterfactual`)로
+  원장 부작용 없이 한다. 세션 목록·상세·이벤트·요청 영수증은 이 도구가 아니라 `paper_session_query`다.
+  `paper_review_query`가 MCP 목록에 없으면 `spot-lab call paper_review_query`로 부른다.
+  `review_events`와 `paper_review_query`를 모두 쓸 수 없으면
   기존 Request·정책 조회의 확인 범위와 새 서버/스키마 배포 필요성을 보고한다.
 - `paper_review_query({action:"shadow", request:{session_id, market, expected_session_sequence, expected_baseline_policy_ref, candidate_policy_ref, cutoff}})`는 검증(`PASS`)된 실행 중 PAPER 세션의 0이 아닌 sequence와 확정 `cutoff`를 고정하고, 격리된 인메모리 가상 계좌에서 `candidate_policy_ref`를 같은 `cutoff`까지 재실행해 `baseline`/`candidate` 요약·차이 집계(`decision_disagreements`/`risk_disagreements`/`execution_disagreements`/수수료·가격비용·자산 차이)·최대 100건의 `decision_differences`를 반환한다. `real_orders_emitted: 0`, `promotion_applied: false`이며 정책 승격이나 주문 전송을 하지 않는다. 오프라인 동일 run 내 독립 모의 모델 비교는 CLI `spot-lab shadow-compare --directory <수신 디렉터리> --baseline <model-id> --shadow <model-id>`를 사용한다(동일 마켓·동일 decision cutoff/source bar 필수, `SHARED_PORTFOLIO` 불가, `real_orders_emitted: 0`).
 - 저장된 조건별 평가 trace가 없으면 UNKNOWN/NOT_CAPTURED이며 FALSE 또는
@@ -115,7 +127,7 @@ private `trading:read`가 있는 경우 `automation_session_query`의 `decisions
   - `session.protection`(`PositionProtectionState`) 및 `automation_session_write`: `LIVE` 전용 `start`의 선택적 `risk.hard_stop_loss_bps`(1~10,000 bps)로 하드 스톱을 지정할 수 있으며, `PositionProtectionState`는 `average_fill_price`·`strategy_reference_price`·`stop_loss_trigger_price`(`strategy_reference_price * (1 - hard_stop_loss_bps / 10,000)`)·`estimated_liquidation_price`를 분리하고 **`actual_qty > 0`, `hard_stop_loss_bps > 0`, `strategy_reference_price > 0`을 모두 충족할 때만** `protection_active: true`가 된다. `stop` 응답의 `stop_report`는 전략 보유(`StrategyAcquired`)와 자동매매가 건드리지 않는 사용자 기존 보유(`UserHeld`)를 구분한다.
   - `daily_debrief`(선택적 `kst_date` `YYYY-MM-DD`로 과거 일자 복기 가능, 마감 이후 늦게 수신된 체결 `late_received_fill_count` 포함): 세션 귀속 손익(`intraday_realized_pnl_krw`/`intraday_net_pnl_krw`/`cumulative_session_net_pnl_krw`)과 전체 계좌 자산 변동(`opening_equity_krw`/`observed_equity_krw`/`account_equity_change_krw`/`balance_reconciliation_delta_krw`)을 분리하며, 기초 자산(`opening_equity_krw`)은 **정확한 KST 일자 경계(`00:00:00 KST` = 전일 `15:00:00Z`) 관측만** 허용한다.
   - `alexandria_receipt` / `latest_alexandria_receipt`: 로컬 디브리프의 `mode`·`account_identity`·`kst_date`·`logical_key`(`backcraft/daily-debrief/{account_identity}/{kst_date}`)·`source_digest`에 바인딩하며, 원격 바이트 해시 `note_content_hash` 및 source/index/verification 독립 플래그(`null`은 미제공이지 `false` 아님)를 구분해 표시한다.
-- 오프라인 KST 일일 복기/영수증 CLI: `spot-lab daily-debrief --request <json-or-toml>`은 입력 KST 경계 잔고·체결시각을 정산하고 고정 `idempotency_key`를 산출하며(외부 쓰기 없음), `spot-lab daily-debrief-receipt --request <json-or-toml> [--data-root data]`는 계정·KST 일자·`source_digest`에 바인딩된 Alexandria readback 영수증을 로컬에 적재한다(실행 중인 서버가 소유한 데이터 루트는 CLI로 직접 열지 않는다).
+- 오프라인 KST 일일 복기/영수증 CLI: `spot-lab daily-debrief --request <json-or-toml>`은 입력 KST 경계 잔고·체결시각을 정산하고 고정 `idempotency_key`를 산출하며(외부 쓰기 없음), `spot-lab daily-debrief-receipt --request <json-or-toml> [--data-root data]`는 계정·KST 일자·`source_digest`에 바인딩된 Alexandria readback 영수증을 로컬에 적재한다(이 명령은 루트를 직접 연다. 실행 중인 서버가 소유한 데이터 루트에는 쓰지 않는다).
 
 export_manifest/export_read로 6개 CSV/JSON/Markdown 파일을
 받아 snapshot·파일·청크 해시와 전체 길이를 검증한다. 연구 artifact_query에는
@@ -189,9 +201,9 @@ V3·paper·automation의 신규 기록과 과거 누락을 구분한다. 매수 
 
 ## 필요한 자료만 읽기
 
-저장소 밖에서는 상대 경로 대신 실제 MCP 스키마를 확인한다.
+저장소 밖에서는 상대 경로 대신 실제 MCP 스키마(CLI 전용 도구는 `spot-lab tool-schema`)를 확인한다.
 
 - 필드 해석: [데이터 사전](../../docs/data-dictionary.md), [result-query 스키마](../../docs/schema/mcp-result-query.json).
 - 공유 회계: [summary](../../docs/schema/portfolio-result-summary.json), [contributions](../../docs/schema/portfolio-contributions.json), [regime timeline](../../docs/schema/portfolio-regime-timeline.json), [regime summary](../../docs/schema/portfolio-regime-summary.json).
-- 수신·작업: [운영 가이드](../../docs/operator-guide.md), [수신기](../../../scripts/python/download-export.py), [artifact 응답 스키마](../../docs/schema/artifact-query-result.json).
+- 수신·작업: [운영 가이드](../../docs/operator-guide.md), [수신기](../../scripts/python/download-export.py), [artifact 응답 스키마](../../docs/schema/artifact-query-result.json).
 - 점검 근거: [공백 분류 기준](../../docs/upbit-maintenance.md).

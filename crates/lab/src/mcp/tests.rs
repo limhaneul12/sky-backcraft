@@ -899,6 +899,12 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             };
             assert_eq!(status["deletion"]["mode"], expected_deletion);
             assert_eq!(status["deletion"]["shared_by_all_callers"], false);
+            let expected_reachable_via = match exposure {
+                McpExposure::PublicNoAuth => "none",
+                McpExposure::Desktop | McpExposure::Cli => "mcp",
+                McpExposure::Local | McpExposure::Bearer | McpExposure::OAuth => "spot-lab call",
+            };
+            assert_eq!(status["deletion"]["reachable_via"], expected_reachable_via);
             let expected_cli_only: &[&str] =
                 if matches!(exposure, McpExposure::Desktop | McpExposure::Cli) {
                     &[]

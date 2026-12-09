@@ -74,6 +74,22 @@ class CliEndpointTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             load_cli_endpoint(self.root)
 
+    def test_fifo_descriptor_is_refused_without_blocking(self):
+        os.mkfifo(self.path, 0o600)
+        outcome = {}
+
+        def load():
+            try:
+                load_cli_endpoint(self.root)
+            except Exception as error:  # recorded and asserted below
+                outcome["error"] = error
+
+        reader = threading.Thread(target=load, daemon=True)
+        reader.start()
+        reader.join(timeout=5)
+        self.assertFalse(reader.is_alive(), "loading a FIFO descriptor blocked")
+        self.assertIsInstance(outcome.get("error"), RuntimeError)
+
     def test_direct_opener_ignores_environment_proxies(self):
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):

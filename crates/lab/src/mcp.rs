@@ -1988,6 +1988,13 @@ impl LabMcpService {
             },
             "deletion": {
                 "contract": "two_step_resource_delete_preview_then_resource_hard_delete",
+                "reachable_via": if self.exposure.public_no_auth() {
+                    "none"
+                } else if removes_cli_only_tools(self.exposure) {
+                    "spot-lab call"
+                } else {
+                    "mcp"
+                },
                 "preview_ttl_seconds": crate::contracts::DELETE_PREVIEW_TTL_SECONDS,
                 "shared_by_all_callers": false,
                 "mode": if self.exposure.public_no_auth() {

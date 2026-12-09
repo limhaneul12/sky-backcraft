@@ -16,6 +16,7 @@ from dist_outputs import CANONICAL_DIST, PLUGIN_NAME, publish_outputs, validate_
 
 
 ROOT = Path(__file__).resolve().parents[2]
+SKILL_ROOT = ROOT / "skill_backcraft"
 SKILLS = (
     "backcraft-experiment",
     "backcraft-research",
@@ -67,21 +68,27 @@ def main():
     references = {ROOT / "docs/live-trading-mcp.md", ROOT / "docs/realtime-feeds.md",
                   ROOT / "docs/recorded-decisions-and-input-lifetime-2026-10-24.md"}
     for name in SKILLS:
-        source = ROOT / ".agents/skills" / name / "SKILL.md"
+        source = SKILL_ROOT / name / "SKILL.md"
         body = source.read_text()
         source_hashes[str(source.relative_to(ROOT))] = hashlib.sha256(source.read_bytes()).hexdigest()
         for link in LINK.findall(body):
-            if link.startswith("../../../"):
+            if link.startswith("../../"):
                 target = (source.parent / link.split("#", 1)[0]).resolve()
                 if not target.is_relative_to(ROOT / "docs") and target != ROOT / "scripts/python/download-export.py":
                     raise ValueError(f"Unexpected support-file boundary: {link}")
                 references.add(target)
-        body = body.replace("../../../docs/", "../../references/docs/")
-        body = body.replace("../../../scripts/", "../../references/scripts/")
+        body = body.replace("../../docs/", "../../references/docs/")
+        body = body.replace("../../scripts/", "../../references/scripts/")
         write(plugin / "skills" / name / "SKILL.md", body)
         ui = source.parent / "agents/openai.yaml"
         if ui.is_file():
             write(plugin / "skills" / name / "agents/openai.yaml", ui.read_text())
+        # Per-tool CLI references travel with their skill; they link only within skills/.
+        for reference in sorted((source.parent / "references").glob("*.md")):
+            if reference.is_symlink() or not reference.is_file():
+                raise ValueError(f"Missing/non-regular skill reference: {reference}")
+            source_hashes[str(reference.relative_to(ROOT))] = hashlib.sha256(reference.read_bytes()).hexdigest()
+            write(plugin / "skills" / name / "references" / reference.name, reference.read_text())
 
     # Include only the operational reference closure, never Harnesses or runtime data.
     pending = list(references)
@@ -206,7 +213,7 @@ ON은 세션 시작·재개나 긴급 정지 해제가 아니다. OFF는 실거�
 execute/test/cancel 및 수동 기준 변경은 OAuth 제어 권한에 포함되지 않는다.
 
 데스크톱 앱(Tauri v2 + React 19)은 4개 탭(`전략 · 백테스트`, `모의투자`, `실투자`, `서버 · 시스템`)의 읽기 우선 관제·안전 스위치보드다.
-전략 작성·백테스트 실행·모의/실투자 세션 시작은 AI 에이전트(MCP)가 담당하며, 데스크톱 앱은 관제, 일시정지/재개/정지, 소유 미체결 주문 취소, `LIVE SEND`(기본 OFF) 및 `E-STOP`을 제공한다.
+전략 작성·백테스트 실행·모의/실투자 세션 시작은 AI 에이전트(MCP와 `spot-lab` CLI)가 담당하며, 데스크톱 앱은 관제, 일시정지/재개/정지, 소유 미체결 주문 취소, `LIVE SEND`(기본 OFF) 및 `E-STOP`을 제공한다.
 `LIVE` 시작·재개는 선택한 동결 전략과 위험 한도를 확인한 뒤 제출하며 전송 스위치를 자동으로 바꾸지 않는다. 버튼 활성 여부는 최신 서버 capabilities를 따른다.
 
 실제 기록은 `upbit_orders_closed`, `upbit_order_get` 및 세션별 원장의
@@ -222,22 +229,35 @@ execute/test/cancel 및 수동 기준 변경은 OAuth 제어 권한에 포함되
 모의 결과를 실거래 성과로 표시하지 않는다. 미확인 초기 보유 원가·체결·평가는
 null/사유를 보존하며, 현금 유출입을 손익 또는 계좌 자본을 전략 자본으로 바꾸지 않는다.
 
-`paper_session_query`와 읽기 전용 `paper_review_query`(`list`/`get`/`events`/`request`/`evaluations`/`decision`)의
-실제 action 스키마를 먼저 확인한다. 수동 복기는 `paper_review_query` 또는
-`paper_session_query(action="review_events")`로 시작하고 as_of_sequence를 고정해 after_sequence cursor를 잇는다.
+`paper_session_query`와 읽기 전용 `paper_review_query`(`decision`/`audit_rules`/`audit_indicators`/`compare_contract`/`shadow`/`counterfactual`)의
+실제 action 스키마를 먼저 확인한다. 수동 복기는 `paper_session_query(action="review_events")`로 시작하고
+as_of_sequence를 고정해 after_sequence cursor를 이은 뒤, 선택한 판단을 `paper_review_query`로 읽는다.
 현재 상태·제한된 검증은 configuration.request_id로 `request`를 읽고 session_id,
 policy_ref와 session.sequence/cutoff를 대조한다. 기존 `paper_session_query`의 list/get/events는 polling과
 reconciliation을 일으킬 수 있으므로 순수 조회의 fallback으로 사용하지 않는다.
 새 action이 없으면 기존 Request/정책 조회의 범위와 서버·스키마 갱신 필요성을 구분한다.
 스키마에 없다는 이유로 운영 세션을 새로 만들지 않는다. 과거 run 또는 paused collector를 활성 paper로 표시하지 않는다.
 세션 생성/제어는 사용자가 요청한 범위와 실제 `paper_session_write` 스키마를
-따른다. 실시간 수집·피드 상태는 `realtime_status`, 정책 삭제 인벤토리·감사는
+따른다. 아래 "CLI로 실행하는 도구"에 해당하면 MCP가 아니라 `spot-lab call`로 부른다. 실시간 수집·피드 상태는 `realtime_status`, 정책 삭제 인벤토리·감사는
 `policy_delete_query`/`policy_delete_write`, 차트용 다운샘플링 곡선은
 `result_query(action="equity_chart")`를 사용한다. request identity/sequence와 결과 불명 시 durable readback을 지킨다.
 
 단순 실험은 ../backcraft-experiment/SKILL.md, 스윕·워크포워드는
 ../backcraft-research/SKILL.md, 결과는 ../backcraft-results/SKILL.md,
 저장 관리는 ../backcraft-maintenance/SKILL.md를 읽는다.
+
+## CLI로 실행하는 도구
+
+`policy_write`, `research_suite`, `preflight_backtest`, `plan_backtest`, `storage_maintenance`,
+`portfolio_backtest`, `paper_review_query`, `paper_session_write`, `resource_hard_delete`,
+`resource_delete_preview`, `collection_schedule`은 이 연결의 MCP 목록에 없다
+(`lab_status.cli_only_tools`). 서버가 있는 컴퓨터의 셸에서
+`spot-lab call <tool> --request <file | ->`로 실행하고, 스키마는
+`spot-lab tool-schema <tool> --action <name>`으로 읽는다. 데이터 루트는 `--data-root`,
+`SPOT_LAB_DATA_ROOT`, `data` 순서로 정해진다. 성공은 stdout JSON과 종료 코드 0,
+도구 오류는 stderr JSON과 종료 코드 1이다. 도구별 예제는 각 스킬의
+`references/cli-<tool>.md`에 있다. 셸이 없으면 명령과 요청 JSON을 사용자나 운영자에게 주고
+결과를 붙여 달라고 요청한다. 실행한 척하거나 다른 MCP 도구로 대신하지 않는다.
 
 ## 실시간 시세·계좌 연결 확인
 
@@ -272,7 +292,7 @@ GPT의 반복 호출로 전략 엔진을 대체하지 않는다. 과거 연구�
 확인한다. 재시작은 전송 OFF, 새 금융 OAuth 승인은 전송 ON이 될 수 있으므로
 조회 검증을 위해 재인증·enable·Resume를 반복하지 않는다.
 
-매수·미매수 이유는 `paper_review_query(action="decision",selection=...)` 또는
+매수·미매수 이유는 `paper_review_query(action="decision",selection=...)`(CLI `spot-lab call`) 또는
 `automation_session_query(action="decision",session_id,intent_id)`의
 `recorded_decision`을 읽는다. 당시 조건값·TRUE/FALSE/UNKNOWN/NOT_EVALUATED와
 전략 방향·제약 후 방향·주문/체결을 구분한다. `recorded_decision`이 없거나 원래
@@ -334,9 +354,12 @@ OAuth 인증은 필요합니다. 백엔드는 기존 macOS 앱이 실행하는 �
     for path in sorted(outputs):
         if path.suffix == ".json":
             json.loads(path.read_text())
-        if path.name == "SKILL.md":
+        skill_reference = path.suffix == ".md" and path.parent.name == "references" \
+            and path.parent.parent.parent == plugin / "skills"
+        if path.name == "SKILL.md" or skill_reference:
             body = path.read_text()
-            assert body.startswith("---\n") and "\ndescription:" in body
+            if path.name == "SKILL.md":
+                assert body.startswith("---\n") and "\ndescription:" in body
             for link in LINK.findall(body):
                 if "://" not in link and not link.startswith("#"):
                     target = (path.parent / link.split("#", 1)[0]).resolve()
@@ -366,7 +389,7 @@ OAuth 인증은 필요합니다. 백엔드는 기존 macOS 앱이 실행하는 �
         "marketplace_root": str(marketplace), "skill_count": 5,
         "source_hashes": source_hashes,
         "packaged_files": [str(p.relative_to(marketplace)) for p in sorted(outputs)],
-        "validation": "JSON/frontmatter/contained skill-link closure PASS",
+        "validation": "JSON/frontmatter/contained skill and skill-reference link closure PASS",
         "host_install_and_oauth": "NOT_RUN", "real_exchange_effects": "NOT_RUN",
     })
     print(json.dumps({"archive": str(destination), "files": len(outputs), "skills": 5}))

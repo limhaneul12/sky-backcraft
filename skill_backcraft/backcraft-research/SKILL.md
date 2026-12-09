@@ -12,13 +12,24 @@ description: Sky Backcraft의 정책 스윕을 생성 전 preflight하고 워크
 ## 접속과 요청 확인
 
 - 연결된 MCP에서 실제 도구 이름을 확인하고 `lab_status`로 한도를 읽는다.
+  `lab_status.cli_only_tools`에 있는 도구는 아래 "CLI로 실행하는 도구"를 따른다.
   임시 터널 주소, 과거 run/dataset/policy ID를 지어내지 않는다.
 - 현재 서버의 schema/action과 빌드 identity를 확인한다. 과거 CI의 VERIFIED를 현재 서버에 옮겨 붙이지 않는다. 제공되지 않는 action은 문서에 있다는 이유로 실행하지 않는다.
 - research suite는 **v3 템플릿**(`schema_version: "3.0"`, `strategies: []`,
   `policy_selections: [정확한 참조들]`, `pit_policy:"STRICT_PIT"`,
   `causal_execution:"DECLARED_POLICY_WARMUP"`)만 받는다.
   금액·비중·bps는 decimal 문자열로 넣는다.
-- 단일 `ExperimentSpec`의 모델/run 이벤트 규모와 한도를 계획 전에 먼저 확인하려면 `preflight_backtest`(또는 CLI `spot-lab preflight --request <spec>`)를 사용한다(순수 계산으로 DB·계획·작업을 읽거나 쓰지 않고 `within_limits`, `exceeded_limits`, `segment_mode_guidance`를 반환한다).
+- 단일 `ExperimentSpec`의 모델/run 이벤트 규모와 한도를 계획 전에 먼저 확인하려면 `preflight_backtest`(`spot-lab call preflight_backtest`, 또는 서버 없이 같은 계산을 하는 `spot-lab preflight --request <spec>`)를 사용한다(순수 계산으로 DB·계획·작업을 읽거나 쓰지 않고 `within_limits`, `exceeded_limits`, `segment_mode_guidance`를 반환한다).
+
+## CLI로 실행하는 도구
+
+- 이 스킬의 `research_suite`, `portfolio_backtest`와 함께 쓰는 `policy_write`, `plan_backtest`, `preflight_backtest`는 공개 MCP 목록에 없다(`lab_status.cli_only_tools`). 서버가 있는 컴퓨터의 셸에서 `spot-lab` CLI로 실행한다. `cli_only_tools`가 비어 있는 연결에서는 MCP로 바로 부른다. `result_query`, `job_control` 등은 MCP로 부르고, 같은 이름으로 `spot-lab call`에도 쓸 수 있다.
+- `spot-lab tools`: 도구마다 이름, `read`/`write`/`destructive`, 요약을 한 줄씩 출력한다.
+- `spot-lab tool-schema <tool> [--action <name>]`: 입력 JSON Schema 한 줄. `research_suite`는 약 17 KB라 `--action plan`처럼 필요한 변형만 본다.
+- `spot-lab call <tool> --request <file | ->`: 요청 JSON을 임시 파일에 쓰고 경로를 넘기거나, `--request -`로 stdin에 넘긴다. 성공하면 결과 JSON 한 줄을 stdout에 쓰고 종료 코드 0이다(`--pretty`는 들여쓰기). 도구 오류는 stderr에 JSON(`{"error","hint","tool"}` 또는 `{"code":-32602,"message",...}`)을 쓰고 종료 코드 1이다. `plan`의 `admission: rejected`는 오류가 아니라 종료 코드 0의 정상 응답이다.
+- 데이터 루트는 `--data-root`, 없으면 비어 있지 않은 `SPOT_LAB_DATA_ROOT`, 없으면 `data`다. CLI는 그 루트의 `.cli-endpoint.json`으로 실행 중인 서버를 찾는다. 데스크톱 앱의 루트는 `~/Library/Application Support/Sky Backcraft/research`다. 서버가 없으면 `NETWORK_UNAVAILABLE: no running spot-lab server owns data root …`가 나오며, 사용자에게 알린다. HTTP 프록시 변수가 있으면 `NO_PROXY=127.0.0.1`이 필요하다.
+- 도구를 처음 부르기 전에 해당 참조 문서를 읽는다: [research_suite](references/cli-research_suite.md), [portfolio_backtest](references/cli-portfolio_backtest.md), [policy_write](../backcraft-experiment/references/cli-policy_write.md), [plan_backtest](../backcraft-experiment/references/cli-plan_backtest.md), [preflight_backtest](../backcraft-experiment/references/cli-preflight_backtest.md).
+- 셸이 없는 에이전트는 실행할 명령과 요청 JSON을 그대로 사용자나 운영자에게 주고 결과를 붙여 달라고 요청한다. 실행한 척하거나 다른 MCP 도구로 대신하지 않는다.
 
 ## 1. 파라미터 스윕 — 생성 전 preflight
 
@@ -114,7 +125,8 @@ tuples의 wire 형식은 `{"kind":"tuples","tuples":[{"entry_length":{"integer":
 - 실제 주문·계좌 접근·private API 요구는 하지 않는다.
 - MCP를 통한 외부 Evidence 등록 기능은 퇴역해 제공되지 않으므로 호출을 시도하지 않는다.
 - 연구 전략을 실시간 시장으로 검증할 때는 `paper_session_write`(Upbit WebSocket 실시간 + 단절·재시작 시 REST 자동 보충)를 사용한다. **`automation_session_write`에서는 절대로 `MOCK` 모드를 시작하지 않는다** (`automation_session_write`는 실계좌 `LIVE` 전용이며 `MOCK` 생성은 퇴역했다).
-- 같은 데이터 루트의 실행 중 서버가 있으면 별도 CLI로 루트를 열거나 SQLite를
+- 같은 데이터 루트의 실행 중 서버가 있으면 그 서버에 요청을 보내는 `spot-lab call`/`tools`/`tool-schema`만 쓴다.
+  루트를 직접 여는 `spot-lab research-suite`, `policy-write`, `storage-maintenance` 등은 실행하지 않고 SQLite를
   직접 수정하지 않는다.
 - 사용자가 이미 지정한 기간·시장·파라미터는 재확인하지 않는다. 누락된 필수
   입력(범위·마켓·정책 참조·자본·제약)만 묻는다.

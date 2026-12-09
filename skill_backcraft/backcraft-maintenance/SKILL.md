@@ -12,15 +12,25 @@ description: Sky Backcraft의 DB·WAL·파일 용량을 점검하고 요청된 �
 
 ## 접속과 저장 상태 확인
 
-- 실제 MCP action/schema를 확인하고 `lab_status`와 `storage_maintenance(action="usage")`를 읽는다. 도구 요약에 오래된 설명이 있어도 현재 typed action이 기준이다. `sqlite`에는
+- 실제 action/schema를 확인하고 `lab_status`와 `storage_maintenance(action="usage")`를 읽는다. 이 스킬의 세 도구는 `lab_status.cli_only_tools`에 있으면 아래 "CLI로 실행하는 도구"를 따른다. 도구 요약에 오래된 설명이 있어도 현재 typed action이 기준이다. `sqlite`에는
   `allocated/live/reusable/wal/limit_bytes`(기본 SQLite 한도 `8 GiB`, 전체 data root `16 GiB`)가 구분되어 있다.
 - `reusable_bytes`는 다음 쓰기에 재사용되지만 admission 용량에서 사라지는 것은 아니다. usage의 `main_db_utilization`, `effective_db_bytes=allocated_bytes+wal_bytes`, `effective_utilization`과 raw/sealed ledger/exports/backup/전체 data root 한도를 함께 본다. `live_bytes`만 작다고 쓰기를 허용할 수 있다고 판단하지 않는다.
 - 증감 추세가 필요하면 `storage_maintenance({action:"growth", earlier?})`를 사용한다. 서버에 샘플을 저장하거나 SQLite/WAL 상태를 바꾸지 않고 현재 정확한 정수 바이트(`sample`: `observed_at_utc`, `database_scope_digest`, `usage`)를 반환한다. 호출자가 보관한 같은 `database_scope_digest`의 이전 `sample`을 `earlier`로 넣으면 `comparison`(`elapsed_nanoseconds`, 부호 있는 `delta_bytes`(음수는 축소), `bytes_per_second`)을 반환하며, `comparison` 부재는 최초 관측이지 0바이트 변화와 다르다.
-- 비파괴 물리 진단이 필요하면 `storage_maintenance({action:"health_diagnostics"})`를 사용한다. checkpoint·VACUUM·truncate·스키마 변경 없이 `page_size`/`total_pages`/`freelist_pages`, 테이블·인덱스별 할당량(`tables`), `PRAGMA wal_checkpoint(NOOP)` 기반 `wal_health`(`wal_bytes`/`total_frames`/`checkpointed_frames`/`uncheckpointed_frame_lag`/`busy`), sealed 원장 회수 여력(`ledger_health`: `runs_detail_count`/`runs_sealed_count`/`runs_compacted_count`/`uncompacted_sealed_runs`/`reclaimable_detail_rows`/`reclaimable_estimated_bytes`)을 읽는다. `growth`와 `health_diagnostics`는 서버가 루트를 소유하지 않을 때 CLI `spot-lab storage-maintenance`로도 조회할 수 있다.
-- 같은 데이터 루트를 실행 중인 서버가 소유하면 MCP를 사용한다. 별도 CLI로 루트를 열거나 SQLite/raw 파일을 직접 수정·삭제하지 않는다.
+- 비파괴 물리 진단이 필요하면 `storage_maintenance({action:"health_diagnostics"})`를 사용한다. checkpoint·VACUUM·truncate·스키마 변경 없이 `page_size`/`total_pages`/`freelist_pages`, 테이블·인덱스별 할당량(`tables`), `PRAGMA wal_checkpoint(NOOP)` 기반 `wal_health`(`wal_bytes`/`total_frames`/`checkpointed_frames`/`uncheckpointed_frame_lag`/`busy`), sealed 원장 회수 여력(`ledger_health`: `runs_detail_count`/`runs_sealed_count`/`runs_compacted_count`/`uncompacted_sealed_runs`/`reclaimable_detail_rows`/`reclaimable_estimated_bytes`)을 읽는다. 서버가 루트를 소유하면 `spot-lab call storage_maintenance`로 부르고, 서버가 루트를 소유하지 않을 때만 루트를 직접 여는 `spot-lab storage-maintenance`로도 조회할 수 있다.
+- 같은 데이터 루트를 실행 중인 서버가 소유하면 그 서버에 요청을 보내는 `spot-lab call`/`tools`/`tool-schema` 또는 MCP를 사용한다. 루트를 직접 여는 `spot-lab storage-maintenance`, `backup`, `restore` 등은 실행하지 않고 SQLite/raw 파일을 직접 수정·삭제하지 않는다.
 - 어느 경로든 `RESOURCE_LIMIT` 실패가 오면 응답에 limit 이름·허용량·사용량·단계·
   조치(remedy)가 포함되어 있다(RESOURCE_LIMIT와 INVALID_CONFIG는 원문이 전달된다).
   remedy를 그대로 따른다. remedy 없이 재시도를 반복하지 않는다.
+
+## CLI로 실행하는 도구
+
+- `storage_maintenance`, `resource_delete_preview`, `resource_hard_delete`는 공개 MCP 목록에 없다(`lab_status.cli_only_tools`). 서버가 있는 컴퓨터의 셸에서 `spot-lab` CLI로 실행한다. `cli_only_tools`가 비어 있는 연결에서는 MCP로 바로 부른다. `history_query`, `dataset_query`, `policy_query`, `job_control` 같은 조회 도구는 MCP로 부르고, 같은 이름으로 `spot-lab call`에도 쓸 수 있다. `lab_status.deletion.reachable_via`가 삭제 도구 경로를 알려 준다(`mcp`, `spot-lab call`, 공개 무인증 연결이면 `none`).
+- `spot-lab tools`: 도구마다 이름, `read`/`write`/`destructive`, 요약을 한 줄씩 출력한다.
+- `spot-lab tool-schema <tool> [--action <name>]`: 입력 JSON Schema 한 줄. `resource_delete_preview`는 action이 아니라 `kind`로 구분되므로 `--action` 없이 쓴다.
+- `spot-lab call <tool> --request <file | ->`: 요청 JSON을 임시 파일에 쓰고 경로를 넘기거나, `--request -`로 stdin에 넘긴다. preview 응답은 파일로 저장해 그대로 다음 요청에 넣는다. 성공하면 결과 JSON 한 줄을 stdout에 쓰고 종료 코드 0이다(`--pretty`는 들여쓰기). 도구 오류는 stderr에 JSON(`{"error","hint","tool"}` 또는 `{"code":-32602,"message",...}`)을 쓰고 종료 코드 1이다.
+- 데이터 루트는 `--data-root`, 없으면 비어 있지 않은 `SPOT_LAB_DATA_ROOT`, 없으면 `data`다. CLI는 그 루트의 `.cli-endpoint.json`으로 실행 중인 서버를 찾는다. 데스크톱 앱의 루트는 `~/Library/Application Support/Sky Backcraft/research`다. 서버가 없으면 `NETWORK_UNAVAILABLE: no running spot-lab server owns data root …`가 나오며, 사용자에게 알린다. HTTP 프록시 변수가 있으면 `NO_PROXY=127.0.0.1`이 필요하다.
+- 도구를 처음 부르기 전에 [storage_maintenance](references/cli-storage_maintenance.md), [resource_delete_preview](references/cli-resource_delete_preview.md), [resource_hard_delete](references/cli-resource_hard_delete.md) 중 해당 문서를 읽는다.
+- 셸이 없는 에이전트는 실행할 명령과 요청 JSON을 그대로 사용자나 운영자에게 주고 결과를 붙여 달라고 요청한다. 실행한 척하거나 다른 MCP 도구로 대신하지 않는다. 삭제는 그 경우에도 preview 범위 승인 뒤에만 요청한다.
 
 ## 백업·WAL·물리 축소
 
@@ -107,7 +117,7 @@ preview 이후 새 소비 작업이 생기면 실행 때 다시 검사하므로 
 ## 필요한 자료만 읽기
 
 아래 상대 경로는 이 저장소 안에서 제공된다. 다른 환경으로 스킬만 옮겼다면 실제
-MCP 스키마를 확인하고, 필요한 문서/도구가 없으면 그 한계를 알린다.
+MCP 스키마(CLI 전용 도구는 `spot-lab tool-schema`)를 확인하고, 필요한 문서/도구가 없으면 그 한계를 알린다.
 
 - 저장·삭제 의미: [데이터 사전](../../docs/data-dictionary.md)의 저장 회계·하드
   삭제 절.

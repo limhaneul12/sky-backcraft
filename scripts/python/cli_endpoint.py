@@ -30,16 +30,28 @@ def load_cli_endpoint(data_root):
     Raises FileNotFoundError when no server published an endpoint for the root.
     """
     path = Path(data_root) / DESCRIPTOR
-    info = os.lstat(path)
-    if not stat.S_ISREG(info.st_mode):
-        raise RuntimeError(f"{path} is not a regular file")
-    if info.st_mode & 0o177:
-        raise RuntimeError(f"{path} permissions must be 0600 or stricter")
-    if info.st_uid != os.geteuid():
-        raise RuntimeError(f"{path} is owned by another user")
-    if info.st_size > _MAX_BYTES:
+    # Open once without following a symlink or blocking on a FIFO, then check
+    # and read that same descriptor so the file cannot be swapped in between.
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as error:
+        if isinstance(error, FileNotFoundError):
+            raise
+        raise RuntimeError(f"{path} cannot be opened safely: {error.strerror}") from None
+    with os.fdopen(descriptor, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise RuntimeError(f"{path} is not a regular file")
+        if info.st_mode & 0o177:
+            raise RuntimeError(f"{path} permissions must be 0600 or stricter")
+        if info.st_uid != os.geteuid():
+            raise RuntimeError(f"{path} is owned by another user")
+        if info.st_size > _MAX_BYTES:
+            raise RuntimeError(f"{path} exceeds {_MAX_BYTES} bytes")
+        raw = handle.read(_MAX_BYTES + 1)
+    if len(raw) > _MAX_BYTES:
         raise RuntimeError(f"{path} exceeds {_MAX_BYTES} bytes")
-    record = json.loads(path.read_text(encoding="utf-8"))
+    record = json.loads(raw.decode("utf-8"))
     if not isinstance(record, dict) or set(record) != _FIELDS:
         raise RuntimeError(f"{path} is not a CLI endpoint record")
     if record["schema_version"] != SCHEMA_VERSION:

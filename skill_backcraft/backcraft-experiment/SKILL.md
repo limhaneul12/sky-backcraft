@@ -14,13 +14,23 @@ Sky Backcraft v3 3단계 파이프라인은 **① AI 정책 작성(`policy_write
 
 ## 접속과 요청 확인
 
-- 연결된 MCP에서 실제 도구 이름과 입력 스키마를 확인하고 `lab_status`로 시장 범위, 실행 가능 상태와 한도를 읽는다. 플랫폼별 도구 접두사는 발견된 이름을 따른다.
+- 연결된 MCP에서 실제 도구 이름과 입력 스키마를 확인하고 `lab_status`로 시장 범위, 실행 가능 상태와 한도를 읽는다. 플랫폼별 도구 접두사는 발견된 이름을 따른다. `lab_status.cli_only_tools`에 있는 도구는 MCP 목록에 없으므로 아래 "CLI로 실행하는 도구"를 따른다.
 - 소스 문서와 연결 서버의 버전은 다를 수 있다. `code_revision`, `source_digest`, `implementation_status`, `verification_receipt`를 읽고 실제 제공되는 action만 사용한다. `VERIFIED`는 해당 빌드의 검증 증거이지 수익성·현재 외부 서비스·소비자 연결 성공의 보증이 아니다. `IMPLEMENTED_UNVERIFIED`만으로 기능이 없다고 단정하지 않는다.
 - 실행 중인 MCP가 있으면 이를 사용한다. 연결이 없으면 사용 가능한 연결 정보나 저장소 위치를 확인한다. 임시 터널 주소, 과거 run/dataset ID, API 키를 지어내지 않는다.
-- 같은 데이터 루트를 소유한 서버가 실행 중일 때 별도 CLI 프로세스로 루트를 열거나 SQLite를 직접 수정하지 않는다.
+- 같은 데이터 루트를 소유한 서버가 실행 중이면 `spot-lab call`/`tools`/`tool-schema`만 쓴다. 이 명령들은 루트를 열지 않고 그 서버에 요청을 보낸다. 루트를 직접 여는 `spot-lab policy-write`, `research-suite`, `collection-schedule`, `storage-maintenance`, `plan`, `collect` 등은 실행하지 않으며 SQLite를 직접 수정하지 않는다.
 - **실험 실행 시에만** 시장, UTC `[start,end)`, 데이터·판단·체결 주기, warmup, 정책 revision, 초기자본, 비용, 체결/종료 규칙과 시장규칙 가정을 확인한다. 사용자가 이미 지정한 값은 재확인하지 않는다. 누락된 필수 입력(기간·시장·주기·정책·경제적 가정 등)만 묻고, 명시적으로 시나리오 제안을 요청받았다면 가정과 역사적 미검증 여부를 구분한다.
 - 금액·수량·비중·bps는 스키마에 맞는 decimal 문자열이다. KST 입력은 UTC로 변환하되 기간을 임의로 늘리거나 줄이지 않는다. 예제의 날짜·수수료·호가규칙을 현재 사실이나 사용자 설정으로 자동 채택하지 않는다.
 - BTC/ETH/XRP 외 심볼은 사용자가 지정하거나 사용자와 합의한 경우에만 선택한다. 호가단위·수량단위·최소주문금액 같은 시장규칙은 실험 입력이므로, 소형 코인에서는 실제 규칙과 다른 가정이 체결 시뮬레이션의 신뢰도를 떨어뜨린다는 점을 결과 해석 전에 밝힌다.
+
+## CLI로 실행하는 도구
+
+- 이 스킬의 `policy_write`, `preflight_backtest`, `plan_backtest`, `paper_session_write`, `collection_schedule`은 공개 MCP 목록에 없다(`lab_status.cli_only_tools`). 서버가 있는 컴퓨터의 셸에서 `spot-lab` CLI로 실행한다. `cli_only_tools`가 비어 있는 연결에서는 MCP로 바로 부른다. `dataset_query`, `collect_data`, `run_backtests`, `job_control` 같은 나머지 연구 도구는 MCP로 부르고, 같은 이름으로 `spot-lab call`에도 쓸 수 있다.
+- `spot-lab tools`: 도구마다 이름, `read`/`write`/`destructive`, 요약을 한 줄씩 출력한다.
+- `spot-lab tool-schema <tool> [--action <name>]`: 입력 JSON Schema 한 줄. 전체 스키마가 크므로(`policy_write` 약 40 KB) `--action`으로 필요한 변형만 본다.
+- `spot-lab call <tool> --request <file | ->`: 요청 JSON을 임시 파일에 쓰고 경로를 넘기거나, `--request -`로 stdin에 넘긴다. 성공하면 결과 JSON 한 줄을 stdout에 쓰고 종료 코드 0이다(`--pretty`는 들여쓰기). 도구 오류는 stderr에 JSON(`{"error","hint","tool"}` 또는 `{"code":-32602,"message",...}`)을 쓰고 종료 코드 1이다. `hint`의 `error_code`, `offending_field`, `retryable`, `minimal_fix_hint`를 읽는다.
+- 데이터 루트는 `--data-root`, 없으면 비어 있지 않은 `SPOT_LAB_DATA_ROOT`, 없으면 `data`다. CLI는 그 루트의 `.cli-endpoint.json`으로 실행 중인 서버를 찾는다. 데스크톱 앱의 루트는 `~/Library/Application Support/Sky Backcraft/research`다. 서버가 없으면 `NETWORK_UNAVAILABLE: no running spot-lab server owns data root …`가 나온다. 이때 서버를 새로 띄우지 말고 사용자에게 알린다. HTTP 프록시 변수가 있으면 `NO_PROXY=127.0.0.1`이 필요하다.
+- 도구를 처음 부르기 전에 `references/cli-<tool>.md`를 읽는다. 완전한 요청 예제, 실제 응답, 자주 나는 오류가 있다.
+- 셸이 없는 에이전트는 실행할 명령과 요청 JSON을 그대로 사용자나 운영자에게 주고 결과를 붙여 달라고 요청한다. 실행한 척하거나 다른 MCP 도구로 대신하지 않는다.
 
 ## 정책 선택 또는 작성
 
@@ -47,7 +57,7 @@ schema `3.0`, `strategies: []`, `policy_selections: [정확한 참조들]`,
 - 먼저 `dataset_query`로 요청 범위·주기·warmup에 맞는 기존 스냅샷을 찾는다. 적합하지 않으면 `collect_data`에 명시적 `CollectRequest`를 제출한다. 수집 범위와 warmup을 합친 크기도 한도에 포함된다.
 - 수집 작업의 terminal output에서 `dataset_id`를 얻어 coverage·quality를 확인한다. 점검 공지와 일치해도 `UNKNOWN` 또는 `BLOCKED_DATA`가 자동 해제되지는 않는다. 가격 보간, 시간 삭제, 가짜 봉으로 통과시키지 않는다.
 - 여러 dataset을 한 계획에 넣을 때 같은 시장·같은 interval의 충돌하는 관측 중복을 피한다. 서로 다른 source interval의 같은 시간 범위는 MTF 입력일 수 있다. 파생 dataset에는 원본 dataset closure도 포함한다.
-- 요청의 예상 이벤트 규모와 한도를 먼저 가늠하려면 `preflight_backtest`(`ExperimentSpec` 입력, 또는 CLI `spot-lab preflight --request <spec>`)를 사용한다. DB·데이터셋·정책·계획·작업을 읽거나 쓰지 않는 순수 계산이며 `request_size`, `active_limits`, `within_limits`, `exceeded_limits`, `segment_mode_guidance`를 반환한다.
+- 요청의 예상 이벤트 규모와 한도를 먼저 가늠하려면 `preflight_backtest`(`spot-lab call preflight_backtest`, 요청 본문이 `ExperimentSpec`; 서버 없이 같은 계산을 하는 `spot-lab preflight --request <spec>`도 있다)를 사용한다. DB·데이터셋·정책·계획·작업을 읽거나 쓰지 않는 순수 계산이며 `request_size`, `active_limits`, `within_limits`, `exceeded_limits`, `segment_mode_guidance`를 반환한다.
 - 전체 `PlanRequest`를 `plan_backtest`에 제출한다. 예제의 schema와 사용하려는 실행 계약을 확인하고 revision 참조·warmup·필수 가정을 모두 채운다.
 - `capital_mode`가 없거나 `INDEPENDENT_MODELS`면 `run_backtests`를 사용한다. 공유자본 연구는 계획에 `SHARED_PORTFOLIO`를 지정하고 [backcraft-research](../backcraft-research/SKILL.md)의 `portfolio_backtest` 경로를 사용한다. 독립 계정들을 합쳐 공유 포트폴리오로 간주하지 않는다.
 - 계획의 `admissions`, `warnings`, `active_limits`, `request_size`를 읽는다. 한도 거절의 requested/allowed/excess와 줄일 조건을 전달한다. 분할·기간 축소·종목/정책 제외는 사용자 지시나 이미 합의한 범위에 따라 명시적으로 정하고 새 요청으로 남긴다.
@@ -67,7 +77,7 @@ job_control({action: "get", job_id: 반환된 job.id})
 - polling은 연속 호출 대신 간격과 작업에 맞는 유한 관찰 시간을 둔다. 관찰 시간이 끝나면 job ID와 현재 상태를 남긴다. 사용자가 중단을 요청하지 않았다면 관찰 만료만으로 취소하지 않는다.
 - `request_id`는 동일한 정규화 요청의 멱등성 키다. 내용을 바꾸면 새 ID를 사용한다. timeout/`OUTCOME_UNKNOWN`이면 기존 job 또는 history에서 durable 상태를 먼저 조회한다. 새 ID로 같은 작업을 중복 제출하지 않는다.
 - `job_control(retry)`는 새 attempt를 만든다. 원인과 기존 상태를 확인한 뒤 사용자 요청 범위에서만 유한하게 재시도한다. `cancel`은 취소 요청일 뿐, terminal 확인 전 완료라고 말하지 않는다.
-- 진행 건수는 `count_unit`과 함께 읽고 `null`을 0으로 바꾸지 않는다. 서버의 파일/큐/이벤트 제한을 우회하지 않는다. MCP 도구 에러 응답에 `structuredContent`(또는 `RESOURCE_LIMIT` 본문의 `hint`)가 포함되면 `error_code`, `retryable`, `offending_field`, `requested`, `allowed`, `minimal_fix_hint`를 읽어 최소 수정으로 요청을 교정한다.
+- 진행 건수는 `count_unit`과 함께 읽고 `null`을 0으로 바꾸지 않는다. 서버의 파일/큐/이벤트 제한을 우회하지 않는다. MCP 도구 에러 응답에 `structuredContent`(또는 `RESOURCE_LIMIT` 본문의 `hint`, `spot-lab call`이면 stderr JSON의 `hint`/`data`)가 포함되면 `error_code`, `retryable`, `offending_field`, `requested`, `allowed`, `minimal_fix_hint`를 읽어 최소 수정으로 요청을 교정한다.
 
 ## 정기 수집·신선도·복구
 
@@ -93,7 +103,9 @@ worker 사용 종료까지 삭제 보호를 받는다. 등록 뒤 입력이 사�
 ## 필요한 자료만 읽기
 
 아래 상대 경로는 이 저장소 안에서 제공된다. 다른 환경으로 스킬만 옮겼다면 실제 MCP
-스키마를 확인하고, 필요한 문서/도구가 없으면 그 한계를 알린다.
+스키마(CLI 전용 도구는 `spot-lab tool-schema`)를 확인하고, 필요한 문서/도구가 없으면 그 한계를 알린다.
+
+- CLI 전용 도구: [policy_write](references/cli-policy_write.md), [preflight_backtest](references/cli-preflight_backtest.md), [plan_backtest](references/cli-plan_backtest.md), [paper_session_write](references/cli-paper_session_write.md), [collection_schedule](references/cli-collection_schedule.md).
 
 - 요청 작성: [운영 가이드](../../docs/operator-guide.md), [plan-request 스키마](../../docs/schema/plan-request.json), [수집 예제](../../docs/examples/collect-h1.json), [전체 실험 예제](../../docs/examples/plan-h1.json).
 - 사용자 정책: [정의 스키마](../../docs/schema/policy-definition.json), [EMA 교차 예제](../../docs/examples/policy-create-custom.json), [단타 Exit-First MTF 예제](../../docs/examples/policy-create-daytrader-rules.json). 예제는 전략 추천이 아니다.
