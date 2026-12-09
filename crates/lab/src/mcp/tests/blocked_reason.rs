@@ -45,3 +45,65 @@ fn blocked_input_reason_is_public_and_other_blocked_codes_stay_masked() {
         "required input is unavailable"
     );
 }
+
+/// Source files outside tests that may spell the `BLOCKED_INPUT` code, and
+/// why each is allowed. The sanitizer publishes that code's message verbatim,
+/// so every writer must build it from fixed text or public request and
+/// dataset facts. A new writer fails this test until it is reviewed here.
+const BLOCKED_INPUT_SITES: &[(&str, &str)] = &[
+    ("lab/src/jobs.rs", "terminal_state: fixed text"),
+    (
+        "lab/src/jobs/collection_reason.rs",
+        "collection reason: the caller's request and its dataset's public quality issues",
+    ),
+    ("lab/src/mcp.rs", "the sanitizer itself"),
+];
+
+fn rust_sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("read source dir") {
+        let path = entry.expect("dir entry").path();
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        if path.is_dir() {
+            if name != "tests" && name != "target" {
+                rust_sources(&path, out);
+            }
+        } else if path.extension().is_some_and(|extension| extension == "rs")
+            && name != "tests.rs"
+            && !name.ends_with("_tests.rs")
+        {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn every_published_blocked_input_writer_is_reviewed() {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates dir");
+    let mut files = Vec::new();
+    rust_sources(crates, &mut files);
+    let mut writers = files
+        .iter()
+        .filter(|path| {
+            std::fs::read_to_string(path)
+                .expect("read source")
+                .contains("\"BLOCKED_INPUT\"")
+        })
+        .map(|path| {
+            path.strip_prefix(crates)
+                .expect("under crates")
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect::<Vec<_>>();
+    writers.sort();
+    let reviewed = BLOCKED_INPUT_SITES
+        .iter()
+        .map(|(path, _)| (*path).to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(writers, reviewed);
+}

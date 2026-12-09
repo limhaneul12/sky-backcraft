@@ -50,15 +50,16 @@ fn coverage_before_the_first_candle_names_the_first_candle_time() {
     assert_eq!(reason.code, "BLOCKED_INPUT");
     assert_eq!(
         reason.message,
-        "SOURCE_STARTS_AFTER_COVERAGE: KRW-BTC d1: first available candle is \
-         2017-09-25T00:00:00Z, after the requested coverage start 2017-09-01T00:00:00Z \
+        "SOURCE_STARTS_AFTER_COVERAGE: KRW-BTC d1: the first candle in the requested \
+         coverage is 2017-09-25T00:00:00Z, after the coverage start 2017-09-01T00:00:00Z \
          (24 bar(s) missing; coverage starts warmup_bars=0 bar(s) before range.start); \
          move range.start so the coverage starts at or after 2017-09-25T00:00:00Z"
     );
 }
 
 #[test]
-fn coverage_entirely_before_the_first_candle_says_the_source_starts_later() {
+fn an_empty_coverage_gives_no_direction() {
+    // The same issue arises before a listing and after a delisting.
     let reason = collection_blocked_reason(
         &request("2017-08-01T00:00:00Z", "2017-08-11T00:00:00Z", 2),
         &[gap(
@@ -70,10 +71,10 @@ fn coverage_entirely_before_the_first_candle_says_the_source_starts_later() {
     );
     assert_eq!(
         reason.message,
-        "SOURCE_STARTS_AFTER_COVERAGE: KRW-BTC d1: no candle exists in the requested \
-         coverage 2017-07-30T00:00:00Z..2017-08-11T00:00:00Z; the first available candle \
-         is at or after 2017-08-11T00:00:00Z (coverage starts warmup_bars=2 bar(s) before \
-         range.start); move the range later"
+        "NO_CANDLES_IN_COVERAGE: KRW-BTC d1: the source returned no candle in the \
+         requested coverage 2017-07-30T00:00:00Z..2017-08-11T00:00:00Z (coverage starts \
+         warmup_bars=2 bar(s) before range.start); it does not say whether the market's \
+         candles begin after the coverage or ended before it"
     );
 }
 

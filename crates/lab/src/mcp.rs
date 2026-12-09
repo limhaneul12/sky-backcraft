@@ -880,9 +880,11 @@ fn sanitize_attempt(attempt: &mut JobAttempt) {
             };
         }
         AttemptState::Blocked { reason, .. } => {
-            // BLOCKED_INPUT is written only by the job runner from fixed text
-            // or, for a collection, from the caller's request and its
-            // dataset's public quality issues (first candle time, gap range).
+            // BLOCKED_INPUT is written only at the sites listed in
+            // `mcp::tests::blocked_reason::BLOCKED_INPUT_SITES`: the job
+            // runner's fixed text and, for a collection, the caller's request
+            // and its dataset's public quality issues. That test fails when a
+            // new writer appears, so none is published unreviewed.
             reason.message = if matches!(
                 reason.code.as_str(),
                 "RESOURCE_LIMIT"

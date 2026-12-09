@@ -11,9 +11,11 @@ const MAX_REASON_CHARS: usize = 512;
 
 /// The `BLOCKED_INPUT` reason for a collection whose dataset is not ready:
 /// each blocking (error-severity) quality issue, most specific first. A
-/// leading source gap means the market's candles begin after the requested
-/// coverage, and the reason names the first candle time when the dataset
-/// holds one.
+/// leading source gap that ends inside the coverage names the first candle
+/// the dataset holds and the start that would cover it. A coverage with no
+/// candle at all says only that: the source does not tell whether the
+/// market's candles begin later or ended earlier (a delisting), so no
+/// direction is given.
 pub(super) fn collection_blocked_reason(
     request: &CollectRequest,
     issues: &[QualityIssue],
@@ -50,19 +52,18 @@ fn issue_reason(
         && coverage.is_some_and(|coverage| issue.start == coverage.start());
     match coverage {
         Some(coverage) if leading && issue.end < coverage.end() => format!(
-            "SOURCE_STARTS_AFTER_COVERAGE: {market} {resolution}: first available candle is {}, \
-             after the requested coverage start {} ({} bar(s) missing; coverage starts \
-             warmup_bars={warmup} bar(s) before range.start); move range.start so the coverage \
-             starts at or after {}",
+            "SOURCE_STARTS_AFTER_COVERAGE: {market} {resolution}: the first candle in the \
+             requested coverage is {}, after the coverage start {} ({} bar(s) missing; coverage \
+             starts warmup_bars={warmup} bar(s) before range.start); move range.start so the \
+             coverage starts at or after {}",
             issue.end, issue.start, issue.count, issue.end
         ),
         Some(coverage) if leading => format!(
-            "SOURCE_STARTS_AFTER_COVERAGE: {market} {resolution}: no candle exists in the \
-             requested coverage {}..{}; the first available candle is at or after {} \
-             (coverage starts warmup_bars={warmup} bar(s) before range.start); move the range \
-             later",
+            "NO_CANDLES_IN_COVERAGE: {market} {resolution}: the source returned no candle in \
+             the requested coverage {}..{} (coverage starts warmup_bars={warmup} bar(s) before \
+             range.start); it does not say whether the market's candles begin after the \
+             coverage or ended before it",
             coverage.start(),
-            coverage.end(),
             coverage.end()
         ),
         _ => format!(
