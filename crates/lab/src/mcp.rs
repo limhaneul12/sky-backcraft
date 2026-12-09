@@ -6,6 +6,7 @@
 #![allow(clippy::unused_async_trait_impl)]
 
 pub mod desktop_api;
+mod ledger_page_budget;
 
 use crate::contracts::{
     ArtifactId, AttemptState, AutomationSessionMode, AutomationSessionQuery,
@@ -2633,13 +2634,24 @@ impl LabMcpService {
                         "result limit must be in 1..=100".into(),
                     )));
                 }
+                let start_offset = query.cursor.as_ref().map_or(0, |cursor| cursor.offset);
                 let result = self
                     .database
                     .call("mcp_result_query", move |store| {
-                        result_page_value(store, store.query_result(&query)?)
+                        let value = result_page_value(store, store.query_result(&query)?)?;
+                        Ok((value, store.result_query_model(&query)?))
                     })
                     .await;
-                result_or_error(result)
+                match result {
+                    Ok((value, model_id)) => ledger_page_budget::ledger_page_result(
+                        &value,
+                        start_offset,
+                        &model_id,
+                        crate::transport::MAX_RESPONSE_BYTES
+                            - ledger_page_budget::ENVELOPE_RESERVE_BYTES,
+                    ),
+                    Err(error) => tool_error(&error),
+                }
             }
             ResultQueryParams::Summary { run_id } => {
                 let result = self

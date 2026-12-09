@@ -35,6 +35,9 @@ If only result analysis was requested, do not start a new backtest or policy cha
 
 Read only the needed sections among `signals`, `orders`, `order_events`, `fills`, `episodes`, `equity`,
 and continue with the returned cursor as-is. Do not infer the total count from one page or truncated output.
+A page can hold fewer than `limit` records: `truncated_reason: "BYTE_BUDGET"` means large records (for
+example signals with policy traces) filled the response size cap, and `next_cursor` resumes at the first
+record left out. Keep following it; do not lower `limit` and restart.
 For a display summary curve use `result_query({action:"equity_chart", run_id, model_id, max_points:256})`
 (`max_points` 4–4096 is an upper bound; first and last marks are always kept. The response is capped at 352 KiB,
 so in practice about 350 marks fit: above that the server downsamples further, preserving extremes, and sets

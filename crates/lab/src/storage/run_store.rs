@@ -515,6 +515,15 @@ impl Store {
         Ok(path)
     }
 
+    /// The model a result query reads: its cursor's, its explicit one, or the
+    /// run's first terminal model, as [`Self::query_result`] resolves it.
+    ///
+    /// # Errors
+    /// Rejects an unknown model or a run without a terminal model.
+    pub fn result_query_model(&self, query: &ResultQuery) -> Result<ModelId, LabError> {
+        resolve_query_model(self, query)
+    }
+
     /// Query one indexed result section with a typed bounded page.
     ///
     /// # Errors
