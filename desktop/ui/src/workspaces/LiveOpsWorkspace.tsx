@@ -22,6 +22,10 @@ import {
   TRADING_CONTROL_STATUS_QUERY_PREFIX,
   liveOpsBundleQuery,
 } from '@/lib/liveops/queries';
+import {
+  controlInputsFromBundle,
+  derivePositionManagement,
+} from '@/lib/liveops/positionManagement';
 import { adaptGateModel } from '@/lib/liveops/readiness';
 import { adaptRoster } from '@/lib/liveops/roster';
 import { adaptResolvedConditions } from '@/lib/liveops/trace';
@@ -38,6 +42,7 @@ import { DailyReviewTab } from './liveops/DailyReviewTab';
 import { DecisionDetail, type DecisionFlow } from './liveops/DecisionDetail';
 import { DecisionsTab, decisionKey } from './liveops/DecisionsTab';
 import { OrdersTab } from './liveops/OrdersTab';
+import { PositionManagementBanner } from './liveops/PositionManagementBanner';
 import { ReadinessGate } from './liveops/ReadinessGate';
 import { SessionHeader } from './liveops/SessionHeader';
 import { SessionRoster } from './liveops/SessionRoster';
@@ -165,6 +170,19 @@ export function LiveOpsWorkspace() {
   }, [activeSession, rosterRows]);
 
   const activeStatusView = activeRosterRow?.statusView ?? null;
+
+  const positionManagement = useMemo(
+    () =>
+      bundle && activeSession
+        ? derivePositionManagement({
+            session: activeSession,
+            nowMs,
+            ...controlInputsFromBundle(bundle, activeSession),
+            viewStale: controlFreshness.isStale || controlFreshness.kind === 'FAILED',
+          })
+        : null,
+    [activeSession, bundle, controlFreshness.isStale, controlFreshness.kind, nowMs],
+  );
 
   // Reset decision selection when switching to a different active session
   const prevSessionIdRef = useRef<string | null>(null);
@@ -738,6 +756,10 @@ export function LiveOpsWorkspace() {
               onStop={() => void handleLifecycle('stop')}
               onInspect={handleInspectSession}
             />
+
+            {positionManagement ? (
+              <PositionManagementBanner management={positionManagement} nowMs={nowMs} />
+            ) : null}
 
             <ReadinessGate model={gateModel} />
 
