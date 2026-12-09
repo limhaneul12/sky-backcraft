@@ -40,9 +40,22 @@ pub(crate) struct LiveOrderSendLease {
 
 impl LiveOrderSendGate {
     /// Create a closed gate and the one controller that can open, close and
-    /// drain it.
+    /// drain it. Production gates come only from the exchange-service
+    /// constructors, which bind the gate to the live client they build; crates
+    /// above see this constructor only through the `test-support` feature.
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn new_disabled() -> (Self, LiveOrderSendController) {
+        Self::closed_with_controller()
+    }
+
+    #[cfg(not(any(test, feature = "test-support")))]
+    #[must_use]
+    pub(crate) fn new_disabled() -> (Self, LiveOrderSendController) {
+        Self::closed_with_controller()
+    }
+
+    fn closed_with_controller() -> (Self, LiveOrderSendController) {
         let gate = Self {
             inner: Arc::new(LiveOrderSendGateInner {
                 state: Mutex::new(LiveOrderSendGateState {

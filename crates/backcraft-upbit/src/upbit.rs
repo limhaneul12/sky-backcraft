@@ -90,21 +90,21 @@ impl UpbitExchangeService {
         Ok(Self::from_client(client, None))
     }
 
-    /// Initialize an authenticated private service with an explicit process policy.
-    /// Unlike the default constructor, this path never falls back to MOCK when
-    /// credentials are absent or invalid.
+    /// Initialize an authenticated private service for reads only. Unlike the
+    /// default constructor, this path never falls back to MOCK when
+    /// credentials are absent or invalid. The client has no send gate and its
+    /// execution policy is fixed to `Disabled`, so it cannot submit orders.
     ///
     /// # Errors
     /// Rejects missing/malformed credentials, unreadable configured files, or
     /// failure to construct the authenticated HTTP client.
-    pub fn init_from_env_with_policy(
+    pub fn init_from_env_read_only(
         optional_root: Option<&Path>,
-        policy: LiveExecutionPolicy,
     ) -> Result<(Self, ExchangeControllers), ClientError> {
         let credentials =
             UpbitCredentials::load_from_env_or_file(optional_root).map_err(ClientError::Auth)?;
         Ok(Self::from_client(
-            UpbitPrivateClient::new_live_with_policy(credentials, policy)?,
+            UpbitPrivateClient::new_live_with_policy(credentials, LiveExecutionPolicy::Disabled)?,
             None,
         ))
     }

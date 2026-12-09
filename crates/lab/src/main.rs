@@ -1866,7 +1866,7 @@ async fn run_mcp_serve(
                 )
             }
         } else if trading_mcp {
-            backcraft_upbit::upbit::UpbitExchangeService::init_from_env_with_policy(Some(&data_root), live_policy)
+            backcraft_upbit::upbit::UpbitExchangeService::init_from_env_read_only(Some(&data_root))
         } else {
             backcraft_upbit::upbit::UpbitExchangeService::init_from_env_or_mock(Some(&data_root))
         }

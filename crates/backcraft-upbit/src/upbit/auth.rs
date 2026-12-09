@@ -58,7 +58,7 @@ pub struct UpbitCredentials {
 impl UpbitCredentials {
     /// Create credentials from raw access and secret keys.
     #[must_use]
-    pub fn new(access_key: String, secret_key: String) -> Self {
+    pub(crate) fn new(access_key: String, secret_key: String) -> Self {
         Self {
             access_key,
             secret_key,
@@ -95,7 +95,7 @@ impl UpbitCredentials {
     ///
     /// # Errors
     /// Returns `AuthError::MissingCredentials` if keys cannot be found.
-    pub fn load_from_env_or_file(optional_root: Option<&Path>) -> Result<Self, AuthError> {
+    pub(crate) fn load_from_env_or_file(optional_root: Option<&Path>) -> Result<Self, AuthError> {
         Self::load_from_sources(optional_root, true)
     }
 
@@ -103,7 +103,9 @@ impl UpbitCredentials {
     /// This keeps explicit MOCK fixtures isolated from the invoking working directory.
     /// # Errors
     /// Returns `AuthError::MissingCredentials` if keys cannot be found.
-    pub fn load_from_env_or_root_file(optional_root: Option<&Path>) -> Result<Self, AuthError> {
+    pub(crate) fn load_from_env_or_root_file(
+        optional_root: Option<&Path>,
+    ) -> Result<Self, AuthError> {
         Self::load_from_sources(optional_root, false)
     }
 

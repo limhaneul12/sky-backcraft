@@ -217,7 +217,7 @@ impl UpbitPrivateClient {
     ///
     /// # Errors
     /// Returns `ClientError::InvalidParams` if HTTP client construction fails.
-    pub fn new_live(credentials: UpbitCredentials) -> Result<Self, ClientError> {
+    pub(crate) fn new_live(credentials: UpbitCredentials) -> Result<Self, ClientError> {
         Self::new_live_with_policy(credentials, LiveExecutionPolicy::Disabled)
     }
 
@@ -225,7 +225,7 @@ impl UpbitPrivateClient {
     /// Read-only account and order projections remain available in either mode.
     /// # Errors
     /// Returns `ClientError::InvalidParams` if HTTP client construction fails.
-    pub fn new_live_with_policy(
+    pub(crate) fn new_live_with_policy(
         credentials: UpbitCredentials,
         live_execution_policy: LiveExecutionPolicy,
     ) -> Result<Self, ClientError> {
@@ -253,7 +253,7 @@ impl UpbitPrivateClient {
     ///
     /// # Errors
     /// Returns `ClientError` when HTTP client construction fails.
-    pub fn new_live_with_policy_and_send_gate(
+    pub(crate) fn new_live_with_policy_and_send_gate(
         credentials: UpbitCredentials,
         live_execution_policy: LiveExecutionPolicy,
         live_order_send_gate: LiveOrderSendGate,
