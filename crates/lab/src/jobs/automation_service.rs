@@ -5078,13 +5078,14 @@ mod breach_tests {
             evaluation_digest: ContentHash::of_value(&evaluation_json)?,
             evaluation: evaluation_json,
         };
-        let explanation = crate::reporting::decision_explanation::automation_recorded_decision(
-            &policy_ref,
-            &decision,
-            &[],
-            &[],
-            &[],
-        )?;
+        let explanation =
+            backcraft_reporting::reporting::decision_explanation::automation_recorded_decision(
+                &policy_ref,
+                &decision,
+                &[],
+                &[],
+                &[],
+            )?;
         assert_eq!(explanation.constrained_action, RecordedDecisionAction::Sell);
         assert_eq!(
             explanation.constrained_target_weight,

@@ -224,7 +224,9 @@ impl Store {
         let Some(previous_input) = self.build_rule_audit_input(&previous_review, false)? else {
             return Ok(None);
         };
-        crate::reporting::review_audit::reconstruct_cross_prior_snapshot(&previous_input)
+        backcraft_reporting::reporting::review_audit::reconstruct_cross_prior_snapshot(
+            &previous_input,
+        )
     }
 
     /// Build a cutoff-bounded source-indicator input from saved observations.

@@ -61,7 +61,7 @@ struct PreparedPortfolioPublication {
     benchmarks_json: String,
     benchmarks_digest: ContentHash,
     totals_json: String,
-    projections: crate::reporting::portfolio_projection::PortfolioProjectionSet,
+    projections: backcraft_reporting::reporting::portfolio_projection::PortfolioProjectionSet,
     regime_timeline: Vec<PortfolioRegimeTimelinePoint>,
     regime_summary: Option<PortfolioRegimeResult>,
     completed_at: UtcTimestamp,
@@ -148,13 +148,15 @@ impl Store {
         if let Some(split_at) = request.split_at_utc {
             backcraft_research::portfolio::validate_split(&stored_plan.resolved, split_at)?;
         }
-        let projections =
-            crate::reporting::portfolio_projection::build(ledger, &stored_plan.resolved)?;
-        let regime_timeline = crate::reporting::regime_projection::timeline(ledger);
+        let projections = backcraft_reporting::reporting::portfolio_projection::build(
+            ledger,
+            &stored_plan.resolved,
+        )?;
+        let regime_timeline = backcraft_reporting::reporting::regime_projection::timeline(ledger);
         let regime_summary = request
             .regime
             .as_ref()
-            .map(|_| crate::reporting::regime_projection::summary(ledger))
+            .map(|_| backcraft_reporting::reporting::regime_projection::summary(ledger))
             .transpose()?;
         let request_json = serde_json::to_string(request).map_err(json_error)?;
         let ledger_json = serde_json::to_string(ledger).map_err(json_error)?;

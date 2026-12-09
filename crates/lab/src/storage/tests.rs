@@ -2334,7 +2334,7 @@ fn materialize_storage_fixture_inputs(store: &Store, bundle: &mut crate::contrac
 fn compacted_multi_model_bundle_summary_and_costs_match_detail() {
     let root = TempRoot::new("compacted-multi-model-readers");
     let mut store = Store::open(&root.0).expect("open store");
-    let mut expected = crate::reporting::tests::multi_market_fixture();
+    let mut expected = backcraft_reporting::reporting::test_support::multi_market_fixture();
     materialize_storage_fixture_inputs(&store, &mut expected);
     assert_eq!(expected.models.len(), 2);
     assert!(expected.models.iter().all(|model| !model.orders.is_empty()));
@@ -2415,8 +2415,9 @@ fn compacted_multi_model_bundle_summary_and_costs_match_detail() {
             .finish_model(&expected.manifest.run_id, model)
             .expect("finish fixture model");
     }
-    expected.semantic_digest = crate::reporting::semantic_digest(&expected).expect("run digest");
-    let validation = crate::reporting::verify_run(&expected);
+    expected.semantic_digest =
+        backcraft_reporting::reporting::semantic_digest(&expected).expect("run digest");
+    let validation = backcraft_reporting::reporting::verify_run(&expected);
     assert_eq!(validation.status, ValidationStatus::Pass);
     store
         .publish_attempt(
@@ -2433,7 +2434,7 @@ fn compacted_multi_model_bundle_summary_and_costs_match_detail() {
                 run_id: expected.manifest.run_id.clone(),
                 semantic_digest: expected.semantic_digest.clone(),
                 expected_models: 2,
-                comparisons: crate::reporting::build_comparisons(
+                comparisons: backcraft_reporting::reporting::build_comparisons(
                     &expected,
                     &backcraft_research::research::causal_input_digest(
                         &expected.plan,

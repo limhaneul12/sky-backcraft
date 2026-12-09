@@ -43,7 +43,7 @@ fn overview(
         population: population.clone(),
     };
     let snapshot = store.decision_analysis_snapshot(&query)?;
-    match crate::reporting::decision_analysis::analyze(snapshot, query)? {
+    match backcraft_reporting::reporting::decision_analysis::analyze(snapshot, query)? {
         DecisionAnalysisResponse::Overview {
             source_snapshot,
             totals,
@@ -149,7 +149,7 @@ fn saved_source_journeys_share_fences_complete_counts_and_read_only_store_state(
     };
     let DecisionAnalysisResponse::Decisions {
         page: paper_page, ..
-    } = crate::reporting::decision_analysis::analyze(
+    } = backcraft_reporting::reporting::decision_analysis::analyze(
         store.decision_analysis_snapshot(&paper_page_query)?,
         paper_page_query,
     )?
@@ -171,7 +171,7 @@ fn saved_source_journeys_share_fences_complete_counts_and_read_only_store_state(
     let DecisionAnalysisResponse::Decision {
         decision: paper_detail,
         ..
-    } = crate::reporting::decision_analysis::analyze(
+    } = backcraft_reporting::reporting::decision_analysis::analyze(
         store.decision_analysis_snapshot(&paper_detail_query)?,
         paper_detail_query,
     )?
@@ -194,7 +194,7 @@ fn saved_source_journeys_share_fences_complete_counts_and_read_only_store_state(
     let DecisionAnalysisResponse::Compare {
         comparison: paper_comparison,
         ..
-    } = crate::reporting::decision_analysis::analyze(
+    } = backcraft_reporting::reporting::decision_analysis::analyze(
         store.decision_analysis_snapshot(&paper_compare_query)?,
         paper_compare_query,
     )?
@@ -225,7 +225,7 @@ fn saved_source_journeys_share_fences_complete_counts_and_read_only_store_state(
         compared_source_snapshot: Some(paper_boundary_context),
         comparison: paper_boundary_comparison,
         ..
-    } = crate::reporting::decision_analysis::analyze(
+    } = backcraft_reporting::reporting::decision_analysis::analyze(
         store.decision_analysis_snapshot(&paper_boundary_query)?,
         paper_boundary_query,
     )?
@@ -300,7 +300,7 @@ fn saved_source_journeys_share_fences_complete_counts_and_read_only_store_state(
     let DecisionAnalysisResponse::Decisions {
         page: automation_page,
         ..
-    } = crate::reporting::decision_analysis::analyze(
+    } = backcraft_reporting::reporting::decision_analysis::analyze(
         store.decision_analysis_snapshot(&automation_list_query)?,
         automation_list_query,
     )?
@@ -328,7 +328,7 @@ fn saved_source_journeys_share_fences_complete_counts_and_read_only_store_state(
     let DecisionAnalysisResponse::Decision {
         decision: automation_detail,
         ..
-    } = crate::reporting::decision_analysis::analyze(
+    } = backcraft_reporting::reporting::decision_analysis::analyze(
         store.decision_analysis_snapshot(&automation_detail_query)?,
         automation_detail_query,
     )?
@@ -348,7 +348,7 @@ fn saved_source_journeys_share_fences_complete_counts_and_read_only_store_state(
     let DecisionAnalysisResponse::Compare {
         comparison: automation_comparison,
         ..
-    } = crate::reporting::decision_analysis::analyze(
+    } = backcraft_reporting::reporting::decision_analysis::analyze(
         store.decision_analysis_snapshot(&automation_compare_query)?,
         automation_compare_query,
     )?
@@ -375,7 +375,7 @@ fn saved_source_journeys_share_fences_complete_counts_and_read_only_store_state(
         compared_source_snapshot: Some(automation_boundary_context),
         comparison: automation_boundary_comparison,
         ..
-    } = crate::reporting::decision_analysis::analyze(
+    } = backcraft_reporting::reporting::decision_analysis::analyze(
         store.decision_analysis_snapshot(&automation_boundary_query)?,
         automation_boundary_query,
     )?
@@ -620,7 +620,7 @@ fn paper_prefix_fence_ignores_later_event_appends() -> Result<(), LabError> {
         filter: None,
     };
     let DecisionAnalysisResponse::Decisions { page, .. } =
-        crate::reporting::decision_analysis::analyze(
+        backcraft_reporting::reporting::decision_analysis::analyze(
             store.decision_analysis_snapshot(&page_query)?,
             page_query,
         )?
@@ -870,7 +870,7 @@ fn selected_comparison_keeps_independent_live_source_fence_and_stale_side() -> R
         },
     };
     assert!(query.requires_trading_read());
-    let response = crate::reporting::decision_analysis::analyze(
+    let response = backcraft_reporting::reporting::decision_analysis::analyze(
         store.decision_analysis_snapshot(&query)?,
         query.clone(),
     )?;

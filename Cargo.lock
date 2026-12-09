@@ -132,6 +132,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "backcraft-reporting"
+version = "0.1.0"
+dependencies = [
+ "backcraft-contracts",
+ "backcraft-engine",
+ "backcraft-market",
+ "backcraft-research",
+ "chrono",
+ "flate2",
+ "rust_decimal",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "backcraft-research"
 version = "0.1.0"
 dependencies = [
@@ -1805,6 +1822,7 @@ dependencies = [
  "backcraft-contracts",
  "backcraft-engine",
  "backcraft-market",
+ "backcraft-reporting",
  "backcraft-research",
  "chrono",
  "flate2",

@@ -16,7 +16,7 @@ use crate::contracts::{
     MAX_DECISION_ANALYSIS_FACTS, MAX_DECISION_ANALYSIS_INPUT_BYTES, PaperEventKind,
     PolicyRevisionRef, SavedFactCaptureStatus, SignalRecord, UtcTimestamp,
 };
-use crate::reporting::decision_analysis::{
+use backcraft_reporting::reporting::decision_analysis::{
     DecisionAnalysisObservation, DecisionAnalysisReadSnapshot, DecisionAnalysisSourceData,
 };
 use rusqlite::params;
@@ -564,7 +564,8 @@ impl Store {
             ));
         }
         validate_policy_filter(population, &snapshot.session.policy_ref)?;
-        let manifest = crate::reporting::automation_review::export_manifest(&snapshot)?;
+        let manifest =
+            backcraft_reporting::reporting::automation_review::export_manifest(&snapshot)?;
         budget.check_elapsed()?;
         if expected_digest.is_some_and(|expected| expected != &manifest.snapshot_digest) {
             return Err(LabError::InputHashMismatch(format!(
@@ -1147,13 +1148,14 @@ fn project_automation_record(
 ) -> Result<AutomationRecordProjection, LabError> {
     let (orders, fills, events) = lifecycle.take_for_intent(&decision.intent_id);
     let linked_facts = orders.len() + fills.len() + events.len();
-    let explanation = crate::reporting::decision_explanation::automation_recorded_decision(
-        &snapshot.session.policy_ref,
-        decision,
-        &orders,
-        &fills,
-        &events,
-    )?;
+    let explanation =
+        backcraft_reporting::reporting::decision_explanation::automation_recorded_decision(
+            &snapshot.session.policy_ref,
+            decision,
+            &orders,
+            &fills,
+            &events,
+        )?;
     let explanation_bytes = super::serialized_json_len(&explanation)?;
     if explanation.condition_trace_capture == SavedFactCaptureStatus::NotDecisionEvent {
         if !orders.is_empty() || !fills.is_empty() {

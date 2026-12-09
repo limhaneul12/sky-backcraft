@@ -6,8 +6,8 @@ use crate::contracts::{
     MachineContractFact, PaperDecisionReview, PaperReviewQuery, PaperReviewSelection,
     ReviewAuditBasis, ReviewAuditDiagnostic, ReviewAuditDiagnosticCode, ReviewAuditKind,
 };
-use crate::reporting::review_audit;
 use crate::storage::Store;
+use backcraft_reporting::reporting::review_audit;
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -26,8 +26,11 @@ impl JobService {
             "decision_analysis",
             move |store| store.decision_analysis_snapshot(&load_query),
             move |snapshot| {
-                let response = crate::reporting::decision_analysis::analyze(snapshot, query)?;
-                crate::reporting::decision_analysis::with_measurement(response, &started)
+                let response =
+                    backcraft_reporting::reporting::decision_analysis::analyze(snapshot, query)?;
+                backcraft_reporting::reporting::decision_analysis::with_measurement(
+                    response, &started,
+                )
             },
         )
         .await

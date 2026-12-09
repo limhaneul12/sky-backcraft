@@ -13,6 +13,7 @@ backcraft-contracts = { workspace = true }
 backcraft-engine = { workspace = true }
 backcraft-market = { workspace = true }
 backcraft-research = { workspace = true }
+backcraft-reporting = { workspace = true }
 chrono = { workspace = true }
 futures-util = { workspace = true }
 flate2 = { workspace = true }
@@ -36,6 +37,7 @@ toml = { workspace = true }
 [dev-dependencies]
 backcraft-engine = { workspace = true, features = ["test-support"] }
 backcraft-market = { workspace = true, features = ["test-support"] }
+backcraft-reporting = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [build-dependencies]

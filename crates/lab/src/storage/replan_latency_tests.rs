@@ -6,7 +6,7 @@ use super::*;
 #[test]
 fn replanning_a_stored_rounded_latency_spec_succeeds_and_returns_the_note() {
     let root = TempRoot::new("replan-latency");
-    let mut bundle = crate::reporting::tests::multi_market_fixture();
+    let mut bundle = backcraft_reporting::reporting::test_support::multi_market_fixture();
     bundle.plan.spec.latency_ms = 60_000;
     let request = PlanRequest {
         request_id: RequestId::new("replan-latency-plan").expect("plan request id"),

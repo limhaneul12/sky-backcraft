@@ -823,7 +823,9 @@ impl JobService {
                         "automation_review_performance",
                         session_id,
                         |snapshot| {
-                            crate::reporting::automation_review::build_performance(&snapshot)
+                            backcraft_reporting::reporting::automation_review::build_performance(
+                                &snapshot,
+                            )
                         },
                     )
                     .await?;
@@ -834,7 +836,11 @@ impl JobService {
                     .bounded_automation_review(
                         "automation_review_export_manifest",
                         session_id,
-                        |snapshot| crate::reporting::automation_review::export_manifest(&snapshot),
+                        |snapshot| {
+                            backcraft_reporting::reporting::automation_review::export_manifest(
+                                &snapshot,
+                            )
+                        },
                     )
                     .await?;
                 Ok(serde_json::to_value(manifest)?)
@@ -851,7 +857,7 @@ impl JobService {
                         "automation_review_export_read",
                         session_id,
                         move |snapshot| {
-                            crate::reporting::automation_review::export_read(
+                            backcraft_reporting::reporting::automation_review::export_read(
                                 &snapshot,
                                 file,
                                 offset,

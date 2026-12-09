@@ -7,12 +7,13 @@ pub const UPBIT_PUBLIC_USER_AGENT: &str = concat!("spot-lab/", env!("CARGO_PKG_V
 /// This binary's build identity, from the values `build.rs` embeds. Passed
 /// explicitly to the reporting and replay operations that publish or compare
 /// it.
-pub const BUILD_IDENTITY: crate::reporting::BuildIdentity = crate::reporting::BuildIdentity {
-    git_revision: env!("SPOT_LAB_GIT_REVISION"),
-    source_sha256: env!("SPOT_LAB_SOURCE_SHA256"),
-    lockfile_sha256: env!("SPOT_LAB_LOCK_SHA256"),
-    toolchain: env!("SPOT_LAB_TOOLCHAIN"),
-};
+pub const BUILD_IDENTITY: backcraft_reporting::reporting::BuildIdentity =
+    backcraft_reporting::reporting::BuildIdentity {
+        git_revision: env!("SPOT_LAB_GIT_REVISION"),
+        source_sha256: env!("SPOT_LAB_SOURCE_SHA256"),
+        lockfile_sha256: env!("SPOT_LAB_LOCK_SHA256"),
+        toolchain: env!("SPOT_LAB_TOOLCHAIN"),
+    };
 
 #[cfg(test)]
 mod tests {

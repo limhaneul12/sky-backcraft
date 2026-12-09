@@ -114,11 +114,13 @@ fn saved_copy_policy_identity_and_passive_audits() -> Result<(), Box<dyn std::er
         assert!(review.data_quality.realtime_tradable.is_none());
         let rule_report = store
             .paper_rule_audit_input(&review)?
-            .map(|input| spot_lab::reporting::review_audit::audit_snapshot_rules(&input))
+            .map(|input| backcraft_reporting::reporting::review_audit::audit_snapshot_rules(&input))
             .transpose()?;
         let source_report = store
             .paper_indicator_audit_input(&review, 4096)?
-            .map(|input| spot_lab::reporting::review_audit::audit_source_indicators(&input))
+            .map(|input| {
+                backcraft_reporting::reporting::review_audit::audit_source_indicators(&input)
+            })
             .transpose()?;
         if let Some(report) = &rule_report {
             report.validate_digest()?;

@@ -730,7 +730,7 @@ fn ledger_projection_preserves_page_metadata_cost_units_and_open_exit()
     ));
     let store = crate::storage::Store::open(&root)?;
     let outcome = (|| {
-        let bundle = crate::reporting::tests::policy_fixture();
+        let bundle = backcraft_reporting::reporting::test_support::policy_fixture();
         let model = &bundle.models[0];
         let fill = model.fills[0].clone();
         let fill_page = Page {
@@ -747,8 +747,9 @@ fn ledger_projection_preserves_page_metadata_cost_units_and_open_exit()
         let record = &mut expected["records"][0];
         record["price_cost_attribution_unit"] = serde_json::json!("KRW_PER_BASE_UNIT");
         record["price_difference_per_unit"] = serde_json::to_value(fill.price_cost_attribution)?;
-        record["embedded_price_cost_quote"] =
-            serde_json::to_value(crate::reporting::fill_price_cost_quote(&fill)?)?;
+        record["embedded_price_cost_quote"] = serde_json::to_value(
+            backcraft_reporting::reporting::fill_price_cost_quote(&fill)?,
+        )?;
         record["embedded_price_cost_quote_unit"] = serde_json::json!("KRW");
         assert_eq!(
             result_page_value(&store, ResultPage::Fills(fill_page))?,

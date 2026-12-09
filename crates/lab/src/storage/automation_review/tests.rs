@@ -493,7 +493,7 @@ fn review_details_preserve_decisions_partial_fills_and_restart_identity() -> Res
         snapshot.fee_accruals[0].cumulative_paid_fee_krw.get(),
         Decimal::new(2, 1)
     );
-    let manifest = crate::reporting::automation_review::export_manifest(&snapshot)?;
+    let manifest = backcraft_reporting::reporting::automation_review::export_manifest(&snapshot)?;
     assert_eq!(manifest.session_id, fixture.session_id);
     let snapshot_bytes = serde_json::to_vec(&snapshot).map_err(super::super::json_error)?;
     let ReviewFixture {

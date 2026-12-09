@@ -303,14 +303,14 @@ impl Store {
             ));
         }
         let mut bundle = self.load_run_bundle_internal(run_id, Some(semantic_digest.clone()))?;
-        let computed = crate::reporting::semantic_digest(&bundle)?;
+        let computed = backcraft_reporting::reporting::semantic_digest(&bundle)?;
         if computed != *semantic_digest {
             return Err(LabError::InputHashMismatch(
                 "run semantic digest mismatch".into(),
             ));
         }
         bundle.semantic_digest = computed;
-        let verification = crate::reporting::verify_run(&bundle);
+        let verification = backcraft_reporting::reporting::verify_run(&bundle);
         if verification.status != ValidationStatus::Pass {
             return Err(LabError::AccountingInvariant(format!(
                 "run verification failed: {}",
@@ -333,7 +333,7 @@ impl Store {
             bundle.evidence.as_ref(),
         )?;
         let expected_comparisons =
-            crate::reporting::build_comparisons(&bundle, &causal_input_digest)?;
+            backcraft_reporting::reporting::build_comparisons(&bundle, &causal_input_digest)?;
         if serde_json::to_vec(comparisons).map_err(json_error)?
             != serde_json::to_vec(&expected_comparisons).map_err(json_error)?
         {

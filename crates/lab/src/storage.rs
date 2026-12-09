@@ -1723,12 +1723,12 @@ impl Store {
             let bundle = self.load_run_bundle(&run_id)?.ok_or_else(|| {
                 LabError::DataCorrupt(format!("restored finalized run is missing: {run_id}"))
             })?;
-            if crate::reporting::semantic_digest(&bundle)? != bundle.semantic_digest {
+            if backcraft_reporting::reporting::semantic_digest(&bundle)? != bundle.semantic_digest {
                 return Err(LabError::DataCorrupt(format!(
                     "restored run semantic digest mismatch: {run_id}"
                 )));
             }
-            let report = crate::reporting::verify_run(&bundle);
+            let report = backcraft_reporting::reporting::verify_run(&bundle);
             if report.status != crate::contracts::ValidationStatus::Pass {
                 return Err(LabError::DataCorrupt(format!(
                     "restored run independent verification failed: {run_id}: {}",

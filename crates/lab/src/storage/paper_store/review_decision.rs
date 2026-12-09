@@ -88,12 +88,12 @@ impl Store {
         )?;
         let quality = decision_quality(selected, completed)?;
         let recorded_decision = if let Some(preparation) = &event.preparation {
-            crate::reporting::decision_explanation::paper_preparation_explanation(
+            backcraft_reporting::reporting::decision_explanation::paper_preparation_explanation(
                 &page.configuration.policy_ref,
                 preparation,
             )
         } else {
-            crate::reporting::decision_explanation::paper_recorded_decision(
+            backcraft_reporting::reporting::decision_explanation::paper_recorded_decision(
                 selected,
                 Some(&page.configuration.policy_ref),
                 &orders,
@@ -180,7 +180,7 @@ impl Store {
         fills.sort_by(|left, right| {
             (left.context.event_seq, &left.fill_id).cmp(&(right.context.event_seq, &right.fill_id))
         });
-        crate::reporting::decision_explanation::paper_recorded_decision(
+        backcraft_reporting::reporting::decision_explanation::paper_recorded_decision(
             Some(signal),
             Some(policy_ref),
             &history.latest_by_id.into_values().collect::<Vec<_>>(),

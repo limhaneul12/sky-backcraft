@@ -423,12 +423,13 @@ fn lifecycle_fold_uses_internal_order_sequence_for_final_state_and_fill_causalit
     assert_eq!(orders.len(), 1);
     assert_eq!(orders[0].status, OrderStatus::Cancelled);
     assert_eq!(fills.len(), 1);
-    let explanation = crate::reporting::decision_explanation::paper_recorded_decision(
-        Some(&signal),
-        None,
-        &orders,
-        &fills,
-    )?;
+    let explanation =
+        backcraft_reporting::reporting::decision_explanation::paper_recorded_decision(
+            Some(&signal),
+            None,
+            &orders,
+            &fills,
+        )?;
     assert_eq!(
         explanation.execution_state,
         crate::contracts::RecordedExecutionState::PartiallyFilled

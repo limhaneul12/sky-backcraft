@@ -756,7 +756,7 @@ fn sum_price_costs<'a>(
     fills: impl IntoIterator<Item = &'a crate::contracts::FillRecord>,
 ) -> Result<Decimal, LabError> {
     fills.into_iter().try_fold(Decimal::ZERO, |sum, fill| {
-        let cost = crate::reporting::fill_price_cost_quote(fill)?.get();
+        let cost = backcraft_reporting::reporting::fill_price_cost_quote(fill)?.get();
         sum.checked_add(cost)
             .ok_or_else(|| LabError::AccountingInvariant("shadow price-cost sum overflow".into()))
     })

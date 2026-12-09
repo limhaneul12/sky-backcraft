@@ -483,7 +483,7 @@ impl Store {
         episode: &crate::contracts::EpisodeRecord,
     ) -> Result<crate::contracts::EpisodeExitDetails, LabError> {
         if episode.status == crate::contracts::EpisodeStatus::Open {
-            return crate::reporting::episode_exit_details(episode, None);
+            return backcraft_reporting::reporting::episode_exit_details(episode, None);
         }
         let materialized: Option<String> = self.connection.query_row(
             "SELECT exit_details_json FROM episodes WHERE run_id=?1 AND model_id=?2 AND episode_id=?3",
@@ -506,7 +506,10 @@ impl Store {
             order.parent_signal_id.as_str(),
             episode,
         )?;
-        crate::reporting::episode_exit_details(episode, Some((&fill, &order, &signal)))
+        backcraft_reporting::reporting::episode_exit_details(
+            episode,
+            Some((&fill, &order, &signal)),
+        )
     }
 
     fn read_linked_record<T: DeserializeOwned>(
@@ -838,7 +841,7 @@ fn fold_model_costs(fills: Vec<FillRecord>) -> Result<ModelCosts, LabError> {
         costs.total_fees = checked_add(costs.total_fees, fill.fee.get(), "fees")?;
         costs.price_cost_attribution = checked_add(
             costs.price_cost_attribution,
-            crate::reporting::fill_price_cost_quote(&fill)?.get(),
+            backcraft_reporting::reporting::fill_price_cost_quote(&fill)?.get(),
             "quantity-weighted quote cost attribution",
         )?;
     }

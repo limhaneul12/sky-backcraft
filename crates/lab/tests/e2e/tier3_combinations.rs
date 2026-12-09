@@ -48,7 +48,7 @@ fn cli_preflight_never_creates_a_data_root() -> Result<(), Box<dyn std::error::E
 fn cli_daily_debrief_reconciles_late_fills_on_economic_day()
 -> Result<(), Box<dyn std::error::Error>> {
     use super::harness::TestEnvironment;
-    use spot_lab::reporting::metrics::KstDailyDebriefReport;
+    use backcraft_reporting::reporting::metrics::KstDailyDebriefReport;
 
     let env = TestEnvironment::new("cli-daily-debrief")?;
     let request = serde_json::json!({

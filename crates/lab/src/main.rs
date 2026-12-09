@@ -117,7 +117,7 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
             )?)
         }
         Some("daily-debrief") => {
-            use spot_lab::reporting::metrics::KstDailyDebriefReport;
+            use backcraft_reporting::reporting::metrics::KstDailyDebriefReport;
 
             validate_args(&args[1..], &["--request"], &[], &[])?;
             let path = flag_value(&args[1..], "--request").ok_or_else(|| {
@@ -184,21 +184,26 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
             let directory = PathBuf::from(required("--directory")?);
             let baseline = spot_lab::contracts::ModelId::new(required("--baseline")?)?;
             let shadow = spot_lab::contracts::ModelId::new(required("--shadow")?)?;
-            let package = spot_lab::reporting::read_export_package(&directory)?;
-            print_json(&spot_lab::reporting::comparison::compare_shadow_models(
-                &package.bundle,
-                &baseline,
-                &shadow,
-            )?)
+            let package = backcraft_reporting::reporting::read_export_package(&directory)?;
+            print_json(
+                &backcraft_reporting::reporting::comparison::compare_shadow_models(
+                    &package.bundle,
+                    &baseline,
+                    &shadow,
+                )?,
+            )
         }
         Some("metrics-review") => {
             validate_args(&args[1..], &["--directory"], &[], &[])?;
             let path = flag_value(&args[1..], "--directory").ok_or_else(|| {
                 LabError::InvalidConfig("metrics-review requires --directory".into())
             })?;
-            let package = spot_lab::reporting::read_export_package(std::path::Path::new(&path))?;
+            let package =
+                backcraft_reporting::reporting::read_export_package(std::path::Path::new(&path))?;
             print_json(
-                &spot_lab::reporting::metrics::build_metrics_review_projection(&package.bundle)?,
+                &backcraft_reporting::reporting::metrics::build_metrics_review_projection(
+                    &package.bundle,
+                )?,
             )
         }
         Some("reproduction-package") => {
@@ -207,7 +212,7 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
                 LabError::InvalidConfig("reproduction-package requires --directory".into())
             })?;
             print_json(
-                &spot_lab::reporting::export::reproduction::reproduction_package(
+                &backcraft_reporting::reporting::export::reproduction::reproduction_package(
                     std::path::Path::new(&path),
                     &spot_lab::identity::BUILD_IDENTITY,
                 )?,
@@ -218,9 +223,13 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
             let path = flag_value(&args[1..], "--directory").ok_or_else(|| {
                 LabError::InvalidConfig("verification requires --directory".into())
             })?;
-            let package = spot_lab::reporting::read_export_package(std::path::Path::new(&path))?;
+            let package =
+                backcraft_reporting::reporting::read_export_package(std::path::Path::new(&path))?;
             let report = if args[0] == "replay-export" {
-                spot_lab::replay::replay_package(&package, &spot_lab::identity::BUILD_IDENTITY)?
+                backcraft_reporting::replay::replay_package(
+                    &package,
+                    &spot_lab::identity::BUILD_IDENTITY,
+                )?
             } else {
                 package.validation
             };
@@ -3518,7 +3527,7 @@ fn run_schemas(args: &[String]) -> Result<(), LabError> {
         (
             "kst-daily-debrief-request",
             schema_json(&schemars::schema_for!(
-                spot_lab::reporting::metrics::KstDailyDebriefRequest
+                backcraft_reporting::reporting::metrics::KstDailyDebriefRequest
             ))?,
         ),
         (
@@ -3636,7 +3645,7 @@ fn run_schemas(args: &[String]) -> Result<(), LabError> {
         (
             "run-diagnostic-digest",
             schema_json(&schemars::schema_for!(
-                spot_lab::reporting::diagnostic_digest::RunDiagnosticDigest
+                backcraft_reporting::reporting::diagnostic_digest::RunDiagnosticDigest
             ))?,
         ),
         (

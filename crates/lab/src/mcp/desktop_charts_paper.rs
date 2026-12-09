@@ -1272,7 +1272,7 @@ mod tests {
             evidence_digest: &'a Option<ContentHash>,
         }
 
-        let mut expected = crate::reporting::tests::multi_market_fixture();
+        let mut expected = backcraft_reporting::reporting::test_support::multi_market_fixture();
         for dataset in &mut expected.datasets {
             let mut raw_ids = std::collections::BTreeMap::new();
             for raw in &mut dataset.manifest.raw_objects {
@@ -1410,9 +1410,10 @@ mod tests {
                 .finish_model(&expected.manifest.run_id, model)
                 .expect("finish model");
         }
-        expected.semantic_digest = crate::reporting::semantic_digest(&expected).expect("digest");
-        let validation = crate::reporting::verify_run(&expected);
-        let comparisons = crate::reporting::build_comparisons(
+        expected.semantic_digest =
+            backcraft_reporting::reporting::semantic_digest(&expected).expect("digest");
+        let validation = backcraft_reporting::reporting::verify_run(&expected);
+        let comparisons = backcraft_reporting::reporting::build_comparisons(
             &expected,
             &backcraft_research::research::causal_input_digest(
                 &expected.plan,

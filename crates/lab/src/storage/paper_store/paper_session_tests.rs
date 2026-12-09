@@ -2893,7 +2893,7 @@ fn last_signal_source_audit(
     let input = store
         .paper_indicator_audit_input(&review, 64)?
         .ok_or_else(|| LabError::DataGap(format!("no {market} source audit input")))?;
-    let report = crate::reporting::review_audit::audit_source_indicators(&input)?;
+    let report = backcraft_reporting::reporting::review_audit::audit_source_indicators(&input)?;
     Ok((input, report))
 }
 

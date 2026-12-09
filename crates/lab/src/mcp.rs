@@ -1020,8 +1020,9 @@ fn result_page_value(
                 value["price_cost_attribution_unit"] = serde_json::json!("KRW_PER_BASE_UNIT");
                 value["price_difference_per_unit"] =
                     serde_json::to_value(fill.price_cost_attribution)?;
-                value["embedded_price_cost_quote"] =
-                    serde_json::to_value(crate::reporting::fill_price_cost_quote(fill)?)?;
+                value["embedded_price_cost_quote"] = serde_json::to_value(
+                    backcraft_reporting::reporting::fill_price_cost_quote(fill)?,
+                )?;
                 value["embedded_price_cost_quote_unit"] = serde_json::json!("KRW");
             }
             ("fills", value)
@@ -2686,7 +2687,7 @@ impl LabMcpService {
                         let bundle = store
                             .load_run_bundle(&run_id)?
                             .ok_or_else(|| LabError::InvalidConfig("unknown run ID".into()))?;
-                        crate::reporting::diagnostic_digest::build_run_diagnostic_digest(
+                        backcraft_reporting::reporting::diagnostic_digest::build_run_diagnostic_digest(
                             &bundle,
                             model_id.as_ref(),
                             trial_count,
@@ -3845,7 +3846,7 @@ fn validate_automation_query(query: &AutomationSessionQuery) -> Result<(), LabEr
         AutomationSessionQuery::Dashboard {
             kst_date: Some(date),
             ..
-        } => crate::reporting::metrics::kst_day_utc_bounds(date).map(|_| ()),
+        } => backcraft_reporting::reporting::metrics::kst_day_utc_bounds(date).map(|_| ()),
         AutomationSessionQuery::List { limit, .. }
         | AutomationSessionQuery::Events { limit, .. }
         | AutomationSessionQuery::Ledger { limit, .. } => validate_history_limit(*limit),

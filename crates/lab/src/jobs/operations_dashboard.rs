@@ -6,9 +6,9 @@ use crate::contracts::{
     AutomationReviewSnapshot, AutomationSessionId, AutomationSessionView, CandleObservation,
     DebriefEquityObservation, LabError, ProbeCount, RealtimeStatus, UtcTimestamp,
 };
-use crate::reporting::{metrics, operational_regime};
 use crate::storage::Store;
 use crate::upbit::execution::LiveExecutionPolicy;
+use backcraft_reporting::reporting::{metrics, operational_regime};
 use serde_json::Value;
 
 impl JobService {
@@ -152,7 +152,7 @@ fn project_dashboard(
     let daily_debrief = snapshot
         .as_ref()
         .map(|snapshot| {
-            crate::reporting::debrief::project_automation_debrief(
+            backcraft_reporting::reporting::debrief::project_automation_debrief(
                 snapshot,
                 &session.account_identity,
                 &kst_date,
@@ -165,7 +165,7 @@ fn project_dashboard(
         .transpose()?;
     let review = snapshot
         .as_ref()
-        .map(crate::reporting::automation_review::build_performance)
+        .map(backcraft_reporting::reporting::automation_review::build_performance)
         .transpose()?
         .map(|report| AutomationOperationalReview {
             snapshot_digest: report.snapshot_digest,
@@ -176,7 +176,7 @@ fn project_dashboard(
             cumulative_net_pnl_krw: report.total_pnl_krw,
             max_drawdown_ratio: report.max_drawdown_ratio,
         });
-    let entry_readiness = crate::reporting::operational_entry::project(
+    let entry_readiness = backcraft_reporting::reporting::operational_entry::project(
         &session,
         snapshot.as_ref(),
         review.as_ref(),

@@ -17,7 +17,7 @@ crates/
                          automation core (venue port, protection, order checks)
   backcraft-research     research suites, pure planning, portfolio
   backcraft-reporting    results, reviews, exports, export replay,
-                         decision analysis
+                         decision analysis, the accounting verifier
   backcraft-paper        paper trading
   backcraft-upbit        exchange integration without storage
   backcraft-storage      the SQLite owner, migrations and every store
@@ -96,7 +96,10 @@ only while the binary crate compiles. It belongs to the binary, not the engine.
 
 **Wire-visible identity is explicit.** The MCP server name, the HTTP user
 agent and the version are constants owned by the binary, not values derived
-from whichever crate happens to compile the code.
+from whichever crate happens to compile the code. The same holds for the build
+identity that reproduction evidence publishes and export replay compares:
+reporting owns a `BuildIdentity` value, the binary builds it once from its
+compile-time environment, and passes it to those operations as an argument.
 
 **The binary is renamed last.** The package `spot-lab` and its folder
 `crates/lab` become `backcraft-cli` with the binary `backcraft`, and the
@@ -126,7 +129,7 @@ behaviour. Every stage is accepted only if:
 | 3 | Merge the database owner into storage | done |
 | 4 | Move control services to the runtime; split planning and collection publish paths | done |
 | 5 | Relocate tests that would create dev-dependency cycles | done |
-| 6 | Extract market, engine, research, reporting, paper, upbit, storage, runtime, interface, one crate per step | in progress: market, engine and research done |
+| 6 | Extract market, engine, research, reporting, paper, upbit, storage, runtime, interface, one crate per step | in progress: market, engine, research and reporting done |
 | 7 | Rename the binary crate to `backcraft-cli` / `backcraft` | planned |
 
 Until stage 6 completes, the not-yet-extracted modules remain in `crates/lab`,

@@ -1052,7 +1052,7 @@ impl JobService {
             .await?;
         let root = self.inner.root.join("exports");
         let result = tokio::task::spawn_blocking(move || {
-            crate::reporting::export_run(&bundle, &root, asset)
+            backcraft_reporting::reporting::export_run(&bundle, &root, asset)
         })
         .await
         .map_err(|_| LabError::Internal("export worker panicked".into()))??;
@@ -1090,9 +1090,9 @@ impl JobService {
             .to_path_buf();
         let replay_cancellation = cancellation.clone();
         let report = tokio::task::spawn_blocking(move || {
-            let package = crate::reporting::export::read_export_package(&directory)?;
+            let package = backcraft_reporting::reporting::export::read_export_package(&directory)?;
             if replay {
-                crate::replay::replay_package_with_cancel(
+                backcraft_reporting::replay::replay_package_with_cancel(
                     &package,
                     &crate::identity::BUILD_IDENTITY,
                     &|| replay_cancellation.is_cancelled(),
@@ -1379,8 +1379,8 @@ impl JobService {
                     models,
                     semantic_digest: ContentHash::of_bytes(b"not-published"),
                 };
-                bundle.semantic_digest = crate::reporting::semantic_digest(&bundle)?;
-                let report = crate::reporting::verify_run(&bundle);
+                bundle.semantic_digest = backcraft_reporting::reporting::semantic_digest(&bundle)?;
+                let report = backcraft_reporting::reporting::verify_run(&bundle);
                 if report.status != ValidationStatus::Pass {
                     return Err(LabError::AccountingInvariant(report.findings.join("; ")));
                 }
@@ -1398,7 +1398,8 @@ impl JobService {
                     bundle.evidence.as_ref(),
                     Some(bar_cache.as_ref()),
                 )?;
-                let comparisons = crate::reporting::build_comparisons(&bundle, &causal_digest)?;
+                let comparisons =
+                    backcraft_reporting::reporting::build_comparisons(&bundle, &causal_digest)?;
                 Ok((
                     bundle.semantic_digest,
                     report,

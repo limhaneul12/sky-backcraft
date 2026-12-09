@@ -1,0 +1,28 @@
+[package]
+name = "backcraft-reporting"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# Fixtures for higher-layer tests. Enabled only through dev-dependencies.
+test-support = []
+
+[dependencies]
+backcraft-contracts = { workspace = true }
+backcraft-engine = { workspace = true }
+backcraft-research = { workspace = true }
+chrono = { workspace = true }
+flate2 = { workspace = true }
+rust_decimal = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+
+[dev-dependencies]
+backcraft-engine = { workspace = true, features = ["test-support"] }
+backcraft-market = { workspace = true }

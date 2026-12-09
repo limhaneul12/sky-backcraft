@@ -1563,13 +1563,14 @@ fn decision_detail_from_snapshot(
         .filter(|fill| order_ids.contains(&fill.fill.client_identifier))
         .map(|fill| fill.fill.clone())
         .collect::<Vec<_>>();
-    let recorded_decision = crate::reporting::decision_explanation::automation_recorded_decision(
-        &snapshot.session.policy_ref,
-        &decision,
-        &orders,
-        &fills,
-        &selected_events,
-    )?;
+    let recorded_decision =
+        backcraft_reporting::reporting::decision_explanation::automation_recorded_decision(
+            &snapshot.session.policy_ref,
+            &decision,
+            &orders,
+            &fills,
+            &selected_events,
+        )?;
     let events = snapshot
         .events
         .into_iter()

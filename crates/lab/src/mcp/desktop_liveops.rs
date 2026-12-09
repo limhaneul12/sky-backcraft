@@ -21,7 +21,6 @@ use crate::contracts::{
     RulesProgram, StateParameters, StrategySpec, UtcTimestamp,
 };
 use crate::jobs::JobService;
-use crate::reporting::metrics::{kst_day_utc_bounds, utc_to_kst_date_string};
 use crate::storage::Store;
 use crate::upbit::control::{TradingControlAction, TradingControlRequest, TradingControlStatus};
 use crate::upbit::execution::LiveExecutionPolicy;
@@ -29,6 +28,7 @@ use crate::upbit::live_order_control::{
     LiveOrderControlAction, LiveOrderControlRequest, LiveOrderControlResponse,
 };
 use axum::{body::Bytes, extract::State, http::StatusCode, response::Response};
+use backcraft_reporting::reporting::metrics::{kst_day_utc_bounds, utc_to_kst_date_string};
 use rust_decimal::{Decimal, RoundingStrategy, prelude::ToPrimitive};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -656,7 +656,7 @@ fn load_session_details(
 fn project_session_decisions(
     store: &Store,
     session_id: &crate::contracts::AutomationSessionId,
-    snapshot: crate::reporting::decision_analysis::DecisionAnalysisReadSnapshot,
+    snapshot: backcraft_reporting::reporting::decision_analysis::DecisionAnalysisReadSnapshot,
     overview_query: DecisionAnalysisQuery,
     selected_intent_id: Option<&str>,
 ) -> (
@@ -665,7 +665,10 @@ fn project_session_decisions(
     Option<SelectedDecisionBundleDto>,
 ) {
     let mut ordered_details = snapshot.selected.decisions.clone();
-    let totals = match crate::reporting::decision_analysis::analyze(snapshot, overview_query) {
+    let totals = match backcraft_reporting::reporting::decision_analysis::analyze(
+        snapshot,
+        overview_query,
+    ) {
         Ok(DecisionAnalysisResponse::Overview { totals, .. }) => Some(totals),
         Ok(_) => None,
         Err(error) => {

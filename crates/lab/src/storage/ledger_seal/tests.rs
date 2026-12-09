@@ -216,7 +216,7 @@ pub(in crate::storage) fn seed_scaled_multi_model_run(
     store: &mut Store,
     config: &ScaledRunConfig<'_>,
 ) -> SeededScaledRun {
-    let base = crate::reporting::tests::multi_market_fixture();
+    let base = backcraft_reporting::reporting::test_support::multi_market_fixture();
     let base_model = &base.models[0];
     let base_signal = &base_model.signals[0];
     let base_order = &base_model.orders[0];
