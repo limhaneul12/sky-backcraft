@@ -176,6 +176,15 @@ async fn shared_public_feed_drives_paper_and_mock_from_one_confirmed_candle()
     let owner = DatabaseOwner::open(root.0.clone())?;
     let database = owner.handle();
 
+    // The feed under test reads the wall clock. If a minute boundary passed
+    // mid-test, the forming frame below would become a completed candle the REST
+    // fixture does not hold, and the feed would correctly fall back to REST-only
+    // recovery. Start the exchange early in a minute so it stays inside it.
+    let into_minute = UtcTimestamp::now().0.timestamp().rem_euclid(60);
+    if into_minute >= 35 {
+        let next_minute = u64::try_from(61 - into_minute)?;
+        tokio::time::sleep(std::time::Duration::from_secs(next_minute)).await;
+    }
     let now = UtcTimestamp::now();
     let interval = CandleInterval::M1;
     let close = backcraft_engine::scheduling::latest_completed_boundary(now, interval)?;
@@ -209,11 +218,23 @@ async fn shared_public_feed_drives_paper_and_mock_from_one_confirmed_candle()
     let rest_listener = TcpListener::bind("127.0.0.1:0").await?;
     let rest_address = rest_listener.local_addr()?;
     let rest_body = Arc::new(rest_body);
+    // The feed attaches the WebSocket frame's raw evidence only if the frame is
+    // pending when the REST confirmation read is reconciled; a frame that arrives
+    // later leaves a REST-only (equally valid) provenance. Hold every REST
+    // response after the bootstrap read until the feed has accepted both frames,
+    // so the provenance asserted below does not depend on scheduling.
+    let (rest_gate, rest_gate_open) = tokio::sync::watch::channel(false);
+    let rest_requests = Arc::new(AtomicU64::new(0));
     let app = axum::Router::new().fallback({
         let rest_body = rest_body.clone();
         move || {
             let body = rest_body.as_ref().clone();
+            let request_index = rest_requests.fetch_add(1, AtomicOrdering::AcqRel);
+            let mut gate_open = rest_gate_open.clone();
             async move {
+                if request_index > 0 {
+                    let _closed = gate_open.wait_for(|open| *open).await;
+                }
                 (
                     StatusCode::OK,
                     [("Remaining-Req", "group=candle; min=1800; sec=59")],
@@ -475,6 +496,17 @@ async fn shared_public_feed_drives_paper_and_mock_from_one_confirmed_candle()
     let mut first_feed_error = None;
     let readiness = tokio::time::timeout(std::time::Duration::from_secs(15), async {
         loop {
+            // The forming frame is sent after the completed one on the same
+            // socket, so its price as the latest means both have been accepted.
+            if !*rest_gate.borrow()
+                && feed
+                    .latest_price(&market)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|latest| latest.price.get() == rust_decimal::Decimal::from(50_000))
+            {
+                rest_gate.send_replace(true);
+            }
             if feed.ensure_ready(&market, interval).is_ok() {
                 break;
             }
