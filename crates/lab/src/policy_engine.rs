@@ -1,6 +1,8 @@
 //! Bounded deterministic evaluator for frozen custom policy rule programs.
 
 #[cfg(test)]
+pub(crate) mod test_support;
+#[cfg(test)]
 mod tests;
 
 use crate::contracts::policy::{

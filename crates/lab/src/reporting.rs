@@ -98,4 +98,6 @@ pub fn episode_exit_details(
 }
 
 #[cfg(test)]
+mod engine_verification_tests;
+#[cfg(test)]
 pub(crate) mod tests;

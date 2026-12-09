@@ -19,6 +19,10 @@ use std::collections::{BTreeMap, BTreeSet};
 pub use crate::contracts::{PLANNED_BYTES_PER_EVENT, UnavailableCandidate};
 
 #[cfg(test)]
+mod cross_market_tests;
+#[cfg(test)]
+mod mtf_admission_tests;
+#[cfg(test)]
 mod tests;
 
 /// Fully expanded, effect-free suite geometry used during preflight.
