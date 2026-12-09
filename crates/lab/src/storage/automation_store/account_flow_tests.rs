@@ -1358,3 +1358,110 @@ fn the_unexplained_flow_previews_the_sessions_an_acknowledgement_would_settle()
     assert_eq!(legacy.affected_sessions, None);
     Ok(())
 }
+
+/// Rows the compatibility fixture adds through the store connection: a policy
+/// revision, a paper session with one market checkpoint, and a finished run.
+const COMPATIBILITY_FIXTURE_SQL: &str = r#"
+INSERT INTO policies(policy_id,family,origin,created_at_ms,head_revision_id,revision_count,name)
+VALUES ('compat-policy','RULES','OPERATOR',1792152000000,'compat-revision',1,'compat');
+INSERT INTO policy_revisions(policy_id,revision_id,revision_number,parent_revision_id,request_id,
+    request_digest,definition_digest,created_at_ms,name,definition_json)
+VALUES ('compat-policy','compat-revision',1,NULL,'compat-policy-request',
+    'sha256:compat-request','sha256:compat-definition',1792152000000,'compat','{}');
+INSERT INTO paper_sessions(session_id,origin_request_id,state,sequence,schema_version,
+    engine_version,policy_id,policy_revision_id,policy_ref_json,decision_interval,
+    execution_resolution,latency_ms,execution_json,markets_json,created_at_utc,started_at_utc,
+    event_count,view_json)
+VALUES ('compat-paper','compat-paper-request','PAUSED',3,'1','compat-engine','compat-policy',
+    'compat-revision','{"policy_id":"compat-policy"}','h1','m1',0,'{}','["KRW-BTC"]',
+    '2026-10-15T12:00:00Z','2026-10-15T12:00:00Z',0,'{}');
+INSERT INTO paper_market_checkpoints(session_id,market_order,market,sequence,schema_version,
+    engine_version,checkpoint_digest,checkpoint_json,updated_at_utc)
+VALUES ('compat-paper',0,'KRW-BTC',3,'1','compat-engine','sha256:compat-checkpoint',
+    '{"market":"KRW-BTC","cursor":3}','2026-10-15T13:00:00Z');
+INSERT INTO plans(id,request_id,config_digest,input_digest,original_request_json,resolved_plan_json)
+VALUES ('compat-plan','compat-plan-request',
+    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','{}','{}');
+INSERT INTO jobs VALUES ('compat-job','compat-job-request',
+    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','BACKTEST','{}',1,'SUCCEEDED',0);
+INSERT INTO job_attempts(id,job_id,attempt_number,input_digest,status,state_json,progress_stage,
+    committed_records,last_committed_event_seq,queued_at_ms,started_at_ms)
+VALUES ('compat-attempt','compat-job',1,
+    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','SUCCEEDED','{}','done',0,0,0,0);
+INSERT INTO runs(id,job_id,attempt_id,plan_id,state,created_at_ms,last_committed_event_seq,manifest_json)
+VALUES ('compat-run','compat-job','compat-attempt','compat-plan','COMPLETED',0,0,'{}');
+INSERT INTO run_models(run_id,model_id,market,strategy_kind,strategy_json)
+VALUES ('compat-run','compat-model','KRW-BTC','S1','{}');
+"#;
+
+/// Writes the gzip-compressed storage compatibility fixture to the path in
+/// `SKY_BACKCRAFT_STORAGE_COMPAT_FIXTURE`. Run it through
+/// `scripts/shell/generate-storage-compat-fixture.sh`; the compatibility pins in
+/// `storage/migrations/compatibility_tests.rs` read the result.
+#[test]
+#[ignore = "generates the storage compatibility fixture on request"]
+fn generate_storage_compatibility_fixture() -> Result<(), LabError> {
+    use std::io::Write as _;
+    let output = std::env::var_os("SKY_BACKCRAFT_STORAGE_COMPAT_FIXTURE")
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            LabError::InvalidConfig("SKY_BACKCRAFT_STORAGE_COMPAT_FIXTURE is not set".into())
+        })?;
+    let mut fixture = Fixture::new("compat", &[krw(100_000)], None)?;
+    let deposited = [krw(150_000)];
+    let applied = fixture.acknowledge("compat-acknowledgement", 10, "50000", &deposited)?;
+    let resume = AutomationSessionWrite::Resume {
+        request_id: RequestId::new("compat-resume")?,
+        session_id: fixture.session.clone(),
+        expected_sequence: applied.session.sequence,
+    };
+    let resume_at = fixture.at(30);
+    fixture
+        .store
+        .automation_begin_request(&resume, None, resume_at)?;
+    fixture
+        .store
+        .automation_write_with_policy(&resume, None, None, resume_at, POLICY)?;
+    fixture.admit_entry(30, "compat-entry")?;
+
+    let observed = fixture.at(40).to_rfc3339();
+    fixture
+        .store
+        .initialize_live_order_control("compat-boot", true, &observed)?;
+    fixture.store.live_order_control_begin(
+        backcraft_upbit::upbit::live_order_control::LiveOrderControlAction::Enable,
+        "compat-live-order-enable",
+        0,
+        "compat-boot",
+        None,
+        false,
+        false,
+        &observed,
+    )?;
+    fixture
+        .store
+        .live_order_control_finish("compat-live-order-enable", true, None, &observed)?;
+    fixture
+        .store
+        .connection
+        .execute_batch(COMPATIBILITY_FIXTURE_SQL)
+        .map_err(sql_error)?;
+
+    let database = output.with_extension("vacuum");
+    fixture
+        .store
+        .connection
+        .execute("VACUUM INTO ?1", [database.to_string_lossy().as_ref()])
+        .map_err(sql_error)?;
+    let bytes = std::fs::read(&database).map_err(|error| LabError::Internal(error.to_string()))?;
+    std::fs::remove_file(&database).map_err(|error| LabError::Internal(error.to_string()))?;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    encoder
+        .write_all(&bytes)
+        .map_err(|error| LabError::Internal(error.to_string()))?;
+    let compressed = encoder
+        .finish()
+        .map_err(|error| LabError::Internal(error.to_string()))?;
+    std::fs::write(&output, compressed).map_err(|error| LabError::Internal(error.to_string()))
+}

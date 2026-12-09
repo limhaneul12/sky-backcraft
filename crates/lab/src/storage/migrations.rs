@@ -339,5 +339,8 @@ mod tests {
 #[path = "migrations/account_flow_migration_tests.rs"]
 mod account_flow_migration_tests;
 #[cfg(test)]
+#[path = "migrations/compatibility_tests.rs"]
+mod compatibility_tests;
+#[cfg(test)]
 #[path = "migrations/decision_deferred_tests.rs"]
 mod decision_deferred_tests;
