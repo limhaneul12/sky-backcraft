@@ -484,8 +484,8 @@ fn stale_pre_start_warmup_waits_for_fresh_seed_before_s1_evaluation()
     assert_eq!(checkpoint.evaluator.completed_bars_seen(), 99);
     assert_eq!(checkpoint.signal_count, 0);
     assert_eq!(checkpoint.fill_count, 0);
-    assert!(checkpoint.engine_state.signals.is_empty());
-    assert!(checkpoint.engine_state.orders.is_empty());
+    assert!(checkpoint.engine_state.signals().is_empty());
+    assert!(checkpoint.engine_state.orders().is_empty());
     assert!(checkpoint.engine_state.fills.is_empty());
     assert!(checkpoint.last_finalized_candle_at.is_none());
 
@@ -607,13 +607,13 @@ fn paper_mtf_cold_source_defers_without_partial_evaluation_or_cursor_mutation()
     assert_eq!(no_source_checkpoint.signal_count, 0);
     assert_eq!(no_source_checkpoint.fill_count, 0);
     assert_eq!(no_source_checkpoint.evaluator.completed_bars_seen(), 0);
-    assert!(no_source_checkpoint.engine_state.orders.is_empty());
+    assert!(no_source_checkpoint.engine_state.orders().is_empty());
 
     assert!(!checkpoint.feed_sources_until(&incomplete_sources, ts("2025-01-02T11:00:00Z"),)?);
 
     assert_eq!(checkpoint.signal_count, 0);
     assert_eq!(checkpoint.fill_count, 0);
-    assert!(checkpoint.engine_state.orders.is_empty());
+    assert!(checkpoint.engine_state.orders().is_empty());
     assert!(checkpoint.evaluator.cross_last_close().is_empty());
     assert_eq!(
         checkpoint.source_cursors[&CandleInterval::H1].last_bar_close_utc,
@@ -813,8 +813,8 @@ fn paper_m5_first_bar_waits_for_prestart_h1_h4_warmup_and_reopens_idempotently()
     assert_eq!(ready.signal_count, delayed.signal_count);
     assert_eq!(ready.fill_count, 0);
     assert_eq!(delayed.fill_count, 0);
-    assert!(ready.engine_state.orders.is_empty());
-    assert!(delayed.engine_state.orders.is_empty());
+    assert!(ready.engine_state.orders().is_empty());
+    assert!(delayed.engine_state.orders().is_empty());
     assert_eq!(ready.checkpoint_digest()?, delayed.checkpoint_digest()?);
 
     delayed = serde_json::from_str(&serde_json::to_string(&delayed)?)?;
@@ -926,7 +926,7 @@ fn paper_mtf_bootstraps_from_fresh_contiguous_suffix_before_first_decision()
 
     assert_eq!(checkpoint.signal_count, 0);
     assert_eq!(checkpoint.fill_count, 0);
-    assert!(checkpoint.engine_state.orders.is_empty());
+    assert!(checkpoint.engine_state.orders().is_empty());
     assert_eq!(
         checkpoint.source_cursors[&CandleInterval::H1].last_bar_close_utc,
         Some(ts("2025-01-02T13:00:00Z"))
@@ -973,7 +973,7 @@ fn paper_mtf_bootstraps_from_fresh_contiguous_suffix_before_first_decision()
     assert!(outcome.recovery_required.is_none());
     assert_eq!(checkpoint.signal_count, 1);
     assert_eq!(checkpoint.fill_count, 0);
-    assert!(checkpoint.engine_state.orders.is_empty());
+    assert!(checkpoint.engine_state.orders().is_empty());
     assert!(
         outcome
             .events
@@ -1273,7 +1273,7 @@ fn paper_mtf_wait_preserves_pending_and_replays_same_bar_after_h1_arrives()
     );
 
     let events_after_advance = checkpoint.market_event_count;
-    let signals_after_advance = checkpoint.engine_state.signals.len();
+    let signals_after_advance = checkpoint.engine_state.signals().len();
     let fills_after_advance = checkpoint.engine_state.fills.len();
     let mut replay = PreparedPaperSourceFrame::new(&checkpoint.evaluator, &source_history)
         .with_provider_coverage(&coverage);
@@ -1286,7 +1286,10 @@ fn paper_mtf_wait_preserves_pending_and_replays_same_bar_after_h1_arrives()
     assert!(!duplicate.did_advance);
     assert!(duplicate.events.is_empty());
     assert_eq!(checkpoint.market_event_count, events_after_advance);
-    assert_eq!(checkpoint.engine_state.signals.len(), signals_after_advance);
+    assert_eq!(
+        checkpoint.engine_state.signals().len(),
+        signals_after_advance
+    );
     assert_eq!(checkpoint.engine_state.fills.len(), fills_after_advance);
     Ok(())
 }
@@ -1394,7 +1397,7 @@ fn paper_mtf_reuses_source_then_waits_and_retries_missing_completed_boundary()
     assert!(valid_intrahour.recovery_required.is_none());
     assert_eq!(checkpoint.signal_count, 1);
     assert_eq!(checkpoint.fill_count, 0);
-    assert!(checkpoint.engine_state.orders.is_empty());
+    assert!(checkpoint.engine_state.orders().is_empty());
 
     for minute in 2..60_i64 {
         let open_at = UtcTimestamp(boundary.0 + chrono::Duration::minutes(minute));
@@ -1432,7 +1435,7 @@ fn paper_mtf_reuses_source_then_waits_and_retries_missing_completed_boundary()
     assert_eq!(checkpoint.checkpoint_digest()?, before);
     assert_eq!(checkpoint.signal_count, signals_before_gap);
     assert_eq!(checkpoint.fill_count, 0);
-    assert!(checkpoint.engine_state.orders.is_empty());
+    assert!(checkpoint.engine_state.orders().is_empty());
     let arrived = btc_sources([(
         CandleInterval::H1,
         h1_history("mtf-late-source", boundary, &["86"]),
@@ -1652,7 +1655,7 @@ fn paused_mtf_source_suffix_wait_preserves_prior_observation_until_arrival()
     assert_eq!(checkpoint.evaluator.completed_bars_seen(), seen + 1);
     assert_eq!(checkpoint.signal_count, 0);
     assert_eq!(checkpoint.fill_count, 0);
-    assert!(checkpoint.engine_state.orders.is_empty());
+    assert!(checkpoint.engine_state.orders().is_empty());
     Ok(())
 }
 

@@ -1505,12 +1505,12 @@ impl PaperMarketCheckpoint {
                                     ReasonCode::RuleBlocked,
                                     &self.plan,
                                 )?;
-                                self.engine_state.signals[signal_index].outcome =
-                                    SignalOutcome::RuleBlocked;
+                                self.engine_state
+                                    .set_signal_outcome(signal_index, SignalOutcome::RuleBlocked);
                             }
                         } else if self.pending.is_some() {
-                            self.engine_state.signals[signal_index].outcome =
-                                SignalOutcome::OrderUnfilled;
+                            self.engine_state
+                                .set_signal_outcome(signal_index, SignalOutcome::OrderUnfilled);
                         }
                         self.engine_state.record_decision_target(target);
                         self.engine_state.process_pending_at(
@@ -2065,7 +2065,7 @@ impl PaperMarketCheckpoint {
                 }
             }
             self.mark_benchmark(execution_bar.candle.open)?;
-        } else if let Some(last_mark) = self.engine_state.marks.last() {
+        } else if let Some(last_mark) = self.engine_state.marks().last() {
             self.mark_benchmark(last_mark.mark_price)?;
         }
         Ok(())

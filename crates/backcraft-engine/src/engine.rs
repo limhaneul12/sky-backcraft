@@ -871,13 +871,13 @@ pub struct EngineState {
     pub account: Account,
     pub seq: u64,
     record_count: usize,
-    pub signals: Vec<SignalRecord>,
-    pub orders: Vec<OrderRecord>,
+    pub(crate) signals: Vec<SignalRecord>,
+    pub(crate) orders: Vec<OrderRecord>,
     pub order_events: Vec<OrderRecord>,
     pub fills: Vec<FillRecord>,
     pub episodes: Vec<EpisodeRecord>,
     pub(crate) active_episode: Option<ActiveEpisode>,
-    pub marks: Vec<AccountMark>,
+    pub(crate) marks: Vec<AccountMark>,
     last_target: Weight,
 }
 
@@ -909,6 +909,30 @@ impl EngineState {
     /// Remember the target weight a decision aimed for.
     pub fn record_decision_target(&mut self, target: Weight) {
         self.last_target = target;
+    }
+
+    /// Signals recorded since the last drain.
+    #[must_use]
+    pub fn signals(&self) -> &[SignalRecord] {
+        &self.signals
+    }
+
+    /// Open-order projections recorded since the last drain.
+    #[must_use]
+    pub fn orders(&self) -> &[OrderRecord] {
+        &self.orders
+    }
+
+    /// Account marks recorded since the last drain.
+    #[must_use]
+    pub fn marks(&self) -> &[AccountMark] {
+        &self.marks
+    }
+
+    /// Record how the signal at `signal_index` ended when the caller, not the
+    /// engine, decided it (a rule-blocked or unfilled paper decision).
+    pub fn set_signal_outcome(&mut self, signal_index: usize, outcome: SignalOutcome) {
+        self.signals[signal_index].outcome = outcome;
     }
 
     /// Take back the mark recorded last and restart the record count, so a

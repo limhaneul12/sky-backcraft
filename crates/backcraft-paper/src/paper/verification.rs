@@ -901,11 +901,11 @@ fn verify_checkpoint_identity(
     let expected_run_id = format!("run-{}", session.session_id.as_str());
     if checkpoint.engine_state.run_id.as_str() != expected_run_id
         || checkpoint.engine_state.record_count() != 0
-        || !checkpoint.engine_state.signals.is_empty()
-        || !checkpoint.engine_state.orders.is_empty()
+        || !checkpoint.engine_state.signals().is_empty()
+        || !checkpoint.engine_state.orders().is_empty()
         || !checkpoint.engine_state.order_events.is_empty()
         || !checkpoint.engine_state.fills.is_empty()
-        || !checkpoint.engine_state.marks.is_empty()
+        || !checkpoint.engine_state.marks().is_empty()
         || !checkpoint.engine_state.episodes.is_empty()
     {
         findings.fail("CHECKPOINT_UNDRAINED_OR_RUN_ID");
