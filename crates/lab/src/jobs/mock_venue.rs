@@ -8,8 +8,8 @@ use crate::contracts::venue::{
 use crate::contracts::{
     AutomationOrderIdentifier, AutomationOrderRequest, LabError, MarketId, PriceKrw, UtcTimestamp,
 };
-use crate::storage::owner::DatabaseHandle;
 use backcraft_engine::automation::{VenueAdapter, VenueFuture};
+use backcraft_storage::storage::owner::DatabaseHandle;
 
 #[derive(Clone)]
 pub(crate) struct PersistentMockVenue {

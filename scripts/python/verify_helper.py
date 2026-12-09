@@ -59,7 +59,7 @@ def _binary_identity(binary, expected_binary=None):
 
 
 def _migration_contract(workspace):
-    root = Path(workspace) / "crates/lab/src/storage/migrations"
+    root = Path(workspace) / "crates/backcraft-storage/src/storage/migrations"
     source = (root.parent / "migrations.rs").read_text(encoding="utf-8")
     entries = []
     for match in _ENTRY.finditer(source):

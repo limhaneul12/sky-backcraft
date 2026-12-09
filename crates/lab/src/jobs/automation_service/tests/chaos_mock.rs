@@ -21,12 +21,12 @@ use crate::contracts::{
     StrategySpec, UtcTimestamp,
 };
 use crate::jobs::mock_venue::PersistentMockVenue;
-use crate::storage::owner::DatabaseOwner;
 use backcraft_engine::automation::{
     AutomationOrderAdmission, AutomationOrderDispatch, VenueAdapter, VenueFuture,
     VerifiedMarketRules,
 };
 use backcraft_market::market_data::UpbitClient;
+use backcraft_storage::storage::owner::DatabaseOwner;
 use backcraft_upbit::upbit::client::{UpbitAccountBalance, UpbitOrderDetail};
 use backcraft_upbit::upbit::risk::{RiskConfig, RiskGuard};
 use rusqlite::params;
@@ -476,7 +476,7 @@ async fn test_chaos_cancel_fill_race_deterministic_resolution()
 // ---------------------------------------------------------------------------
 
 async fn seed_test_session_with_relaxed_risk(
-    database: &crate::storage::owner::DatabaseHandle,
+    database: &backcraft_storage::storage::owner::DatabaseHandle,
     session_name: &str,
 ) -> Result<
     (
@@ -602,7 +602,7 @@ async fn seed_test_session_with_relaxed_risk(
 }
 
 async fn admit_and_claim_market_buy_order(
-    database: &crate::storage::owner::DatabaseHandle,
+    database: &backcraft_storage::storage::owner::DatabaseHandle,
     risk_guard: &RiskGuard,
     session_id: &AutomationSessionId,
     market: &MarketId,
@@ -691,7 +691,7 @@ async fn admit_and_claim_market_buy_order(
 }
 
 async fn admit_and_claim_resting_limit_buy(
-    database: &crate::storage::owner::DatabaseHandle,
+    database: &backcraft_storage::storage::owner::DatabaseHandle,
     risk_guard: &RiskGuard,
     session_id: &AutomationSessionId,
     market: &MarketId,

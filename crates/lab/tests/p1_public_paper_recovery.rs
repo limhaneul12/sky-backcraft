@@ -5,6 +5,7 @@
 //! original root and never constructs a private or trading client.
 
 use backcraft_market::market_data::UpbitClient;
+use backcraft_storage::storage::owner::{DatabaseHandle, DatabaseOwner};
 use rust_decimal::Decimal;
 use spot_lab::contracts::{
     CandleInterval, CandleObservation, LabError, MarketDataOrigin, MarketId, ObservationId,
@@ -12,7 +13,6 @@ use spot_lab::contracts::{
     PaperSessionState, PaperVerificationStatus, ProbeCount, RawObjectRef, UtcTimestamp,
 };
 use spot_lab::realtime::{PublicMarketFeed, PublicMarketFeedConfig, PublicMarketSubscription};
-use spot_lab::storage::owner::{DatabaseHandle, DatabaseOwner};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::io;

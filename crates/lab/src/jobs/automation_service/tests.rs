@@ -12,12 +12,12 @@ use crate::contracts::{
 };
 use crate::jobs::mock_venue::PersistentMockVenue;
 use crate::jobs::{Inner, JobService};
-use crate::storage::owner::DatabaseOwner;
 use backcraft_engine::automation::{
     AutomationOrderAdmission, AutomationOrderDispatch, VenueAdapter, VenueFuture,
     VerifiedMarketRules,
 };
 use backcraft_market::market_data::UpbitClient;
+use backcraft_storage::storage::owner::DatabaseOwner;
 use backcraft_upbit::upbit::client::{UpbitAccountBalance, UpbitOrderDetail, UpbitPrivateClient};
 use backcraft_upbit::upbit::risk::{RiskConfig, RiskGuard, RiskGuardController};
 use rust_decimal::Decimal;
@@ -956,7 +956,7 @@ fn queued_owner_claim_observes_fast_emergency_latch_before_store_claim()
 }
 
 pub(super) fn make_service_with_mock_override(
-    database: crate::storage::owner::DatabaseHandle,
+    database: backcraft_storage::storage::owner::DatabaseHandle,
     upbit: UpbitClient,
     automation_mock_venue: PersistentMockVenue,
     root: std::path::PathBuf,
@@ -974,7 +974,7 @@ pub(super) fn make_service_with_mock_override(
 }
 
 fn make_service_with_live_override(
-    database: crate::storage::owner::DatabaseHandle,
+    database: backcraft_storage::storage::owner::DatabaseHandle,
     upbit: UpbitClient,
     automation_mock_venue: PersistentMockVenue,
     root: std::path::PathBuf,
@@ -992,7 +992,7 @@ fn make_service_with_live_override(
 }
 
 fn make_service_with_venue_overrides(
-    database: crate::storage::owner::DatabaseHandle,
+    database: backcraft_storage::storage::owner::DatabaseHandle,
     upbit: UpbitClient,
     automation_mock_venue: PersistentMockVenue,
     root: std::path::PathBuf,
@@ -1414,7 +1414,7 @@ impl VenueAdapter for LatchBeforeClaimVenue {
 }
 
 async fn seed_claimed_mock_order(
-    database: &crate::storage::owner::DatabaseHandle,
+    database: &backcraft_storage::storage::owner::DatabaseHandle,
     risk_guard: &RiskGuard,
 ) -> Result<
     (
@@ -1432,7 +1432,7 @@ async fn seed_claimed_mock_order(
 }
 
 async fn seed_reserved_mock_order(
-    database: &crate::storage::owner::DatabaseHandle,
+    database: &backcraft_storage::storage::owner::DatabaseHandle,
     risk_guard: &RiskGuard,
 ) -> Result<
     (
@@ -1525,7 +1525,7 @@ async fn live_order_disable_preserves_reserved_mock_orders()
     reason = "the interleaving fixture must seed a real durable intent and reservation"
 )]
 async fn seed_mock_order_fixture(
-    database: &crate::storage::owner::DatabaseHandle,
+    database: &backcraft_storage::storage::owner::DatabaseHandle,
     risk_guard: &RiskGuard,
     claim_for_send: bool,
 ) -> Result<

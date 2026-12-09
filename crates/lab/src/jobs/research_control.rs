@@ -8,7 +8,7 @@ use crate::contracts::{
     ScheduleId, ScheduleMutationOutcome, SourceProbeResult, StorageMaintenanceAction,
     StorageMaintenanceResult, SuiteId, UtcTimestamp, validate_research_page,
 };
-use crate::storage::Store;
+use backcraft_storage::storage::Store;
 use serde_json::Value;
 use std::sync::atomic::Ordering;
 
@@ -566,10 +566,7 @@ impl JobService {
             StorageMaintenanceAction::Compact => {
                 self.refuse_under_active_jobs().await?;
                 let outcome = self
-                    .admitted(
-                        "compact_database",
-                        super::super::storage::Store::compact_database,
-                    )
+                    .admitted("compact_database", Store::compact_database)
                     .await?;
                 Ok(StorageMaintenanceResult::Compact { outcome })
             }

@@ -6,9 +6,9 @@ use crate::contracts::{PolicyConditionOutcome, PolicyConditionRole, PolicyCondit
 use crate::contracts::{PolicyConditionTrace, RunBundle};
 use crate::mcp::desktop_api::desktop_charts_paper::tests::seed_completed_run_bundle_with;
 use crate::mcp::{LabMcpService, McpExposure, result_text};
-use crate::storage::owner::DatabaseOwner;
 use crate::transport::{BoundedListener, MAX_RESPONSE_BYTES, TransportLimits, apply_limits};
 use backcraft_market::market_data::UpbitClient;
+use backcraft_storage::storage::owner::DatabaseOwner;
 use rmcp::ServiceExt;
 use rmcp::model::{CallToolRequestParams, object};
 use rmcp::transport::StreamableHttpClientTransport;

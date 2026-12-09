@@ -359,9 +359,9 @@ mod journey {
         UtcTimestamp, observation_digest,
     };
     use crate::jobs::mock_venue::PersistentMockVenue;
-    use crate::storage::RawObjectInput;
-    use crate::storage::owner::{DatabaseHandle, DatabaseOwner};
     use backcraft_market::market_data::UpbitClient;
+    use backcraft_storage::storage::RawObjectInput;
+    use backcraft_storage::storage::owner::{DatabaseHandle, DatabaseOwner};
     use rust_decimal::Decimal;
     use std::sync::{Arc, Mutex};
 

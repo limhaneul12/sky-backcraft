@@ -6,8 +6,8 @@ use crate::contracts::{
     MachineContractFact, PaperDecisionReview, PaperReviewQuery, PaperReviewSelection,
     ReviewAuditBasis, ReviewAuditDiagnostic, ReviewAuditDiagnosticCode, ReviewAuditKind,
 };
-use crate::storage::Store;
 use backcraft_reporting::reporting::review_audit;
+use backcraft_storage::storage::Store;
 use serde_json::Value;
 use std::sync::Arc;
 

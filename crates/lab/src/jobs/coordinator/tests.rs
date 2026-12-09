@@ -7,10 +7,10 @@ use crate::contracts::{
     UtcRange, Weight,
 };
 use crate::jobs::JobRuntime;
-use crate::storage::owner::{DatabaseHandle, DatabaseOwner};
 use axum::extract::State;
 use axum::http::{StatusCode, Uri};
 use backcraft_market::market_data::UpbitClient;
+use backcraft_storage::storage::owner::{DatabaseHandle, DatabaseOwner};
 use futures_util::{SinkExt, StreamExt};
 use rust_decimal::Decimal;
 use std::fs;
@@ -1405,7 +1405,7 @@ async fn wait_suite(service: &JobService, id: SuiteId) -> Result<SuiteSummary, L
 }
 
 async fn builtin_policy(
-    database: &crate::storage::owner::DatabaseHandle,
+    database: &backcraft_storage::storage::owner::DatabaseHandle,
     id: &str,
 ) -> Result<crate::contracts::PolicyRevisionRef, LabError> {
     let id = id.to_owned();

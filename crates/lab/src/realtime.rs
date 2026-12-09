@@ -22,10 +22,12 @@ use crate::contracts::{
     RealtimeFeedStatus, RealtimeReadinessBlocker, RealtimeSubscriptionReadiness, UtcTimestamp,
     observation_digest,
 };
-use crate::storage::owner::DatabaseHandle;
-use crate::storage::{PersistedProviderRecoveryPage, ProviderFeedRecoveryCursor, RawObjectInput};
 use backcraft_market::market_data::UpbitClient;
 use backcraft_market::telemetry::FeedTelemetry;
+use backcraft_storage::storage::owner::DatabaseHandle;
+use backcraft_storage::storage::{
+    PersistedProviderRecoveryPage, ProviderFeedRecoveryCursor, RawObjectInput,
+};
 
 use runtime::run_feed;
 use state::FeedCache;
@@ -1209,7 +1211,7 @@ impl PublicMarketFeed {
             .await?;
         if !matches!(
             consumer_boundary,
-            crate::storage::ActiveFeedConsumerBoundary::NoActiveConsumers
+            backcraft_storage::storage::ActiveFeedConsumerBoundary::NoActiveConsumers
         ) {
             return self
                 .active_consumer_recovery_context(
@@ -1252,7 +1254,7 @@ impl PublicMarketFeed {
         &self,
         subscription: &PublicMarketSubscription,
         cursor: Option<ProviderFeedRecoveryCursor>,
-        consumer_boundary: crate::storage::ActiveFeedConsumerBoundary,
+        consumer_boundary: backcraft_storage::storage::ActiveFeedConsumerBoundary,
         cached_anchor: Option<ProviderAbsenceAnchor>,
     ) -> Result<
         (
@@ -1264,7 +1266,7 @@ impl PublicMarketFeed {
         LabError,
     > {
         let durable_anchor = match consumer_boundary {
-            crate::storage::ActiveFeedConsumerBoundary::UnbootstrappedConsumers
+            backcraft_storage::storage::ActiveFeedConsumerBoundary::UnbootstrappedConsumers
                 if cached_anchor.is_none() =>
             {
                 if let Some(in_progress) = cursor.as_ref()
@@ -1281,9 +1283,11 @@ impl PublicMarketFeed {
                 let reusable_cursor = cursor.filter(ProviderFeedRecoveryCursor::is_complete);
                 return Ok((reusable_cursor, None, None, None));
             }
-            crate::storage::ActiveFeedConsumerBoundary::Accepted(anchor) => Some(anchor),
-            crate::storage::ActiveFeedConsumerBoundary::UnbootstrappedConsumers
-            | crate::storage::ActiveFeedConsumerBoundary::NoActiveConsumers => None,
+            backcraft_storage::storage::ActiveFeedConsumerBoundary::Accepted(anchor) => {
+                Some(anchor)
+            }
+            backcraft_storage::storage::ActiveFeedConsumerBoundary::UnbootstrappedConsumers
+            | backcraft_storage::storage::ActiveFeedConsumerBoundary::NoActiveConsumers => None,
         };
         let required_anchor = earliest_provider_anchor(cached_anchor.clone(), durable_anchor)?;
         if let Some(cursor) = cursor.as_ref()
@@ -1778,7 +1782,8 @@ fn merge_recovery_observations(
             rows.insert(open, observation.clone());
         }
         if rows.len()
-            > usize::try_from(crate::storage::MAX_PROVIDER_RECOVERY_ROWS).unwrap_or(usize::MAX)
+            > usize::try_from(backcraft_storage::storage::MAX_PROVIDER_RECOVERY_ROWS)
+                .unwrap_or(usize::MAX)
         {
             return Err(LabError::ResourceLimit(
                 "public-feed merged recovery row limit".into(),

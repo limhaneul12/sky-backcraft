@@ -19,7 +19,6 @@ pub use desktop_charts_paper::{
 
 use crate::contracts::{LabError, UtcTimestamp};
 use crate::oauth::{OAuthGrantsSnapshot, OAuthState};
-use crate::storage::owner::DatabaseHandle;
 use axum::{
     Router,
     body::Bytes,
@@ -28,6 +27,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use backcraft_storage::storage::owner::DatabaseHandle;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone)]
@@ -438,8 +438,8 @@ pub(super) fn lab_error_response(error: &LabError) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::owner::DatabaseOwner;
     use axum::body::to_bytes;
+    use backcraft_storage::storage::owner::DatabaseOwner;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 

@@ -8,13 +8,13 @@ use crate::contracts::{
 };
 use crate::jobs::JobRuntime;
 use crate::oauth::OAuthPermissions;
-use crate::storage::owner::DatabaseOwner;
 use axum::body::Body;
 use axum::http::{Method, Request, Response, StatusCode, Uri, header};
 use axum::middleware::{Next, from_fn};
 use axum::routing::any;
 use axum::{Router, extract::State};
 use backcraft_market::market_data::UpbitClient;
+use backcraft_storage::storage::owner::DatabaseOwner;
 use backcraft_upbit::upbit::UpbitExchangeService;
 use backcraft_upbit::upbit::client::UpbitPrivateClient;
 use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
@@ -1653,7 +1653,7 @@ async fn native_desktop_trading_control_uses_trusted_attestation_without_order_e
 }
 
 async fn seed_legacy_paused_mock_session(
-    database: &crate::storage::owner::DatabaseHandle,
+    database: &backcraft_storage::storage::owner::DatabaseHandle,
 ) -> Result<(AutomationSessionId, u64), Box<dyn Error>> {
     let (_, _, mut definition) = crate::contracts::builtin_policy_definitions()?
         .into_iter()

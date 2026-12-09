@@ -15,7 +15,7 @@ import verify_helper as verifier
 
 
 def migration_fixture(root, count=2):
-    source = root / "crates/lab/src/storage"
+    source = root / "crates/backcraft-storage/src/storage"
     migrations = source / "migrations"
     migrations.mkdir(parents=True)
     entries = []
@@ -80,7 +80,7 @@ class HelperGateTests(unittest.TestCase):
                 )
             with self.assertRaisesRegex(ValueError, "does not match"):
                 verifier._migration_history(database_path, migrations)
-            orphan = workspace / "crates/lab/src/storage/migrations/0003_orphan.sql"
+            orphan = workspace / "crates/backcraft-storage/src/storage/migrations/0003_orphan.sql"
             orphan.write_text("SELECT 3;\n")
             with self.assertRaisesRegex(ValueError, "unregistered"):
                 verifier._migration_contract(workspace)

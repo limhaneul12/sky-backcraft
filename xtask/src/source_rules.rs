@@ -18,10 +18,9 @@ const TRUSTED_COVERAGE_CONSTRUCTOR: &str = "trust_storage_verified_spans";
 
 /// Production source files, relative to the workspace root, that verify stored
 /// provider witnesses and may therefore call `TRUSTED_COVERAGE_CONSTRUCTOR`.
-/// Repoint when storage becomes its own crate.
 const TRUSTED_COVERAGE_CALLERS: &[&str] = &[
-    "crates/lab/src/storage/paper_store/provider_recovery.rs",
-    "crates/lab/src/storage/automation_store/candle_gap.rs",
+    "crates/backcraft-storage/src/storage/paper_store/provider_recovery.rs",
+    "crates/backcraft-storage/src/storage/automation_store/candle_gap.rs",
 ];
 
 /// Fails when production sources of the given workspace members construct an

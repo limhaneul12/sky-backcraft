@@ -23,10 +23,10 @@ use crate::contracts::{
     SCHEMA_VERSION, SignalRecord, UtcTimestamp, ValidationStatus,
 };
 use crate::control_services::TradingControlService;
-use crate::storage::owner::DatabaseHandle;
-use crate::storage::{AttemptPublication, ModelFactBatch, RootReservation};
 use backcraft_engine::automation::{AutomationDueSessionCursor, VenueAdapter};
 use backcraft_market::market_data::UpbitClient;
+use backcraft_storage::storage::owner::DatabaseHandle;
+use backcraft_storage::storage::{AttemptPublication, ModelFactBatch, RootReservation};
 use backcraft_upbit::upbit::client::UpbitPrivateClient;
 use backcraft_upbit::upbit::control::ExchangeReadMode;
 use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
@@ -743,7 +743,7 @@ impl JobService {
         // SEALED are finished by the re-seal pass. It runs only when a claim
         // finds no job (first at start-up, then after each job), and yields
         // to any job that arrives; see `reseal_while_idle`.
-        let mut ledger_resealer = crate::storage::LedgerResealer::default();
+        let mut ledger_resealer = backcraft_storage::storage::LedgerResealer::default();
         let mut reseal_when_idle = true;
         loop {
             if self.inner.stop.is_cancelled() {
@@ -756,7 +756,7 @@ impl JobService {
                 .await
             {
                 Ok(attempt) => attempt,
-                Err(error) if crate::storage::owner::is_command_queue_full(&error) => {
+                Err(error) if backcraft_storage::storage::owner::is_command_queue_full(&error) => {
                     tracing::warn!(event = "job_claim_deferred_queue_full", error = %error);
                     None
                 }
@@ -935,7 +935,7 @@ impl JobService {
             // next time the runner is idle. A failing seal is retried by that
             // pass after a back-off.
             if let Some(run_id) = sealed_run_id.filter(|_| finished_ok) {
-                let sealed = crate::storage::seal_and_compact_run_ledger_off_owner(
+                let sealed = backcraft_storage::storage::seal_and_compact_run_ledger_off_owner(
                     &self.inner.database,
                     &run_id,
                     &self.inner.stop,
@@ -975,7 +975,10 @@ impl JobService {
     /// job waits at most for the seal step in progress to reach its next
     /// checkpoint. Returns whether another pass should follow at the next
     /// idle moment.
-    async fn reseal_while_idle(&self, resealer: &mut crate::storage::LedgerResealer) -> bool {
+    async fn reseal_while_idle(
+        &self,
+        resealer: &mut backcraft_storage::storage::LedgerResealer,
+    ) -> bool {
         let interrupt = self.inner.stop.child_token();
         let pass = resealer.run_pass(&self.inner.database, &interrupt);
         tokio::pin!(pass);
@@ -1062,7 +1065,7 @@ impl JobService {
             .inner
             .database
             .call("reserve_export_capacity", |store| {
-                store.reserve_root_bytes(crate::storage::MAX_EXPORT_RESERVATION_BYTES)
+                store.reserve_root_bytes(backcraft_storage::storage::MAX_EXPORT_RESERVATION_BYTES)
             })
             .await?;
         let root = self.inner.root.join("exports");

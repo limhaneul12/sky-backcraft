@@ -225,7 +225,7 @@ fn saved_decision_analysis_mcp_workflow_preserves_both_source_families()
         std::process::id()
     ));
     std::fs::create_dir(&root)?;
-    let owner = crate::storage::owner::DatabaseOwner::open(root.clone())?;
+    let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.clone())?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -729,7 +729,7 @@ fn ledger_projection_preserves_page_metadata_cost_units_and_open_exit()
         "spot-lab-projection-{}-{nonce}",
         std::process::id()
     ));
-    let store = crate::storage::Store::open(&root)?;
+    let store = backcraft_storage::storage::Store::open(&root)?;
     let outcome = (|| {
         let bundle = backcraft_reporting::reporting::test_support::policy_fixture();
         let model = &bundle.models[0];
@@ -798,7 +798,7 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
         .as_nanos();
     let root = std::env::temp_dir().join(format!("spot-lab-mcp-{}-{nonce}", std::process::id()));
     std::fs::create_dir(&root)?;
-    let database = crate::storage::owner::DatabaseOwner::open(root.clone())?;
+    let database = backcraft_storage::storage::owner::DatabaseOwner::open(root.clone())?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -1767,7 +1767,7 @@ fn public_no_auth_blocks_mutations_and_permits_reads() -> Result<(), Box<dyn std
         std::process::id()
     ));
     std::fs::create_dir(&root)?;
-    let database = crate::storage::owner::DatabaseOwner::open(root.clone())?;
+    let database = backcraft_storage::storage::owner::DatabaseOwner::open(root.clone())?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -2082,7 +2082,7 @@ fn paper_query_diagnostics_correlate_and_redact_over_http() -> Result<(), Box<dy
         std::process::id()
     ));
     std::fs::create_dir(&root)?;
-    let database = crate::storage::owner::DatabaseOwner::open(root.clone())?;
+    let database = backcraft_storage::storage::owner::DatabaseOwner::open(root.clone())?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -2399,7 +2399,7 @@ fn compile_preview_and_actionable_error_hint_work_over_mcp()
             .as_nanos()
     ));
     std::fs::create_dir_all(&root)?;
-    let database = crate::storage::owner::DatabaseOwner::open(root.clone())?;
+    let database = backcraft_storage::storage::owner::DatabaseOwner::open(root.clone())?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

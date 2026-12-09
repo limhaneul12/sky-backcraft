@@ -12,6 +12,5 @@ pub mod observability;
 pub mod plan_preparation;
 pub mod realtime;
 pub mod realtime_events;
-pub mod storage;
 pub mod transport;
 mod verification;

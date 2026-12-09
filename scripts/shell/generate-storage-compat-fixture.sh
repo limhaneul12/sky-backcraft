@@ -7,10 +7,10 @@
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
-fixture="$root/crates/lab/src/storage/migrations/compatibility-fixture.sqlite.gz"
+fixture="$root/crates/backcraft-storage/src/storage/migrations/compatibility-fixture.sqlite.gz"
 
 cd "$root"
 SKY_BACKCRAFT_STORAGE_COMPAT_FIXTURE="$fixture" \
-	cargo test -p spot-lab --lib -- --ignored --exact \
+	cargo test -p backcraft-storage --lib -- --ignored --exact \
 	storage::automation_store::account_flow_tests::generate_storage_compatibility_fixture
 ls -l "$fixture"

@@ -5,8 +5,8 @@ use crate::contracts::{
     PaperMarketStart, PaperSessionState, PaperSessionWrite, QuoteAmount, RequestId, StrategyKind,
     TickBand, Weight,
 };
-use crate::storage::RawObjectInput;
-use crate::storage::owner::{DatabaseHandle, DatabaseOwner};
+use backcraft_storage::storage::RawObjectInput;
+use backcraft_storage::storage::owner::{DatabaseHandle, DatabaseOwner};
 use rust_decimal::Decimal;
 
 #[test]
@@ -51,7 +51,7 @@ fn saved_paper_review_job_path_is_passive_and_shares_bounded_capacity()
         .await?;
         let service = jobs.service();
         let snapshot = |sid: crate::contracts::PaperSessionId| {
-            move |store: &mut crate::storage::Store| {
+            move |store: &mut backcraft_storage::storage::Store| {
                 Ok((
                     store.paper_stored_view_json_for_test(&sid)?,
                     store.paper_checkpoint_digests_for_test(&sid)?,
@@ -377,7 +377,7 @@ fn paper_test_bars(
 }
 
 fn paper_test_batch(
-    store: &crate::storage::Store,
+    store: &backcraft_storage::storage::Store,
     mut bars: Vec<CandleObservation>,
     recorded_at: UtcTimestamp,
 ) -> Result<(crate::contracts::RawObjectRef, Vec<CandleObservation>), LabError> {

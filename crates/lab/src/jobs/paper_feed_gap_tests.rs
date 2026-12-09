@@ -276,7 +276,7 @@ struct PaperDurableTestSnapshot {
 }
 
 async fn paper_durable_test_snapshot(
-    database: &crate::storage::owner::DatabaseHandle,
+    database: &backcraft_storage::storage::owner::DatabaseHandle,
     session_id: PaperSessionId,
     request_id: RequestId,
 ) -> Result<PaperDurableTestSnapshot, LabError> {
@@ -404,7 +404,7 @@ fn paper_feed_gap_resume_is_explicit_idempotent_nonretroactive_and_restart_safe(
         .enable_all()
         .build()?;
     let server = runtime.block_on(SyntheticPaperFeedServer::start(feed.clone()))?;
-    let owner = crate::storage::owner::DatabaseOwner::open(root.0.clone())?;
+    let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.0.clone())?;
     let database = owner.handle();
     let started_at = fixture.started_at;
     let (session_id, start_response) = runtime.block_on(database.call(
@@ -910,7 +910,7 @@ fn paper_feed_gap_resume_is_explicit_idempotent_nonretroactive_and_restart_safe(
     server_shutdown?;
     owner_shutdown?;
 
-    let reopened_owner = crate::storage::owner::DatabaseOwner::open(root.0.clone())?;
+    let reopened_owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.0.clone())?;
     let reopened_runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

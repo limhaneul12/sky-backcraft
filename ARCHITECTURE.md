@@ -36,6 +36,16 @@ implemented there and consumed by `backcraft-runtime` and
 to the binary over its local endpoint and has no path dependency on these
 crates.
 
+Storage depends on contracts, market, engine, research, reporting, paper and
+upbit, and on nothing above it. The domain edges carry the types it persists
+and reads back: engine automation and evidence types, market recovery
+observations, paper checkpoints, research and reporting results, and the
+exchange integration's control state and account balances. Storage also links
+`reqwest`, only to parse and check raw source URLs. Its fixtures for the
+runtime tests (`storage::test_support`, the mock venue and seeding helpers,
+and the public `Store` connection) exist only under the `test-support`
+feature, which only dev-dependencies enable.
+
 ## Decisions
 
 **Storage stays one crate.** The stores are 41 `impl Store` blocks over one
@@ -173,7 +183,7 @@ behaviour. Every stage is accepted only if:
 | 3 | Merge the database owner into storage | done |
 | 4 | Move control services to the runtime; split planning and collection publish paths | done |
 | 5 | Relocate tests that would create dev-dependency cycles | done |
-| 6 | Extract market, engine, research, reporting, paper, upbit, storage, runtime, interface, one crate per step | in progress: market, engine, research, reporting, paper and upbit done |
+| 6 | Extract market, engine, research, reporting, paper, upbit, storage, runtime, interface, one crate per step | in progress: market, engine, research, reporting, paper, upbit and storage done |
 | 7 | Rename the binary crate to `backcraft-cli` / `backcraft` | planned |
 
 Until stage 6 completes, the not-yet-extracted modules remain in `crates/lab`.

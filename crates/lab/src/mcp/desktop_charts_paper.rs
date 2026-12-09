@@ -9,11 +9,11 @@ use crate::contracts::{
     RealtimeReconnectSample, RealtimeStatus, RunId, Side, SignalOutcome, SignalRecord,
     StrategyKind, UtcTimestamp,
 };
-use crate::storage::{
+use axum::{body::Bytes, extract::State, http::StatusCode, response::Response};
+use backcraft_storage::storage::{
     EquityChartProjection, ModelCostSummary, ModelResultSummary, ModelSectionRecords,
     RunResultSummary,
 };
-use axum::{body::Bytes, extract::State, http::StatusCode, response::Response};
 use chrono::Duration;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
@@ -638,7 +638,7 @@ const fn fill_timing_timestamp(timing: &FillTiming) -> UtcTimestamp {
 }
 
 fn resolve_strategy_name(
-    store: &crate::storage::Store,
+    store: &backcraft_storage::storage::Store,
     model: &ModelResultSummary,
 ) -> Result<String, LabError> {
     if let Some(policy_ref) = &model.policy_ref
@@ -946,7 +946,7 @@ fn format_exact_decimal(value: Decimal) -> String {
 
 fn build_paper_overview_response(
     sessions: Vec<PaperSessionView>,
-    policies: Vec<crate::storage::PolicyOverviewEntry>,
+    policies: Vec<backcraft_storage::storage::PolicyOverviewEntry>,
     market_feed: &RealtimeFeedStatus,
 ) -> PaperOverviewResponse {
     let policy_lookup: HashMap<String, (String, String)> = policies
@@ -1179,11 +1179,11 @@ pub(in crate::mcp) mod tests {
         PlanId, PlanRequest, PolicyWrite, PriceKrw, QuoteAmount, RealtimeSubscriptionReadiness,
         RequestId, RunHeader, RunRequest, SignedAmount, TickBand, Weight, experiment_config_digest,
     };
-    use crate::storage::owner::DatabaseOwner;
-    use crate::storage::{
+    use axum::Router;
+    use backcraft_storage::storage::owner::DatabaseOwner;
+    use backcraft_storage::storage::{
         AttemptPublication, ModelFactBatch, RawObjectInput, Store, dataset_digests, dataset_id,
     };
-    use axum::Router;
     use std::path::PathBuf;
     use std::str::FromStr;
     use std::sync::atomic::{AtomicU64, Ordering};

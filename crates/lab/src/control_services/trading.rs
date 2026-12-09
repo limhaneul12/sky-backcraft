@@ -5,7 +5,7 @@
 //! them through the database owner and keeps the process risk latch in step.
 
 use crate::contracts::LabError;
-use crate::storage::owner::DatabaseHandle;
+use backcraft_storage::storage::owner::DatabaseHandle;
 use backcraft_upbit::upbit::control::{
     ControlDecisionContext, ExchangeReadMode, PersistedControlSnapshot, TradingControlAction,
     TradingControlDeniedCode, TradingControlOutcome, TradingControlReceipt, TradingControlRequest,
@@ -435,7 +435,7 @@ mod tests {
             std::process::id()
         ));
         std::fs::create_dir_all(&root)?;
-        let owner = crate::storage::owner::DatabaseOwner::open(root.clone())?;
+        let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.clone())?;
         let (risk, risk_control) = RiskGuard::new(RiskConfig::default());
         let risk_control = std::sync::Arc::new(risk_control);
         let service = TradingControlService::isolated_mock_enabled(
@@ -492,7 +492,7 @@ mod tests {
             std::process::id()
         ));
         std::fs::create_dir_all(&root)?;
-        let owner = crate::storage::owner::DatabaseOwner::open(root.clone())?;
+        let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.clone())?;
         let (risk, risk_control) = RiskGuard::new(RiskConfig::default());
         let risk_control = std::sync::Arc::new(risk_control);
         let service = TradingControlService::isolated_mock_enabled(
@@ -528,7 +528,7 @@ mod tests {
     }
 
     async fn seed_previously_running_control(
-        database: &crate::storage::owner::DatabaseHandle,
+        database: &backcraft_storage::storage::owner::DatabaseHandle,
     ) -> Result<(), LabError> {
         let observed_at = chrono::Utc::now().to_rfc3339();
         database
@@ -562,7 +562,7 @@ mod tests {
             std::process::id()
         ));
         std::fs::create_dir_all(&root)?;
-        let owner = crate::storage::owner::DatabaseOwner::open(root.clone())?;
+        let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.clone())?;
         let database = owner.handle();
         let (risk, risk_control) = RiskGuard::new(RiskConfig::default());
         let risk_control = std::sync::Arc::new(risk_control);
@@ -665,7 +665,7 @@ mod tests {
             std::process::id()
         ));
         std::fs::create_dir_all(&root)?;
-        let owner = crate::storage::owner::DatabaseOwner::open(root.clone())?;
+        let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.clone())?;
         let database = owner.handle();
         let before_restart = TradingControlService::production_with_policy(
             database.clone(),

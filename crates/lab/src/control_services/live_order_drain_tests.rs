@@ -17,7 +17,7 @@ use tokio::io::AsyncWriteExt as _;
 )]
 async fn managed_disable_waits_for_actual_loopback_post_and_blocks_a_new_one() {
     use crate::control_services::LiveOrderControlService;
-    use crate::storage::owner::DatabaseOwner;
+    use backcraft_storage::storage::owner::DatabaseOwner;
     use backcraft_upbit::upbit::control::ExchangeReadMode;
     use backcraft_upbit::upbit::live_order_control::{
         LiveOrderControlAction, LiveOrderControlRequest, LiveOrderSendGate,

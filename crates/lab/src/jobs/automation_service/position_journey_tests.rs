@@ -19,10 +19,10 @@ use crate::contracts::{
 };
 use crate::jobs::JobService;
 use crate::jobs::mock_venue::PersistentMockVenue;
-use crate::storage::RawObjectInput;
-use crate::storage::owner::{DatabaseHandle, DatabaseOwner};
 use backcraft_engine::automation::{VenueAdapter, VenueFuture};
 use backcraft_market::market_data::UpbitClient;
+use backcraft_storage::storage::RawObjectInput;
+use backcraft_storage::storage::owner::{DatabaseHandle, DatabaseOwner};
 use backcraft_upbit::upbit::risk::{RiskConfig, RiskGuard};
 use rust_decimal::Decimal;
 use std::path::PathBuf;

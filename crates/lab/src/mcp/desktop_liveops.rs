@@ -21,9 +21,9 @@ use crate::contracts::{
     RulesProgram, StateParameters, StrategySpec, UtcTimestamp,
 };
 use crate::jobs::JobService;
-use crate::storage::Store;
 use axum::{body::Bytes, extract::State, http::StatusCode, response::Response};
 use backcraft_reporting::reporting::metrics::{kst_day_utc_bounds, utc_to_kst_date_string};
+use backcraft_storage::storage::Store;
 use backcraft_upbit::upbit::control::{
     TradingControlAction, TradingControlRequest, TradingControlStatus,
 };
@@ -2951,8 +2951,8 @@ mod tests {
         RealtimeFeedStatus, RealtimeStatus, RequestId, RulesProgram, StateParameters, StrategyKind,
         StrategySpec, TradableReadinessBreakdown, UtcTimestamp, Weight,
     };
-    use crate::storage::owner::DatabaseOwner;
     use axum::http::StatusCode;
+    use backcraft_storage::storage::owner::DatabaseOwner;
     use backcraft_upbit::upbit::control::{
         ExchangeReadMode, TradingControlState, TradingControlStatus,
     };

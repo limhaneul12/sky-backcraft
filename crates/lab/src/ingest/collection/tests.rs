@@ -1,8 +1,8 @@
 use super::*;
 use crate::contracts::{DatasetStatus, UtcRange};
-use crate::storage::owner::DatabaseOwner;
 use axum::extract::State;
 use axum::http::{StatusCode, Uri};
+use backcraft_storage::storage::owner::DatabaseOwner;
 use std::collections::VecDeque;
 use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};

@@ -1,0 +1,1467 @@
+use super::tests::{
+    baseline_test_risk_policy, completed_market_observation, insert_test_candle,
+    seed_live_automation_session,
+};
+use super::*;
+use backcraft_contracts::{
+    ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION, AutomationAccountFlowAffectedSession,
+    AutomationAccountFlowSessionPreview, AutomationExternalAccountFlowProjection,
+    AutomationRequestReadbackState, AutomationSessionId, AutomationUnexplainedAccountFlow,
+    RefusalReasonCode, SignedAmount,
+};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static ROOT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+const POLICY: LiveExecutionPolicy = LiveExecutionPolicy::OperatorEnabled;
+
+struct TempRoot(PathBuf);
+
+impl Drop for TempRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// One LIVE account whose activation reference was captured at `start`.
+struct Fixture {
+    store: Store,
+    account: String,
+    session: AutomationSessionId,
+    start: UtcTimestamp,
+    _root: TempRoot,
+}
+
+fn krw(amount: i64) -> UpbitAccountBalance {
+    coin("KRW", amount)
+}
+
+fn coin(currency: &str, amount: i64) -> UpbitAccountBalance {
+    UpbitAccountBalance {
+        currency: currency.into(),
+        balance: Decimal::from(amount),
+        locked: Decimal::ZERO,
+        avg_buy_price: Decimal::ZERO,
+        avg_buy_price_modified: false,
+        unit_currency: "KRW".into(),
+    }
+}
+
+fn amount(text: &str) -> Result<SignedAmount, LabError> {
+    SignedAmount::new(
+        Decimal::from_str_exact(text)
+            .map_err(|error| LabError::ContractParse(error.to_string()))?,
+    )
+}
+
+impl Fixture {
+    /// `btc_mark` seeds a finalized KRW-BTC mark at `start` before the reference
+    /// read; without it a held coin leaves the reference `PENDING_MARKS`.
+    fn new(
+        name: &str,
+        reference_balances: &[UpbitAccountBalance],
+        btc_mark: Option<i64>,
+    ) -> Result<Self, LabError> {
+        let mut fixture = Self::without_reference(name, btc_mark)?;
+        fixture.record(0, reference_balances)?;
+        Ok(fixture)
+    }
+
+    /// A RUNNING LIVE session whose account has never been read.
+    fn without_reference(name: &str, btc_mark: Option<i64>) -> Result<Self, LabError> {
+        let root = std::env::temp_dir().join(format!(
+            "sky-backcraft-account-flow-{name}-{}-{}",
+            std::process::id(),
+            ROOT_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&root).map_err(|error| LabError::Internal(error.to_string()))?;
+        let root = TempRoot(root);
+        let mut store = Store::open(&root.0)?;
+        let account = format!("live:upbit:{}", "a".repeat(64));
+        let start = UtcTimestamp::parse_rfc3339("2026-10-15T12:00:00Z")?;
+        store.apply_trading_control(
+            backcraft_upbit::upbit::control::TradingControlAction::Start,
+            "account-flow-control-start",
+            0,
+            backcraft_upbit::upbit::control::ControlDecisionContext {
+                live_trading_enabled: true,
+                approval_valid: true,
+            },
+            &start.to_rfc3339(),
+        )?;
+        let mut risk = baseline_test_risk_policy()?;
+        risk.activation_loss_limit_krw = Some(QuoteAmount::new(Decimal::from(50_000))?);
+        let session = seed_live_automation_session(
+            &mut store,
+            "account-flow-session",
+            &account,
+            &risk,
+            start,
+        )?;
+        store
+            .connection
+            .execute(
+                "UPDATE automation_sessions SET last_finalized_candle_at_utc=?1,\
+                 last_feed_received_at_utc=?1 WHERE session_id=?2",
+                params![start.to_rfc3339(), session.as_str()],
+            )
+            .map_err(sql_error)?;
+        if let Some(mark) = btc_mark {
+            let observation = completed_market_observation(
+                "KRW-BTC",
+                "2026-10-15T11:00:00Z",
+                "2026-10-15T12:00:00Z",
+                Decimal::from(mark),
+            )?;
+            insert_test_candle(&mut store, &session, &observation)?;
+        }
+        Ok(Self {
+            store,
+            account,
+            session,
+            start,
+            _root: root,
+        })
+    }
+
+    fn at(&self, seconds: i64) -> UtcTimestamp {
+        UtcTimestamp(self.start.0 + chrono::Duration::seconds(seconds))
+    }
+
+    fn record(&mut self, seconds: i64, balances: &[UpbitAccountBalance]) -> Result<(), LabError> {
+        let at = self.at(seconds);
+        let account = self.account.clone();
+        self.store.automation_record_account_snapshot_with_policy(
+            &account,
+            AutomationSessionMode::Live,
+            at,
+            at,
+            balances,
+            POLICY,
+        )
+    }
+
+    fn view(&self, seconds: i64) -> Result<AutomationSessionView, LabError> {
+        self.store
+            .automation_get_session_with_policy(&self.session, self.at(seconds), POLICY)
+    }
+
+    fn risk(
+        &self,
+        seconds: i64,
+    ) -> Result<backcraft_contracts::AutomationAccountRiskProjection, LabError> {
+        self.view(seconds)?
+            .account_risk
+            .ok_or_else(|| LabError::DataCorrupt("LIVE risk projection missing".into()))
+    }
+
+    fn flow(&self, seconds: i64) -> Result<AutomationExternalAccountFlowProjection, LabError> {
+        self.risk(seconds)?
+            .external_account_flow
+            .ok_or_else(|| LabError::DataCorrupt("external account flow projection missing".into()))
+    }
+
+    fn write(
+        &self,
+        request_id: &str,
+        expected_sequence: u64,
+        delta: &str,
+        confirmation: &str,
+    ) -> Result<AutomationSessionWrite, LabError> {
+        Ok(AutomationSessionWrite::AcknowledgeAccountFlow {
+            request_id: RequestId::new(request_id)?,
+            session_id: self.session.clone(),
+            expected_sequence,
+            expected_delta_krw: amount(delta)?,
+            confirmation: confirmation.into(),
+        })
+    }
+
+    fn acknowledge_write(
+        &mut self,
+        write: &AutomationSessionWrite,
+        seconds: i64,
+        balances: &[UpbitAccountBalance],
+    ) -> Result<AutomationSessionCommandResponse, LabError> {
+        let at = self.at(seconds);
+        self.store
+            .automation_acknowledge_account_flow_with_policy(write, at, balances, POLICY)
+    }
+
+    fn acknowledge(
+        &mut self,
+        request_id: &str,
+        seconds: i64,
+        delta: &str,
+        balances: &[UpbitAccountBalance],
+    ) -> Result<AutomationSessionCommandResponse, LabError> {
+        let sequence = self.view(seconds)?.sequence;
+        let write = self.write(
+            request_id,
+            sequence,
+            delta,
+            ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION,
+        )?;
+        self.acknowledge_write(&write, seconds, balances)
+    }
+
+    fn count(&self, sql: &str) -> Result<i64, LabError> {
+        self.store
+            .connection
+            .query_row(sql, [], |row| row.get(0))
+            .map_err(sql_error)
+    }
+
+    fn request_state(&self, request_id: &str) -> Result<AutomationRequestReadbackState, LabError> {
+        Ok(self
+            .store
+            .automation_readback_request(&RequestId::new(request_id)?)?
+            .state)
+    }
+
+    /// Record a BUY decision on the completed 11:00-12:00 candle and admit it.
+    fn admit_entry(&mut self, seconds: i64, seed: &str) -> Result<AutomationOrderView, LabError> {
+        let now = self.at(seconds);
+        self.store
+            .connection
+            .execute(
+                "UPDATE automation_sessions SET last_finalized_candle_at_utc=?1,\
+                 last_feed_received_at_utc=?2 WHERE session_id=?3",
+                params![
+                    "2026-10-15T11:00:00Z",
+                    now.to_rfc3339(),
+                    self.session.as_str()
+                ],
+            )
+            .map_err(sql_error)?;
+        let observation = completed_market_observation(
+            "KRW-BTC",
+            "2026-10-15T11:00:00Z",
+            "2026-10-15T12:00:00Z",
+            Decimal::from(10),
+        )?;
+        let intent_id = AutomationIntentId::from_seed(seed);
+        let evaluation = serde_json::json!({
+            "decision_time_utc": observation.candle.close_time_utc.to_rfc3339(),
+            "constrained_target_weight": 0.001
+        });
+        self.store.automation_record_decision(
+            &self.session,
+            &observation,
+            r#"{"cursor":1}"#,
+            &intent_id,
+            "BUY",
+            &evaluation,
+            now,
+        )?;
+        let request = AutomationOrderRequest {
+            client_identifier: AutomationOrderIdentifier::from_intent(&intent_id),
+            market: MarketId::parse_upbit("KRW-BTC")?,
+            side: backcraft_contracts::AutomationSide::Bid,
+            order: AutomationOrderKind::MarketBuy {
+                budget: QuoteAmount::new(Decimal::from(5_000))?,
+            },
+        };
+        self.store.automation_admit_order_with_policy(
+            AutomationOrderAdmission {
+                session_id: self.session.clone(),
+                intent_id,
+                request,
+                decision_mark: backcraft_contracts::PriceKrw::new(Decimal::from(10))?,
+                decision_time: observation.candle.close_time_utc,
+                requested_notional: QuoteAmount::new(Decimal::from(5_000))?,
+                quote_reserve: QuoteAmount::new(Decimal::new(50_025, 1))?,
+                asset_currency: "BTC".into(),
+                asset_reserve: AssetQuantity::new(Decimal::ZERO)?,
+                fee_reserve: QuoteAmount::new(Decimal::new(25, 1))?,
+                rules: VerifiedMarketRules {
+                    market: "KRW-BTC".into(),
+                    source_mode: AutomationSessionMode::Live,
+                    observed_at_utc: now,
+                    state: "active".into(),
+                    bid_types: vec!["price".into()],
+                    ask_types: vec!["market".into()],
+                    bid_fee: Decimal::new(5, 4),
+                    ask_fee: Decimal::new(5, 4),
+                    bid_min_total: Decimal::from(5_000),
+                    ask_min_total: Decimal::from(5_000),
+                    max_total: Decimal::from(1_000_000),
+                    bid_price_unit: None,
+                    ask_price_unit: None,
+                },
+                evaluation_json: evaluation,
+            },
+            now,
+            POLICY,
+        )
+    }
+}
+
+fn conflict_mentions(result: Result<AutomationSessionCommandResponse, LabError>, needles: &[&str]) {
+    match result {
+        Err(LabError::Conflict(reason)) => {
+            for needle in needles {
+                assert!(
+                    reason.contains(needle),
+                    "{reason} does not mention {needle}"
+                );
+            }
+        }
+        other => panic!("expected a conflict mentioning {needles:?}, got {other:?}"),
+    }
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one account journey proves fence, refusal, acknowledgement, replay, settlement to PAUSED, resume and entry admission"
+)]
+fn acknowledged_deposit_reconciles_to_paused_and_admits_entry_only_after_explicit_resume()
+-> Result<(), LabError> {
+    let mut fixture = Fixture::new("deposit", &[krw(100_000)], None)?;
+    let deposited = [krw(150_000)];
+    assert!(matches!(
+        fixture.record(10, &deposited),
+        Err(LabError::BlockedEvidence(reason)) if reason.starts_with("LIVE_ACCOUNT_FLOW_UNRECONCILED")
+    ));
+    let fenced = fixture.view(10)?;
+    assert_eq!(fenced.state, AutomationSessionState::NeedsReconciliation);
+    let flow = fixture.flow(10)?;
+    assert_eq!(flow.acknowledged_flow_krw, amount("0")?);
+    assert_eq!(flow.adjusted_reference_equity_krw, Some(amount("100000")?));
+    let unexplained = flow
+        .unexplained
+        .ok_or_else(|| LabError::DataCorrupt("deposit must be unexplained".into()))?;
+    assert_eq!(unexplained.differing_currencies, vec!["KRW".to_owned()]);
+    assert_eq!(unexplained.delta_krw, Some(amount("50000")?));
+    assert!(
+        unexplained.acknowledgeable,
+        "{:?}",
+        unexplained.blocked_reasons
+    );
+
+    // A wrong amount or confirmation is refused durably and changes nothing.
+    let snapshots_before = fixture.count("SELECT COUNT(*) FROM automation_account_snapshots")?;
+    conflict_mentions(
+        fixture.acknowledge("ack-wrong-delta", 20, "40000", &deposited),
+        &["40000", "50000"],
+    );
+    assert_eq!(
+        fixture.request_state("ack-wrong-delta")?,
+        AutomationRequestReadbackState::Rejected
+    );
+    let unconfirmed = fixture.write("ack-unconfirmed", fenced.sequence, "50000", "yes")?;
+    assert!(matches!(
+        fixture.acknowledge_write(&unconfirmed, 20, &deposited),
+        Err(LabError::InvalidConfig(reason)) if reason.contains(ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION)
+    ));
+    assert_eq!(
+        fixture.count("SELECT COUNT(*) FROM automation_account_snapshots")?,
+        snapshots_before
+    );
+    assert_eq!(
+        fixture.view(20)?.state,
+        AutomationSessionState::NeedsReconciliation
+    );
+
+    let write = fixture.write(
+        "ack-deposit",
+        fenced.sequence,
+        "50000",
+        ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION,
+    )?;
+    let applied = fixture.acknowledge_write(&write, 20, &deposited)?;
+    assert_eq!(applied.receipt.outcome, AutomationCommandOutcome::Applied);
+    assert_eq!(
+        applied.receipt.action,
+        AutomationAction::AcknowledgeAccountFlow
+    );
+    assert_eq!(applied.session.state, AutomationSessionState::Paused);
+    assert_eq!(applied.session.recovery_reason, None);
+    assert_eq!(applied.receipt.sequence, applied.session.sequence);
+    let acknowledgement = applied
+        .account_flow_acknowledgement
+        .clone()
+        .ok_or_else(|| LabError::DataCorrupt("acknowledgement receipt missing".into()))?;
+    assert_eq!(acknowledgement.amount_krw, amount("50000")?);
+    assert_eq!(acknowledgement.currency, "KRW");
+    assert_eq!(acknowledgement.acknowledged_at_utc, fixture.at(20));
+
+    // Exact replay returns the original receipt; a changed payload conflicts.
+    let replayed = fixture.acknowledge_write(&write, 25, &deposited)?;
+    assert_eq!(replayed.receipt.outcome, AutomationCommandOutcome::Replayed);
+    assert_eq!(replayed.account_flow_acknowledgement, Some(acknowledgement));
+    let changed = fixture.write(
+        "ack-deposit",
+        fenced.sequence,
+        "50001",
+        ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION,
+    )?;
+    conflict_mentions(
+        fixture.acknowledge_write(&changed, 25, &deposited),
+        &["ack-deposit"],
+    );
+    assert_eq!(
+        fixture.count("SELECT COUNT(*) FROM automation_account_flow_acknowledgements")?,
+        1
+    );
+    assert_eq!(
+        fixture.count(
+            "SELECT COUNT(*) FROM automation_session_events WHERE kind='BASELINE_RECORDED' \
+             AND json_extract(detail_json,'$.reason')='EXTERNAL_ACCOUNT_FLOW_ACKNOWLEDGED'"
+        )?,
+        1
+    );
+    let reference = load_live_activation_reference(&fixture.store.connection, &fixture.account)?
+        .ok_or_else(|| LabError::DataCorrupt("activation reference disappeared".into()))?;
+    assert_eq!(reference.view.reference_observed_at_utc, fixture.start);
+    assert_eq!(
+        reference.view.reference_equity_krw,
+        Some(QuoteAmount::new(Decimal::from(100_000))?)
+    );
+    let flow = fixture.flow(20)?;
+    assert_eq!(flow.acknowledged_flow_krw, amount("50000")?);
+    assert_eq!(flow.acknowledgement_count, 1);
+    assert_eq!(flow.adjusted_reference_equity_krw, Some(amount("150000")?));
+    assert_eq!(flow.unexplained, None);
+    assert_eq!(
+        fixture.risk(20)?.effective_loss.used_krw,
+        Some(QuoteAmount::new(Decimal::ZERO)?)
+    );
+
+    // Nothing resumed on its own; entry is admitted only after explicit resume.
+    let resume = AutomationSessionWrite::Resume {
+        request_id: RequestId::new("resume-after-acknowledged-deposit")?,
+        session_id: fixture.session.clone(),
+        expected_sequence: applied.session.sequence,
+    };
+    let resume_at = fixture.at(30);
+    fixture
+        .store
+        .automation_begin_request(&resume, None, resume_at)?;
+    let resumed = fixture
+        .store
+        .automation_write_with_policy(&resume, None, None, resume_at, POLICY)?;
+    assert_eq!(resumed.session.state, AutomationSessionState::Running);
+    let entry = fixture.admit_entry(30, "entry-after-acknowledged-deposit")?;
+    assert_eq!(entry.state, AutomationOrderState::Reserved);
+
+    // The acknowledgement table is append-only.
+    assert!(
+        fixture
+            .store
+            .connection
+            .execute(
+                "UPDATE automation_account_flow_acknowledgements SET amount_krw='1'",
+                [],
+            )
+            .is_err()
+    );
+    assert!(
+        fixture
+            .store
+            .connection
+            .execute("DELETE FROM automation_account_flow_acknowledgements", [])
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn acknowledged_deposit_moves_the_activation_loss_reference() -> Result<(), LabError> {
+    // Reference: 100,000 KRW + 10 BTC at 10,000 = 200,000 KRW.
+    let mut fixture = Fixture::new("loss", &[coin("BTC", 10), krw(100_000)], Some(10_000))?;
+    let deposited = [coin("BTC", 10), krw(150_000)];
+    assert!(fixture.record(10, &deposited).is_err());
+    fixture.acknowledge("ack-loss-deposit", 20, "50000", &deposited)?;
+    assert_eq!(
+        fixture.flow(20)?.adjusted_reference_equity_krw,
+        Some(amount("250000")?)
+    );
+
+    // BTC halves an hour later: equity 150,000 + 50,000 = 200,000 equals the
+    // unadjusted reference, yet it is 50,000 (the limit) below the adjusted one.
+    let observation = completed_market_observation(
+        "KRW-BTC",
+        "2026-10-15T12:00:00Z",
+        "2026-10-15T13:00:00Z",
+        Decimal::from(5_000),
+    )?;
+    let session = fixture.session.clone();
+    insert_test_candle(&mut fixture.store, &session, &observation)?;
+    fixture.record(3_600, &deposited)?;
+    fixture
+        .store
+        .connection
+        .execute(
+            "UPDATE automation_sessions SET last_feed_received_at_utc=?1 WHERE session_id=?2",
+            params![fixture.at(3_600).to_rfc3339(), session.as_str()],
+        )
+        .map_err(sql_error)?;
+    let risk = fixture.risk(3_600)?;
+    assert_eq!(
+        risk.activation_reference
+            .as_ref()
+            .and_then(|reference| reference.reference_equity_krw),
+        Some(QuoteAmount::new(Decimal::from(200_000))?)
+    );
+    assert_eq!(
+        risk.effective_loss.used_krw,
+        Some(QuoteAmount::new(Decimal::from(50_000))?)
+    );
+    assert!(risk.effective_loss.admission_blocked);
+    assert!(
+        risk.effective_loss
+            .block_reasons
+            .iter()
+            .any(|reason| reason == "LIVE_ACTIVATION_LOSS_LIMIT_REACHED")
+    );
+    Ok(())
+}
+
+#[test]
+fn acknowledged_withdrawal_leaves_flat_equity_without_loss() -> Result<(), LabError> {
+    let mut fixture = Fixture::new("withdrawal", &[krw(100_000)], None)?;
+    let withdrawn = [krw(70_000)];
+    assert!(fixture.record(10, &withdrawn).is_err());
+    assert_eq!(
+        fixture
+            .flow(10)?
+            .unexplained
+            .and_then(|unexplained| unexplained.delta_krw),
+        Some(amount("-30000")?)
+    );
+    fixture.acknowledge("ack-withdrawal", 20, "-30000", &withdrawn)?;
+    fixture.record(30, &withdrawn)?;
+    let risk = fixture.risk(30)?;
+    assert_eq!(
+        risk.effective_loss.used_krw,
+        Some(QuoteAmount::new(Decimal::ZERO)?)
+    );
+    assert!(!risk.effective_loss.admission_blocked);
+    let flow = risk
+        .external_account_flow
+        .ok_or_else(|| LabError::DataCorrupt("flow projection missing".into()))?;
+    assert_eq!(flow.acknowledged_flow_krw, amount("-30000")?);
+    assert_eq!(flow.adjusted_reference_equity_krw, Some(amount("70000")?));
+    Ok(())
+}
+
+#[test]
+fn acknowledgement_refuses_non_krw_divergence_and_a_zero_difference() -> Result<(), LabError> {
+    let mut fixture = Fixture::new("non-krw", &[coin("BTC", 10), krw(100_000)], Some(10_000))?;
+    conflict_mentions(
+        fixture.acknowledge("ack-nothing", 10, "1", &[coin("BTC", 10), krw(100_000)]),
+        &["NO_KRW_DIFFERENCE"],
+    );
+    let coin_moved = [coin("BTC", 9), krw(150_000)];
+    assert!(fixture.record(20, &coin_moved).is_err());
+    let unexplained = fixture
+        .flow(20)?
+        .unexplained
+        .ok_or_else(|| LabError::DataCorrupt("divergence must be unexplained".into()))?;
+    assert!(!unexplained.acknowledgeable);
+    assert_eq!(
+        unexplained.blocked_reasons,
+        vec!["NON_KRW_CURRENCY_DIFFERS".to_owned()]
+    );
+    conflict_mentions(
+        fixture.acknowledge("ack-coin-moved", 30, "50000", &coin_moved),
+        &["NON_KRW_CURRENCY_DIFFERS", "BTC"],
+    );
+    assert_eq!(
+        fixture.count("SELECT COUNT(*) FROM automation_account_flow_acknowledgements")?,
+        0
+    );
+    assert_eq!(
+        fixture.view(30)?.state,
+        AutomationSessionState::NeedsReconciliation
+    );
+    Ok(())
+}
+
+#[test]
+fn acknowledgement_refuses_reserved_orders_and_the_emergency_latch() -> Result<(), LabError> {
+    let mut fixture = Fixture::new("orders", &[krw(100_000)], None)?;
+    let order = fixture.admit_entry(5, "reserved-before-acknowledgement")?;
+    assert_eq!(order.state, AutomationOrderState::Reserved);
+    conflict_mentions(
+        fixture.acknowledge("ack-with-order", 10, "50000", &[krw(150_000)]),
+        &["OPEN_OR_RESERVED_ORDERS"],
+    );
+
+    let mut latched = Fixture::new("latch", &[krw(100_000)], None)?;
+    let control_sequence = u64::try_from(
+        latched.count("SELECT sequence FROM trading_control_state WHERE singleton=1")?,
+    )
+    .map_err(|_| LabError::DataCorrupt("control sequence".into()))?;
+    latched.store.apply_trading_control(
+        backcraft_upbit::upbit::control::TradingControlAction::EmergencyStop,
+        "account-flow-emergency",
+        control_sequence,
+        backcraft_upbit::upbit::control::ControlDecisionContext {
+            live_trading_enabled: true,
+            approval_valid: true,
+        },
+        &latched.at(5).to_rfc3339(),
+    )?;
+    assert!(matches!(
+        latched.acknowledge("ack-latched", 10, "50000", &[krw(150_000)]),
+        Err(LabError::BlockedEvidence(reason)) if reason.starts_with("EMERGENCY_LATCHED")
+    ));
+    assert_eq!(
+        latched.request_state("ack-latched")?,
+        AutomationRequestReadbackState::Rejected
+    );
+    Ok(())
+}
+
+#[test]
+fn acknowledgement_requires_a_verified_live_reference_and_a_live_session() -> Result<(), LabError> {
+    // A held coin without a mark leaves the reference `PENDING_MARKS`.
+    let mut pending = Fixture::new("pending", &[coin("BTC", 10), krw(100_000)], None)?;
+    assert!(matches!(
+        pending.acknowledge("ack-pending", 10, "50000", &[coin("BTC", 10), krw(150_000)]),
+        Err(LabError::BlockedEvidence(reason)) if reason.starts_with("LIVE_ACTIVATION_REFERENCE_MARKS_PENDING")
+    ));
+
+    let mut missing = Fixture::without_reference("missing", None)?;
+    assert!(matches!(
+        missing.acknowledge("ack-missing", 10, "50000", &[krw(150_000)]),
+        Err(LabError::BlockedEvidence(reason)) if reason.starts_with("LIVE_ACTIVATION_REFERENCE_MISSING")
+    ));
+
+    let mut mock = Fixture::without_reference("mock", None)?;
+    mock.store
+        .connection
+        .execute(
+            "UPDATE automation_sessions SET mode='MOCK',account_identity='mock:upbit-default',\
+             risk_json=json_set(risk_json,'$.activation_loss_limit_krw',NULL) WHERE session_id=?1",
+            [mock.session.as_str()],
+        )
+        .map_err(sql_error)?;
+    let write = mock.write(
+        "ack-mock",
+        1,
+        "50000",
+        ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION,
+    )?;
+    let refused = mock.acknowledge_write(&write, 10, &[krw(150_000)]);
+    assert!(
+        matches!(&refused, Err(LabError::InvalidConfig(reason)) if reason.contains("only to LIVE sessions")),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn review_applies_an_acknowledgement_only_from_its_own_read_onward() -> Result<(), LabError> {
+    let mut fixture = Fixture::new("review", &[krw(100_000)], None)?;
+    let deposited = [krw(150_000)];
+    assert!(fixture.record(10, &deposited).is_err());
+    let applied = fixture.acknowledge("ack-review", 20, "50000", &deposited)?;
+    let acknowledged_sequence = applied
+        .account_flow_acknowledgement
+        .ok_or_else(|| LabError::DataCorrupt("acknowledgement missing".into()))?
+        .snapshot_sequence;
+    fixture.record(30, &deposited)?;
+    let rows: Vec<(i64, String)> = {
+        let mut statement = fixture
+            .store
+            .connection
+            .prepare(
+                "SELECT snapshot_sequence,observed_at_utc FROM automation_account_snapshots \
+                 ORDER BY snapshot_sequence",
+            )
+            .map_err(sql_error)?;
+        statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(sql_error)?
+            .collect::<Result<_, _>>()
+            .map_err(sql_error)?
+    };
+    assert_eq!(rows.len(), 4);
+    for (raw_sequence, raw_at) in rows.into_iter().skip(1) {
+        let snapshot_sequence = from_sql_u64(raw_sequence)?;
+        let cutoff = UtcTimestamp::parse_rfc3339(&raw_at)?;
+        let judged = validate_account_balance_ledger_at(
+            &fixture.store.connection,
+            &fixture.account,
+            cutoff,
+            &deposited,
+            Some(HistoricalLedgerRead {
+                snapshot_sequence,
+                cutoff,
+            }),
+        );
+        if snapshot_sequence < acknowledged_sequence {
+            // Observed after the deposit, recorded before the acknowledgement.
+            assert!(matches!(judged, Err(LabError::Conflict(_))));
+        } else {
+            judged?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_second_unexplained_flow_fences_again() -> Result<(), LabError> {
+    let mut fixture = Fixture::new("second", &[krw(100_000)], None)?;
+    assert!(fixture.record(10, &[krw(150_000)]).is_err());
+    fixture.acknowledge("ack-first", 20, "50000", &[krw(150_000)])?;
+    assert_eq!(fixture.view(20)?.state, AutomationSessionState::Paused);
+    assert!(matches!(
+        fixture.record(30, &[krw(170_000)]),
+        Err(LabError::BlockedEvidence(_))
+    ));
+    assert_eq!(
+        fixture.view(30)?.state,
+        AutomationSessionState::NeedsReconciliation
+    );
+    let flow = fixture.flow(30)?;
+    assert_eq!(flow.acknowledged_flow_krw, amount("50000")?);
+    assert_eq!(
+        flow.unexplained
+            .and_then(|unexplained| unexplained.delta_krw),
+        Some(amount("20000")?)
+    );
+    Ok(())
+}
+
+#[test]
+fn account_flow_acknowledgement_table_is_strict_append_only_and_requestable() -> Result<(), LabError>
+{
+    let fixture = Fixture::new("schema", &[krw(100_000)], None)?;
+    let sql: String = fixture
+        .store
+        .connection
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type='table' \
+             AND name='automation_account_flow_acknowledgements'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(sql_error)?;
+    assert!(sql.trim_end().ends_with("STRICT"), "{sql}");
+    assert_eq!(
+        fixture.count(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' \
+             AND tbl_name='automation_account_flow_acknowledgements'"
+        )?,
+        3
+    );
+    let requests: String = fixture
+        .store
+        .connection
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='automation_session_requests'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(sql_error)?;
+    assert!(requests.contains("'ACKNOWLEDGE_ACCOUNT_FLOW'"));
+    Ok(())
+}
+
+impl Fixture {
+    /// Another LIVE session on the same account, moved to `state`.
+    fn seed_session(
+        &mut self,
+        raw_id: &str,
+        state: &str,
+        recovery_reason: Option<&str>,
+    ) -> Result<AutomationSessionId, LabError> {
+        let mut risk = baseline_test_risk_policy()?;
+        risk.activation_loss_limit_krw = Some(QuoteAmount::new(Decimal::from(50_000))?);
+        let account = self.account.clone();
+        let session =
+            seed_live_automation_session(&mut self.store, raw_id, &account, &risk, self.start)?;
+        self.store
+            .connection
+            .execute(
+                "UPDATE automation_sessions SET state=?1,recovery_reason=?2 WHERE session_id=?3",
+                params![state, recovery_reason, session.as_str()],
+            )
+            .map_err(sql_error)?;
+        Ok(session)
+    }
+
+    fn state_of(
+        &self,
+        session: &AutomationSessionId,
+    ) -> Result<(String, Option<String>), LabError> {
+        self.store
+            .connection
+            .query_row(
+                "SELECT state,recovery_reason FROM automation_sessions WHERE session_id=?1",
+                [session.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(sql_error)
+    }
+
+    fn sequence_of(&self, session: &AutomationSessionId) -> Result<u64, LabError> {
+        let sequence: i64 = self
+            .store
+            .connection
+            .query_row(
+                "SELECT sequence FROM automation_sessions WHERE session_id=?1",
+                [session.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(sql_error)?;
+        from_sql_u64(sequence)
+    }
+
+    fn events_of(&self, session: &AutomationSessionId, kind: &str) -> Result<i64, LabError> {
+        self.store
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM automation_session_events WHERE session_id=?1 AND kind=?2",
+                params![session.as_str(), kind],
+                |row| row.get(0),
+            )
+            .map_err(sql_error)
+    }
+}
+
+fn krw_exact(text: &str) -> Result<UpbitAccountBalance, LabError> {
+    Ok(UpbitAccountBalance {
+        balance: amount(text)?.get(),
+        ..krw(0)
+    })
+}
+
+#[test]
+fn acknowledgement_from_a_running_unfenced_session_ends_paused() -> Result<(), LabError> {
+    let mut fixture = Fixture::new("running", &[krw(100_000)], None)?;
+    assert_eq!(fixture.view(5)?.state, AutomationSessionState::Running);
+    let applied = fixture.acknowledge("ack-running", 10, "50000", &[krw(150_000)])?;
+    assert_eq!(applied.session.state, AutomationSessionState::Paused);
+    assert_eq!(fixture.events_of(&fixture.session, "PAUSED")?, 1);
+    Ok(())
+}
+
+#[test]
+fn acknowledgement_settles_each_live_session_on_the_account_by_its_state() -> Result<(), LabError> {
+    let mut fixture = Fixture::new("sessions", &[krw(100_000)], None)?;
+    let acting = fixture.session.clone();
+    let running = fixture.seed_session("flow-running", "RUNNING", None)?;
+    let paused = fixture.seed_session("flow-paused", "PAUSED", None)?;
+    let restart_reason = "PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK";
+    let held = fixture.seed_session("flow-held", "NEEDS_RECONCILIATION", Some(restart_reason))?;
+    let stopped = fixture.seed_session("flow-stopped", "STOPPED", None)?;
+    let paused_before = fixture.sequence_of(&paused)?;
+    let applied = fixture.acknowledge("ack-sessions", 10, "50000", &[krw(150_000)])?;
+
+    let affected = |session: &AutomationSessionId,
+                    previous_state: AutomationSessionState,
+                    state: AutomationSessionState| {
+        AutomationAccountFlowAffectedSession {
+            session_id: session.clone(),
+            previous_state,
+            state,
+            holds_position: false,
+        }
+    };
+    let acknowledgement = applied
+        .account_flow_acknowledgement
+        .ok_or_else(|| LabError::DataCorrupt("acknowledgement receipt missing".into()))?;
+    assert_eq!(
+        acknowledgement.affected_sessions,
+        vec![
+            affected(
+                &acting,
+                AutomationSessionState::Running,
+                AutomationSessionState::Paused
+            ),
+            affected(
+                &held,
+                AutomationSessionState::NeedsReconciliation,
+                AutomationSessionState::NeedsReconciliation
+            ),
+            affected(
+                &paused,
+                AutomationSessionState::Paused,
+                AutomationSessionState::Paused
+            ),
+            affected(
+                &running,
+                AutomationSessionState::Running,
+                AutomationSessionState::Paused
+            ),
+        ]
+    );
+    // Every session that received the acknowledgement event advanced its
+    // sequence, so a command prepared before it conflicts.
+    assert_eq!(fixture.sequence_of(&paused)?, paused_before + 1);
+    let stale_resume = AutomationSessionWrite::Resume {
+        request_id: RequestId::new("stale-resume-after-acknowledgement")?,
+        session_id: paused.clone(),
+        expected_sequence: paused_before,
+    };
+    let resume_at = fixture.at(20);
+    fixture
+        .store
+        .automation_begin_request(&stale_resume, None, resume_at)?;
+    match fixture
+        .store
+        .automation_write_with_policy(&stale_resume, None, None, resume_at, POLICY)
+    {
+        Err(LabError::Conflict(reason)) => {
+            assert!(reason.contains("sequence conflict"), "{reason}");
+        }
+        other => panic!("expected a stale resume to conflict, got {other:?}"),
+    }
+
+    for session in [&acting, &running] {
+        assert_eq!(fixture.state_of(session)?, ("PAUSED".to_owned(), None));
+        assert_eq!(fixture.events_of(session, "PAUSED")?, 1);
+        assert_eq!(fixture.events_of(session, "BASELINE_RECORDED")?, 1);
+    }
+    assert_eq!(fixture.state_of(&paused)?, ("PAUSED".to_owned(), None));
+    assert_eq!(fixture.events_of(&paused, "PAUSED")?, 0);
+    assert_eq!(fixture.events_of(&paused, "BASELINE_RECORDED")?, 1);
+    assert_eq!(
+        fixture.state_of(&held)?,
+        (
+            "NEEDS_RECONCILIATION".to_owned(),
+            Some(restart_reason.to_owned())
+        )
+    );
+    assert_eq!(fixture.events_of(&held, "PAUSED")?, 0);
+    assert_eq!(fixture.events_of(&held, "BASELINE_RECORDED")?, 1);
+    assert_eq!(fixture.state_of(&stopped)?, ("STOPPED".to_owned(), None));
+    assert_eq!(
+        fixture.count(
+            "SELECT COUNT(*) FROM automation_session_events WHERE session_id='flow-stopped'"
+        )?,
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn a_divergent_read_leaves_a_held_session_reason_through_the_acknowledgement()
+-> Result<(), LabError> {
+    let reference = [krw(100_000), coin("BTC", 1)];
+    let mut fixture = Fixture::new("held-fence", &reference, Some(1_000))?;
+    let acting = fixture.session.clone();
+    let restart_reason = "PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK";
+    let held = fixture.seed_session("flow-held", "NEEDS_RECONCILIATION", Some(restart_reason))?;
+    let held_state = (
+        "NEEDS_RECONCILIATION".to_owned(),
+        Some(restart_reason.to_owned()),
+    );
+    let deposited = [krw(150_000), coin("BTC", 1)];
+
+    // The read taken for the held session diverges before anyone acknowledges.
+    assert!(matches!(
+        fixture.record(5, &deposited),
+        Err(LabError::BlockedEvidence(_))
+    ));
+    assert_eq!(
+        fixture.state_of(&acting)?,
+        (
+            "NEEDS_RECONCILIATION".to_owned(),
+            Some(ACCOUNT_FLOW_RECONCILIATION_REASON.to_owned())
+        )
+    );
+    assert_eq!(fixture.state_of(&held)?, held_state);
+    assert_eq!(fixture.events_of(&held, "NEEDS_RECONCILIATION")?, 0);
+
+    let applied = fixture.acknowledge("ack-held", 10, "50000", &deposited)?;
+    assert_eq!(fixture.state_of(&acting)?, ("PAUSED".to_owned(), None));
+    assert_eq!(fixture.state_of(&held)?, held_state);
+    assert_eq!(fixture.events_of(&held, "PAUSED")?, 0);
+    let affected = applied
+        .account_flow_acknowledgement
+        .map(|acknowledgement| acknowledgement.affected_sessions)
+        .unwrap_or_default();
+    assert_eq!(
+        affected,
+        vec![
+            AutomationAccountFlowAffectedSession {
+                session_id: acting,
+                previous_state: AutomationSessionState::NeedsReconciliation,
+                state: AutomationSessionState::Paused,
+                holds_position: true,
+            },
+            AutomationAccountFlowAffectedSession {
+                session_id: held,
+                previous_state: AutomationSessionState::NeedsReconciliation,
+                state: AutomationSessionState::NeedsReconciliation,
+                holds_position: true,
+            },
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_stale_unevaluable_read_still_renders_the_view_with_a_block_reason() -> Result<(), LabError> {
+    let fixture = Fixture::new("unevaluable", &[krw(100_000)], None)?;
+    // A recorded read the ledger comparison rejects as corrupt.
+    let balances = [krw(100_000), krw(0)];
+    let balances_json = serde_json::to_string(&balances).map_err(json_error)?;
+    let digest = ContentHash::of_value(&balances)?;
+    let observed_at = fixture.at(1);
+    fixture
+        .store
+        .connection
+        .execute(
+            "INSERT INTO automation_account_snapshots(\
+                 snapshot_sequence,account_identity,observed_at_utc,source_mode,balances_json,\
+                 balances_digest,created_at_utc\
+             ) SELECT MAX(snapshot_sequence)+1,?1,?2,'LIVE',?3,?4,?2 \
+               FROM automation_account_snapshots",
+            params![
+                fixture.account,
+                observed_at.to_rfc3339(),
+                balances_json,
+                digest.as_str()
+            ],
+        )
+        .map_err(sql_error)?;
+
+    let stale_at = 2 + i64::from(baseline_test_risk_policy()?.max_balance_age_seconds);
+    let risk = fixture.risk(stale_at)?;
+    assert!(
+        risk.effective_loss
+            .block_reasons
+            .iter()
+            .any(|reason| reason == "LIVE_ACTIVATION_ACCOUNT_SNAPSHOT_NOT_FRESH"),
+        "{:?}",
+        risk.effective_loss.block_reasons
+    );
+    let flow = risk
+        .external_account_flow
+        .ok_or_else(|| LabError::DataCorrupt("external account flow projection missing".into()))?;
+    assert!(flow.unexplained.is_none());
+
+    // A fresh read the loss guard depends on still fails closed.
+    assert!(matches!(fixture.view(1), Err(LabError::DataCorrupt(_))));
+    Ok(())
+}
+
+#[test]
+fn own_fills_and_fees_before_a_deposit_keep_the_loss_guard_exact() -> Result<(), LabError> {
+    let mut fixture = Fixture::new("fills", &[krw(100_000)], None)?;
+    let order = fixture.admit_entry(5, "fill-before-deposit")?;
+    let filled_at = fixture.at(6).to_rfc3339();
+    let identifier = order.client_identifier.as_str().to_owned();
+    fixture
+        .store
+        .connection
+        .execute_batch(&format!(
+            "UPDATE automation_orders SET state='FILLED',executed_volume='500',remaining_volume='0',\
+                 paid_fee_krw='2.5',remaining_fee_krw='0',trades_count=1,updated_at_utc='{filled_at}' \
+               WHERE client_identifier='{identifier}';
+             UPDATE automation_risk_reservations SET state='RELEASED',released_at_utc='{filled_at}' \
+               WHERE client_identifier='{identifier}';
+             UPDATE automation_intents SET state='ORDER_RECONCILED' \
+               WHERE intent_id=(SELECT intent_id FROM automation_orders WHERE client_identifier='{identifier}');
+             INSERT INTO automation_fills(trade_uuid,client_identifier,session_id,market,side,price_krw,\
+                 volume,funds_krw,trade_time_utc,source_digest,created_at_utc) \
+               VALUES ('own-fill','{identifier}','{session}','KRW-BTC','BID','10','500','5000',\
+                       '{filled_at}','fixture','{filled_at}');
+             INSERT INTO automation_fee_accruals(client_identifier,sequence,delta_paid_fee_krw,\
+                 cumulative_paid_fee_krw,observed_at_utc) \
+               VALUES ('{identifier}',1,'2.5','2.5','{filled_at}');",
+            session = fixture.session.as_str(),
+        ))
+        .map_err(sql_error)?;
+    let traded = [coin("BTC", 500), krw_exact("94997.5")?];
+    fixture.record(7, &traded)?;
+    let deposited = [coin("BTC", 500), krw_exact("144997.5")?];
+    assert!(fixture.record(10, &deposited).is_err());
+    assert_eq!(
+        fixture
+            .flow(10)?
+            .unexplained
+            .and_then(|unexplained| unexplained.delta_krw),
+        Some(amount("50000")?)
+    );
+    fixture.acknowledge("ack-after-fills", 20, "50000", &deposited)?;
+    // 144,997.5 KRW + 500 BTC at 10 = 149,997.5 against 100,000 + 50,000:
+    // only the 2.5 KRW fee is a loss.
+    let risk = fixture.risk(20)?;
+    assert_eq!(
+        risk.effective_loss.used_krw,
+        Some(QuoteAmount::new(amount("2.5")?.get())?)
+    );
+    assert!(!risk.effective_loss.admission_blocked);
+    Ok(())
+}
+
+#[test]
+fn projection_separates_acknowledged_deposits_and_withdrawals() -> Result<(), LabError> {
+    let mut fixture = Fixture::new("split", &[krw(100_000)], None)?;
+    fixture.acknowledge("ack-split-deposit", 10, "50000", &[krw(150_000)])?;
+    fixture.acknowledge("ack-split-withdrawal", 20, "-20000", &[krw(130_000)])?;
+    let flow = fixture.flow(20)?;
+    assert_eq!(flow.acknowledged_flow_krw, amount("30000")?);
+    assert_eq!(
+        flow.acknowledged_deposits_krw,
+        QuoteAmount::new(Decimal::from(50_000))?
+    );
+    assert_eq!(
+        flow.acknowledged_withdrawals_krw,
+        QuoteAmount::new(Decimal::from(20_000))?
+    );
+    assert_eq!(flow.acknowledgement_count, 2);
+    assert_eq!(flow.adjusted_reference_equity_krw, Some(amount("130000")?));
+    Ok(())
+}
+
+#[test]
+fn acknowledgement_rows_survive_insert_or_replace() -> Result<(), LabError> {
+    let mut fixture = Fixture::new("replace", &[krw(100_000)], None)?;
+    fixture.acknowledge("ack-replace", 10, "50000", &[krw(150_000)])?;
+    let original: (String, i64) = fixture
+        .store
+        .connection
+        .query_row(
+            "SELECT amount_krw,snapshot_sequence FROM automation_account_flow_acknowledgements",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(sql_error)?;
+    for statement in [
+        "INSERT OR REPLACE INTO automation_account_flow_acknowledgements \
+         SELECT request_id,account_identity,session_id,currency,'1',snapshot_sequence,\
+                control_sequence,acknowledged_at_utc FROM automation_account_flow_acknowledgements",
+        "REPLACE INTO automation_account_flow_acknowledgements \
+         SELECT 'ack-other',account_identity,session_id,currency,'1',snapshot_sequence,\
+                control_sequence,acknowledged_at_utc FROM automation_account_flow_acknowledgements",
+    ] {
+        let replaced = fixture.store.connection.execute(statement, []);
+        assert!(
+            matches!(&replaced, Err(error) if error.to_string().contains("append-only")),
+            "{replaced:?}"
+        );
+    }
+    let after: (String, i64) = fixture
+        .store
+        .connection
+        .query_row(
+            "SELECT amount_krw,snapshot_sequence FROM automation_account_flow_acknowledgements",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(sql_error)?;
+    assert_eq!(after, original);
+    Ok(())
+}
+
+#[test]
+fn a_later_acknowledgement_leaves_a_past_debrief_observation_unchanged() -> Result<(), LabError> {
+    let mut fixture = Fixture::new("debrief", &[krw(100_000)], None)?;
+    let deposited = [krw(150_000)];
+    assert!(fixture.record(10, &deposited).is_err());
+    let session = fixture.view(10)?;
+    let window_end = fixture.at(10);
+    let as_of = fixture.at(100);
+    let before = fixture.store.automation_debrief_equity(
+        &session,
+        fixture.start,
+        Some(window_end),
+        as_of,
+    )?;
+    fixture.acknowledge("ack-debrief", 20, "50000", &deposited)?;
+    fixture.record(30, &deposited)?;
+    let after = fixture.store.automation_debrief_equity(
+        &session,
+        fixture.start,
+        Some(window_end),
+        as_of,
+    )?;
+    assert!(before.1.is_some());
+    assert_eq!(
+        ContentHash::of_value(&before)?,
+        ContentHash::of_value(&after)?
+    );
+    Ok(())
+}
+
+fn refusal_code(
+    result: Result<AutomationSessionCommandResponse, LabError>,
+) -> Option<RefusalReasonCode> {
+    match result {
+        Ok(response) => panic!("expected a refusal, got {response:?}"),
+        Err(error) => {
+            let hint = serde_json::to_value(error.actionable_hint())
+                .unwrap_or_else(|failure| panic!("hint must serialize: {failure}"));
+            let code = error.actionable_hint().reason_code;
+            assert_eq!(
+                hint.get("reason_code").and_then(serde_json::Value::as_str),
+                code.map(RefusalReasonCode::as_str),
+                "{error}"
+            );
+            code
+        }
+    }
+}
+
+#[test]
+fn every_acknowledgement_refusal_carries_its_reason_code() -> Result<(), LabError> {
+    let mut fixture = Fixture::new("codes", &[coin("BTC", 10), krw(100_000)], Some(10_000))?;
+    assert_eq!(
+        refusal_code(fixture.acknowledge("ack-nothing", 5, "1", &[coin("BTC", 10), krw(100_000)])),
+        Some(RefusalReasonCode::NoKrwDifference)
+    );
+    let deposited = [coin("BTC", 10), krw(150_000)];
+    assert!(fixture.record(10, &deposited).is_err());
+    let sequence = fixture.view(10)?.sequence;
+    let unconfirmed = fixture.write("ack-unconfirmed", sequence, "50000", "yes")?;
+    assert_eq!(
+        refusal_code(fixture.acknowledge_write(&unconfirmed, 10, &deposited)),
+        Some(RefusalReasonCode::ConfirmationRequired)
+    );
+    let stale = fixture.write(
+        "ack-stale",
+        sequence + 1,
+        "50000",
+        ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION,
+    )?;
+    assert_eq!(
+        refusal_code(fixture.acknowledge_write(&stale, 10, &deposited)),
+        Some(RefusalReasonCode::SessionSequenceConflict)
+    );
+    assert_eq!(
+        refusal_code(fixture.acknowledge("ack-wrong", 20, "40000", &deposited)),
+        Some(RefusalReasonCode::AccountFlowDeltaMismatch)
+    );
+    // A replayed rejection keeps the code of the refusal it replays.
+    assert_eq!(
+        refusal_code(fixture.acknowledge("ack-wrong", 30, "40000", &deposited)),
+        Some(RefusalReasonCode::AccountFlowDeltaMismatch)
+    );
+    assert_eq!(
+        refusal_code(fixture.acknowledge("ack-coin", 40, "50000", &[coin("BTC", 9), krw(150_000)])),
+        Some(RefusalReasonCode::NonKrwCurrencyDiffers)
+    );
+
+    let mut pending = Fixture::new("codes-pending", &[coin("BTC", 10), krw(100_000)], None)?;
+    assert_eq!(
+        refusal_code(pending.acknowledge(
+            "ack-pending",
+            10,
+            "50000",
+            &[coin("BTC", 10), krw(150_000)]
+        )),
+        Some(RefusalReasonCode::LiveActivationReferenceMarksPending)
+    );
+    let mut missing = Fixture::without_reference("codes-missing", None)?;
+    assert_eq!(
+        refusal_code(missing.acknowledge("ack-missing", 10, "50000", &[krw(150_000)])),
+        Some(RefusalReasonCode::LiveActivationReferenceMissing)
+    );
+    let mut orders = Fixture::new("codes-orders", &[krw(100_000)], None)?;
+    orders.admit_entry(5, "reserved-before-code")?;
+    assert_eq!(
+        refusal_code(orders.acknowledge("ack-orders", 10, "50000", &[krw(150_000)])),
+        Some(RefusalReasonCode::OpenOrReservedOrders)
+    );
+    let mut stopped = Fixture::new("codes-stopped", &[krw(100_000)], None)?;
+    let session = stopped.session.clone();
+    stopped
+        .store
+        .connection
+        .execute(
+            "UPDATE automation_sessions SET state='STOPPED' WHERE session_id=?1",
+            [session.as_str()],
+        )
+        .map_err(sql_error)?;
+    assert_eq!(
+        refusal_code(stopped.acknowledge("ack-stopped", 10, "50000", &[krw(150_000)])),
+        Some(RefusalReasonCode::SessionStateNotAcknowledgeable)
+    );
+    let mut unknown = Fixture::new("codes-unknown", &[krw(100_000)], None)?;
+    unknown.session = AutomationSessionId::new("automation-session-that-does-not-exist")?;
+    let write = unknown.write(
+        "ack-unknown",
+        1,
+        "50000",
+        ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION,
+    )?;
+    assert_eq!(
+        refusal_code(unknown.acknowledge_write(&write, 10, &[krw(150_000)])),
+        Some(RefusalReasonCode::UnknownSession)
+    );
+    // An error outside the classified refusals carries no code at all.
+    let unclassified = LabError::Conflict("automation command was previously rejected".into());
+    assert_eq!(unclassified.actionable_hint().reason_code, None);
+    assert!(
+        serde_json::to_value(unclassified.actionable_hint())
+            .map_err(|error| LabError::Internal(error.to_string()))?
+            .get("reason_code")
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
+fn the_unexplained_flow_previews_the_sessions_an_acknowledgement_would_settle()
+-> Result<(), LabError> {
+    let preview = |session: &AutomationSessionId, state, holds_position| {
+        AutomationAccountFlowSessionPreview {
+            session_id: session.clone(),
+            state,
+            holds_position,
+        }
+    };
+    let reference = [krw(100_000), coin("BTC", 1)];
+    let mut holding = Fixture::new("preview-holding", &reference, Some(1_000))?;
+    let acting = holding.session.clone();
+    // The divergent read fences the paused session as well; the stopped one
+    // is not settled by an acknowledgement and is not listed.
+    let paused = holding.seed_session("preview-paused", "PAUSED", None)?;
+    holding.seed_session("preview-stopped", "STOPPED", None)?;
+    assert!(holding.record(5, &[krw(150_000), coin("BTC", 1)]).is_err());
+    let unexplained = holding
+        .flow(5)?
+        .unexplained
+        .ok_or_else(|| LabError::DataCorrupt("deposit must be unexplained".into()))?;
+    assert_eq!(
+        unexplained.affected_sessions,
+        Some(vec![
+            preview(&acting, AutomationSessionState::NeedsReconciliation, true),
+            preview(&paused, AutomationSessionState::NeedsReconciliation, true),
+        ])
+    );
+
+    let mut flat = Fixture::new("preview-flat", &[krw(100_000)], None)?;
+    let acting = flat.session.clone();
+    assert!(flat.record(5, &[krw(150_000)]).is_err());
+    let unexplained = flat
+        .flow(5)?
+        .unexplained
+        .ok_or_else(|| LabError::DataCorrupt("deposit must be unexplained".into()))?;
+    assert_eq!(
+        unexplained.affected_sessions,
+        Some(vec![preview(
+            &acting,
+            AutomationSessionState::NeedsReconciliation,
+            false
+        )])
+    );
+    // A projection stored before the preview existed reads as not evaluated,
+    // never as "no session affected".
+    let mut stored = serde_json::to_value(&unexplained)
+        .map_err(|error| LabError::Internal(error.to_string()))?;
+    if let Some(object) = stored.as_object_mut() {
+        object.remove("affected_sessions");
+    }
+    let legacy: AutomationUnexplainedAccountFlow = serde_json::from_value(stored)
+        .map_err(|error| LabError::ContractParse(error.to_string()))?;
+    assert_eq!(legacy.affected_sessions, None);
+    Ok(())
+}
+
+/// Rows the compatibility fixture adds through the store connection: a policy
+/// revision, a paper session with one market checkpoint, and a finished run.
+const COMPATIBILITY_FIXTURE_SQL: &str = r#"
+INSERT INTO policies(policy_id,family,origin,created_at_ms,head_revision_id,revision_count,name)
+VALUES ('compat-policy','RULES','OPERATOR',1792152000000,'compat-revision',1,'compat');
+INSERT INTO policy_revisions(policy_id,revision_id,revision_number,parent_revision_id,request_id,
+    request_digest,definition_digest,created_at_ms,name,definition_json)
+VALUES ('compat-policy','compat-revision',1,NULL,'compat-policy-request',
+    'sha256:compat-request','sha256:compat-definition',1792152000000,'compat','{}');
+INSERT INTO paper_sessions(session_id,origin_request_id,state,sequence,schema_version,
+    engine_version,policy_id,policy_revision_id,policy_ref_json,decision_interval,
+    execution_resolution,latency_ms,execution_json,markets_json,created_at_utc,started_at_utc,
+    event_count,view_json)
+VALUES ('compat-paper','compat-paper-request','PAUSED',3,'1','compat-engine','compat-policy',
+    'compat-revision','{"policy_id":"compat-policy"}','h1','m1',0,'{}','["KRW-BTC"]',
+    '2026-10-15T12:00:00Z','2026-10-15T12:00:00Z',0,'{}');
+INSERT INTO paper_market_checkpoints(session_id,market_order,market,sequence,schema_version,
+    engine_version,checkpoint_digest,checkpoint_json,updated_at_utc)
+VALUES ('compat-paper',0,'KRW-BTC',3,'1','compat-engine','sha256:compat-checkpoint',
+    '{"market":"KRW-BTC","cursor":3}','2026-10-15T13:00:00Z');
+INSERT INTO plans(id,request_id,config_digest,input_digest,original_request_json,resolved_plan_json)
+VALUES ('compat-plan','compat-plan-request',
+    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','{}','{}');
+INSERT INTO jobs VALUES ('compat-job','compat-job-request',
+    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','BACKTEST','{}',1,'SUCCEEDED',0);
+INSERT INTO job_attempts(id,job_id,attempt_number,input_digest,status,state_json,progress_stage,
+    committed_records,last_committed_event_seq,queued_at_ms,started_at_ms)
+VALUES ('compat-attempt','compat-job',1,
+    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','SUCCEEDED','{}','done',0,0,0,0);
+INSERT INTO runs(id,job_id,attempt_id,plan_id,state,created_at_ms,last_committed_event_seq,manifest_json)
+VALUES ('compat-run','compat-job','compat-attempt','compat-plan','COMPLETED',0,0,'{}');
+INSERT INTO run_models(run_id,model_id,market,strategy_kind,strategy_json)
+VALUES ('compat-run','compat-model','KRW-BTC','S1','{}');
+"#;
+
+/// Writes the gzip-compressed storage compatibility fixture to the path in
+/// `SKY_BACKCRAFT_STORAGE_COMPAT_FIXTURE`. Run it through
+/// `scripts/shell/generate-storage-compat-fixture.sh`; the compatibility pins in
+/// `storage/migrations/compatibility_tests.rs` read the result.
+#[test]
+#[ignore = "generates the storage compatibility fixture on request"]
+fn generate_storage_compatibility_fixture() -> Result<(), LabError> {
+    use std::io::Write as _;
+    let output = std::env::var_os("SKY_BACKCRAFT_STORAGE_COMPAT_FIXTURE")
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            LabError::InvalidConfig("SKY_BACKCRAFT_STORAGE_COMPAT_FIXTURE is not set".into())
+        })?;
+    let mut fixture = Fixture::new("compat", &[krw(100_000)], None)?;
+    let deposited = [krw(150_000)];
+    let applied = fixture.acknowledge("compat-acknowledgement", 10, "50000", &deposited)?;
+    let resume = AutomationSessionWrite::Resume {
+        request_id: RequestId::new("compat-resume")?,
+        session_id: fixture.session.clone(),
+        expected_sequence: applied.session.sequence,
+    };
+    let resume_at = fixture.at(30);
+    fixture
+        .store
+        .automation_begin_request(&resume, None, resume_at)?;
+    fixture
+        .store
+        .automation_write_with_policy(&resume, None, None, resume_at, POLICY)?;
+    fixture.admit_entry(30, "compat-entry")?;
+
+    let observed = fixture.at(40).to_rfc3339();
+    fixture
+        .store
+        .initialize_live_order_control("compat-boot", true, &observed)?;
+    fixture.store.live_order_control_begin(
+        backcraft_upbit::upbit::live_order_control::LiveOrderControlAction::Enable,
+        "compat-live-order-enable",
+        0,
+        "compat-boot",
+        None,
+        false,
+        false,
+        &observed,
+    )?;
+    fixture
+        .store
+        .live_order_control_finish("compat-live-order-enable", true, None, &observed)?;
+    fixture
+        .store
+        .connection
+        .execute_batch(COMPATIBILITY_FIXTURE_SQL)
+        .map_err(sql_error)?;
+
+    let database = output.with_extension("vacuum");
+    fixture
+        .store
+        .connection
+        .execute("VACUUM INTO ?1", [database.to_string_lossy().as_ref()])
+        .map_err(sql_error)?;
+    let bytes = std::fs::read(&database).map_err(|error| LabError::Internal(error.to_string()))?;
+    std::fs::remove_file(&database).map_err(|error| LabError::Internal(error.to_string()))?;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    encoder
+        .write_all(&bytes)
+        .map_err(|error| LabError::Internal(error.to_string()))?;
+    let compressed = encoder
+        .finish()
+        .map_err(|error| LabError::Internal(error.to_string()))?;
+    std::fs::write(&output, compressed).map_err(|error| LabError::Internal(error.to_string()))
+}

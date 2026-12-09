@@ -5,7 +5,7 @@ use spot_lab::contracts::MarketId;
 #[test]
 fn t1_06_storage_reports_table_and_index_byte_counts() -> Result<(), Box<dyn std::error::Error>> {
     let env = TestEnvironment::new("storage-stats")?;
-    let store = spot_lab::storage::Store::open(&env.root)?;
+    let store = backcraft_storage::storage::Store::open(&env.root)?;
     let diag = store.database_health_diagnostics()?;
 
     assert_eq!(diag.page_size, 4096);
@@ -33,7 +33,7 @@ fn t1_06_storage_reports_table_and_index_byte_counts() -> Result<(), Box<dyn std
 #[test]
 fn t1_06_storage_wal_uncheckpointed_frame_lag_reported() -> Result<(), Box<dyn std::error::Error>> {
     let env = TestEnvironment::new("storage-wal-lag")?;
-    let store = spot_lab::storage::Store::open(&env.root)?;
+    let store = backcraft_storage::storage::Store::open(&env.root)?;
     let diag = store.database_health_diagnostics()?;
 
     let wal = &diag.wal_health;
@@ -49,7 +49,7 @@ fn t1_06_storage_wal_uncheckpointed_frame_lag_reported() -> Result<(), Box<dyn s
 #[test]
 fn t1_06_storage_compact_measures_reclaimed_bytes() -> Result<(), Box<dyn std::error::Error>> {
     let env = TestEnvironment::new("storage-compact")?;
-    let mut store = spot_lab::storage::Store::open(&env.root)?;
+    let mut store = backcraft_storage::storage::Store::open(&env.root)?;
     let outcome = store.compact_database()?;
     assert_eq!(outcome.integrity, "ok");
     assert_eq!(

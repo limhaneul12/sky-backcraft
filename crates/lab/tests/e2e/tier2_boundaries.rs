@@ -8,7 +8,7 @@ fn t2_06_storage_boundary_corrupted_sqlite_header_detection()
         env.root.join("lab.sqlite"),
         b"NOT_A_VALID_SQLITE_DATABASE_HEADER_DATA",
     )?;
-    let open_result = spot_lab::storage::Store::open(&env.root);
+    let open_result = backcraft_storage::storage::Store::open(&env.root);
     assert!(
         open_result.is_err(),
         "Store::open must reject corrupted SQLite header"

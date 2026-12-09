@@ -3,7 +3,7 @@
 //! integration in `upbit::live_order_control`.
 
 use crate::contracts::LabError;
-use crate::storage::owner::DatabaseHandle;
+use backcraft_storage::storage::owner::DatabaseHandle;
 use backcraft_upbit::upbit::control::ExchangeReadMode;
 use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
 use backcraft_upbit::upbit::live_order_control::{
@@ -455,7 +455,7 @@ fn validate_request_id(request_id: Option<&str>) -> Result<(), LabError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::owner::DatabaseOwner;
+    use backcraft_storage::storage::owner::DatabaseOwner;
     use backcraft_upbit::upbit::live_order_control::{LiveOrderControlOutcome, LiveOrderSendGate};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};

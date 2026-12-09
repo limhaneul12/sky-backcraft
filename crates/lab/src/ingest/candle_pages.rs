@@ -5,12 +5,12 @@
 use crate::contracts::{
     CandleInterval, ContentHash, LabError, MarketId, ProbeCount, ProbeReport, UtcTimestamp,
 };
-use crate::storage::RawObjectInput;
-use crate::storage::owner::DatabaseHandle;
 use backcraft_market::market_data::{
     CandleResponse, UpbitClient, http_error, parse_candle_bytes, validate_continuity,
 };
 use backcraft_market::upbit_candles::decode_candles;
+use backcraft_storage::storage::RawObjectInput;
+use backcraft_storage::storage::owner::DatabaseHandle;
 use tokio_util::sync::CancellationToken;
 
 /// One real network probe. Requests one extra candle so that the newest,

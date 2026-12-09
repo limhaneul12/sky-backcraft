@@ -52,7 +52,7 @@ fn trading_control_is_fail_closed_durable_and_idempotent() -> Result<(), Box<dyn
         .enable_all()
         .build()?;
 
-    let owner = crate::storage::owner::DatabaseOwner::open(root.clone())?;
+    let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.clone())?;
     let (risk, risk_control) = RiskGuard::new(RiskConfig::default());
     let risk_control = std::sync::Arc::new(risk_control);
     let service = TradingControlService::production(
@@ -140,7 +140,7 @@ fn trading_control_is_fail_closed_durable_and_idempotent() -> Result<(), Box<dyn
     })?;
     owner.shutdown()?;
 
-    let reopened = crate::storage::owner::DatabaseOwner::open(root.clone())?;
+    let reopened = backcraft_storage::storage::owner::DatabaseOwner::open(root.clone())?;
     let (reopened_risk, reopened_risk_control) = RiskGuard::new(RiskConfig::default());
     let reopened_risk_control = std::sync::Arc::new(reopened_risk_control);
     let reopened_service = TradingControlService::production(
@@ -172,7 +172,7 @@ fn cancelled_emergency_reply_still_commits_and_blocks_execution()
         std::process::id()
     ));
     std::fs::create_dir_all(&root)?;
-    let owner = crate::storage::owner::DatabaseOwner::open(root.clone())?;
+    let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.clone())?;
     let database = owner.handle();
     let (risk, risk_control) = RiskGuard::new(RiskConfig::default());
     let risk_control = std::sync::Arc::new(risk_control);
@@ -273,7 +273,7 @@ fn isolated_mock_control_exercises_approval_and_transitions()
         std::process::id()
     ));
     std::fs::create_dir_all(&root)?;
-    let owner = crate::storage::owner::DatabaseOwner::open(root.clone())?;
+    let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.clone())?;
     let (risk, risk_control) = RiskGuard::new(RiskConfig::default());
     let risk_control = std::sync::Arc::new(risk_control);
     let service = TradingControlService::isolated_mock_enabled(

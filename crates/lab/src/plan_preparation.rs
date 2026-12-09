@@ -6,8 +6,8 @@ use crate::contracts::{
     ContentHash, DatasetSnapshot, EvidenceSnapshot, ExperimentSpec, LabError, PlanRequest,
     ResolvedPlan, dataset_digests, dataset_id,
 };
-use crate::storage::owner::DatabaseHandle;
 use backcraft_research::planning::resolve_with_policies;
+use backcraft_storage::storage::owner::DatabaseHandle;
 
 /// Read and verify frozen input objects before exposing an executable plan.
 ///
@@ -101,3 +101,7 @@ pub async fn load_inputs(
         })
         .await
 }
+
+#[cfg(test)]
+#[path = "plan_preparation/replan_latency_tests.rs"]
+mod replan_latency_tests;

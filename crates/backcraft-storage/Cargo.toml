@@ -1,0 +1,42 @@
+[package]
+name = "backcraft-storage"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# Store fixtures and test-only store operations for higher-layer tests.
+# Enabled only through dev-dependencies; production builds never compile them.
+test-support = []
+
+[dependencies]
+backcraft-contracts = { workspace = true }
+backcraft-engine = { workspace = true }
+backcraft-market = { workspace = true }
+backcraft-paper = { workspace = true }
+backcraft-reporting = { workspace = true }
+backcraft-research = { workspace = true }
+backcraft-upbit = { workspace = true }
+chrono = { workspace = true }
+flate2 = { workspace = true }
+reqwest = { workspace = true }
+rusqlite = { workspace = true }
+rust_decimal = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+backcraft-engine = { workspace = true, features = ["test-support"] }
+backcraft-market = { workspace = true, features = ["test-support"] }
+backcraft-paper = { workspace = true, features = ["test-support"] }
+backcraft-reporting = { workspace = true, features = ["test-support"] }
+backcraft-upbit = { workspace = true, features = ["test-support"] }
+tracing-subscriber = { workspace = true }

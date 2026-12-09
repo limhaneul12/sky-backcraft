@@ -935,7 +935,7 @@ async fn local_subscription_churn_spaces_actual_websocket_handshakes() -> Result
     });
 
     let root = TestRoot::new("subscription-handshake-spacing")?;
-    let owner = crate::storage::owner::DatabaseOwner::open(root.0.clone())?;
+    let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.0.clone())?;
     let mut config = PublicMarketFeedConfig::loopback_fixture(&endpoint)?;
     config.handshake_min_spacing = Duration::from_millis(120);
     let (feed, runtime) = PublicMarketFeed::start(
@@ -1022,7 +1022,7 @@ async fn local_websocket_reconnects_pongs_and_joins_on_shutdown() -> Result<(), 
     });
 
     let root = TestRoot::new("reconnect-heartbeat")?;
-    let owner = crate::storage::owner::DatabaseOwner::open(root.0.clone())?;
+    let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.0.clone())?;
     let (feed, runtime) = PublicMarketFeed::start(
         UpbitClient::new(crate::identity::UPBIT_PUBLIC_USER_AGENT)?,
         owner.handle(),
@@ -1102,7 +1102,7 @@ async fn local_oversized_frame_invalidates_readiness_and_owned_task_stops() -> R
     });
 
     let root = TestRoot::new("oversized-frame")?;
-    let owner = crate::storage::owner::DatabaseOwner::open(root.0.clone())?;
+    let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.0.clone())?;
     let config =
         PublicMarketFeedConfig::loopback_fixture(&endpoint)?.with_max_message_bytes(128)?;
     let (feed, runtime) = PublicMarketFeed::start(
@@ -1211,7 +1211,7 @@ async fn check_rest_confirmation(last_update_matches: bool) -> Result<(), TestEr
     });
 
     let root = TestRoot::new("ws-observation-parity")?;
-    let owner = crate::storage::owner::DatabaseOwner::open(root.0.clone())?;
+    let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.0.clone())?;
     let rest_client = UpbitClient::synthetic_local(&format!("http://{rest_address}"))?;
     let (feed, runtime) = PublicMarketFeed::start(
         rest_client,
@@ -1693,7 +1693,7 @@ fn read_raw_metadata(
 async fn cold_context_restores_consumer_and_source_watermark_without_marking_ready()
 -> Result<(), TestError> {
     let root = TestRoot::new("cold-dual-watermark")?;
-    let owner = crate::storage::owner::DatabaseOwner::open(root.0.clone())?;
+    let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.0.clone())?;
     let (accepted, middle, watermark) = owner
         .handle()
         .call("seed_dual_watermark", |store| {
@@ -1710,7 +1710,7 @@ async fn cold_context_restores_consumer_and_source_watermark_without_marking_rea
                 at,
             )?;
             store.record_provider_feed_recovery_page(
-                crate::storage::PersistedProviderRecoveryPage {
+                backcraft_storage::storage::PersistedProviderRecoveryPage {
                     raw,
                     market: market.clone(),
                     interval,
@@ -1772,7 +1772,7 @@ async fn cold_context_restores_consumer_and_source_watermark_without_marking_rea
 }
 
 fn recovery_fixture_page(
-    store: &mut crate::storage::Store,
+    store: &mut backcraft_storage::storage::Store,
     opens: &[&str],
     at: UtcTimestamp,
 ) -> Result<(RawObjectRef, Vec<CandleObservation>), LabError> {
@@ -1789,7 +1789,7 @@ fn recovery_fixture_page(
             })
             .collect::<Vec<_>>(),
     )?;
-    let published = store.publish_raw(crate::storage::RawObjectInput {
+    let published = store.publish_raw(backcraft_storage::storage::RawObjectInput {
         source_url: "http://127.0.0.1:1/v1/candles/minutes/60?market=KRW-BTC&count=200".into(),
         fetched_at: at,
         persisted_at: at,
@@ -1884,7 +1884,7 @@ fn completed_cold_seed_tracks_current_consumers_without_rescanning_old_bootstrap
 #[tokio::test]
 async fn shared_consumers_keep_the_in_progress_recovery_target() -> Result<(), TestError> {
     let root = TestRoot::new("shared-recovery-target")?;
-    let owner = crate::storage::owner::DatabaseOwner::open(root.0.clone())?;
+    let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.0.clone())?;
     let (first, first_rows, second, second_rows) = owner
         .handle()
         .call("shared_recovery_pages", |store| {
@@ -2048,7 +2048,7 @@ fn warm_rest_window_allows_a_contiguous_new_tail_but_rejects_future_holes() -> R
 async fn confirmed_feed_refresh_uses_the_current_window_after_bootstrap_pages_age_out()
 -> Result<(), TestError> {
     let root = TestRoot::new("completed-recovery-window")?;
-    let owner = crate::storage::owner::DatabaseOwner::open(root.0.clone())?;
+    let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.0.clone())?;
     let (latest, latest_rows) = owner
         .handle()
         .call("seed_aged_bootstrap_pages", |store| {
@@ -2056,24 +2056,25 @@ async fn confirmed_feed_refresh_uses_the_current_window_after_bootstrap_pages_ag
             let interval = CandleInterval::H1;
             let at = time("2026-02-01T00:00:01Z")?;
             let base = time("2026-01-01T00:00:00Z")?;
-            let page = |store: &mut crate::storage::Store, start: i64, at: UtcTimestamp| {
-                let opens = (start..start + 200)
-                    .rev()
-                    .map(|hour| {
-                        (base.0 + chrono::Duration::hours(hour))
-                            .format("%Y-%m-%dT%H:%M:%S")
-                            .to_string()
-                    })
-                    .collect::<Vec<_>>();
-                recovery_fixture_page(
-                    store,
-                    &opens.iter().map(String::as_str).collect::<Vec<_>>(),
-                    at,
-                )
-            };
+            let page =
+                |store: &mut backcraft_storage::storage::Store, start: i64, at: UtcTimestamp| {
+                    let opens = (start..start + 200)
+                        .rev()
+                        .map(|hour| {
+                            (base.0 + chrono::Duration::hours(hour))
+                                .format("%Y-%m-%dT%H:%M:%S")
+                                .to_string()
+                        })
+                        .collect::<Vec<_>>();
+                    recovery_fixture_page(
+                        store,
+                        &opens.iter().map(String::as_str).collect::<Vec<_>>(),
+                        at,
+                    )
+                };
             let (raw, initial) = page(store, 0, at)?;
             store.record_provider_feed_recovery_page(
-                crate::storage::PersistedProviderRecoveryPage {
+                backcraft_storage::storage::PersistedProviderRecoveryPage {
                     raw,
                     market: market.clone(),
                     interval,
@@ -2145,7 +2146,7 @@ async fn confirmed_feed_refresh_uses_the_current_window_after_bootstrap_pages_ag
 #[tokio::test]
 async fn cold_query_two_reuses_the_full_admitted_recovery_window() -> Result<(), TestError> {
     let root = TestRoot::new("query-two-full-source-window")?;
-    let owner = crate::storage::owner::DatabaseOwner::open(root.0.clone())?;
+    let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.0.clone())?;
     let market = MarketId::parse_upbit("KRW-BTC")?;
     let interval = CandleInterval::H1;
     let seed_market = market.clone();
@@ -2168,7 +2169,7 @@ async fn cold_query_two_reuses_the_full_admitted_recovery_window() -> Result<(),
                 content_digest: full_rows[0].content_digest.clone(),
             };
             let cursor = store.record_provider_feed_recovery_page(
-                crate::storage::PersistedProviderRecoveryPage {
+                backcraft_storage::storage::PersistedProviderRecoveryPage {
                     raw: full_raw,
                     market: seed_market.clone(),
                     interval,
@@ -2246,7 +2247,7 @@ async fn cold_query_two_reuses_the_full_admitted_recovery_window() -> Result<(),
 async fn cold_advanced_watermark_backfills_from_the_original_consumer_not_the_newer_source_seed()
 -> Result<(), TestError> {
     let root = TestRoot::new("advanced-source-missing-consumer-history")?;
-    let owner = crate::storage::owner::DatabaseOwner::open(root.0.clone())?;
+    let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.0.clone())?;
     let market = MarketId::parse_upbit("KRW-BTC")?;
     let interval = CandleInterval::H1;
     let (raw, rows, accepted, old_epoch) = owner
@@ -2282,7 +2283,7 @@ async fn cold_advanced_watermark_backfills_from_the_original_consumer_not_the_ne
                 content_digest: row.content_digest.clone(),
             };
             store.record_provider_feed_recovery_page(
-                crate::storage::PersistedProviderRecoveryPage {
+                backcraft_storage::storage::PersistedProviderRecoveryPage {
                     raw: archived_raw,
                     market: market.clone(),
                     interval,
@@ -2314,7 +2315,7 @@ async fn cold_advanced_watermark_backfills_from_the_original_consumer_not_the_ne
                 time("2026-01-01T06:00:02Z")?,
             )?;
             let cursor = store.record_provider_feed_recovery_page(
-                crate::storage::PersistedProviderRecoveryPage {
+                backcraft_storage::storage::PersistedProviderRecoveryPage {
                     raw: newer_raw,
                     market: market.clone(),
                     interval,
@@ -2432,7 +2433,7 @@ async fn cold_advanced_watermark_backfills_from_the_original_consumer_not_the_ne
 }
 
 fn m1_recovery_fixture_page(
-    store: &mut crate::storage::Store,
+    store: &mut backcraft_storage::storage::Store,
     start_open: UtcTimestamp,
     count: i64,
     at: UtcTimestamp,
@@ -2455,7 +2456,7 @@ fn m1_recovery_fixture_page(
             .collect::<Vec<_>>(),
     )?;
     let cursor = requested_to.map_or_else(String::new, |to| format!("&to={}", to.to_rfc3339()));
-    let published = store.publish_raw(crate::storage::RawObjectInput {
+    let published = store.publish_raw(backcraft_storage::storage::RawObjectInput {
         source_url: format!(
             "http://127.0.0.1:1/v1/candles/minutes/1?market=KRW-BTC&count=200{cursor}"
         ),
@@ -2502,7 +2503,7 @@ async fn unbootstrapped_m1_paper_session_ignores_dormant_and_wedged_cursors_whil
     use rust_decimal::Decimal;
 
     let root = TestRoot::new("unbootstrapped-m1-dormant-cursor")?;
-    let owner = crate::storage::owner::DatabaseOwner::open(root.0.clone())?;
+    let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.0.clone())?;
     let market = MarketId::parse_upbit("KRW-BTC")?;
     let interval = CandleInterval::M1;
     let nov_open = time("2026-11-10T08:07:00Z")?;
@@ -2533,7 +2534,7 @@ async fn unbootstrapped_m1_paper_session_ignores_dormant_and_wedged_cursors_whil
                     content_digest: nov_last.content_digest.clone(),
                 };
                 store.record_provider_feed_recovery_page(
-                    crate::storage::PersistedProviderRecoveryPage {
+                    backcraft_storage::storage::PersistedProviderRecoveryPage {
                         raw: nov_raw.clone(),
                         market: market.clone(),
                         interval,
@@ -2611,7 +2612,7 @@ async fn unbootstrapped_m1_paper_session_ignores_dormant_and_wedged_cursors_whil
                 assert_eq!(started.session.sequence, 0);
                 assert_eq!(
                     store.active_feed_consumer_boundary(&market, interval)?,
-                    crate::storage::ActiveFeedConsumerBoundary::UnbootstrappedConsumers
+                    backcraft_storage::storage::ActiveFeedConsumerBoundary::UnbootstrappedConsumers
                 );
                 let (dec_raw, dec_rows) =
                     m1_recovery_fixture_page(store, dec_open, 200, dec_at, None)?;
@@ -2755,7 +2756,7 @@ async fn unbootstrapped_m1_paper_session_ignores_dormant_and_wedged_cursors_whil
                 nov_open,
             )?;
             let _ = store.reconcile_running_paper_sessions(&[(nov_raw, nov_rows_saved)], nov_at)?;
-            let crate::storage::ActiveFeedConsumerBoundary::Accepted(accepted_nov) =
+            let backcraft_storage::storage::ActiveFeedConsumerBoundary::Accepted(accepted_nov) =
                 store.active_feed_consumer_boundary(&market, interval)?
             else {
                 return Err(LabError::Internal("expected accepted November boundary".into()));
@@ -2770,7 +2771,7 @@ async fn unbootstrapped_m1_paper_session_ignores_dormant_and_wedged_cursors_whil
                 12_799,
             )?;
             let err = store
-                .record_provider_feed_recovery_page(crate::storage::PersistedProviderRecoveryPage {
+                .record_provider_feed_recovery_page(backcraft_storage::storage::PersistedProviderRecoveryPage {
                     raw: page_65_raw,
                     market,
                     interval,

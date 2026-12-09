@@ -7,11 +7,11 @@ use crate::contracts::{
     MAX_COLLECTION_CALLS, MarketId, ObservationId, RawObjectRef, RequestId, UtcTimestamp,
     observation_digest,
 };
-use crate::storage::RawObjectInput;
-use crate::storage::owner::DatabaseHandle;
 use backcraft_market::collection::{ReuseInputs, assemble_dataset, missing_segments};
 use backcraft_market::market_data::{CandleResponse, UpbitClient, parse_market_catalog};
 use backcraft_market::upbit_candles::decode_candles;
+use backcraft_storage::storage::RawObjectInput;
+use backcraft_storage::storage::owner::DatabaseHandle;
 use std::collections::BTreeSet;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -226,7 +226,7 @@ async fn fetch_published(
     deadline: Instant,
     cancellation: &CancellationToken,
     calls: &mut u32,
-) -> Result<crate::storage::PublishedRaw, LabError> {
+) -> Result<backcraft_storage::storage::PublishedRaw, LabError> {
     for attempt in 0..3 {
         check_cancel(cancellation)?;
         if *calls >= MAX_COLLECTION_CALLS {
@@ -282,7 +282,7 @@ async fn publish_response(
     database: &DatabaseHandle,
     request_id: &RequestId,
     response: CandleResponse,
-) -> Result<crate::storage::PublishedRaw, LabError> {
+) -> Result<backcraft_storage::storage::PublishedRaw, LabError> {
     let request_id = request_id.clone();
     database
         .call("publish_collection_raw", move |store| {
@@ -291,7 +291,7 @@ async fn publish_response(
                 .map_err(|_| LabError::ResourceLimit("response length overflow".into()))?;
             if used
                 .checked_add(incoming)
-                .is_none_or(|total| total > crate::storage::MAX_COLLECTION_BYTES)
+                .is_none_or(|total| total > backcraft_storage::storage::MAX_COLLECTION_BYTES)
             {
                 return Err(LabError::ResourceLimit(format!(
                     "collection_raw_bytes exhausted at stage=raw_publication: \
@@ -299,7 +299,7 @@ async fn publish_response(
                      scope=this_collection_request; remedy: shrink the range or raise \
                      the data_resolution; deleting datasets restores shared file space \
                      but not this per-request budget",
-                    crate::storage::MAX_COLLECTION_BYTES
+                    backcraft_storage::storage::MAX_COLLECTION_BYTES
                 )));
             }
             let published = store.publish_raw(RawObjectInput {

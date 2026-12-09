@@ -1,6 +1,7 @@
 //! Typed local CLI and owned runtime composition for public-data research.
 
 use backcraft_market::market_data::UpbitClient;
+use backcraft_storage::storage::owner::{DatabaseHandle, DatabaseOwner};
 use spot_lab::contracts::{
     CandleInterval, CandleRecord, CollectRequest, DatasetStatus, LabError, MarketId, ProbeCount,
     ProbeReport, UtcTimestamp,
@@ -10,7 +11,6 @@ use spot_lab::realtime_events::{
     MAX_REALTIME_EVENT_CLIENTS, RealtimeEventAuthorization, RealtimeEventTasks, RealtimeEvents,
     RealtimeVisibility,
 };
-use spot_lab::storage::owner::{DatabaseHandle, DatabaseOwner};
 
 use spot_lab::observability::{LifecyclePhase, record_lifecycle_phase};
 use std::collections::HashSet;
@@ -527,7 +527,7 @@ fn parse_research_command(args: &[String]) -> Result<(ResearchCommand, bool), La
 }
 
 fn write_policy_cli(
-    store: &mut spot_lab::storage::Store,
+    store: &mut backcraft_storage::storage::Store,
     write: spot_lab::contracts::PolicyWrite,
 ) -> Result<serde_json::Value, LabError> {
     use spot_lab::contracts::PolicyWrite;
@@ -3288,11 +3288,15 @@ fn run_schemas(args: &[String]) -> Result<(), LabError> {
         ),
         (
             "run-result-summary",
-            schema_json(&schemars::schema_for!(spot_lab::storage::RunResultSummary))?,
+            schema_json(&schemars::schema_for!(
+                backcraft_storage::storage::RunResultSummary
+            ))?,
         ),
         (
             "model-cost-summary",
-            schema_json(&schemars::schema_for!(spot_lab::storage::ModelCostSummary))?,
+            schema_json(&schemars::schema_for!(
+                backcraft_storage::storage::ModelCostSummary
+            ))?,
         ),
         (
             "quality-issue-view",

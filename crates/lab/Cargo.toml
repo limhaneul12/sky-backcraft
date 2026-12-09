@@ -16,6 +16,7 @@ backcraft-research = { workspace = true }
 backcraft-reporting = { workspace = true }
 backcraft-paper = { workspace = true }
 backcraft-upbit = { workspace = true }
+backcraft-storage = { workspace = true }
 chrono = { workspace = true }
 futures-util = { workspace = true }
 flate2 = { workspace = true }
@@ -42,6 +43,7 @@ backcraft-market = { workspace = true, features = ["test-support"] }
 backcraft-reporting = { workspace = true, features = ["test-support"] }
 backcraft-paper = { workspace = true, features = ["test-support"] }
 backcraft-upbit = { workspace = true, features = ["test-support"] }
+backcraft-storage = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [build-dependencies]

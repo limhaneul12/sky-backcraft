@@ -19,8 +19,8 @@ const SYNTHETIC_WIRE: &str = r#"[
     reason = "one fixture journey verifies receive/archive/reject together"
 )]
 fn rejected_response_preserves_raw_bytes() -> Result<(), Box<dyn std::error::Error>> {
-    use crate::storage::owner::DatabaseOwner;
     use axum::http::StatusCode;
+    use backcraft_storage::storage::owner::DatabaseOwner;
     use std::io::Read as _;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

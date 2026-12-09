@@ -22,9 +22,9 @@ use crate::control_services::LiveOrderControlService;
 use crate::control_services::TradingControlService;
 use crate::jobs::JobService;
 use crate::oauth::OAuthPermissions;
-use crate::storage::owner::DatabaseHandle;
-use crate::storage::{PolicyDeleteAdmission, ResultPage};
 use backcraft_market::market_data::UpbitClient;
+use backcraft_storage::storage::owner::DatabaseHandle;
+use backcraft_storage::storage::{PolicyDeleteAdmission, ResultPage};
 use backcraft_upbit::upbit::client::{UpbitOrderDetail, UpbitTestOrderRequest};
 use backcraft_upbit::upbit::control::TradingControlRequest;
 use backcraft_upbit::upbit::live_order_control::LiveOrderControlRequest;
@@ -1010,7 +1010,7 @@ async fn public_job_result(
 }
 
 fn result_page_value(
-    store: &crate::storage::Store,
+    store: &backcraft_storage::storage::Store,
     page: ResultPage,
 ) -> Result<serde_json::Value, LabError> {
     let (section, value) = match page {
@@ -1063,7 +1063,7 @@ fn result_page_value(
 }
 
 fn portfolio_result_value(
-    store: &crate::storage::Store,
+    store: &backcraft_storage::storage::Store,
     query: ResultQueryParams,
 ) -> Result<serde_json::Value, LabError> {
     let value = match query {
@@ -2066,7 +2066,7 @@ impl LabMcpService {
             "storage": storage,
             "limits": {
                 "database_command_capacity": 32,
-                "database_priority_capacity": crate::storage::owner::PRIORITY_CAPACITY,
+                "database_priority_capacity": backcraft_storage::storage::owner::PRIORITY_CAPACITY,
                 "dataset_page_records": MAX_DATASET_PAGE_RECORDS,
                 "result_page_records": 100,
                 "history_page_records": 100,

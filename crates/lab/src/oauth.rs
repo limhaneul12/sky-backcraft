@@ -8,13 +8,15 @@
 //! owner-approved authorization-code exchange completes PKCE; refresh never reopens it.
 
 use crate::control_services::LiveOrderControlService;
-use crate::storage::owner::DatabaseHandle;
-use crate::storage::{NewOAuthClientRecord, NewOAuthRefreshGrantRecord, StoredOAuthClientRecord};
 use axum::Router;
 use axum::extract::{RawForm, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
+use backcraft_storage::storage::owner::DatabaseHandle;
+use backcraft_storage::storage::{
+    NewOAuthClientRecord, NewOAuthRefreshGrantRecord, StoredOAuthClientRecord,
+};
 use backcraft_upbit::upbit::live_order_control::{
     LiveOrderControlAction, LiveOrderControlOutcome, LiveOrderControlRequest,
 };
@@ -800,11 +802,13 @@ impl OAuthState {
         } else {
             Vec::new()
         };
-        let persisted_by_client: HashMap<String, crate::storage::StoredOAuthRefreshGrantSummary> =
-            persisted_summaries
-                .into_iter()
-                .map(|summary| (summary.client_id.clone(), summary))
-                .collect();
+        let persisted_by_client: HashMap<
+            String,
+            backcraft_storage::storage::StoredOAuthRefreshGrantSummary,
+        > = persisted_summaries
+            .into_iter()
+            .map(|summary| (summary.client_id.clone(), summary))
+            .collect();
 
         let now = Instant::now();
         let mut grants = self.inner.grants.lock().map_err(|_| {
@@ -2401,7 +2405,10 @@ async fn rotate_persistent_refresh_grant(
     client_id: &str,
     resource: &str,
     requested_permissions: Option<OAuthPermissions>,
-) -> Result<Option<crate::storage::StoredOAuthRefreshGrantRecord>, crate::contracts::LabError> {
+) -> Result<
+    Option<backcraft_storage::storage::StoredOAuthRefreshGrantRecord>,
+    crate::contracts::LabError,
+> {
     let (now_secs, expires_at_epoch_secs) = epoch_now_and_refresh_expiry();
     let issuer = state.inner.public_url.clone();
     let old_sha = token_sha256_hex(old_refresh);
@@ -2488,7 +2495,7 @@ async fn rotate_persistent_refresh_after_restart(
 fn finalize_persistent_refresh_after_restart(
     ctx: &PersistentRefreshContext<'_>,
     rotation_result: Result<
-        Option<crate::storage::StoredOAuthRefreshGrantRecord>,
+        Option<backcraft_storage::storage::StoredOAuthRefreshGrantRecord>,
         crate::contracts::LabError,
     >,
 ) -> Result<OAuthPermissions, GrantError> {

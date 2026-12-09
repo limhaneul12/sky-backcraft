@@ -1,10 +1,10 @@
 //! Opt-in acceptance on a fenced backup, never on the original runtime root.
 
+use backcraft_storage::storage::Store;
 use rusqlite::OpenFlags;
 use spot_lab::contracts::{
     ContentHash, PaperReviewSelection, PaperSessionId, PolicyDefinition, PolicyRevisionRef,
 };
-use spot_lab::storage::Store;
 use std::io::Write;
 use std::os::unix::fs::MetadataExt;
 

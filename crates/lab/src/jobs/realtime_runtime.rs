@@ -1,8 +1,9 @@
 use super::JobService;
+use crate::contracts::LabError;
 use crate::contracts::{RealtimeConnectionState, RealtimeFeedStatus, RealtimeStatus, UtcTimestamp};
 use crate::realtime::{PublicMarketFeed, PublicMarketFeedConfig, PublicMarketFeedRuntime};
-use crate::{contracts::LabError, storage::owner::DatabaseHandle};
 use backcraft_market::market_data::UpbitClient;
+use backcraft_storage::storage::owner::DatabaseHandle;
 use backcraft_upbit::upbit::client::UpbitPrivateClient;
 use backcraft_upbit::upbit::realtime::{
     PrivateRealtimeConsumer, PrivateRealtimeError, PrivateRealtimeProducer,
