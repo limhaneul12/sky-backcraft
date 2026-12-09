@@ -33,6 +33,37 @@ impl LabError {
     }
 }
 
+/// The prefix of `LabError::Conflict` messages for a re-plan whose inputs match a
+/// stored plan the current planner would resolve differently; the hint keys on it.
+const STORED_PLAN_SUPERSEDED_PREFIX: &str = "stored plan was produced by an earlier planner: ";
+
+/// Marks the start of the current planner's verdict in a
+/// [`LabError::stored_plan_superseded`] message.
+const CURRENT_VERDICT_MARKER: &str = "; current verdict: ";
+
+impl LabError {
+    /// A re-plan of inputs whose stored plan `plan_id` an earlier planner
+    /// resolved differently. Plan identity comes from the inputs alone, so the
+    /// stored plan stays as it is; the message and hint carry the current
+    /// planner's `current_verdict` and what the caller can do.
+    #[must_use]
+    pub fn stored_plan_superseded(plan_id: &str, current_verdict: &str) -> Self {
+        Self::Conflict(format!(
+            "{STORED_PLAN_SUPERSEDED_PREFIX}plan {plan_id} keeps its stored verdict, and a run of \
+             it fails with the current reason; change range or dataset_ids to plan again\
+             {CURRENT_VERDICT_MARKER}{current_verdict}"
+        ))
+    }
+}
+
+/// The plan id and current verdict of a [`LabError::stored_plan_superseded`] message.
+fn stored_plan_superseded_parts(message: &str) -> Option<(&str, &str)> {
+    let rest = message.strip_prefix(STORED_PLAN_SUPERSEDED_PREFIX)?;
+    let plan_id = rest.strip_prefix("plan ")?.split_once(' ')?.0;
+    let verdict = rest.split_once(CURRENT_VERDICT_MARKER)?.1;
+    Some((plan_id, verdict))
+}
+
 /// The prefix of `LabError::InsufficientWarmup` messages for a candidate the saved PAPER
 /// session's pre-start history cannot warm; the actionable hint keys on it.
 pub(crate) const CANDIDATE_WARMUP_PREFIX: &str = "candidate policy ";
@@ -285,6 +316,20 @@ fn invalid_config_hint(message: &str) -> ActionableErrorHint {
 }
 
 fn conflict_hint(message: &str) -> ActionableErrorHint {
+    if let Some((plan_id, verdict)) = stored_plan_superseded_parts(message) {
+        return ActionableErrorHint {
+            error_code: "CONFLICT".into(),
+            retryable: false,
+            offending_field: Some("plan_id".into()),
+            requested: Some(verdict.into()),
+            allowed: None,
+            minimal_fix_hint: format!(
+                "The stored plan {plan_id} still exists with the verdict of an earlier planner; a run \
+                 of it fails with the current verdict in `requested`. Change `range` or \
+                 `dataset_ids` to plan again ({message})."
+            ),
+        };
+    }
     let lower = message.to_ascii_lowercase();
     if lower.contains("public_no_auth") {
         return ActionableErrorHint {

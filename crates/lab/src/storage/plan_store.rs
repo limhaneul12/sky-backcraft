@@ -1,7 +1,7 @@
 use super::{Store, json_error, sql_error, usize_to_i64};
 use crate::contracts::{
-    ContentHash, LabError, PlanId, PlanRequest, ResolvedPlan, experiment_config_digest,
-    strategy_binding, validate_frozen_policy,
+    AdmissionStatus, ContentHash, LabError, PlanId, PlanRequest, ResolvedPlan,
+    experiment_config_digest, strategy_binding, validate_frozen_policy,
 };
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
@@ -66,6 +66,32 @@ fn validate_plan_shape(request: &PlanRequest, plan: &ResolvedPlan) -> Result<(),
     Ok(())
 }
 
+/// The current planner's verdict for `plan`: each model it does not admit,
+/// with its status and reasons, or that every model is eligible.
+fn current_verdict(plan: &ResolvedPlan) -> String {
+    let blocked = plan
+        .admissions
+        .iter()
+        .filter(|admission| admission.status != AdmissionStatus::Eligible)
+        .map(|admission| {
+            let status = serde_json::to_value(admission.status)
+                .ok()
+                .and_then(|value| value.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            format!(
+                "{} {status}: {}",
+                admission.model_id,
+                admission.reasons.join(" | ")
+            )
+        })
+        .collect::<Vec<_>>();
+    if blocked.is_empty() {
+        format!("all {} model(s) ELIGIBLE", plan.admissions.len())
+    } else {
+        blocked.join("; ")
+    }
+}
+
 impl Store {
     /// Save one immutable original request and its resolved plan.
     ///
@@ -79,14 +105,25 @@ impl Store {
         validate_plan_shape(request, plan)?;
         let request_json = serde_json::to_string(request).map_err(json_error)?;
         let plan_json = serde_json::to_string(plan).map_err(json_error)?;
-        if let Some(existing) = self.connection.query_row(
-            "SELECT original_request_json,resolved_plan_json FROM plans WHERE id=?1 OR request_id=?2",
+        if let Some((existing_id, existing)) = self.connection.query_row(
+            "SELECT id,original_request_json,resolved_plan_json FROM plans WHERE id=?1 OR request_id=?2",
             params![plan.id.as_str(), request.request_id.as_str()],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            |row| Ok((row.get::<_, String>(0)?, (row.get::<_, String>(1)?, row.get::<_, String>(2)?))),
         ).optional().map_err(sql_error)? {
-            return if existing == (request_json, plan_json) { Ok(plan.id.clone()) } else {
-                Err(LabError::Conflict("plan or request identity already has different content".into()))
-            };
+            if existing == (request_json, plan_json.clone()) {
+                return Ok(plan.id.clone());
+            }
+            // Same inputs, so the same plan id, resolved differently: an
+            // earlier planner wrote the stored row. Name the current verdict.
+            if existing_id == plan.id.as_str() && existing.1 != plan_json {
+                return Err(LabError::stored_plan_superseded(
+                    plan.id.as_str(),
+                    &current_verdict(plan),
+                ));
+            }
+            return Err(LabError::Conflict(
+                "plan or request identity already has different content".into(),
+            ));
         }
         self.validate_plan_references(plan)?;
         let transaction = self.connection.transaction().map_err(sql_error)?;

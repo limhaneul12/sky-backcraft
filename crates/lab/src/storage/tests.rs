@@ -7,6 +7,8 @@ mod realtime;
 mod replan_latency;
 #[path = "run_summary_warning_tests.rs"]
 mod run_summary_warning;
+#[path = "stale_plan_verdict_tests.rs"]
+mod stale_plan_verdict;
 use crate::contracts::{
     AdmissionStatus, AssetQuantity, AttemptState, BasisPoints, CandleInterval, CandleRecord,
     CostPolicy, DatasetManifest, DatasetStatus, DeleteBlockerClass, DeleteEntryKind, DeletePreview,
