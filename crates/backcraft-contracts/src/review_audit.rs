@@ -389,7 +389,7 @@ impl ReviewAuditReport {
 
     /// The single projection builder shared by sealing and validation, so the
     /// digested shape cannot drift between them.
-    #[allow(
+    #[expect(
         clippy::too_many_arguments,
         reason = "one argument per digested report field, mirroring the projection"
     )]

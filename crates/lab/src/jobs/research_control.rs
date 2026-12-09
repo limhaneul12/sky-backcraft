@@ -90,7 +90,8 @@ impl JobService {
                                 "paper feed-gap recovery fetch cancelled".into(),
                             ));
                         }
-                        result = crate::ingest::poll_paper_observations(&self.inner.upbit,
+                        result = crate::ingest::poll_paper_observations(
+                            &self.inner.upbit,
                             &requirement.market,
                             requirement.interval,
                             count,
