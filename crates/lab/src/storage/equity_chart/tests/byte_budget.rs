@@ -1,6 +1,7 @@
 //! `max_points` bounds the selection; when the response byte budget binds
 //! instead, the projection says so rather than silently returning fewer marks.
 
+use super::super::MAX_SERIALIZED_PROJECTION_BYTES;
 use super::{TempRoot, fixture_store, mark_for};
 use crate::contracts::{ModelId, ObservationId, RunId};
 use crate::storage::Store;
@@ -84,6 +85,36 @@ fn byte_budget_that_overrides_max_points_is_reported() {
     assert_eq!(
         projection.records.last().expect("last").context.event_seq,
         total_marks
+    );
+}
+
+#[test]
+fn byte_budget_keeps_as_many_marks_as_fit() {
+    let root = TempRoot::new();
+    let total_marks = 600_u64;
+    let store = wide_mark_store(&root, total_marks);
+    let projection = store
+        .equity_chart_projection(
+            &RunId::new(RUN).expect("run id"),
+            &ModelId::new(MODEL).expect("model id"),
+            4_096,
+        )
+        .expect("projection within the byte budget");
+    assert!(projection.byte_budget_limited);
+    let encoded = serde_json::to_vec(&projection).expect("encode projection");
+    let widest_mark = projection
+        .records
+        .iter()
+        .map(|mark| serde_json::to_vec(mark).expect("encode mark").len())
+        .max()
+        .expect("marks");
+    // The unused budget cannot hold one more mark and its separating comma.
+    assert!(encoded.len() <= MAX_SERIALIZED_PROJECTION_BYTES);
+    assert!(
+        MAX_SERIALIZED_PROJECTION_BYTES - encoded.len() <= widest_mark,
+        "{} marks leave {} of {MAX_SERIALIZED_PROJECTION_BYTES} bytes unused",
+        projection.sample_count,
+        MAX_SERIALIZED_PROJECTION_BYTES - encoded.len()
     );
 }
 

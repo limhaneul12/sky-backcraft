@@ -42,9 +42,9 @@ If one record cannot fit on its own the call fails with `RESOURCE_LIMIT`; its st
 record (`record.offset`, `record.context`, `record.encoded_bytes`) and `skip_cursor` resumes after it.
 Report that record as unreceived, then continue with `skip_cursor`.
 For a display summary curve use `result_query({action:"equity_chart", run_id, model_id, max_points:256})`
-(`max_points` 4–4096 is an upper bound; first and last marks are always kept. The response is capped at 352 KiB,
-so in practice about 350 marks fit: above that the server downsamples further, preserving extremes, and sets
-`byte_budget_limited: true`. A sampled chart is not spread evenly in time, so never derive exposure or time in
+(`max_points` 4–4096; the server returns exactly `min(total_count, max_points)` marks and always keeps the first
+and last. The response is capped at 352 KiB and a mark is roughly 0.9 KB, so about 400 marks fit: above that the
+server returns as many as fit, preserving extremes, and sets `byte_budget_limited: true`. A sampled chart is not spread evenly in time, so never derive exposure or time in
 market from it; page the `equity` ledger section instead.)
 If the full ledger is needed, receive the export file instead of rebuilding it from pages.
 

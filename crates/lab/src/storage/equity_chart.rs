@@ -4,6 +4,7 @@ use super::ledger_seal::{records_of_kind, visit_run_ledger_source};
 use super::{Store, json_error, sql_error};
 use crate::contracts::{AccountMark, LabError, LedgerSection, ModelId, RunId};
 use rusqlite::{OptionalExtension, params};
+use rust_decimal::Decimal;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -15,11 +16,13 @@ const MAX_SERIALIZED_PROJECTION_BYTES: usize = 352 * 1024;
 
 /// Exact authoritative marks selected for chart rendering.
 ///
-/// At most `max_points` marks are returned. When `sampled`, the first and last
-/// marks are kept and every other mark is a bucket's highest-equity or
-/// deepest-drawdown mark, so the selection is not spread evenly in time.
-/// Time-share figures such as exposure or time in market computed from these
-/// records are biased; read them from the full `equity` ledger section.
+/// Exactly `min(total_count, max_points)` marks are returned unless
+/// `byte_budget_limited`. When `sampled`, the first and last marks and each
+/// bucket's highest-equity and deepest-drawdown marks are kept, and evenly
+/// spaced marks fill the slots left where a bucket's two extremes coincide, so
+/// the selection is not spread evenly in time. Time-share figures such as
+/// exposure or time in market computed from these records are biased; read
+/// them from the full `equity` ledger section.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EquityChartProjection {
@@ -30,8 +33,8 @@ pub struct EquityChartProjection {
     pub sample_count: u64,
     pub sampled: bool,
     /// True when the response byte budget, not `max_points`, bounded the
-    /// selection, so fewer than `min(total_count, max_points)` marks are
-    /// returned. Omitted when false.
+    /// selection: as many marks as fit the budget are returned, fewer than
+    /// `min(total_count, max_points)`. Omitted when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub byte_budget_limited: bool,
 }
@@ -121,7 +124,8 @@ impl Store {
                 && line_count <= expected_count
                 && let Some(sampler) = sampler.as_mut()
             {
-                sampler.push(mark);
+                let (equity, drawdown) = (mark.equity.get(), mark.drawdown.get());
+                sampler.push(mark, equity, drawdown);
             }
         })?;
         let (total_count, records) = if sealed {
@@ -177,18 +181,10 @@ impl Store {
             byte_budget_limited: false,
         };
         let mut encoded = serde_json::to_vec(&projection).map_err(json_error)?;
-        while encoded.len() > MAX_SERIALIZED_PROJECTION_BYTES
+        if encoded.len() > MAX_SERIALIZED_PROJECTION_BYTES
             && projection.records.len() > MIN_POINTS as usize
         {
-            let current_len = projection.records.len();
-            let target_points =
-                current_len.saturating_mul(MAX_SERIALIZED_PROJECTION_BYTES) / encoded.len();
-            let next_cap = target_points.min(current_len - 1).max(MIN_POINTS as usize);
-            projection.records = sample_extrema(std::mem::take(&mut projection.records), next_cap);
-            projection.sample_count = u64::try_from(projection.records.len())
-                .map_err(|_| LabError::ResourceLimit("equity sample count exceeds u64".into()))?;
-            projection.sampled = projection.sample_count < projection.total_count;
-            projection.byte_budget_limited = true;
+            fit_byte_budget(&mut projection)?;
             encoded = serde_json::to_vec(&projection).map_err(json_error)?;
         }
         if encoded.len() > MAX_SERIALIZED_PROJECTION_BYTES {
@@ -198,6 +194,54 @@ impl Store {
         }
         Ok(projection)
     }
+}
+
+/// Replace the selection with the largest resample of it whose compact
+/// encoding fits the response budget. That encoding is the projection header
+/// plus the records joined by commas, so each candidate size is exact from the
+/// per-record lengths without encoding the projection again.
+fn fit_byte_budget(projection: &mut EquityChartProjection) -> Result<(), LabError> {
+    let source = std::mem::take(&mut projection.records);
+    let sizes = source
+        .iter()
+        .map(|mark| serde_json::to_vec(mark).map(|bytes| bytes.len()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(json_error)?;
+    let select = |cap: usize| {
+        let mut sampler = StreamingExtremaSampler::new(source.len(), cap);
+        for (index, mark) in source.iter().enumerate() {
+            sampler.push(index, mark.equity.get(), mark.drawdown.get());
+        }
+        sampler.finish()
+    };
+    projection.byte_budget_limited = true;
+    let (mut fitting, mut too_large) = (MIN_POINTS as usize, source.len());
+    while too_large - fitting > 1 {
+        let candidate = fitting + (too_large - fitting) / 2;
+        let indices = select(candidate);
+        set_sample_count(projection, indices.len())?;
+        let header = serde_json::to_vec(&*projection).map_err(json_error)?.len();
+        let records = indices.iter().map(|&index| sizes[index]).sum::<usize>();
+        if header + records + indices.len() - 1 <= MAX_SERIALIZED_PROJECTION_BYTES {
+            fitting = candidate;
+        } else {
+            too_large = candidate;
+        }
+    }
+    let indices = select(fitting);
+    set_sample_count(projection, indices.len())?;
+    projection.records = indices
+        .into_iter()
+        .map(|index| source[index].clone())
+        .collect();
+    Ok(())
+}
+
+fn set_sample_count(projection: &mut EquityChartProjection, count: usize) -> Result<(), LabError> {
+    projection.sample_count = u64::try_from(count)
+        .map_err(|_| LabError::ResourceLimit("equity sample count exceeds u64".into()))?;
+    projection.sampled = projection.sample_count < projection.total_count;
+    Ok(())
 }
 
 fn column_text<'a>(row: &'a rusqlite::Row<'_>, index: usize) -> Result<&'a str, LabError> {
@@ -322,20 +366,26 @@ fn validate_next_mark(
     Ok(mark.context.event_seq)
 }
 
-struct StreamingExtremaSampler {
+/// Streaming selection of exactly `min(total_len, max_points)` items in input
+/// order. The first and last items and each bucket's highest-equity and
+/// deepest-drawdown item are kept; where a bucket's peak and trough coincide,
+/// the freed slots go to items from an evenly spaced grid, so a request is
+/// never answered with fewer points than it allows.
+struct StreamingExtremaSampler<T> {
     total_len: usize,
     max_points: usize,
     seen: usize,
-    selected: Vec<(usize, AccountMark)>,
+    selected: Vec<(usize, T)>,
+    grid: Vec<(usize, T)>,
     bucket_count: usize,
     interior_len: usize,
     bucket_index: usize,
     bucket_end: usize,
-    peak: Option<(usize, AccountMark)>,
-    drawdown: Option<(usize, AccountMark)>,
+    peak: Option<(usize, Decimal, T)>,
+    drawdown: Option<(usize, Decimal, T)>,
 }
 
-impl StreamingExtremaSampler {
+impl<T: Clone> StreamingExtremaSampler<T> {
     fn new(total_len: usize, max_points: usize) -> Self {
         let interior_budget = max_points - 2;
         let last_index = total_len.saturating_sub(1);
@@ -353,6 +403,7 @@ impl StreamingExtremaSampler {
             max_points,
             seen: 0,
             selected: Vec::with_capacity(max_points),
+            grid: Vec::new(),
             bucket_count,
             interior_len,
             bucket_index: 0,
@@ -362,20 +413,28 @@ impl StreamingExtremaSampler {
         }
     }
 
-    fn push(&mut self, mark: AccountMark) {
+    /// Index of the `step`-th of `max_points` evenly spaced grid positions.
+    fn grid_index(&self, step: usize) -> usize {
+        step * (self.total_len - 1) / (self.max_points - 1)
+    }
+
+    fn push(&mut self, item: T, equity: Decimal, drawdown: Decimal) {
         let index = self.seen;
         self.seen += 1;
         if self.total_len <= self.max_points {
-            self.selected.push((index, mark));
+            self.selected.push((index, item));
             return;
         }
+        if self.grid_index(self.grid.len()) == index {
+            self.grid.push((index, item.clone()));
+        }
         if index == 0 {
-            self.selected.push((index, mark));
+            self.selected.push((index, item));
             return;
         }
         if index + 1 == self.total_len {
             self.flush_bucket();
-            self.selected.push((index, mark));
+            self.selected.push((index, item));
             return;
         }
         while index >= self.bucket_end {
@@ -386,21 +445,21 @@ impl StreamingExtremaSampler {
         if self
             .peak
             .as_ref()
-            .is_none_or(|(_, peak)| mark.equity >= peak.equity)
+            .is_none_or(|(_, peak, _)| equity >= *peak)
         {
-            self.peak = Some((index, mark.clone()));
+            self.peak = Some((index, equity, item.clone()));
         }
         if self
             .drawdown
             .as_ref()
-            .is_none_or(|(_, drawdown)| mark.drawdown >= drawdown.drawdown)
+            .is_none_or(|(_, deepest, _)| drawdown >= *deepest)
         {
-            self.drawdown = Some((index, mark));
+            self.drawdown = Some((index, drawdown, item));
         }
     }
 
     fn flush_bucket(&mut self) {
-        let (Some((peak_index, peak)), Some((drawdown_index, drawdown))) =
+        let (Some((peak_index, _, peak)), Some((drawdown_index, _, drawdown))) =
             (self.peak.take(), self.drawdown.take())
         else {
             return;
@@ -420,73 +479,46 @@ impl StreamingExtremaSampler {
         }
     }
 
-    fn finish(mut self) -> Vec<AccountMark> {
+    fn finish(mut self) -> Vec<T> {
         if self.total_len > self.max_points {
             self.flush_bucket();
         }
         self.selected.sort_by_key(|(index, _)| *index);
         self.selected.dedup_by_key(|(index, _)| *index);
         self.selected.truncate(self.max_points);
-        self.selected.into_iter().map(|(_, mark)| mark).collect()
+        let free = self.max_points.min(self.total_len) - self.selected.len();
+        if free > 0 {
+            // The grid holds `max_points` distinct positions, so at least `free`
+            // of them are unselected; spread the fill evenly across those.
+            let unselected = self
+                .grid
+                .into_iter()
+                .filter(|(index, _)| {
+                    self.selected
+                        .binary_search_by_key(index, |(selected, _)| *selected)
+                        .is_err()
+                })
+                .collect::<Vec<_>>();
+            let available = unselected.len();
+            let mut positions = (0..free).map(|step| step * available / free).peekable();
+            for (position, entry) in unselected.into_iter().enumerate() {
+                if positions.next_if_eq(&position).is_some() {
+                    self.selected.push(entry);
+                }
+            }
+            self.selected.sort_by_key(|(index, _)| *index);
+        }
+        self.selected.into_iter().map(|(_, item)| item).collect()
     }
 }
 
 fn sample_extrema(marks: Vec<AccountMark>, max_points: usize) -> Vec<AccountMark> {
-    if marks.len() <= max_points {
-        return marks;
+    let mut sampler = StreamingExtremaSampler::new(marks.len(), max_points);
+    for mark in marks {
+        let (equity, drawdown) = (mark.equity.get(), mark.drawdown.get());
+        sampler.push(mark, equity, drawdown);
     }
-
-    let last_index = marks.len() - 1;
-    let interior_budget = max_points - 2;
-    let bucket_count = interior_budget.div_ceil(2);
-    let interior_len = last_index - 1;
-    let mut selected = Vec::with_capacity(max_points);
-    selected.push(0);
-
-    for bucket in 0..bucket_count {
-        let start = 1 + interior_len * bucket / bucket_count;
-        let end = 1 + interior_len * (bucket + 1) / bucket_count;
-        if start == end {
-            continue;
-        }
-        let slice = &marks[start..end];
-        let Some(peak) = slice
-            .iter()
-            .enumerate()
-            .max_by_key(|(_, mark)| mark.equity)
-            .map(|(index, _)| start + index)
-        else {
-            continue;
-        };
-        let Some(drawdown) = slice
-            .iter()
-            .enumerate()
-            .max_by_key(|(_, mark)| mark.drawdown)
-            .map(|(index, _)| start + index)
-        else {
-            continue;
-        };
-        let remaining = interior_budget - (selected.len() - 1);
-        if remaining == 1 {
-            selected.push(drawdown);
-        } else if peak <= drawdown {
-            selected.push(peak);
-            if drawdown != peak {
-                selected.push(drawdown);
-            }
-        } else {
-            selected.push(drawdown);
-            selected.push(peak);
-        }
-    }
-    selected.push(last_index);
-    selected.sort_unstable();
-    selected.dedup();
-    selected
-        .into_iter()
-        .take(max_points)
-        .map(|index| marks[index].clone())
-        .collect()
+    sampler.finish()
 }
 
 #[cfg(test)]
@@ -647,6 +679,28 @@ mod tests {
                 .windows(2)
                 .all(|pair| { pair[0].context.event_seq < pair[1].context.event_seq })
         );
+    }
+
+    #[test]
+    fn sampler_fills_every_requested_point_when_bucket_extremes_coincide() {
+        // A steadily rising curve puts each bucket's peak and deepest drawdown
+        // on the same mark; the freed slots must still be used.
+        let marks = (1..=100_u64)
+            .map(|sequence| mark(sequence, &(100 + sequence).to_string(), "0"))
+            .collect::<Vec<_>>();
+        for max_points in [4, 10, 33, 99] {
+            let sampled = sample_extrema(marks.clone(), max_points);
+            let sequences = sampled
+                .iter()
+                .map(|mark| mark.context.event_seq)
+                .collect::<Vec<_>>();
+            assert_eq!(sequences.len(), max_points, "{sequences:?}");
+            assert_eq!(sequences.first(), Some(&1));
+            assert_eq!(sequences.last(), Some(&100));
+            assert!(sequences.windows(2).all(|pair| pair[0] < pair[1]));
+        }
+        assert_eq!(sample_extrema(marks.clone(), 100).len(), 100);
+        assert_eq!(sample_extrema(marks, 4_096).len(), 100);
     }
 
     #[test]
