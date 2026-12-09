@@ -29,7 +29,7 @@ import {
 } from '@/lib/liveops/positionManagement';
 import { adaptGateModel } from '@/lib/liveops/readiness';
 import { adaptRoster, withResolvedSend } from '@/lib/liveops/roster';
-import { sendEvidence, sendValueOf } from '@/lib/liveops/sendState';
+import { sendEvidence, sendValueOf, switchValueNote } from '@/lib/liveops/sendState';
 import { adaptResolvedConditions } from '@/lib/liveops/trace';
 import { useWorkbench, type EvidenceDecisionData } from '@/state/workbench';
 import {
@@ -214,9 +214,10 @@ export function LiveOpsWorkspace() {
   // Every row and the header word the switch from the same resolved state as the badge, never
   // from the server's pre-worded label.
   const resolvedSend = sendBadge.send;
+  const sendLatched = sendBadge.kind === 'latched';
   const rosterRows = useMemo(
-    () => adaptRoster(bundle?.roster).map((row) => withResolvedSend(row, resolvedSend)),
-    [bundle?.roster, resolvedSend],
+    () => adaptRoster(bundle?.roster).map((row) => withResolvedSend(row, resolvedSend, sendLatched)),
+    [bundle?.roster, resolvedSend, sendLatched],
   );
   const activeSession = bundle?.active_session ?? null;
 
@@ -544,6 +545,8 @@ export function LiveOpsWorkspace() {
         `세션 ${actionKo} 요청 결과를 확인하지 못했습니다. 영수증을 재조회해 서버 반영 여부를 확인하세요.`,
       );
       setUnknownRequestId(reqId);
+      // The outcome is unknown: the true state is what the operator needs next, so re-read it.
+      void invalidateControlReads(queryClient);
       inspectEvidence({
         kind: `세션 ${actionKo} 실패`,
         title: `${activeSession.market} 세션 ${actionKo} 확인 필요`,
@@ -567,14 +570,21 @@ export function LiveOpsWorkspace() {
   }) => {
     const blocked = ackNotSendableReason(request, ackLive.current);
     if (blocked) throw new AckNotSentError(blocked);
-    const res = await client.automationSessionWrite({
-      action: 'acknowledge_account_flow',
-      request_id: request.requestId,
-      session_id: request.sessionId,
-      expected_sequence: request.expectedSequence,
-      expected_delta_krw: request.expectedDeltaKrw,
-      confirmation: ACK_CONFIRMATION,
-    });
+    let res;
+    try {
+      res = await client.automationSessionWrite({
+        action: 'acknowledge_account_flow',
+        request_id: request.requestId,
+        session_id: request.sessionId,
+        expected_sequence: request.expectedSequence,
+        expected_delta_krw: request.expectedDeltaKrw,
+        confirmation: ACK_CONFIRMATION,
+      });
+    } catch (error) {
+      // A refusal or an unknown outcome: show what the server holds now, then let the dialog report.
+      void invalidateLiveState();
+      throw error;
+    }
     await invalidateLiveState();
     return res;
   };
@@ -597,12 +607,19 @@ export function LiveOpsWorkspace() {
       );
       if (blocked) throw new ControlNotSentError(blocked);
     }
-    const res = await client.tradingControl({
-      action: request.action,
-      request_id: request.requestId,
-      expected_sequence: request.expectedSequence,
-      approval_token: null,
-    });
+    let res;
+    try {
+      res = await client.tradingControl({
+        action: request.action,
+        request_id: request.requestId,
+        expected_sequence: request.expectedSequence,
+        approval_token: null,
+      });
+    } catch (error) {
+      // A refusal or an unknown outcome: the true state is what the operator needs next.
+      void invalidateLiveState();
+      throw error;
+    }
     await invalidateLiveState();
     return res;
   };
@@ -889,6 +906,7 @@ export function LiveOpsWorkspace() {
                 data-inferred={evidence.inferred ? 'true' : 'false'}
                 className={`min-w-0 truncate text-caption ${evidence.inferred ? 'text-[var(--warn)]' : 'text-[var(--meta)]'}`}
               >
+                {sendLatched ? `${switchValueNote(resolvedSend)} · ` : ''}
                 {evidence.text}
               </span>
             ) : null}

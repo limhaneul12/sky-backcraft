@@ -210,3 +210,20 @@ export function shellSendReading(
 export function sendValueOf(badge: SendBadge): boolean | null {
   return badge.send === 'on' ? true : badge.send === 'off' ? false : null;
 }
+
+/**
+ * The switch's own value, for the evidence line while the emergency latch hides it from the badge
+ * and the rows: under the latch no order is sent, but the switch is still on or off.
+ */
+export function switchValueNote(send: SendResolved): string {
+  switch (send) {
+    case 'on':
+      return '전송 스위치는 켜짐 (긴급 정지로 주문은 나가지 않음)';
+    case 'off':
+      return '전송 스위치는 꺼짐';
+    case 'settling':
+      return '전송 스위치 값을 다시 읽는 중';
+    default:
+      return '전송 스위치 값은 확인되지 않음';
+  }
+}

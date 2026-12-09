@@ -24,7 +24,7 @@ export interface SessionRosterProps {
   truncated?: boolean | null;
 }
 
-export const ROSTER_TRUNCATED_TEXT = '실거래 세션이 더 있습니다. 진행 중인 세션을 먼저, 100개까지만 표시합니다.';
+export const ROSTER_TRUNCATED_TEXT = '실거래 세션이 더 있습니다. 진행 중인 세션부터 100개까지만 표시합니다.';
 export const ROSTER_COMPLETENESS_UNKNOWN_TEXT = '세션 목록이 전부인지 서버가 알려주지 않았습니다.';
 
 const ticker = (market: string) => market.split('-')[1] ?? market;

@@ -226,6 +226,16 @@ describe('a roster row worded from the resolved state', () => {
     expect(out.statusView.modeLabel).toBe('LIVE · 전송 ON');
   });
 
+  it('says sending is blocked by the emergency stop under the latch, whatever the switch is', () => {
+    for (const send of ['on', 'off', 'unknown', 'disagree', 'settling'] as const) {
+      const out = withResolvedSend(row('LIVE', 'LIVE · 전송 ON'), send, true);
+      expect(out.statusView.modeLabel).toBe('LIVE · 긴급 정지로 전송 차단');
+      expect(out.statusView.combinedLabel).toBe('LIVE · 긴급 정지로 전송 차단 · 실행 중');
+      expect(out.statusView.modeGlyph).toBeNull();
+      expect(out.statusView.sendState).toBe(send);
+    }
+  });
+
   it('leaves a MOCK row saying only MOCK', () => {
     const out = withResolvedSend(row('MOCK', 'MOCK'), 'unknown');
     expect(out.statusView.modeLabel).toBe('MOCK');

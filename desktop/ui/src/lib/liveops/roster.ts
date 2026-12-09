@@ -96,6 +96,8 @@ export function rosterDensity(count: number): RosterDensityConfig {
   return { density: 'compact', lines: 1, rowHeightPx: 32 };
 }
 
+export const LATCHED_WORD = 'LIVE · 긴급 정지로 전송 차단';
+
 const SEND_WORD: Record<SendResolved, string> = {
   on: 'ON',
   off: 'OFF',
@@ -110,15 +112,18 @@ const SEND_WORD: Record<SendResolved, string> = {
  * `mode_label` and `combined_label` are not used, so a row can never say OFF while the badge is
  * ON, disagrees or is unknown; a MOCK row says nothing about sending.
  */
-export function withResolvedSend(row: RosterRowModel, send: SendResolved): RosterRowModel {
+export function withResolvedSend(row: RosterRowModel, send: SendResolved, latched = false): RosterRowModel {
   const view = row.statusView;
-  const modeLabel = row.session.mode === 'MOCK' ? 'MOCK' : `LIVE · 전송 ${SEND_WORD[send]}`;
+  // With the emergency latch set no order can be sent whatever the switch says, so a row never
+  // reads "전송 ON" beside the latch; the switch's real value stays in the header evidence line.
+  const modeLabel =
+    row.session.mode === 'MOCK' ? 'MOCK' : latched ? LATCHED_WORD : `LIVE · 전송 ${SEND_WORD[send]}`;
   return {
     ...row,
     statusView: {
       ...view,
       modeLabel,
-      modeGlyph: row.session.mode === 'LIVE' && send === 'on' ? 'live' : null,
+      modeGlyph: row.session.mode === 'LIVE' && send === 'on' && !latched ? 'live' : null,
       combinedLabel: `${modeLabel} · ${view.stateLabel}`,
       sendState: row.session.mode === 'LIVE' ? send : undefined,
     },

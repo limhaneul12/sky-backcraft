@@ -209,7 +209,7 @@ describe('the LIVE workspace send badge', () => {
   it('says more LIVE sessions exist when roster_truncated is true', async () => {
     mount({ shell: { enabled: true }, bundleOrder: { enabled: true }, rosterTruncated: true });
     const line = await screen.findByTestId('roster-truncated');
-    expect(line).toHaveTextContent('실거래 세션이 더 있습니다. 진행 중인 세션을 먼저, 100개까지만 표시합니다.');
+    expect(line).toHaveTextContent('실거래 세션이 더 있습니다. 진행 중인 세션부터 100개까지만 표시합니다.');
     expect(line.className).toContain('text-[var(--warn)]');
   });
 
@@ -287,10 +287,15 @@ describe('rows and the header follow the resolved send state, never the server w
     expect((await rowButton()).getAttribute('aria-label')).toContain('LIVE · 전송 미확인');
   });
 
-  it('keeps the latch badge and still words the rows from the switch', async () => {
+  it('says sending is blocked by the emergency stop on the rows under the latch, and keeps the switch value in the evidence line', async () => {
     mount({ shell: { enabled: true, latched: true }, bundleOrder: { enabled: true }, rows: { word: 'OFF' } });
     await settled('latched');
     nothingSaysOff();
-    expect((await rowButton()).getAttribute('aria-label')).toContain('LIVE · 전송 ON');
+    const label = (await rowButton()).getAttribute('aria-label') ?? '';
+    expect(label).toContain('LIVE · 긴급 정지로 전송 차단');
+    // A row never reads "전송 ON" beside the latch: orders do not flow.
+    expect(document.body.textContent).not.toContain('LIVE · 전송 ON');
+    expect(screen.getAllByText('LIVE · 긴급 정지로 전송 차단').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByTestId('send-evidence')).toHaveTextContent('전송 스위치는 켜짐 (긴급 정지로 주문은 나가지 않음) · LIVE_ORDER_CONTROL');
   });
 });
