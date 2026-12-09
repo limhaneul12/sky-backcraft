@@ -1,23 +1,41 @@
-//! The live-ops roster reads past the first session page, so a LIVE session
-//! behind more than one page of newer MOCK sessions is still listed.
+//! The live-ops roster selects LIVE sessions by mode, so a LIVE session
+//! behind more than one page of newer MOCK sessions is still listed, and a
+//! roster over its bound says so.
 
 use super::{LiveOpsTempRoot, post_live_ops};
 use crate::contracts::{
     AutomationRiskPolicy, AutomationSessionMode, AutomationSessionWrite, CandleInterval,
-    ContentHash, MarketId, PolicyWrite, RequestId, UtcTimestamp,
+    ContentHash, FrozenPolicyRevision, MarketId, PolicyRevisionRef, PolicyWrite, RequestId,
+    UtcTimestamp,
 };
+use crate::storage::Store;
 use crate::storage::owner::DatabaseOwner;
+use crate::upbit::execution::LiveExecutionPolicy;
 use axum::http::StatusCode;
+use std::collections::HashSet;
 
 /// Newer MOCK sessions than one session-list page holds.
 const NEWER_MOCK_SESSIONS: i64 = 55;
 
-#[tokio::test]
-async fn live_session_behind_a_page_of_newer_mock_sessions_stays_in_the_roster() {
-    let root = LiveOpsTempRoot::new("roster-scan");
-    let owner = DatabaseOwner::open(root.0.clone()).expect("open db");
-    let start = UtcTimestamp::parse_rfc3339("2026-10-15T00:00:00Z").expect("valid time");
+fn start() -> UtcTimestamp {
+    UtcTimestamp::parse_rfc3339("2026-10-15T00:00:00Z").expect("valid time")
+}
 
+fn risk() -> AutomationRiskPolicy {
+    serde_json::from_value(serde_json::json!({
+        "max_order_notional_krw": "100000",
+        "max_daily_notional_krw": "1000000",
+        "max_asset_exposure_krw": "500000",
+        "max_daily_loss_krw": "50000",
+        "max_open_orders": 2,
+        "max_orders_per_interval": 1,
+        "max_balance_age_seconds": 30,
+        "max_feed_age_seconds": 90
+    }))
+    .expect("risk policy")
+}
+
+async fn seed_policy(owner: &DatabaseOwner) -> (PolicyRevisionRef, FrozenPolicyRevision) {
     let (_, _, definition) = crate::contracts::builtin_policy_definitions()
         .expect("builtin defs")
         .into_iter()
@@ -31,67 +49,86 @@ async fn live_session_behind_a_page_of_newer_mock_sessions_stays_in_the_roster()
                     request_id: RequestId::new("roster-scan-policy")?,
                     definition,
                 },
-                start,
+                start(),
             )
         })
         .await
         .expect("create policy");
-    let reference = revision.snapshot.reference.clone();
-    let snapshot = revision.snapshot.clone();
+    (
+        revision.snapshot.reference.clone(),
+        revision.snapshot.clone(),
+    )
+}
 
+/// Start one session of `mode` at `start() + offset_seconds`; a MOCK one is
+/// stopped right away.
+fn start_session(
+    store: &mut Store,
+    policy: &(PolicyRevisionRef, FrozenPolicyRevision),
+    label: &str,
+    market: &str,
+    mode: AutomationSessionMode,
+    offset_seconds: i64,
+) -> Result<(), crate::contracts::LabError> {
+    let at = UtcTimestamp(start().0 + chrono::Duration::seconds(offset_seconds));
+    let account = match mode {
+        AutomationSessionMode::Live => {
+            format!("live:upbit:{}", ContentHash::of_bytes(b"roster-scan-acct"))
+        }
+        AutomationSessionMode::Mock => "mock:upbit-default".to_owned(),
+    };
+    let started = store.automation_write(
+        &AutomationSessionWrite::Start {
+            request_id: RequestId::new(format!("roster-scan-{label}"))?,
+            policy_ref: policy.0.clone(),
+            market: MarketId::parse_upbit(market)?,
+            decision_interval: CandleInterval::H1,
+            mode,
+            risk: risk(),
+        },
+        Some(policy.1.clone()),
+        Some(account),
+        at,
+    )?;
+    if mode == AutomationSessionMode::Mock {
+        store.automation_write(
+            &AutomationSessionWrite::Stop {
+                request_id: RequestId::new(format!("roster-scan-stop-{label}"))?,
+                session_id: started.session.session_id.clone(),
+                expected_sequence: started.session.sequence,
+            },
+            None,
+            None,
+            at,
+        )?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_session_behind_a_page_of_newer_mock_sessions_stays_in_the_roster() {
+    let root = LiveOpsTempRoot::new("roster-scan");
+    let owner = DatabaseOwner::open(root.0.clone()).expect("open db");
+    let policy = seed_policy(&owner).await;
     owner
         .handle()
         .call("seed_roster_scan_sessions", move |store| {
-            let risk: AutomationRiskPolicy = serde_json::from_value(serde_json::json!({
-                "max_order_notional_krw": "100000",
-                "max_daily_notional_krw": "1000000",
-                "max_asset_exposure_krw": "500000",
-                "max_daily_loss_krw": "50000",
-                "max_open_orders": 2,
-                "max_orders_per_interval": 1,
-                "max_balance_age_seconds": 30,
-                "max_feed_age_seconds": 90
-            }))?;
-            store.automation_write(
-                &AutomationSessionWrite::Start {
-                    request_id: RequestId::new("roster-scan-live")?,
-                    policy_ref: reference.clone(),
-                    market: MarketId::parse_upbit("KRW-BTC")?,
-                    decision_interval: CandleInterval::H1,
-                    mode: AutomationSessionMode::Live,
-                    risk: risk.clone(),
-                },
-                Some(snapshot.clone()),
-                Some(format!(
-                    "live:upbit:{}",
-                    ContentHash::of_bytes(b"roster-scan-acct")
-                )),
-                start,
+            start_session(
+                store,
+                &policy,
+                "live",
+                "KRW-BTC",
+                AutomationSessionMode::Live,
+                0,
             )?;
             for index in 1..=NEWER_MOCK_SESSIONS {
-                let at = UtcTimestamp(start.0 + chrono::Duration::seconds(index));
-                let started = store.automation_write(
-                    &AutomationSessionWrite::Start {
-                        request_id: RequestId::new(format!("roster-scan-mock-{index}"))?,
-                        policy_ref: reference.clone(),
-                        market: MarketId::parse_upbit("KRW-ETH")?,
-                        decision_interval: CandleInterval::H1,
-                        mode: AutomationSessionMode::Mock,
-                        risk: risk.clone(),
-                    },
-                    Some(snapshot.clone()),
-                    Some("mock:upbit-default".to_owned()),
-                    at,
-                )?;
-                store.automation_write(
-                    &AutomationSessionWrite::Stop {
-                        request_id: RequestId::new(format!("roster-scan-stop-{index}"))?,
-                        session_id: started.session.session_id.clone(),
-                        expected_sequence: started.session.sequence,
-                    },
-                    None,
-                    None,
-                    at,
+                start_session(
+                    store,
+                    &policy,
+                    &format!("mock-{index}"),
+                    "KRW-ETH",
+                    AutomationSessionMode::Mock,
+                    index,
                 )?;
             }
             Ok(())
@@ -107,6 +144,66 @@ async fn live_session_behind_a_page_of_newer_mock_sessions_stays_in_the_roster()
     assert_eq!(roster[0]["session"]["mode"], "LIVE");
     assert_eq!(roster[0]["session"]["market"], "KRW-BTC");
     assert_eq!(body["roster_truncated"], false);
+
+    owner.shutdown().expect("shutdown owner");
+}
+
+#[tokio::test]
+async fn live_sessions_over_the_bound_are_cut_newest_first_and_flagged() {
+    let root = LiveOpsTempRoot::new("roster-bound");
+    let owner = DatabaseOwner::open(root.0.clone()).expect("open db");
+    let policy = seed_policy(&owner).await;
+    let read = owner
+        .handle()
+        .call("seed_and_read_roster_bound", move |store| {
+            for (index, market) in [(0, "KRW-BTC"), (2, "KRW-XRP"), (4, "KRW-ETH")] {
+                start_session(
+                    store,
+                    &policy,
+                    &format!("live-{index}"),
+                    market,
+                    AutomationSessionMode::Live,
+                    index,
+                )?;
+                start_session(
+                    store,
+                    &policy,
+                    &format!("mock-{index}"),
+                    "KRW-ETH",
+                    AutomationSessionMode::Mock,
+                    index + 1,
+                )?;
+            }
+            let now = start();
+            Ok((
+                store.automation_live_session_views(2, now, LiveExecutionPolicy::Disabled)?,
+                store.automation_live_session_views(3, now, LiveExecutionPolicy::Disabled)?,
+            ))
+        })
+        .await
+        .expect("seed and read");
+
+    let ((cut, cut_flag), (whole, whole_flag)) = read;
+    let markets = |views: &[crate::contracts::AutomationSessionView]| {
+        views
+            .iter()
+            .map(|view| view.market.code())
+            .collect::<Vec<_>>()
+    };
+    assert!(cut_flag);
+    assert_eq!(markets(&cut), ["KRW-ETH", "KRW-XRP"]);
+    assert!(!whole_flag);
+    assert_eq!(markets(&whole), ["KRW-ETH", "KRW-XRP", "KRW-BTC"]);
+    assert!(
+        whole
+            .iter()
+            .all(|view| view.mode == AutomationSessionMode::Live)
+    );
+    let ids = whole
+        .iter()
+        .map(|view| view.session_id.clone())
+        .collect::<HashSet<_>>();
+    assert_eq!(ids.len(), whole.len());
 
     owner.shutdown().expect("shutdown owner");
 }

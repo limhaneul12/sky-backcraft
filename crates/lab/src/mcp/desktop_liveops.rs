@@ -10,8 +10,8 @@
 use crate::contracts::{
     AutomationAccountDayBaselineStatus, AutomationFillView, AutomationFreshness,
     AutomationLossReferenceBasis, AutomationOperationalDashboard, AutomationOrderView,
-    AutomationSessionMode, AutomationSessionPage, AutomationSessionQuery, AutomationSessionState,
-    AutomationSessionView, BoolExpr, CandleInterval, CompareOp, DecisionAnalysisDecisionDetail,
+    AutomationSessionMode, AutomationSessionQuery, AutomationSessionState, AutomationSessionView,
+    BoolExpr, CandleInterval, CompareOp, DecisionAnalysisDecisionDetail,
     DecisionAnalysisDecisionId, DecisionAnalysisDecisionRow, DecisionAnalysisPeriod,
     DecisionAnalysisPopulation, DecisionAnalysisQuery, DecisionAnalysisResponse,
     DecisionAnalysisSource, DecisionAnalysisTotals, EntryBlockCategory, LabError, NumericExpr,
@@ -33,9 +33,9 @@ use rust_decimal::{Decimal, RoundingStrategy, prelude::ToPrimitive};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-const LIVEOPS_SESSION_LIST_LIMIT: u32 = 50;
-/// Session pages the roster reads before reporting `roster_truncated`.
-const LIVEOPS_SESSION_SCAN_PAGES: usize = 20;
+/// LIVE sessions the roster lists, newest first, before reporting
+/// `roster_truncated`.
+const LIVEOPS_LIVE_SESSION_LIMIT: usize = 100;
 const LIVEOPS_LEDGER_LIMIT: u32 = 50;
 const LIVEOPS_DECISION_LIMIT: usize = 20;
 const LIVEOPS_DECISION_LOOKBACK_HOURS: i64 = 48;
@@ -344,9 +344,9 @@ pub struct LiveOpsBundleResponse {
     pub trading_control: Option<TradingControlStatus>,
     pub live_order_control: Option<LiveOrderControlResponse>,
     pub roster: Vec<LiveRosterRowDto>,
-    /// True when sessions beyond the scan bound (`LIVEOPS_SESSION_SCAN_PAGES`
-    /// pages of `LIVEOPS_SESSION_LIST_LIMIT`, newest first) were not read, so
-    /// older LIVE sessions may be missing from `roster`.
+    /// True when more LIVE sessions exist than the roster bound
+    /// (`LIVEOPS_LIVE_SESSION_LIMIT`, newest first), so older LIVE sessions
+    /// are missing from `roster`.
     pub roster_truncated: bool,
     pub active_session: Option<AutomationSessionView>,
     pub active_strategy_name: Option<String>,
@@ -606,58 +606,23 @@ pub(super) async fn live_ops_bundle(
     super::json_response(StatusCode::OK, &response)
 }
 
-/// Sessions of every mode, newest first, read page by page so LIVE sessions
-/// behind newer MOCK ones are not dropped. Reads at most
-/// `LIVEOPS_SESSION_SCAN_PAGES` pages; the flag is true when sessions remain
-/// unread. A session seen twice (pages shift when one starts meanwhile) is
-/// kept once.
+/// The roster's LIVE sessions, newest first, at most
+/// `LIVEOPS_LIVE_SESSION_LIMIT`, selected by mode and built in one owner call;
+/// the flag is true when more LIVE sessions exist.
 async fn load_automation_sessions(
     state: &super::DesktopApiState,
     now: UtcTimestamp,
 ) -> Result<(Vec<AutomationSessionView>, bool), LabError> {
-    let mut sessions = Vec::new();
-    let mut seen = HashSet::new();
-    let mut offset = 0;
-    for _ in 0..LIVEOPS_SESSION_SCAN_PAGES {
-        let page = load_automation_session_page(state, offset, now).await?;
-        for session in page.items {
-            if seen.insert(session.session_id.clone()) {
-                sessions.push(session);
-            }
-        }
-        match page.next_offset {
-            Some(next) if next > offset => offset = next,
-            Some(_) => {
-                return Err(LabError::DataCorrupt(
-                    "automation session page did not advance".into(),
-                ));
-            }
-            None => return Ok((sessions, false)),
-        }
-    }
-    Ok((sessions, true))
-}
-
-async fn load_automation_session_page(
-    state: &super::DesktopApiState,
-    offset: u32,
-    now: UtcTimestamp,
-) -> Result<AutomationSessionPage, LabError> {
     if let Some(jobs) = &state.jobs {
-        let value = jobs
-            .automation_session_query(AutomationSessionQuery::List {
-                offset,
-                limit: LIVEOPS_SESSION_LIST_LIMIT,
-            })
-            .await?;
-        return serde_json::from_value(value).map_err(LabError::from);
+        return jobs
+            .automation_live_sessions(LIVEOPS_LIVE_SESSION_LIMIT)
+            .await;
     }
     state
         .database
         .call("desktop_ui_live_ops_sessions", move |store| {
-            store.automation_list_sessions_with_policy(
-                offset,
-                LIVEOPS_SESSION_LIST_LIMIT,
+            store.automation_live_session_views(
+                LIVEOPS_LIVE_SESSION_LIMIT,
                 now,
                 LiveExecutionPolicy::Disabled,
             )

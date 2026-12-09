@@ -802,6 +802,26 @@ impl JobService {
             .await
     }
 
+    /// The LIVE sessions for the live-ops roster, newest first and at most
+    /// `limit`, read under the runtime's live execution policy in one owner
+    /// call; the flag is true when more LIVE sessions exist.
+    ///
+    /// # Errors
+    /// Returns persistence errors.
+    pub async fn automation_live_sessions(
+        &self,
+        limit: usize,
+    ) -> Result<(Vec<crate::contracts::AutomationSessionView>, bool), LabError> {
+        let now = UtcTimestamp::now();
+        let live_execution_policy = self.live_execution_policy();
+        self.inner
+            .database
+            .call("automation_live_sessions", move |store| {
+                store.automation_live_session_views(limit, now, live_execution_policy)
+            })
+            .await
+    }
+
     /// Query private strategy-automation projections without venue or lifecycle effects.
     /// # Errors
     /// Propagates bounded-page validation and durable storage failures.

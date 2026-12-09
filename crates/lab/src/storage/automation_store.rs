@@ -1331,6 +1331,50 @@ impl Store {
         )
     }
 
+    /// LIVE sessions only, newest first, at most `limit` of them, with the
+    /// flag true when more LIVE sessions exist. The ids are selected by
+    /// `automation_sessions.mode` and the views built in one read
+    /// transaction, so the roster is one snapshot and no MOCK session costs
+    /// a view build.
+    pub(crate) fn automation_live_session_views(
+        &self,
+        limit: usize,
+        now: UtcTimestamp,
+        live_execution_policy: LiveExecutionPolicy,
+    ) -> Result<(Vec<AutomationSessionView>, bool), LabError> {
+        let fetch = i64::try_from(limit)
+            .ok()
+            .and_then(|limit| limit.checked_add(1))
+            .ok_or_else(|| LabError::ResourceLimit("live session bound overflow".into()))?;
+        let snapshot = self.connection.unchecked_transaction().map_err(sql_error)?;
+        let mut ids = {
+            let mut statement = snapshot
+                .prepare(
+                    "SELECT session_id FROM automation_sessions WHERE mode='LIVE' \
+                     ORDER BY created_at_utc DESC, session_id ASC LIMIT ?1",
+                )
+                .map_err(sql_error)?;
+            statement
+                .query_map([fetch], |row| row.get::<_, String>(0))
+                .map_err(sql_error)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(sql_error)?
+        };
+        let truncated = ids.len() > limit;
+        ids.truncate(limit);
+        let views = ids
+            .into_iter()
+            .map(|id| {
+                let id = crate::contracts::AutomationSessionId::new(id)?;
+                load_view_with_policy(&snapshot, &id, now, live_execution_policy)?.ok_or_else(
+                    || LabError::DataCorrupt(format!("automation session {id} vanished")),
+                )
+            })
+            .collect::<Result<Vec<_>, LabError>>()?;
+        snapshot.commit().map_err(sql_error)?;
+        Ok((views, truncated))
+    }
+
     pub(crate) fn automation_list_sessions_with_policy(
         &self,
         offset: u32,
