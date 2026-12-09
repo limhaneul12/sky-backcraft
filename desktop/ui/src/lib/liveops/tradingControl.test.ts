@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { McpToolError } from '@/lib/api';
+import { McpDesktopClient, McpToolError } from '@/lib/api';
 import type { TradingControlState, TradingControlStatus } from '@/lib/contracts';
 import { CONTROL_STALE_MS } from './controlFreshness';
 import {
@@ -29,10 +29,16 @@ function statusOf(state: TradingControlState | string, over: Partial<TradingCont
   };
 }
 
-const view = (status: TradingControlStatus | null, health: ControlReadHealth = 'FRESH', authExpired = false) => ({
+const view = (
+  status: TradingControlStatus | null,
+  health: ControlReadHealth = 'FRESH',
+  authExpired = false,
+  roster: ControlReadHealth = 'FRESH',
+) => ({
   status,
   health,
   authExpired,
+  roster,
 });
 
 /**
@@ -136,6 +142,34 @@ describe('trading-control availability mirrors the server transition table', () 
   });
 });
 
+describe('start and resume need a fresh session list; pause does not', () => {
+  it.each(['STALE', 'FAILED', 'LOADING'] as const)('does not offer start or resume from a %s session list', (roster) => {
+    const standby = controlAvailability(view(statusOf('STANDBY'), 'FRESH', false, roster));
+    expect(standby.start).toMatchObject({ available: false, code: 'ROSTER_UNVERIFIED' });
+    const paused = controlAvailability(view(statusOf('PAUSED'), 'FRESH', false, roster));
+    expect(paused.resume).toMatchObject({ available: false, code: 'ROSTER_UNVERIFIED' });
+  });
+
+  it('still offers pause from a session list that is old or failed, since pause lists nothing it must be sure of', () => {
+    for (const roster of ['STALE', 'FAILED', 'LOADING'] as const) {
+      expect(controlAvailability(view(statusOf('RUNNING'), 'FRESH', false, roster)).pause.available).toBe(true);
+    }
+  });
+
+  it('gives the state refusal, not the list reason, for an action the state does not accept', () => {
+    const result = controlAvailability(view(statusOf('STANDBY'), 'FRESH', false, 'FAILED'));
+    expect(result.resume).toMatchObject({ code: 'STATE_REFUSED' });
+    expect(result.pause).toMatchObject({ code: 'STATE_REFUSED' });
+  });
+
+  it('the full table with a fresh list is unchanged', () => {
+    for (const state of Object.keys(ACCEPTED)) {
+      const offered = CONTROL_ACTIONS.filter((action) => controlAvailability(view(statusOf(state)))[action].available);
+      expect(offered, state).toEqual(ACCEPTED[state] ? [ACCEPTED[state]] : []);
+    }
+  });
+});
+
 describe('read health for a permit', () => {
   const NOW = 1_000_000;
   it('is fresh only within the bound and not failed', () => {
@@ -174,7 +208,28 @@ describe('reading the server answer', () => {
 
   it('takes the new state and sequence from the response, only with this request receipt', () => {
     const outcome = readControlResponse('start', REQ, answer({}));
-    expect(outcome).toMatchObject({ kind: 'applied', applied: { state: 'RUNNING', sequence: 8, receiptSequence: 8, requestId: REQ } });
+    expect(outcome).toMatchObject({
+      kind: 'applied',
+      applied: {
+        requestId: REQ,
+        receipt: { sequence: 8 },
+        snapshot: { state: 'RUNNING', sequence: 8 },
+        current: true,
+      },
+    });
+  });
+
+  it('keeps the receipt and the snapshot apart when a replay returns a newer snapshot', () => {
+    // Resume (receipt sequence 8) was applied, then someone paused (snapshot sequence 9, PAUSED).
+    const outcome = readControlResponse('resume', REQ, {
+      ...statusOf('PAUSED', { sequence: 9 }),
+      receipt: { request_id: REQ, action: 'resume', outcome: 'ACKNOWLEDGED', sequence: 8, observed_at_utc: '2026-12-10T03:00:05Z' },
+    });
+    expect(outcome.kind).toBe('applied');
+    if (outcome.kind !== 'applied') return;
+    expect(outcome.applied.receipt.sequence).toBe(8);
+    expect(outcome.applied.snapshot).toMatchObject({ state: 'PAUSED', sequence: 9 });
+    expect(outcome.applied.current).toBe(false);
   });
 
   it.each([
@@ -225,47 +280,101 @@ describe('reading the server answer', () => {
   });
 });
 
-describe('sorting a failure', () => {
-  it('treats the sequence conflict as a refusal that changed nothing and asks for a refresh', () => {
-    const failure = classifyControlFailure(
-      new McpToolError('trading control sequence conflict: expected 7, current 8', { code: 'TOOL_ERROR' }),
+/**
+ * The error as the transport really builds it: the server answers `isError` with the detail in
+ * `structuredContent` (`error_code`, `minimal_fix_hint`), so `McpToolError.message` is the generic
+ * text and `code` is `TOOL_ERROR`. The errors below come out of the real client, not a hand-built
+ * `McpToolError`.
+ */
+async function realToolError(structured: unknown, httpStatus = 200): Promise<unknown> {
+  const fetchFn: typeof fetch = async (_input, init) => {
+    const body = init?.body ? (JSON.parse(String(init.body)) as { method?: string; id?: number }) : {};
+    if (body.method === 'initialize') {
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26' } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': 'test-sess' },
+      });
+    }
+    if (body.method === 'notifications/initialized') return new Response('', { status: 202 });
+    if (httpStatus !== 200) return new Response('bad gateway', { status: httpStatus });
+    return new Response(
+      JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { isError: true, structuredContent: structured, content: [{ type: 'text', text: 'x' }] } }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
     );
-    expect(failure).toMatchObject({ kind: 'refused', refusal: { code: 'SEQUENCE_CONFLICT', certainty: 'none_changed', refreshable: true } });
+  };
+  const client = new McpDesktopClient({ baseUrl: 'http://127.0.0.1:49999', token: 'a'.repeat(64), fetchFn });
+  try {
+    await client.tradingControl({ action: 'start', request_id: 'r', expected_sequence: 1, approval_token: null });
+  } catch (error) {
+    return error;
+  }
+  throw new Error('expected the call to fail');
+}
+
+describe('sorting a failure (errors as the real transport builds them)', () => {
+  it('has the generic message and TOOL_ERROR for a server error, with the detail only in the payload', async () => {
+    const error = (await realToolError({ error_code: 'CONFLICT', retryable: false, minimal_fix_hint: 'trading control sequence conflict: expected 7, current 8' })) as McpToolError;
+    expect(error).toBeInstanceOf(McpToolError);
+    expect(error.message).toBe('MCP tool reported an error');
+    expect(error.code).toBe('TOOL_ERROR');
+    expect(error.payload).toMatchObject({ error_code: 'CONFLICT' });
   });
 
-  it('treats a reused request id as a refusal', () => {
-    const failure = classifyControlFailure(
-      new McpToolError('request_id was already used for a different command', { code: 'TOOL_ERROR' }),
+  it('decides a conflict from the structured error_code, and the hint only says which one', async () => {
+    const sequence = classifyControlFailure(
+      await realToolError({ error_code: 'CONFLICT', retryable: false, minimal_fix_hint: 'trading control sequence conflict: expected 7, current 8' }),
     );
-    expect(failure).toMatchObject({ kind: 'refused', refusal: { code: 'REQUEST_ID_REUSED' } });
+    expect(sequence).toMatchObject({ kind: 'refused', refusal: { code: 'SEQUENCE_CONFLICT', certainty: 'none_changed', refreshable: true } });
+    const reused = classifyControlFailure(
+      await realToolError({ error_code: 'CONFLICT', retryable: false, minimal_fix_hint: 'trading control request_id was already used for a different command' }),
+    );
+    expect(reused).toMatchObject({ kind: 'refused', refusal: { code: 'REQUEST_ID_REUSED' } });
+    const cas = classifyControlFailure(
+      await realToolError({ error_code: 'CONFLICT', retryable: false, minimal_fix_hint: 'trading control state changed during compare-and-swap' }),
+    );
+    expect(cas).toMatchObject({ kind: 'refused', refusal: { code: 'SEQUENCE_CONFLICT' } });
   });
 
-  it('treats the server OUTCOME_UNKNOWN as unknown', () => {
+  it('treats a conflict whose hint is not recognised as a refusal with the raw code CONFLICT', async () => {
     const failure = classifyControlFailure(
-      new McpToolError('storage outcome unknown', { code: 'TOOL_ERROR', payload: { error_code: 'OUTCOME_UNKNOWN' } }),
+      await realToolError({ error_code: 'CONFLICT', retryable: false, minimal_fix_hint: 'something this build does not know' }),
+    );
+    expect(failure).toMatchObject({ kind: 'refused', refusal: { code: 'CONFLICT', certainty: 'none_changed' } });
+  });
+
+  it('treats the server OUTCOME_UNKNOWN as unknown', async () => {
+    const failure = classifyControlFailure(
+      await realToolError({ error_code: 'OUTCOME_UNKNOWN', retryable: true, minimal_fix_hint: 'read back the receipt' }),
     );
     expect(failure).toMatchObject({ kind: 'unknown', code: 'OUTCOME_UNKNOWN' });
   });
 
-  it('treats a transport failure and an HTTP status as unknown', () => {
+  it('treats an HTTP failure as unknown', async () => {
+    expect(classifyControlFailure(await realToolError(null, 502)).kind).toBe('unknown');
+  });
+
+  it('treats a transport failure and a non-error as unknown', () => {
     expect(classifyControlFailure(new TypeError('Failed to fetch')).kind).toBe('unknown');
-    expect(classifyControlFailure(new McpToolError('bad gateway', { httpStatus: 502 })).kind).toBe('unknown');
     expect(classifyControlFailure('boom').kind).toBe('unknown');
   });
 
-  it('shows another server error raw, claiming neither that it changed nothing nor that it applied', () => {
+  it('shows another server error raw, claiming neither that it changed nothing nor that it applied', async () => {
     const failure = classifyControlFailure(
-      new McpToolError('something else', { code: 'TOOL_ERROR', payload: { error_code: 'NEW_CODE' } }),
+      await realToolError({ error_code: 'NEW_CODE', retryable: false, minimal_fix_hint: 'whatever' }),
     );
     expect(failure).toMatchObject({ kind: 'refused', refusal: { code: 'NEW_CODE', certainty: 'unconfirmed' } });
   });
 
-  it('never echoes the server free-text message in a recognised refusal', () => {
+  it('never echoes the server free-text hint', async () => {
     const failure = classifyControlFailure(
-      new McpToolError('trading control sequence conflict: expected 7, current 8 internal-detail-xyz', { code: 'TOOL_ERROR' }),
+      await realToolError({ error_code: 'CONFLICT', retryable: false, minimal_fix_hint: 'trading control sequence conflict: expected 7, current 8 internal-detail-xyz' }),
     );
-    if (failure.kind !== 'refused') throw new Error('expected a refusal');
     expect(JSON.stringify(failure)).not.toContain('internal-detail-xyz');
+  });
+
+  it('treats a JSON-RPC invalid-params error as a refusal with its code', () => {
+    const failure = classifyControlFailure(new McpToolError('Invalid params', { code: '-32602' }));
+    expect(failure).toMatchObject({ kind: 'refused', refusal: { code: '-32602' } });
   });
 });
 
@@ -300,5 +409,11 @@ describe('what a permit affects', () => {
   });
   it('is unknown when the list was not read', () => {
     expect(permitSessions(null)).toBeNull();
+  });
+  it('says the list is truncated only when the server counts more than it returned, and unknown without counts', () => {
+    const items = [row('a', 'RUNNING')];
+    expect(permitSessions(items, { total: 80, returned: 50 })).toMatchObject({ truncated: true, total: 80, returned: 50 });
+    expect(permitSessions(items, { total: 50, returned: 50 })?.truncated).toBe(false);
+    expect(permitSessions(items)?.truncated).toBeNull();
   });
 });

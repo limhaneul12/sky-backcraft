@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AutomationSessionView, TradingControlStatus } from '@/lib/contracts';
+import type { TradingControlStatus } from '@/lib/contracts';
 import { formatClock, formatQty, makeRequestId } from '@/lib/decimal';
 import { labelOfSessionState, labelOfTradingControlState } from '@/lib/liveops/labels';
 import { liveHeldPositions } from '@/lib/liveops/positionManagement';
@@ -16,6 +16,7 @@ import {
 } from '@/lib/liveops/tradingControl';
 import { remedy, renderRemedy } from '@/lib/liveops/remedy';
 import { ModalShell } from '@/components/ui/Primitives';
+import type { TradingControlRead } from './TradingControlBlock';
 import { RelativeTime } from '@/components/ui/RelativeTime';
 import { StatusGlyph } from '@/components/ui/StatusGlyph';
 
@@ -40,8 +41,8 @@ export interface TradingControlDialogProps {
   reviewed: TradingControlReview;
   /** The order-sending switch as last read; `null` when it is not known. */
   sendSwitch: boolean | null;
-  /** The roster as last read; `null` when it could not be read. */
-  sessions: readonly AutomationSessionView[] | null;
+  /** The session list as last read, with its read clock and the server's counts. */
+  roster: TradingControlRead['roster'];
   globallyMasked: boolean;
   /** The current read of the same status, shown while an unknown outcome is being checked. */
   current: { state: string | null; sequence: number | null; receivedAtMs: number | null; usable: boolean };
@@ -72,7 +73,7 @@ export function TradingControlDialog({
   action,
   reviewed,
   sendSwitch,
-  sessions,
+  roster,
   globallyMasked,
   current,
   onSubmit,
@@ -89,10 +90,13 @@ export function TradingControlDialog({
 
   const label = CONTROL_ACTION_KO[action];
   const riskUp = RISK_UP[action];
-  const split = permitSessions(sessions);
-  const held = sessions ? liveHeldPositions(sessions) : null;
+  const split = permitSessions(roster.items, { total: roster.total, returned: roster.returned });
+  const held = roster.items ? liveHeldPositions(roster.items) : null;
   const canConfirm = phase.kind === 'review' || phase.kind === 'unknown';
-  const closable = phase.kind !== 'submitting';
+  // While the outcome is unknown the dialog cannot be dismissed by Escape, the backdrop or the
+  // close icon: the request id would be lost with it. The explicit "닫기 (결과 미확인)" button is
+  // the only way out, and it says what is given up.
+  const dismissable = phase.kind !== 'submitting' && phase.kind !== 'unknown';
 
   useEffect(() => {
     if (phase.kind === 'done' || phase.kind === 'refused') doneRef.current?.focus();
@@ -142,11 +146,11 @@ export function TradingControlDialog({
       open
       title={`거래 제어 ${label}${riskUp ? ' · 주문 승인을 허용합니다' : ' · 주문 승인을 멈춥니다'}`}
       onClose={() => {
-        if (closable) onClose();
+        if (dismissable) onClose();
       }}
       maxWidth="max-w-xl"
       initialFocusRef={cancelRef}
-      busy={phase.kind === 'submitting'}
+      busy={!dismissable}
     >
       <div data-testid="control-dialog" data-action={action} data-phase={phase.kind} className="space-y-3 text-body">
         {phase.kind === 'done' ? (
@@ -156,12 +160,7 @@ export function TradingControlDialog({
         ) : (
           <>
             {riskUp ? (
-              <Consequence
-                split={split}
-                held={null}
-                sendSwitch={sendSwitch}
-                masked={globallyMasked}
-              />
+              <Consequence split={split} roster={roster} held={null} sendSwitch={sendSwitch} masked={globallyMasked} />
             ) : (
               <p className="rounded border border-[var(--warn)] bg-[var(--warn-tint)] px-3 py-2 shadow-[inset_3px_0_0_0_var(--warn)]">
                 <StatusGlyph
@@ -172,7 +171,7 @@ export function TradingControlDialog({
               </p>
             )}
             {riskUp ? null : (
-              <Consequence split={split} held={held} sendSwitch={sendSwitch} masked={globallyMasked} pause />
+              <Consequence split={split} roster={roster} held={held} sendSwitch={sendSwitch} masked={globallyMasked} pause />
             )}
 
             <dl className="space-y-1">
@@ -260,7 +259,7 @@ export function TradingControlDialog({
                 disabled={phase.kind === 'submitting'}
                 className="h-8 px-3 rounded border border-[var(--border-control)] bg-[var(--card)] hover:border-[var(--primary)] disabled:opacity-40"
               >
-                취소
+                {phase.kind === 'unknown' ? '닫기 (결과 미확인)' : '취소'}
               </button>
               <button
                 type="button"
@@ -293,12 +292,14 @@ function SessionLine({ row }: { row: { sessionId: string; market: string; state:
 
 function Consequence({
   split,
+  roster,
   held,
   sendSwitch,
   masked,
   pause = false,
 }: {
   split: ReturnType<typeof permitSessions>;
+  roster: TradingControlRead['roster'];
   held: ReturnType<typeof liveHeldPositions> | null;
   sendSwitch: boolean | null;
   masked: boolean;
@@ -311,19 +312,21 @@ function Consequence({
         ? '실주문 전송 스위치: 켜짐'
         : '실주문 전송 스위치: 꺼짐';
   const running = split?.running ?? [];
+  // What the list shows is stated as such. It can be old, incomplete or changed since, so
+  // "none running" is never put as a fact about the server.
+  const lead =
+    split === null
+      ? '세션 목록을 읽지 못해 영향을 알 수 없습니다. 실행 중인 LIVE 세션은 주문 승인이 허용되는 순간 주문을 낼 수 있게 됩니다.'
+      : running.length > 0
+        ? `읽은 목록에서 실행 중으로 보이는 LIVE 세션 ${running.length}개가, 주문 승인이 허용되는 순간 서버의 다른 조건이 맞으면 주문을 낼 수 있게 됩니다. 목록에 없는 실행 중 LIVE 세션도 같습니다.`
+        : '읽은 목록에는 실행 중인 LIVE 세션이 보이지 않습니다. 목록은 불완전하거나 그 사이 바뀌었을 수 있으며, 실행 중인 모든 LIVE 세션은 주문 승인이 허용되는 순간 주문을 낼 수 있게 됩니다.';
   return (
     <div data-testid="control-consequence" className="space-y-1.5">
       {pause ? null : (
         <p className="rounded border border-[var(--error)] bg-[var(--err-tint)] px-3 py-2 shadow-[inset_3px_0_0_0_var(--error)]">
           <StatusGlyph
             kind="error"
-            label={
-              split === null
-                ? '세션 목록을 읽지 못해 영향을 알 수 없습니다. 실행 중인 LIVE 세션이 있으면, 주문 승인이 허용되는 순간 주문을 낼 수 있게 됩니다.'
-                : running.length > 0
-                  ? `실행 중인 LIVE 세션 ${running.length}개가, 주문 승인이 허용되는 순간 서버의 다른 조건이 맞으면 주문을 낼 수 있게 됩니다.`
-                  : '현재 목록에 실행 중인 LIVE 세션은 없습니다. 이후 시작하는 LIVE 세션이 주문을 낼 수 있게 됩니다.'
-            }
+            label={lead}
             className="font-semibold text-[var(--foreground)] items-start [&>span:last-child]:whitespace-normal"
           />
         </p>
@@ -338,9 +341,23 @@ function Consequence({
       </ul>
       {split === null ? null : (
         <div data-testid="control-sessions" className="space-y-0.5">
-          <p className="font-semibold">LIVE 세션 · 현재 목록 기준</p>
+          <p className="font-semibold">
+            LIVE 세션 · 읽은 목록 기준 ·{' '}
+            <span className="font-normal num">
+              <RelativeTime atMs={roster.receivedAtMs} fallback="읽은 시각 미확인" /> 읽음
+            </span>
+          </p>
+          {split.truncated === true ? (
+            <p role="status" data-testid="control-roster-truncated" className="text-caption text-[var(--warn)]">
+              목록이 잘렸습니다 (서버의 전체 세션 {split.total}개 중 {split.returned}개만 읽음). 보이지 않는 LIVE 세션이 있을 수 있습니다.
+            </p>
+          ) : split.truncated === null ? (
+            <p data-testid="control-roster-count-unknown" className="text-caption text-[var(--meta)]">
+              서버가 전체 세션 수를 알려주지 않아 목록이 완전한지 알 수 없습니다.
+            </p>
+          ) : null}
           {split.running.length + split.others.length === 0 ? (
-            <p className="text-caption text-[var(--meta)]">목록에 LIVE 세션이 없습니다</p>
+            <p className="text-caption text-[var(--meta)]">읽은 목록에 LIVE 세션이 없습니다</p>
           ) : (
             <ul className="pl-4 list-disc text-caption">
               {split.running.map((row) => (
@@ -353,7 +370,7 @@ function Consequence({
           )}
           {pause && held && held.length > 0 ? (
             <div data-testid="control-held" className="pt-0.5">
-              <p className="text-caption font-semibold">손절 관리가 멈추는 보유 포지션 · 현재 목록 기준</p>
+              <p className="text-caption font-semibold">손절 관리가 멈추는 보유 포지션 · 읽은 목록 기준</p>
               <ul className="pl-4 list-disc text-caption">
                 {held.map((row) => (
                   <li key={row.key}>
@@ -421,6 +438,7 @@ function UnknownPanel({
       </div>
       <p className="text-caption text-[var(--meta)]">
         새로 읽어도 위 결과 미확인 표시는 지워지지 않습니다. 읽은 상태로 반영 여부를 짐작할 수는 있어도 이 요청의 결과로 확정되지는 않습니다.
+        Esc·바깥 클릭으로는 닫히지 않습니다. &quot;닫기 (결과 미확인)&quot;로 닫으면 이 요청 번호를 잃어 같은 요청으로 다시 확인할 수 없으니, 그 전에 거래 제어 블록에서 현재 상태를 확인하세요.
       </p>
     </div>
   );
@@ -428,21 +446,48 @@ function UnknownPanel({
 
 function DonePanel({ action, applied }: { action: ControlAction; applied: ControlApplied }) {
   const expected = STATE_AFTER[action];
-  const differs = applied.state !== expected;
+  const now = applied.snapshot;
+  // The response carries this request's receipt and the CURRENT snapshot. On a replay the two can
+  // differ (another request moved the state after this one), so they are shown as two facts and
+  // the headline is the current state.
+  const settled = applied.current && now.state === expected;
   return (
-    <div data-testid="control-done" className="space-y-1.5">
-      <p className="rounded border border-[var(--ok)] bg-[var(--ok-tint)] px-3 py-2 shadow-[inset_3px_0_0_0_var(--ok)]">
-        <StatusGlyph
-          kind="ok"
-          label={`서버가 받아들였습니다 · 거래 제어 ${labelOfTradingControlState(applied.state)} · 순번 ${applied.sequence}`}
-          className="font-semibold"
-        />
-      </p>
+    <div data-testid="control-done" data-settled={settled} className="space-y-1.5">
+      {settled ? (
+        <p className="rounded border border-[var(--ok)] bg-[var(--ok-tint)] px-3 py-2 shadow-[inset_3px_0_0_0_var(--ok)]">
+          <StatusGlyph
+            kind="ok"
+            label={`서버가 받아들였습니다 · 거래 제어 ${labelOfTradingControlState(now.state)} · 순번 ${now.sequence}`}
+            className="font-semibold"
+          />
+        </p>
+      ) : (
+        <p className="rounded border border-[var(--warn)] bg-[var(--warn-tint)] px-3 py-2 shadow-[inset_3px_0_0_0_var(--warn)]">
+          <StatusGlyph
+            kind="warn"
+            label={`지금 거래 제어는 ${labelOfTradingControlState(now.state)} · 순번 ${now.sequence}입니다`}
+            className="font-semibold"
+          />
+        </p>
+      )}
+      {settled ? null : (
+        <p role="status" data-testid="control-done-differs" className="text-[var(--warn)]">
+          {applied.current
+            ? `이 요청은 받아들여졌지만, 응답의 현재 상태는 이 조작이 만든 상태(${labelOfTradingControlState(expected)})가 아닙니다.`
+            : `이 요청은 받아들여졌지만 그 뒤 상태가 바뀌었습니다 (이 요청의 순번 ${applied.receipt.sequence}, 지금 순번 ${now.sequence}).`}
+        </p>
+      )}
       <dl className="space-y-0.5 text-caption">
         <div className="flex gap-x-3">
-          <dt className="text-[var(--meta)] w-28 shrink-0">영수증</dt>
-          <dd className="num">
-            {CONTROL_ACTION_KO[action]} · 확정 순번 {applied.receiptSequence} · {formatClock(applied.receiptObservedAtUtc)} KST
+          <dt className="text-[var(--meta)] w-28 shrink-0">이 요청의 영수증</dt>
+          <dd className="num" data-testid="control-receipt">
+            {CONTROL_ACTION_KO[action]} · 받아들임 · 이 요청의 순번 {applied.receipt.sequence} · {formatClock(applied.receipt.observedAtUtc)} KST
+          </dd>
+        </div>
+        <div className="flex gap-x-3">
+          <dt className="text-[var(--meta)] w-28 shrink-0">지금 상태</dt>
+          <dd className="num" data-testid="control-snapshot">
+            {labelOfTradingControlState(now.state)} · 순번 {now.sequence} · 서버 관측 {formatClock(now.observedAtUtc)} KST
           </dd>
         </div>
         <div className="flex gap-x-3">
@@ -452,22 +497,26 @@ function DonePanel({ action, applied }: { action: ControlAction; applied: Contro
           </dd>
         </div>
       </dl>
-      {differs ? (
-        <p role="status" data-testid="control-done-differs" className="text-[var(--warn)]">
-          응답의 상태가 이 조작이 만들 것으로 기대한 상태({labelOfTradingControlState(expected)})와 다릅니다. 그 사이 다른 변경이 있었을 수 있으니 현재 상태를 확인하세요.
-        </p>
-      ) : null}
-      {action === 'pause' ? (
-        <p>
-          일시정지했습니다. 세션은 그대로 남아 있고 주문은 나가지 않으며, 보유 포지션은 다시 재개하기 전까지 손절 관리가 되지 않습니다.
-        </p>
-      ) : (
-        <p>
-          주문 승인이 허용되었습니다. 실행 중이던 LIVE 세션은 다른 조건이 맞으면 주문을 낼 수 있습니다. 세션을 만들거나 시작한 것은 아니며 실주문 전송 스위치도 그대로입니다. 새 LIVE 세션을 시작하기 전에 현재 상태가 &quot;정상 가동&quot;인지 이 화면의 거래 제어 블록에서 확인하세요.
-        </p>
-      )}
+      <p data-testid="control-done-note">{doneNote(action, settled, now.state)}</p>
     </div>
   );
+}
+
+/** What may be said after an answer: a claim about admission needs the current state to support it. */
+function doneNote(action: ControlAction, settled: boolean, state: string): string {
+  if (settled && action === 'pause') {
+    return '일시정지했습니다. 세션은 그대로 남아 있고 주문은 나가지 않으며, 보유 포지션은 다시 재개하기 전까지 손절 관리가 되지 않습니다.';
+  }
+  if (settled) {
+    return '주문 승인이 허용되었습니다. 실행 중이던 LIVE 세션은 다른 조건이 맞으면 주문을 낼 수 있습니다. 세션을 만들거나 시작한 것은 아니며 실주문 전송 스위치도 그대로입니다. 새 LIVE 세션을 시작하기 전에 현재 상태가 "정상 가동"인지 이 화면의 거래 제어 블록에서 확인하세요.';
+  }
+  if (state === 'RUNNING') {
+    return '지금 상태는 정상 가동이라 주문 승인은 허용된 상태입니다. 이 상태는 이 요청이 만든 것이 아닐 수 있습니다. 새 LIVE 세션을 시작하기 전에 거래 제어 블록에서 현재 상태를 다시 확인하세요.';
+  }
+  if (state === 'PAUSED') {
+    return '지금 상태는 일시정지라 주문이 나가지 않고, 보유 포지션은 손절 관리가 되지 않습니다. 거래 제어 블록에서 현재 상태를 확인하세요.';
+  }
+  return '지금 상태에서는 주문 승인이 허용되었다고 말할 수 없습니다. 거래 제어 블록에서 현재 상태를 확인하세요.';
 }
 
 function RefusedPanel({ refusal, requestId }: { refusal: ControlRefusal; requestId: string }) {

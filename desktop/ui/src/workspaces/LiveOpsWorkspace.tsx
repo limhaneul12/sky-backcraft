@@ -911,10 +911,14 @@ export function LiveOpsWorkspace() {
                 empty={{
                   title: '활성 실투자(LIVE) 전략 세션이 없습니다',
                   description:
-                    'AI 에이전트(MCP)에게 실투자 세션을 등록하도록 요청하면 이 화면에서 판단 근거·위험 한도·주문 상태를 관제하고, 일시정지·재개·종료와 상단의 실주문 전송 스위치·긴급 정지(E-STOP)를 사용할 수 있습니다.',
+                    'AI 에이전트(MCP)에게 실투자 세션을 등록하도록 요청하면 이 화면에서 판단 근거·위험 한도·주문 상태를 관제하고, 일시정지·재개·종료와 상단의 실주문 전송 스위치·긴급 정지(E-STOP)를 사용할 수 있습니다. 계좌 전체의 주문 승인(거래 제어)은 세션이 없어도 아래 "거래 제어"에서 시작·재개·일시정지할 수 있습니다. LIVE 세션을 시작하기 전에 거래 제어가 정상 가동인지 확인하세요.',
                 }}
               />
             </div>
+
+            {/* Account-wide, so it does not depend on a session or on the bundle read: it has its own
+                status read, and a first LIVE session needs trading control running. */}
+            <TradingControlBlock read={controlRead} onOpen={openControlDialog} />
 
             <section
               aria-label="Upbit 실계좌 잔고 및 주문 조회"
@@ -1105,7 +1109,7 @@ export function LiveOpsWorkspace() {
           action={controlTarget.action}
           reviewed={controlTarget.reviewed}
           sendSwitch={controlRead.sendSwitch}
-          sessions={bundle ? bundle.roster.map((row) => row.session) : null}
+          roster={controlRead.roster}
           globallyMasked={balanceMasked}
           current={{
             state: controlRead.status?.state ?? null,

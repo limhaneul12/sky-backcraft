@@ -30,6 +30,7 @@ export type UnavailableCode =
   | 'READ_FAILED'
   | 'READ_STALE'
   | 'STATE_REFUSED'
+  | 'ROSTER_UNVERIFIED'
   | 'STATE_UNKNOWN';
 
 export type ActionAvailability =
@@ -44,6 +45,12 @@ export interface ControlReadView {
   status: TradingControlStatus | null;
   health: ControlReadHealth;
   authExpired: boolean;
+  /**
+   * Health of the session list the review is built from. Start and resume list the LIVE sessions
+   * that can act once admission is permitted, so they are not offered from a list that is old,
+   * failed or still loading. Pause does not depend on it.
+   */
+  roster: ControlReadHealth;
 }
 
 /**
@@ -90,6 +97,8 @@ const ACCEPTED: Record<'STANDBY' | 'RUNNING' | 'PAUSED', ControlAction> = {
   PAUSED: 'resume',
 };
 
+export const ROSTER_UNVERIFIED_REASON =
+  '실행 중인 LIVE 세션 목록을 최신으로 읽지 못했습니다 (읽는 중·실패·오래됨). 영향받는 세션을 보여줄 수 없어, 시작·재개는 세션 목록을 새로 불러온 뒤에만 할 수 있습니다';
 export const EMERGENCY_UNAVAILABLE =
   '긴급 정지가 걸려 있어 서버가 받아들이지 않습니다. 이 버전에는 긴급 정지를 해제하는 방법이 없습니다';
 export const POLICY_OFF_UNAVAILABLE =
@@ -135,7 +144,13 @@ export function controlAvailability(view: ControlReadView): Record<ControlAction
   const refusal = STATE_REFUSAL[status.state];
   const out = {} as Record<ControlAction, ActionAvailability>;
   for (const action of CONTROL_ACTIONS) {
-    out[action] = action === accepted ? YES : NO('STATE_REFUSED', refusal[action] ?? '지금 상태에서는 받아들이지 않습니다');
+    if (action !== accepted) {
+      out[action] = NO('STATE_REFUSED', refusal[action] ?? '지금 상태에서는 받아들이지 않습니다');
+    } else if (action !== 'pause' && view.roster !== 'FRESH') {
+      out[action] = NO('ROSTER_UNVERIFIED', ROSTER_UNVERIFIED_REASON);
+    } else {
+      out[action] = YES;
+    }
   }
   return out;
 }
@@ -175,14 +190,17 @@ export interface ControlRefusal {
 }
 
 export interface ControlApplied {
-  /** The receipt's own sequence: the sequence this request resulted in. */
-  receiptSequence: number;
-  receiptObservedAtUtc: string;
-  /** The state and sequence in the same response (the current read, not necessarily the request's result). */
-  state: string;
-  sequence: number;
   requestId: string;
   action: string;
+  /** What this request did: the receipt's own resulting sequence and clock. */
+  receipt: { sequence: number; observedAtUtc: string };
+  /**
+   * What the state is now. On a replay the server returns the stored receipt together with the
+   * CURRENT snapshot, so this can be newer than the request.
+   */
+  snapshot: { state: string; sequence: number; observedAtUtc: string };
+  /** The snapshot is the state this request left (same sequence), not a later one. */
+  current: boolean;
 }
 
 export type ControlOutcome =
@@ -229,12 +247,11 @@ export function readControlResponse(
   return {
     kind: 'applied',
     applied: {
-      receiptSequence: receipt.sequence,
-      receiptObservedAtUtc: receipt.observed_at_utc,
-      state: response.state,
-      sequence: response.sequence,
       requestId,
       action: receipt.action,
+      receipt: { sequence: receipt.sequence, observedAtUtc: receipt.observed_at_utc },
+      snapshot: { state: response.state, sequence: response.sequence, observedAtUtc: response.observed_at_utc },
+      current: response.sequence === receipt.sequence,
     },
   };
 }
@@ -288,8 +305,20 @@ export function classifyControlFailure(error: unknown): ControlFailure {
       false,
     );
   }
-  if (/trading control sequence conflict|trading control state changed during compare-and-swap/i.test(haystack)) {
-    return refused('SEQUENCE_CONFLICT', remedy('refresh', '그 사이 거래 제어 상태가 바뀌었습니다'), true);
+  // The server reports every conflict as `error_code: CONFLICT` (structured) with the detail in
+  // the fix hint, so the code decides "refused, nothing recorded" and the hint only refines which.
+  if (errorCode === 'CONFLICT' || /trading control sequence conflict|trading control state changed during compare-and-swap/i.test(haystack)) {
+    if (/request_id was already used for a different command/i.test(haystack)) {
+      return refused(
+        'REQUEST_ID_REUSED',
+        remedy('none', '같은 요청 번호가 이미 다른 명령에 쓰였습니다. 창을 닫고 새로 여세요'),
+        true,
+      );
+    }
+    if (/sequence conflict|changed during compare-and-swap/i.test(haystack)) {
+      return refused('SEQUENCE_CONFLICT', remedy('refresh', '그 사이 거래 제어 상태가 바뀌었습니다'), true);
+    }
+    return refused('CONFLICT', remedy('refresh', '서버가 현재 상태와 맞지 않는다며 거절했습니다'), true);
   }
   if (/request_id was already used for a different command/i.test(haystack)) {
     return refused(
@@ -322,19 +351,25 @@ export interface PermitSessionRow {
 
 /**
  * The LIVE sessions of a roster, split by whether admission being permitted lets them act: only
- * a RUNNING session sends orders. The split is of the list as read, which may be older than the
- * server; the screen labels it so.
+ * a RUNNING session sends orders. The split is of the list as read: it can be older than the
+ * server, and when the server holds more sessions than it returned (`total` over `returned`) it
+ * is incomplete. `truncated` is `null` when the response did not say.
  */
 export function permitSessions(
   items: ReadonlyArray<{ session_id: string; market: string; state: string; mode: string }> | null,
-): { running: PermitSessionRow[]; others: PermitSessionRow[] } | null {
+  counts: { total: number | null; returned: number | null } = { total: null, returned: null },
+): { running: PermitSessionRow[]; others: PermitSessionRow[]; truncated: boolean | null; total: number | null; returned: number | null } | null {
   if (items === null) return null;
   const rows = items
     .filter((item) => item.mode === 'LIVE')
     .map((item) => ({ sessionId: item.session_id, market: item.market, state: item.state }));
+  const known = counts.total !== null && counts.returned !== null;
   return {
     running: rows.filter((row) => row.state === 'RUNNING'),
     others: rows.filter((row) => row.state !== 'RUNNING' && row.state !== 'STOPPED'),
+    truncated: known ? (counts.total as number) > (counts.returned as number) : null,
+    total: counts.total,
+    returned: counts.returned,
   };
 }
 

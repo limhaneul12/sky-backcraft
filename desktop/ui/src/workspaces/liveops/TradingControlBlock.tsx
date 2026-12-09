@@ -1,8 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
-import type { TradingControlStatus } from '@/lib/contracts';
+import type { AutomationSessionView, TradingControlStatus } from '@/lib/contracts';
 import { formatClock } from '@/lib/decimal';
 import { labelOfTradingControlState } from '@/lib/liveops/labels';
-import { liveOrderControlStatusQuery, tradingControlStatusQuery } from '@/lib/liveops/queries';
+import { liveOrderControlStatusQuery, sessionListQuery, tradingControlStatusQuery } from '@/lib/liveops/queries';
 import {
   CONTROL_ACTIONS,
   CONTROL_ACTION_KO,
@@ -10,6 +10,7 @@ import {
   controlReadHealth,
   type ActionAvailability,
   type ControlAction,
+  type ControlReadHealth,
   type ControlReadView,
 } from '@/lib/liveops/tradingControl';
 import { useWorkbench } from '@/state/workbench';
@@ -24,6 +25,14 @@ export interface TradingControlRead {
   refetch: () => void;
   /** The order-sending switch as read; `null` when unknown or when that read is old or failed. */
   sendSwitch: boolean | null;
+  /** The session list the review is built from, with its own read clock and the server's counts. */
+  roster: {
+    items: readonly AutomationSessionView[] | null;
+    total: number | null;
+    returned: number | null;
+    receivedAtMs: number | null;
+    health: ControlReadHealth;
+  };
 }
 
 /**
@@ -34,6 +43,8 @@ export function useTradingControlRead(nowMs: number): TradingControlRead {
   const { client, authExpired } = useWorkbench();
   const trading = useQuery(tradingControlStatusQuery(client));
   const send = useQuery(liveOrderControlStatusQuery(client));
+  const list = useQuery(sessionListQuery(client));
+  const listItems = Array.isArray(list.data?.items) ? list.data.items : null;
   const status = trading.data ?? null;
   const health = controlReadHealth({
     hasData: status !== null,
@@ -49,14 +60,33 @@ export function useTradingControlRead(nowMs: number): TradingControlRead {
     dataUpdatedAtMs: send.dataUpdatedAt,
     nowMs: Math.max(nowMs, send.dataUpdatedAt),
   });
+  // A list response that is not a list is a failed read, not an empty roster.
+  const rosterHealth: ControlReadHealth =
+    list.data !== undefined && listItems === null
+      ? 'FAILED'
+      : controlReadHealth({
+          hasData: listItems !== null,
+          isError: list.isError,
+          isLoading: list.isLoading,
+          dataUpdatedAtMs: list.dataUpdatedAt,
+          nowMs: Math.max(nowMs, list.dataUpdatedAt),
+        });
   return {
-    view: { status, health, authExpired },
+    view: { status, health, authExpired, roster: rosterHealth },
+    roster: {
+      items: listItems,
+      total: typeof list.data?.total_count === 'number' ? list.data.total_count : null,
+      returned: listItems ? listItems.length : null,
+      receivedAtMs: list.dataUpdatedAt > 0 ? list.dataUpdatedAt : null,
+      health: rosterHealth,
+    },
     status,
     receivedAtMs: trading.dataUpdatedAt > 0 ? trading.dataUpdatedAt : null,
     refreshing: trading.isFetching,
     refetch: () => {
       void trading.refetch();
       void send.refetch();
+      void list.refetch();
     },
     sendSwitch: send.data !== undefined && sendHealth === 'FRESH' ? send.data.live_trading_enabled : null,
   };
@@ -144,6 +174,11 @@ export function TradingControlBlock({
       <p className="text-caption text-[var(--muted-foreground)]">
         계좌 전체의 주문 승인을 허용하거나 멈춥니다. 세션을 만들거나 시작하지 않고, 실주문 전송 스위치도 바꾸지 않으며, 긴급 정지는 해제하지 않습니다.
       </p>
+      {status?.state === 'DISABLED_BY_CONFIG' ? (
+        <p data-testid="control-stored-hidden" className="text-caption text-[var(--muted-foreground)]">
+          서버 실주문 정책이 꺼져 있는 동안 서버는 저장된 거래 제어 상태를 &quot;설정으로 비활성화&quot;로 가려서 보여 줍니다. 저장된 상태(대기·정상 가동·일시정지)는 이 화면에서 알 수 없습니다.
+        </p>
+      ) : null}
       {shared ? (
         <div data-testid="control-uniform" className="space-y-1">
           <ul className="flex flex-wrap gap-2">
