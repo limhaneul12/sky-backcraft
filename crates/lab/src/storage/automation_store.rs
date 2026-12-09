@@ -5934,6 +5934,12 @@ fn insert_event(
     Ok(())
 }
 
+/// Fence a session for `reason`. A different cause already holding the session
+/// is kept after the new one (`"NEW: after OLD"`) until the session is
+/// resolved. Release and restart replay match the whole reason exactly, and
+/// none of them names a cause passed here, so a combined reason is released
+/// exactly when the new cause alone would have been; leading with the new
+/// cause keeps the `RECOVERY:HEAD` an operator sees the same.
 fn set_automation_recovery(
     transaction: &Transaction<'_>,
     session_id: &crate::contracts::AutomationSessionId,
@@ -5942,7 +5948,10 @@ fn set_automation_recovery(
 ) -> Result<(), LabError> {
     let changed = transaction
         .execute(
-            "UPDATE automation_sessions SET state='NEEDS_RECONCILIATION',recovery_reason=?1,updated_at_utc=?2 \
+            "UPDATE automation_sessions SET state='NEEDS_RECONCILIATION',\
+             recovery_reason=CASE WHEN state='NEEDS_RECONCILIATION' AND recovery_reason IS NOT NULL \
+               AND recovery_reason<>?1 THEN ?1 || ': after ' || recovery_reason ELSE ?1 END,\
+             updated_at_utc=?2 \
              WHERE session_id=?3 AND state IN ('RUNNING','NEEDS_RECONCILIATION')",
             params![reason, now.to_rfc3339(), session_id.as_str()],
         )

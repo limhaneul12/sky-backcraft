@@ -233,6 +233,63 @@ fn source_coverage_hold_is_durable_idempotent_and_fences_new_reservations() -> R
 }
 
 #[test]
+fn a_source_gap_during_restart_replay_keeps_the_restart_cause() -> Result<(), LabError> {
+    const RESTART: &str = "PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK";
+    let root = std::env::temp_dir().join(format!(
+        "sky-backcraft-recovery-cause-{}-{}",
+        std::process::id(),
+        TEST_ROOT_SEQUENCE.fetch_add(1, Ordering::Relaxed),
+    ));
+    fs::create_dir(&root).map_err(|error| LabError::Internal(error.to_string()))?;
+    let result = (|| {
+        let mut store = Store::open(&root)?;
+        let now = UtcTimestamp::parse_rfc3339("2025-01-02T02:01:00Z")?;
+        let id = seed_running_automation_session(
+            &mut store,
+            "recovery-cause-session",
+            "KRW-BTC",
+            "mock:upbit-default",
+            &baseline_test_risk_policy()?,
+            now,
+        )?;
+        store
+            .connection
+            .execute(
+                "UPDATE automation_sessions SET state='NEEDS_RECONCILIATION',recovery_reason=?1 \
+                 WHERE session_id=?2",
+                params![RESTART, id.as_str()],
+            )
+            .map_err(sql_error)?;
+        store.automation_hold_source_gap(&id, 1, "SOURCE_COVERAGE_GAP: feed down", now)?;
+        let view = store.automation_get_session(&id, now)?;
+        assert_eq!(view.state, AutomationSessionState::NeedsReconciliation);
+        // The gap leads, as it did when it replaced the restart cause, and the
+        // restart readback the session still owes stays visible.
+        assert_eq!(
+            view.recovery_reason.as_deref(),
+            Some(format!("SOURCE_COVERAGE_GAP: feed down: after {RESTART}").as_str())
+        );
+        // Restart completion releases only a session held for the restart
+        // alone, exactly as before the gap was recorded beside it.
+        assert!(matches!(
+            store.automation_complete_restart_reconciliation_with_policy(
+                &id,
+                now,
+                LiveExecutionPolicy::Disabled
+            ),
+            Err(LabError::Conflict(_))
+        ));
+        assert_eq!(
+            store.automation_get_session(&id, now)?.recovery_reason,
+            view.recovery_reason
+        );
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&root);
+    result
+}
+
+#[test]
 fn daily_loss_boundary_blocks_at_and_above_the_cap() -> Result<(), LabError> {
     let limit = QuoteAmount::new(Decimal::from(100))?;
     assert!(daily_loss_is_below_limit(
