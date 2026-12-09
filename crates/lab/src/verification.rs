@@ -57,12 +57,12 @@ struct CompiledIdentity<'a> {
 impl CompiledIdentity<'static> {
     fn current() -> Self {
         Self {
-            code_revision: env!("SPOT_LAB_GIT_REVISION"),
-            source_digest: env!("SPOT_LAB_SOURCE_SHA256"),
-            lockfile_digest: env!("SPOT_LAB_LOCK_SHA256"),
+            code_revision: crate::identity::BUILD_IDENTITY.git_revision,
+            source_digest: crate::identity::BUILD_IDENTITY.source_sha256,
+            lockfile_digest: crate::identity::BUILD_IDENTITY.lockfile_sha256,
             schema_version: crate::contracts::SCHEMA_VERSION,
             engine_version: crate::contracts::ENGINE_VERSION,
-            toolchain: env!("SPOT_LAB_TOOLCHAIN"),
+            toolchain: crate::identity::BUILD_IDENTITY.toolchain,
         }
     }
 }

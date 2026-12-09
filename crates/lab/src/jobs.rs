@@ -1587,8 +1587,8 @@ fn manifest(
 ) -> Result<RunManifest, LabError> {
     Ok(RunManifest { schema_version: SCHEMA_VERSION.into(), run_id, job_id: job.id.clone(), attempt_id: attempt.id.clone(),
         created_at: UtcTimestamp::now(), code_revision: revision,
-        source_digest: ContentHash::try_from(env!("SPOT_LAB_SOURCE_SHA256").to_owned())?,
-        lockfile_digest: ContentHash::try_from(env!("SPOT_LAB_LOCK_SHA256").to_owned())?, toolchain: env!("SPOT_LAB_TOOLCHAIN").into(),
+        source_digest: ContentHash::try_from(crate::identity::BUILD_IDENTITY.source_sha256.to_owned())?,
+        lockfile_digest: ContentHash::try_from(crate::identity::BUILD_IDENTITY.lockfile_sha256.to_owned())?, toolchain: crate::identity::BUILD_IDENTITY.toolchain.into(),
         engine_version: ENGINE_VERSION.into(), indicator_version: INDICATOR_VERSION.into(), rounding_version: ROUNDING_VERSION.into(),
         mode: "HISTORICAL_REPLAY".into(), historical_availability_model: "BAR_CLOSE_ASSUMED".into(), execution_origin: "SIMULATED_ONLY".into(),
         fill_observed: false, origin, numeric_tolerance: crate::contracts::NUMERIC_TOLERANCE.to_string(), metric_tolerance: 1e-10,

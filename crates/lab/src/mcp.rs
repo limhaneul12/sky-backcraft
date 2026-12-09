@@ -1972,9 +1972,9 @@ impl LabMcpService {
             "package": env!("CARGO_PKG_NAME"),
             "version": env!("CARGO_PKG_VERSION"),
             "code_revision": build_git_revision(),
-            "source_digest": env!("SPOT_LAB_SOURCE_SHA256"),
-            "lockfile_digest": env!("SPOT_LAB_LOCK_SHA256"),
-            "toolchain": env!("SPOT_LAB_TOOLCHAIN"),
+            "source_digest": crate::identity::BUILD_IDENTITY.source_sha256,
+            "lockfile_digest": crate::identity::BUILD_IDENTITY.lockfile_sha256,
+            "toolchain": crate::identity::BUILD_IDENTITY.toolchain,
             "schema_version": crate::contracts::SCHEMA_VERSION,
             "engine_version": crate::contracts::ENGINE_VERSION,
             "rounding_version": crate::contracts::ROUNDING_VERSION,
@@ -4032,7 +4032,7 @@ fn server_instructions(exposure: McpExposure, base: &str) -> String {
 /// collapses to null when the server runs outside a git checkout.
 #[must_use]
 pub fn build_git_revision() -> Option<String> {
-    let value = env!("SPOT_LAB_GIT_REVISION");
+    let value = crate::identity::BUILD_IDENTITY.git_revision;
     if value == "unknown" {
         None
     } else {
