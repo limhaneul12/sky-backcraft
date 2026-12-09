@@ -33,6 +33,28 @@ fn paper_recovery_rejects_a_finalized_cursor_without_its_actual_prior_bar()
 }
 
 #[test]
+fn paper_checkpoint_with_another_embedded_engine_version_is_rejected()
+-> Result<(), Box<dyn std::error::Error>> {
+    let session = PaperSessionId::new("paper-engine-version")?;
+    let cp = s1_checkpoint(&session, ts("2025-01-02T10:00:00Z"))?;
+    cp.verify_integrity(&session, &cp.market, &cp.policy_ref, cp.initial_cash)?;
+
+    let mut json = serde_json::to_value(&cp)?;
+    json["engine_version"] = serde_json::Value::String(format!("{ENGINE_VERSION}-other"));
+    let restored: PaperMarketCheckpoint = serde_json::from_value(json)?;
+    let error = restored
+        .verify_integrity(&session, &cp.market, &cp.policy_ref, cp.initial_cash)
+        .err()
+        .ok_or("a checkpoint from another engine version passed integrity")?;
+    assert!(matches!(
+        &error,
+        LabError::DataCorrupt(message)
+            if message.starts_with("paper checkpoint engine version mismatch")
+    ));
+    Ok(())
+}
+
+#[test]
 fn paper_catch_up_refuses_unresolved_pending_order_without_changing_checkpoint()
 -> Result<(), Box<dyn std::error::Error>> {
     let started_at = ts("2025-01-02T00:00:00Z");
