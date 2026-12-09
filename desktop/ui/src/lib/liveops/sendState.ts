@@ -1,6 +1,7 @@
 import type { ControlSnapshot } from '@/components/GlobalAuthorityBanner';
 import { formatAge } from '@/components/ui/RelativeTime';
-import type { LiveOpsBundleResponse } from '@/lib/contracts';
+import { formatClock } from '@/lib/decimal';
+import type { LiveOpsBundleResponse, LiveSendStatus } from '@/lib/contracts';
 import type { ControlFreshnessView } from './controlFreshness';
 
 /**
@@ -32,7 +33,7 @@ const WHY: Record<NonNullable<SendReading['why']>, string> = {
   loading: '읽는 중',
   failed: '조회 실패',
   stale: '오래된 값',
-  unanswered: '서버가 값을 주지 않음',
+  unanswered: '서버가 알지 못함',
 };
 
 function ageOf(reading: SendReading, nowMs: number): string {
@@ -85,23 +86,22 @@ export function deriveSendBadge(input: {
 }
 
 /**
- * The switch as the bundle's control projections report it. The bundle's own plain
- * `live_send_enabled` is `false` when no control service answered, so it is not read here: an
- * unanswered switch stays `null`.
+ * The switch as the server's one bundle answer (`live_send_state`) reports it. ON and OFF are the
+ * only values; `UNKNOWN`, a state this build does not know and a bundle from an older server that
+ * sends no answer are all `null`, never off. The bundle's plain `live_send_enabled` is not read:
+ * it is false for both OFF and unknown.
  */
-export function bundleSendValue(
-  bundle: Pick<LiveOpsBundleResponse, 'live_order_control' | 'trading_control'> | null,
-): boolean | null {
-  if (!bundle) return null;
-  return bundle.live_order_control?.live_trading_enabled ?? bundle.trading_control?.live_trading_enabled ?? null;
+export function bundleSendValue(status: LiveSendStatus | null | undefined): boolean | null {
+  if (!status) return null;
+  return status.state === 'ON' ? true : status.state === 'OFF' ? false : null;
 }
 
 export function bundleSendReading(
-  bundle: Pick<LiveOpsBundleResponse, 'live_order_control' | 'trading_control'> | null,
+  bundle: Pick<LiveOpsBundleResponse, 'live_send_state'> | null,
   freshness: ControlFreshnessView,
   receivedAtMs: number | null,
 ): SendReading {
-  const value = bundleSendValue(bundle);
+  const value = bundleSendValue(bundle?.live_send_state);
   const failed = freshness.kind === 'FAILED';
   const why: SendReading['why'] = failed
     ? 'failed'
@@ -113,6 +113,37 @@ export function bundleSendReading(
           : 'loading'
         : null;
   return { value, atMs: value === null ? null : receivedAtMs, usable: value !== null && why === null, why };
+}
+
+/** The code of an unknown answer's `reason`: the text before the first colon. */
+function reasonCode(reason: string | null | undefined): string | null {
+  const code = reason?.split(':')[0]?.trim();
+  return code ? code : null;
+}
+
+/**
+ * Where the bundle's answer came from, for the evidence line. A value inferred from the session's
+ * readiness is said to be inferred and not a control read. `null` when there is no bundle.
+ */
+export function sendEvidence(
+  bundle: Pick<LiveOpsBundleResponse, 'live_send_state'> | null,
+): { text: string; inferred: boolean } | null {
+  if (!bundle) return null;
+  const status = bundle.live_send_state;
+  if (!status) return { text: '서버가 전송 상태를 보내지 않았습니다 (이 앱보다 이전 버전의 서버)', inferred: false };
+  if (status.source === 'SESSION_READINESS') {
+    return { text: '세션의 준비도에서 추정한 값이며 제어 조회가 아닙니다 · SESSION_READINESS', inferred: true };
+  }
+  const parts: string[] = [];
+  if (status.source) parts.push(status.source);
+  if (status.observed_at_utc) parts.push(`${formatClock(status.observed_at_utc)} KST 관측`);
+  if (status.state === 'ON' || status.state === 'OFF') {
+    if (parts.length === 0) parts.push('서버가 출처를 알리지 않음');
+  } else {
+    const code = reasonCode(status.reason);
+    parts.push(code ? `서버가 알지 못함 · ${code}` : '서버가 알지 못함');
+  }
+  return { text: parts.join(' · '), inferred: false };
 }
 
 export function shellSendReading(control: Pick<ControlSnapshot, 'liveSendEnabled' | 'sendConfirmedAtMs' | 'sendFreshness' | 'sendUnverified'>): SendReading {

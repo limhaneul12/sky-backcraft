@@ -1747,10 +1747,31 @@ export interface SelectedDecisionBundleDto {
   resolved_conditions: ResolvedConditionRowDto[];
 }
 
+/** Whether live orders are being sent. `UNKNOWN` is neither ON nor OFF. */
+export type LiveSendStateName = 'ON' | 'OFF' | 'UNKNOWN';
+
+/** The bundle's one live-send answer, with the read it came from. */
+export interface LiveSendStatus {
+  state: LiveSendStateName;
+  /** Why the state is `UNKNOWN` (a code, then text). */
+  reason?: string | null;
+  /** `LIVE_ORDER_CONTROL`, `TRADING_CONTROL`, or `SESSION_READINESS` (inferred from the session). */
+  source?: string | null;
+  observed_at_utc?: string | null;
+}
+
 export interface LiveOpsBundleResponse {
   server_kst_date: string;
   server_utc_date: string;
+  /** True only when `live_send_state` is ON; also false when it is unknown. */
   live_send_enabled: boolean;
+  /**
+   * Optional only at this boundary: a server older than the UI does not send it, and that reads
+   * as unknown, never as off.
+   */
+  live_send_state?: LiveSendStatus | null;
+  /** Optional for the same reason: absent reads as "not known whether the roster is complete". */
+  roster_truncated?: boolean | null;
   emergency_latched: boolean;
   trading_control: TradingControlStatus | null;
   live_order_control: LiveOrderControlResponse | null;

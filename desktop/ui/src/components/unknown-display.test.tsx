@@ -56,8 +56,17 @@ async function renderWithReadMissing(node: React.ReactNode, how: Missing, contex
   return view;
 }
 
+/**
+ * Copy that names a state without claiming it: the permit's action rows ("대기 → 정상 가동") and the
+ * empty-state instruction to check that trading control is "정상 가동". Neither says anything is
+ * normal, so they are taken out before the words are searched.
+ */
+const NAMES_A_STATE_ONLY = '거래 제어가 정상 가동인지 확인하세요';
+
 function expectNothingReassuring(container: HTMLElement) {
-  const text = container.ownerDocument.body.textContent ?? '';
+  const body = container.ownerDocument.body.cloneNode(true) as HTMLElement;
+  body.querySelectorAll('[data-testid^="control-row-"]').forEach((row) => row.remove());
+  const text = (body.textContent ?? '').split(NAMES_A_STATE_ONLY).join('');
   for (const word of REASSURING) {
     expect(text, `"${word}" printed while the read is missing`).not.toContain(word);
   }
@@ -76,6 +85,44 @@ describe.each(['never', 'failing'] as const)('with every read %s answering', (ho
     const { container } = await renderWithReadMissing(node, how, context);
     expectNothingReassuring(container);
     if (says) await waitFor(() => expect(screen.getByText(says)).toBeInTheDocument());
+  });
+});
+
+describe('a bundle whose live_send_state is UNKNOWN', () => {
+  const bundle = (over: Record<string, unknown>) => ({
+    server_kst_date: '2026-12-10',
+    server_utc_date: '2026-12-10',
+    live_send_enabled: false,
+    emergency_latched: false,
+    trading_control: null,
+    live_order_control: null,
+    roster: [],
+    active_session: null,
+    active_strategy_name: null,
+    dashboard: null,
+    gate_model: null,
+    orders: [],
+    fills: [],
+    baseline: null,
+    decision_totals: null,
+    decisions: [],
+    selected_decision: null,
+    ...over,
+  });
+  const clientWithBundle = (value: unknown) =>
+    ({ ...clientWithMissingReads('failing'), fetchLiveOpsBundle: () => Promise.resolve(value) }) as unknown as McpDesktopClient;
+
+  it.each([
+    ['an UNKNOWN answer', { live_send_state: { state: 'UNKNOWN', reason: 'CONTROL_UNAVAILABLE: none' }, roster_truncated: false }],
+    ['an older server with no answer and no truncation flag', {}],
+  ])('prints nothing reassuring and says 미확인 for %s', async (_name, over) => {
+    const { container } = await renderWithReadMissing(<LiveOpsWorkspace />, 'failing', {
+      workspace: 'live',
+      client: clientWithBundle(bundle(over)),
+    });
+    await waitFor(() => expect(screen.getByTestId('send-badge')).toHaveAttribute('data-kind', 'unknown'));
+    expect(screen.getByTestId('send-badge')).toHaveTextContent('LIVE · 전송 상태 미확인');
+    expectNothingReassuring(container);
   });
 });
 

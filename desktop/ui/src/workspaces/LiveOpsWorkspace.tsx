@@ -29,8 +29,8 @@ import {
   derivePositionManagement,
 } from '@/lib/liveops/positionManagement';
 import { adaptGateModel } from '@/lib/liveops/readiness';
-import { adaptRoster, markSendUnverified } from '@/lib/liveops/roster';
-import { bundleSendReading, deriveSendBadge, sendValueOf, shellSendReading } from '@/lib/liveops/sendState';
+import { adaptRoster } from '@/lib/liveops/roster';
+import { bundleSendReading, deriveSendBadge, sendEvidence, sendValueOf, shellSendReading } from '@/lib/liveops/sendState';
 import { adaptResolvedConditions } from '@/lib/liveops/trace';
 import { useWorkbench, type EvidenceDecisionData } from '@/state/workbench';
 import {
@@ -195,9 +195,9 @@ export function LiveOpsWorkspace() {
   ]);
 
   const effectiveKstDate = kstDateOverride ?? bundle?.server_kst_date ?? '';
-  // The bundle's plain `live_send_enabled` is false when no control service answered, so it is
-  // never read here. The badge reconciles the bundle's control projections with the shell's own
-  // control read (the top chip) and shows both when they disagree.
+  // The bundle's one answer (`live_send_state`) is reconciled with the shell's own control read
+  // (the top chip); when both have a value and differ the badge shows both. The plain
+  // `live_send_enabled` is never read: it is false for both OFF and unknown.
   const shellControl = useControlSnapshot(nowMs);
   const sendBadge = deriveSendBadge({
     latched: bundle?.emergency_latched === true || shellControl.emergencyLatched,
@@ -206,12 +206,9 @@ export function LiveOpsWorkspace() {
     nowMs,
   });
   const liveSendEnabled = sendValueOf(sendBadge);
-  const sendUnsettled = sendBadge.kind === 'unknown' || sendBadge.kind === 'disagree';
+  const evidence = sendEvidence(bundle);
 
-  const rosterRows = useMemo(() => {
-    const rows = adaptRoster(bundle?.roster);
-    return sendUnsettled ? rows.map(markSendUnverified) : rows;
-  }, [bundle?.roster, sendUnsettled]);
+  const rosterRows = useMemo(() => adaptRoster(bundle?.roster), [bundle?.roster]);
   const activeSession = bundle?.active_session ?? null;
 
   const activeRosterRow = useMemo(() => {
@@ -856,6 +853,7 @@ export function LiveOpsWorkspace() {
         loading={bundleStatus === 'loading'}
         failed={bundleStatus === 'error'}
         onRetry={retryBundle}
+        truncated={bundle ? (bundle.roster_truncated ?? null) : undefined}
       />
 
       <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
@@ -864,7 +862,7 @@ export function LiveOpsWorkspace() {
           <div className="flex items-center gap-2 min-w-0">
             <ShieldCheck className="w-4 h-4 text-[var(--primary)] shrink-0" />
             <h1 className="text-section font-semibold truncate">실투자 (Upbit 실계좌 LIVE)</h1>
-            <span data-testid="send-badge" data-kind={sendBadge.kind} className="inline-flex">
+            <span data-testid="send-badge" data-kind={sendBadge.kind} className="inline-flex shrink-0 whitespace-nowrap">
             <StatusBadge
               tone={sendBadge.tone}
               glyph={sendBadge.kind === 'unknown' || sendBadge.kind === 'disagree' ? 'unknown' : undefined}
@@ -877,10 +875,19 @@ export function LiveOpsWorkspace() {
             </span>
             {sendBadge.detail ? (
               <span data-testid="send-badge-detail" className={`min-w-0 truncate text-caption ${
-                  sendBadge.kind === 'disagree' ? 'text-[var(--warn)] font-semibold' : 'text-[var(--muted-foreground)]'
+                  sendBadge.kind === 'disagree' ? 'shrink-0 whitespace-nowrap text-[var(--warn)] font-semibold' : 'text-[var(--muted-foreground)]'
                 }`}
               >
                 {sendBadge.detail}
+              </span>
+            ) : null}
+            {evidence ? (
+              <span
+                data-testid="send-evidence"
+                data-inferred={evidence.inferred ? 'true' : 'false'}
+                className={`min-w-0 truncate text-caption ${evidence.inferred ? 'text-[var(--warn)]' : 'text-[var(--meta)]'}`}
+              >
+                {evidence.text}
               </span>
             ) : null}
           </div>

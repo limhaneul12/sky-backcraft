@@ -17,7 +17,15 @@ export interface SessionRosterProps {
   loading?: boolean;
   failed?: boolean;
   onRetry?: () => void;
+  /**
+   * The server's `roster_truncated`: true when more LIVE sessions exist than were returned, `null`
+   * when the server did not say (an older server), `undefined` to make no statement at all.
+   */
+  truncated?: boolean | null;
 }
+
+export const ROSTER_TRUNCATED_TEXT = '실거래 세션이 더 있습니다. 최근 100개만 표시합니다.';
+export const ROSTER_COMPLETENESS_UNKNOWN_TEXT = '세션 목록이 전부인지 서버가 알려주지 않았습니다.';
 
 const ticker = (market: string) => market.split('-')[1] ?? market;
 
@@ -30,6 +38,7 @@ export function SessionRoster({
   loading = false,
   failed = false,
   onRetry,
+  truncated,
 }: SessionRosterProps) {
   const density = rosterDensity(rows.length);
   const buttons = useRef<Array<HTMLButtonElement | null>>([]);
@@ -71,6 +80,22 @@ export function SessionRoster({
           </span>
         )}
       </div>
+
+      {truncated === true ? (
+        collapsed ? (
+          <p data-testid="roster-truncated" className="shrink-0 py-0.5 text-center text-[var(--warn)]">
+            <StatusGlyph kind="warn" label={<span className="sr-only">{ROSTER_TRUNCATED_TEXT}</span>} className="!gap-0" />
+          </p>
+        ) : (
+          <p data-testid="roster-truncated" className="shrink-0 px-2 py-1 text-caption text-[var(--warn)] border-b border-[var(--border)]">
+            <StatusGlyph kind="warn" label={ROSTER_TRUNCATED_TEXT} className="items-start [&>span:last-child]:whitespace-normal" />
+          </p>
+        )
+      ) : truncated === null && !collapsed ? (
+        <p data-testid="roster-completeness-unknown" className="shrink-0 px-2 py-1 text-caption text-[var(--meta)] border-b border-[var(--border)]">
+          {ROSTER_COMPLETENESS_UNKNOWN_TEXT}
+        </p>
+      ) : null}
 
       {!collapsed && toolbar ? <div className="shrink-0 px-2 py-1 border-b border-[var(--border)]">{toolbar}</div> : null}
       {!collapsed && density.lines === 1 ? (

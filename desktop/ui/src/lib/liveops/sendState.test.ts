@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest';
 import type { LiveOpsBundleResponse } from '@/lib/contracts';
 import { classifyControl } from './controlFreshness';
 import { labelOfSessionMode } from './labels';
-import { markSendUnverified, type RosterRowModel } from './roster';
 import {
   bundleSendReading,
   bundleSendValue,
   deriveSendBadge,
+  sendEvidence,
   sendValueOf,
   type SendReading,
 } from './sendState';
@@ -46,7 +46,7 @@ describe('the live-send badge', () => {
     expect(failed.detail).toBe('상단 조회 실패 · 이 화면 조회 실패');
     // Each read is named: a failed shell read is not hidden behind a bundle that never said.
     const unanswered = deriveSendBadge({ latched: false, bundle: reading({ why: 'unanswered' }), shell: reading({ why: 'failed' }), nowMs: NOW });
-    expect(unanswered.detail).toBe('상단 조회 실패 · 이 화면 서버가 값을 주지 않음');
+    expect(unanswered.detail).toBe('상단 조회 실패 · 이 화면 서버가 알지 못함');
   });
 
   it('keeps a last known value, with its age, once it can no longer be verified', () => {
@@ -107,24 +107,33 @@ describe('the live-send badge', () => {
 });
 
 describe('the bundle as a reading of the switch', () => {
-  const order = (enabled: boolean) => ({ live_trading_enabled: enabled }) as never;
+  const answer = (state: string, over: Record<string, unknown> = {}) =>
+    ({ live_send_state: { state, source: 'LIVE_ORDER_CONTROL', observed_at_utc: '2026-12-10T03:00:00Z', ...over } }) as Pick<LiveOpsBundleResponse, 'live_send_state'>;
   const fresh = (over: Partial<Parameters<typeof classifyControl>[0]> = {}) =>
     classifyControl({ isLoading: false, isError: false, isFetching: false, hasData: true, observedAtMs: NOW - 1_000, nowMs: NOW, ...over });
 
-  it('ignores the bundle plain boolean: with no control projection the switch is unanswered, not off', () => {
-    const bundle = { live_order_control: null, trading_control: null, live_send_enabled: false } as unknown as LiveOpsBundleResponse;
-    expect(bundleSendValue(bundle)).toBeNull();
-    const view = bundleSendReading(bundle, fresh(), NOW - 1_000);
-    expect(view).toMatchObject({ value: null, usable: false, why: 'unanswered' });
+  it.each([
+    ['ON', true],
+    ['OFF', false],
+    ['UNKNOWN', null],
+    ['SOMETHING_NEW', null],
+  ])('maps the server state %s to %s, and only ON and OFF to a value', (state, expected) => {
+    expect(bundleSendValue({ state } as never)).toBe(expected);
   });
 
-  it('reads the order control first, then the trading control', () => {
-    expect(bundleSendValue({ live_order_control: order(true), trading_control: order(false) })).toBe(true);
-    expect(bundleSendValue({ live_order_control: null, trading_control: order(false) })).toBe(false);
+  it('reads a bundle from an older server, with no answer, as unanswered and never off', () => {
+    const old = { live_send_enabled: false } as unknown as LiveOpsBundleResponse;
+    expect(bundleSendValue(old.live_send_state)).toBeNull();
+    expect(bundleSendReading(old, fresh(), NOW - 1_000)).toMatchObject({ value: null, usable: false, why: 'unanswered' });
+    expect(bundleSendReading({ live_send_state: null }, fresh(), NOW - 1_000)).toMatchObject({ value: null, why: 'unanswered' });
+  });
+
+  it('is an unanswered reading, not an off one, when the server says UNKNOWN', () => {
+    expect(bundleSendReading(answer('UNKNOWN'), fresh(), NOW - 1_000)).toMatchObject({ value: null, usable: false, why: 'unanswered' });
   });
 
   it('is a last known value, not a usable one, once the read failed or went stale', () => {
-    const bundle = { live_order_control: order(false), trading_control: null };
+    const bundle = answer('OFF');
     expect(bundleSendReading(bundle, fresh(), NOW - 1_000)).toMatchObject({ value: false, usable: true, why: null });
     expect(bundleSendReading(bundle, fresh({ isError: true }), NOW - 1_000)).toMatchObject({ value: false, usable: false, why: 'failed' });
     expect(bundleSendReading(bundle, fresh({ observedAtMs: NOW - 60_000 }), NOW - 60_000)).toMatchObject({ value: false, usable: false, why: 'stale' });
@@ -135,6 +144,29 @@ describe('the bundle as a reading of the switch', () => {
   });
 });
 
+describe('the evidence line', () => {
+  const status = (over: Record<string, unknown>) => ({ live_send_state: { state: 'ON', ...over } }) as Pick<LiveOpsBundleResponse, 'live_send_state'>;
+
+  it('names the control read and when it was taken', () => {
+    const e = sendEvidence(status({ source: 'LIVE_ORDER_CONTROL', observed_at_utc: '2026-12-10T03:00:00Z' }));
+    expect(e).toEqual({ text: 'LIVE_ORDER_CONTROL · 12-10 12:00:00 KST 관측', inferred: false });
+  });
+
+  it('says a value taken from the session readiness is inferred and not a control read', () => {
+    const e = sendEvidence(status({ state: 'OFF', source: 'SESSION_READINESS' }));
+    expect(e?.inferred).toBe(true);
+    expect(e?.text).toContain('추정한 값이며 제어 조회가 아닙니다');
+    expect(e?.text).toContain('SESSION_READINESS');
+  });
+
+  it('gives the code of an unknown answer, and says an older server sent nothing', () => {
+    const unknown = sendEvidence(status({ state: 'UNKNOWN', source: null, reason: 'CONTROL_UNAVAILABLE: no service' }));
+    expect(unknown?.text).toBe('서버가 알지 못함 · CONTROL_UNAVAILABLE');
+    expect(sendEvidence({ live_send_state: undefined })?.text).toContain('이전 버전의 서버');
+    expect(sendEvidence(null)).toBeNull();
+  });
+});
+
 describe('the session mode label', () => {
   it('words a switch with no current read as unknown, never as off', () => {
     expect(labelOfSessionMode('LIVE', null)).toBe('LIVE · 전송 미확인');
@@ -142,28 +174,5 @@ describe('the session mode label', () => {
     expect(labelOfSessionMode('LIVE', true)).toBe('LIVE · 전송 ON');
     expect(labelOfSessionMode('LIVE', false)).toBe('LIVE · 전송 OFF');
     expect(labelOfSessionMode('MOCK', null)).toBe('MOCK');
-  });
-});
-
-describe('a roster row worded by the server while the switch is unsettled', () => {
-  const row = (modeLabel: string, combinedLabel: string): RosterRowModel =>
-    ({
-      session: {} as never,
-      strategyName: 's',
-      sortRank: 2,
-      statusView: { glyph: 'ok', stateLabel: '실행 중', modeGlyph: null, modeLabel, combinedLabel, stopOnly: false, hasRowWarning: false, hasError: false },
-    }) as RosterRowModel;
-
-  it('replaces an OFF wording with the unverified one', () => {
-    const marked = markSendUnverified(row('LIVE · 전송 OFF', 'LIVE · 전송 OFF · 실행 중'));
-    expect(marked.statusView.modeLabel).toBe('LIVE · 전송 미확인');
-    expect(marked.statusView.combinedLabel).toBe('LIVE · 전송 미확인 · 실행 중');
-  });
-
-  it('leaves ON and MOCK rows as they are', () => {
-    const on = row('LIVE · 전송 ON', 'LIVE · 전송 ON · 실행 중');
-    expect(markSendUnverified(on)).toBe(on);
-    const mock = row('MOCK', 'MOCK · 실행 중');
-    expect(markSendUnverified(mock)).toBe(mock);
   });
 });

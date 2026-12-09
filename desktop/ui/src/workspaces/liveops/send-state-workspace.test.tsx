@@ -19,6 +19,11 @@ interface Server {
   bundleFails?: boolean;
   /** The bundle's own plain boolean, which says false for an unanswered service. */
   plain?: boolean;
+  /** A bundle from an older server: no `live_send_state` and no `roster_truncated`. */
+  older?: boolean;
+  /** The answer comes from the session's readiness, not from a control read. */
+  readiness?: boolean;
+  rosterTruncated?: boolean;
 }
 
 const controlOf = (enabled: boolean, latched = false) => ({
@@ -38,6 +43,18 @@ function bundleOf(server: Server) {
     server_kst_date: '2026-12-10',
     server_utc_date: '2026-12-10',
     live_send_enabled: server.plain ?? server.bundleOrder?.enabled ?? false,
+    ...(server.older
+      ? {}
+      : {
+          live_send_state: server.bundleOrder
+            ? {
+                state: server.bundleOrder.enabled ? 'ON' : 'OFF',
+                source: server.readiness ? 'SESSION_READINESS' : 'LIVE_ORDER_CONTROL',
+                observed_at_utc: server.readiness ? undefined : '2026-12-10T03:00:00Z',
+              }
+            : { state: 'UNKNOWN', reason: 'CONTROL_UNAVAILABLE: no trading or live-order control service answered in this process' },
+          roster_truncated: server.rosterTruncated ?? false,
+        }),
     emergency_latched: server.bundleOrder?.latched ?? false,
     trading_control: null,
     live_order_control: server.bundleOrder ? controlOf(server.bundleOrder.enabled, server.bundleOrder.latched) : null,
@@ -119,7 +136,7 @@ describe('the LIVE workspace send badge', () => {
 
   it('is unknown, saying the server did not answer, when neither read has a value', async () => {
     mount({ shell: undefined, bundleOrder: null, plain: false });
-    await waitFor(() => expect(detail()).toHaveTextContent('상단 조회 실패 · 이 화면 서버가 값을 주지 않음'));
+    await waitFor(() => expect(detail()).toHaveTextContent('상단 조회 실패 · 이 화면 서버가 알지 못함'));
     expect(badge()).toHaveAttribute('data-kind', 'unknown');
     expect(badge()).not.toHaveTextContent('OFF');
   });
@@ -150,5 +167,19 @@ describe('the LIVE workspace send badge', () => {
     mount({ shell: { enabled: true, latched: true }, bundleOrder: { enabled: true, latched: false } });
     await settled('latched');
     expect(badge()).toHaveTextContent('긴급 정지 발동');
+  });
+
+  it('shows no truncation line for a complete roster and the plain line when the server says it was cut short', async () => {
+    mount({ shell: { enabled: true }, bundleOrder: { enabled: true } });
+    await settled('on');
+    expect(screen.queryByTestId('roster-truncated')).toBeNull();
+    expect(screen.queryByTestId('roster-completeness-unknown')).toBeNull();
+  });
+
+  it('says more LIVE sessions exist when roster_truncated is true', async () => {
+    mount({ shell: { enabled: true }, bundleOrder: { enabled: true }, rosterTruncated: true });
+    const line = await screen.findByTestId('roster-truncated');
+    expect(line).toHaveTextContent('실거래 세션이 더 있습니다. 최근 100개만 표시합니다.');
+    expect(line.className).toContain('text-[var(--warn)]');
   });
 });
