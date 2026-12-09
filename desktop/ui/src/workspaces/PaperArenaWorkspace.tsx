@@ -1,15 +1,6 @@
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  Activity,
-  CheckCircle2,
-  Pause,
-  Play,
-  Radio,
-  RefreshCw,
-  Square,
-  Trash2,
-} from 'lucide-react';
+import { Pause, Play, Radio, RefreshCw, Square } from 'lucide-react';
 import type {
   PaperMarketOverviewDto,
   PaperOverviewResponse,
@@ -17,14 +8,9 @@ import type {
   PaperSessionView,
 } from '@/lib/contracts';
 import { McpToolError } from '@/lib/api';
-import {
-  formatPercentFromRatio,
-  formatUtcShort,
-  makeRequestId,
-} from '@/lib/decimal';
+import { formatClock, formatPercentFromRatio, makeRequestId } from '@/lib/decimal';
 import { useWorkbench } from '@/state/workbench';
 import {
-  EmptyState,
   ErrorBanner,
   MoneyValue,
   OfflineGuardBanner,
@@ -32,6 +18,12 @@ import {
   StatusBadge,
   type BadgeTone,
 } from '@/components/ui/Primitives';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { DirectionValue } from '@/components/ui/DirectionValue';
+import { EvidenceLine } from '@/components/ui/EvidenceLine';
+import { OverflowMenu, type OverflowMenuItem } from '@/components/ui/OverflowMenu';
+import { deriveQueryStatus, QueryState } from '@/components/ui/QueryState';
+import { StatusGlyph } from '@/components/ui/StatusGlyph';
 
 function toBadgeTone(tone: string): BadgeTone {
   if (tone === 'ok' || tone === 'warn' || tone === 'err' || tone === 'info') {
@@ -43,13 +35,13 @@ function toBadgeTone(tone: string): BadgeTone {
 function formatAgeSecondsKo(iso: string | null | undefined): string {
   if (!iso) return '수신 대기';
   const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) return formatUtcShort(iso);
+  if (!Number.isFinite(ms)) return formatClock(iso);
   const diffSec = Math.max(0, (Date.now() - ms) / 1000);
   if (diffSec < 60) return `${diffSec.toFixed(1)}초 전`;
   if (diffSec < 3600) {
     return `${Math.floor(diffSec / 60)}분 ${Math.round(diffSec % 60)}초 전`;
   }
-  return formatUtcShort(iso);
+  return formatClock(iso);
 }
 
 /** Minimal fallback adapter used ONLY when unit-test mocks do not implement `/desktop/ui/paper-overview`. */
@@ -96,6 +88,10 @@ export function PaperArenaWorkspace() {
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [unknownRequestId, setUnknownRequestId] = useState<string | null>(null);
+  // Tier T2: each destructive action names what it will do and to how many before it runs.
+  const [confirm, setConfirm] = useState<
+    { kind: 'stop-all' } | { kind: 'prune-stopped' } | { kind: 'delete'; entry: PaperSessionOverviewDto } | null
+  >(null);
 
   const overviewQuery = useQuery<PaperOverviewResponse>({
     queryKey: ['paper-sessions', client?.getBaseUrl()],
@@ -273,156 +269,142 @@ export function PaperArenaWorkspace() {
     }
   };
 
-  const bannerTone = wsBanner?.tone ?? 'muted';
-  const bannerBoxClass =
-    bannerTone === 'warn'
-      ? 'border-[var(--warning)]/60 bg-[var(--warning)]/8'
-      : bannerTone === 'ok'
-        ? 'border-[var(--success)]/40 bg-[var(--card)]'
-        : bannerTone === 'err'
-          ? 'border-[var(--error)]/50 bg-[var(--error)]/8'
-          : 'border-[var(--border)] bg-[var(--card)]';
-  const bannerDotClass =
-    bannerTone === 'warn'
-      ? 'bg-[var(--warning)]'
-      : bannerTone === 'ok'
-        ? 'bg-[var(--success)]'
-        : bannerTone === 'err'
-          ? 'bg-[var(--error)]'
-          : 'bg-[var(--muted-foreground)]';
+  const overviewStatus = deriveQueryStatus({
+    isPending: overviewQuery.isPending,
+    isError: overviewQuery.isError,
+    hasData: overview !== null,
+    isEmpty: overview !== null && sessionEntries.length === 0,
+  });
+  const retryOverview = () => void overviewQuery.refetch();
+
+  const closeConfirm = () => setConfirm(null);
+  const runConfirmed = async () => {
+    const pending = confirm;
+    if (!pending) return;
+    if (pending.kind === 'stop-all') await handleStopAllSessions();
+    else if (pending.kind === 'prune-stopped') await handlePruneStoppedSessions();
+    else await handleDeleteSession(pending.entry);
+    setConfirm(null);
+  };
+
+  // One feed line, read from the same banner projection as before. It never says "조회 중"
+  // once the read has failed.
+  const feed = (() => {
+    if (overviewStatus === 'error' && !wsBanner) {
+      return { glyph: 'unknown' as const, text: '시세 연결 상태를 확인하지 못했습니다', tone: 'text-[var(--muted-foreground)]' };
+    }
+    if (!wsBanner) {
+      return { glyph: 'progress' as const, text: '시세 연결 상태 조회 중', tone: 'text-[var(--muted-foreground)]' };
+    }
+    const glyph =
+      wsBanner.tone === 'ok' ? 'ok' : wsBanner.tone === 'warn' ? 'stale' : wsBanner.tone === 'err' ? 'error' : 'off';
+    return { glyph: glyph as 'ok' | 'stale' | 'error' | 'off', text: wsBanner.headline_ko, tone: 'text-[var(--foreground)]' };
+  })();
+
+  const confirmCopy = (() => {
+    if (!confirm) return null;
+    if (confirm.kind === 'stop-all') {
+      return {
+        title: '진행 중인 모의투자 세션을 모두 종료',
+        description: '종료한 모의투자 세션은 다시 시작할 수 없습니다. 기록은 남습니다.',
+        count: activeCount,
+        confirmLabel: `세션 ${activeCount}건 종료`,
+        irreversible: '종료한 세션은 재개할 수 없습니다.',
+      };
+    }
+    if (confirm.kind === 'prune-stopped') {
+      return {
+        title: '종료된 모의투자 세션을 모두 삭제',
+        description: '종료된 모의투자 세션과 그 기록을 이 기기에서 지웁니다. 실주문과 실계좌에는 영향이 없습니다.',
+        count: stoppedCount,
+        confirmLabel: `세션 ${stoppedCount}건 삭제`,
+        irreversible: '삭제한 세션과 기록은 되돌릴 수 없습니다.',
+      };
+    }
+    return {
+      title: '모의투자 세션 삭제',
+      description: `${confirm.entry.strategy_name} · ${confirm.entry.session.session_id}`,
+      count: 1,
+      confirmLabel: '세션 1건 삭제',
+      irreversible: '삭제한 세션과 기록은 되돌릴 수 없습니다.',
+    };
+  })();
+
+  const rosterMenu: OverflowMenuItem[] = [
+    {
+      label: `진행 중 세션 전체 종료 (${activeCount}건)`,
+      onSelect: () => setConfirm({ kind: 'stop-all' }),
+      disabled: busy || activeCount === 0,
+    },
+    {
+      label: `종료된 세션 전체 삭제 (${stoppedCount}건)`,
+      onSelect: () => setConfirm({ kind: 'prune-stopped' }),
+      disabled: busy || stoppedCount === 0,
+      danger: true,
+    },
+  ];
+
+  const controlsLocked = busy || Boolean(unknownRequestId);
 
   return (
-    <section className="flex-1 flex flex-col min-h-0 overflow-hidden text-xs">
-      {/* Header */}
-      <div className="shrink-0 px-4 py-2 bg-[var(--card)] border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <h1 className="text-sm font-semibold">모의투자</h1>
+    <section className="flex-1 flex flex-col min-h-0 overflow-hidden text-body">
+      {/* Header: identity and refresh only. Destructive actions live in the roster and session menus. */}
+      <div className="shrink-0 h-11 px-4 bg-[var(--card)] border-b border-[var(--border)] flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <h1 className="text-section font-semibold">모의투자</h1>
           <StatusBadge tone="info">VIRTUAL / SIMULATED · 실주문 없음</StatusBadge>
-          <span className="text-[11px] text-[var(--muted-foreground)] hidden sm:inline">
-            실시간 Upbit WebSocket 수신 · 단절 시 REST 자동 보충
-          </span>
         </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          {activeCount > 0 ? (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleStopAllSessions()}
-              className="h-7 px-2.5 rounded badge-warn inline-flex items-center gap-1 disabled:opacity-40"
-            >
-              <Square className="w-3 h-3" />
-              <span>전체 일괄 종료</span>
-            </button>
-          ) : null}
-          {stoppedCount > 0 ? (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handlePruneStoppedSessions()}
-              className="h-7 px-2.5 rounded badge-err inline-flex items-center gap-1 disabled:opacity-40"
-            >
-              <Trash2 className="w-3 h-3" />
-              <span>종료 세션 일괄 삭제</span>
-            </button>
-          ) : null}
-          <button
-            type="button"
-            onClick={() => {
-              void overviewQuery.refetch();
-              pushToast('모의투자 세션 현황을 새로고침했습니다.', 'info');
-            }}
-            className="h-7 px-2.5 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] inline-flex items-center gap-1"
-            title="새로고침"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>새로고침</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Top Real-time WebSocket <-> REST Continuity Banner (100% Backend DTO) */}
-      <div className="shrink-0 px-4 pt-3">
-        <div
-          aria-label="실시간 시세 및 단절 자동 복구 상태"
-          className={`rounded-md border px-3.5 py-2.5 space-y-2 ${bannerBoxClass}`}
+        <button
+          type="button"
+          onClick={() => {
+            void overviewQuery.refetch();
+            pushToast('모의투자 세션 현황을 새로고침했습니다.', 'info');
+          }}
+          className="h-7 px-2.5 rounded border border-[var(--border-strong)] bg-[var(--background)] hover:border-[var(--primary)] inline-flex items-center gap-1 text-caption"
+          title="새로고침"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <span
-                aria-hidden="true"
-                className={`w-2.5 h-2.5 rounded-full shrink-0 ${bannerDotClass} ${
-                  wsBanner?.pulse ? 'animate-pulse' : ''
-                }`}
-              />
-              {wsBanner ? (
-                <div
-                  className={
-                    bannerTone === 'muted'
-                      ? 'text-[var(--muted-foreground)]'
-                      : 'font-medium text-[var(--foreground)]'
-                  }
-                >
-                  {wsBanner.headline_ko}
-                  {wsBanner.recovery_pages_scanned != null && wsBanner.recovery_page_limit != null ? (
-                    <span className="num text-[var(--warning)] font-semibold">
-                      {' '}
-                      (스캔 {wsBanner.recovery_pages_scanned}/{wsBanner.recovery_page_limit} 페이지)
-                    </span>
-                  ) : bannerTone === 'ok' ? (
-                    <>
-                      {' · '}마지막 수신{' '}
-                      <span className="num font-semibold text-[var(--success)]">
-                        {formatAgeSecondsKo(wsBanner.last_received_at_utc)}
-                      </span>
-                      {' · '}최근 1분{' '}
-                      <span className="num font-semibold text-[var(--primary)]">
-                        {wsBanner.events_last_60s}건
-                      </span>{' '}
-                      유입
-                    </>
-                  ) : null}
-                </div>
-              ) : (
-                <div className="text-[var(--muted-foreground)]">실시간 시세 상태 조회 중…</div>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setWsDrawerOpen(true)}
-              className="h-6 px-2 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] text-[11px] inline-flex items-center gap-1 shrink-0"
-            >
-              <Radio className="w-3 h-3 text-[var(--primary)]" />
-              <span>WS 상세 모니터</span>
-            </button>
-          </div>
-
-          {recentReconnects.length > 0 ? (
-            <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[var(--border)]/70">
-              {recentReconnects.map((sample, idx) => (
-                <span
-                  key={`${sample.disconnected_at_utc}-${idx}`}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--background)] border border-[var(--border)] text-[11px] text-[var(--muted-foreground)]"
-                >
-                  <CheckCircle2 className="w-3 h-3 text-[var(--success)] shrink-0" />
-                  <span>
-                    단절 복구 완료: {sample.disconnected_hm_kst} 끊김 ({sample.duration_ko} 소요) →
-                    REST 확정봉 보충 후 실시간 WS 재개
-                  </span>
-                </span>
-              ))}
-            </div>
-          ) : null}
-        </div>
+          <RefreshCw className="w-3.5 h-3.5" />
+          <span>새로고침</span>
+        </button>
       </div>
 
-      {/* Ambiguous write recovery banner */}
+      {/* The single feed line. */}
+      <div
+        aria-label="실시간 시세 및 단절 자동 복구 상태"
+        data-testid="paper-feed-line"
+        className="shrink-0 px-4 py-1.5 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-x-3 gap-y-1"
+      >
+        <p className={`min-w-0 text-body ${feed.tone}`}>
+          <StatusGlyph kind={feed.glyph} label={feed.text} className="items-start [&>span:last-child]:whitespace-normal" />
+          {wsBanner && wsBanner.recovery_pages_scanned != null && wsBanner.recovery_page_limit != null ? (
+            <span className="num text-[var(--warn)] font-semibold">
+              {' '}
+              (스캔 {wsBanner.recovery_pages_scanned}/{wsBanner.recovery_page_limit} 페이지)
+            </span>
+          ) : wsBanner && wsBanner.tone === 'ok' ? (
+            <span className="text-[var(--muted-foreground)]">
+              {' · '}마지막 수신 <span className="num">{formatAgeSecondsKo(wsBanner.last_received_at_utc)}</span>
+              {' · '}최근 1분 <span className="num">{wsBanner.events_last_60s}건</span> 유입
+            </span>
+          ) : null}
+        </p>
+        <button
+          type="button"
+          onClick={() => setWsDrawerOpen(true)}
+          className="h-6 px-2 rounded border border-[var(--border-strong)] bg-[var(--background)] hover:border-[var(--primary)] text-caption inline-flex items-center gap-1 shrink-0"
+        >
+          <Radio className="w-3 h-3 text-[var(--primary)]" />
+          <span>연결 상태 보기</span>
+        </button>
+      </div>
+
+      {/* Ambiguous write recovery */}
       {unknownRequestId ? (
         <div className="px-4 pt-2.5 shrink-0">
           <div className="p-2.5 rounded badge-warn flex flex-wrap items-center justify-between gap-2">
             <div className="space-y-0.5">
               <div className="font-semibold">직전 세션 제어 요청의 서버 반영 여부를 확인하지 못했습니다</div>
-              <div className="num text-[11px]">
+              <div className="num text-caption">
                 요청 ID: {unknownRequestId} — 다시 조작하기 전에 서버 상태를 동기화하세요.
               </div>
             </div>
@@ -430,7 +412,7 @@ export function PaperArenaWorkspace() {
               type="button"
               disabled={busy}
               onClick={() => void handleReadbackRecovery()}
-              className="h-7 px-3 rounded border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] font-medium"
+              className="h-7 px-3 rounded border border-[var(--border-strong)] bg-[var(--card)] text-[var(--foreground)] font-medium"
             >
               서버 상태 재확인
             </button>
@@ -444,19 +426,24 @@ export function PaperArenaWorkspace() {
         </div>
       ) : null}
 
-      {/* Main Split: Session List + Selected Session Dashboard */}
-      <div className="flex-1 flex min-h-0 overflow-hidden mt-3 border-t border-[var(--border)]">
-        {/* Left Paper Sessions List */}
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        {/* Roster */}
         <aside className="w-64 shrink-0 border-r border-[var(--border)] bg-[var(--content)] flex flex-col overflow-hidden">
-          <div className="px-3 py-2 border-b border-[var(--border)] flex items-center justify-between">
+          <div className="h-9 px-3 border-b border-[var(--border)] flex items-center justify-between">
             <span className="font-semibold">모의투자 세션</span>
-            <span className="num text-[var(--muted-foreground)]">{sessionEntries.length}건</span>
+            <span className="num text-[var(--muted-foreground)]">
+              {overview ? `${sessionEntries.length}건` : '—'}
+            </span>
           </div>
           <div className="flex-1 overflow-y-auto scroll-thin p-2 space-y-1.5">
             {sessionEntries.length === 0 ? (
-              <div className="p-3 text-center text-[var(--muted-foreground)]">
-                실행 중인 모의투자 없음
-              </div>
+              <QueryState
+                status={overviewStatus === 'ready' ? 'empty' : overviewStatus}
+                subject="세션 목록"
+                onRetry={retryOverview}
+                skeletonRows={2}
+                empty={{ title: '모의투자 세션 없음', description: '실행 중이거나 종료된 모의투자가 없습니다.' }}
+              />
             ) : (
               sessionEntries.map((entry) => {
                 const s = entry.session;
@@ -469,17 +456,15 @@ export function PaperArenaWorkspace() {
                     className="session-card w-full text-left p-2.5 rounded border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] space-y-1"
                   >
                     <div className="flex items-center justify-between gap-1.5">
-                      <span className="font-semibold text-[var(--foreground)] truncate">
-                        {entry.strategy_name}
-                      </span>
+                      <span className="font-semibold text-[var(--foreground)] truncate">{entry.strategy_name}</span>
                       <StatusBadge tone={toBadgeTone(entry.state_tone)} mono={false}>
                         {entry.state_label_ko}
                       </StatusBadge>
                     </div>
-                    <div className="text-[11px] text-[var(--muted-foreground)] truncate">
+                    <div className="text-caption text-[var(--meta)] truncate">
                       {s.markets.map((m) => m.market).join(', ')} · {entry.interval_label_ko}
                     </div>
-                    <div className="text-[10px] text-[var(--muted-foreground)]/80 num truncate">
+                    <div className="text-caption text-[var(--meta)] num truncate">
                       {s.session_id.length > 22 ? `${s.session_id.slice(0, 22)}…` : s.session_id}
                     </div>
                   </button>
@@ -487,24 +472,46 @@ export function PaperArenaWorkspace() {
               })
             )}
           </div>
+          {overview ? (
+            <div className="shrink-0 h-10 px-2 border-t border-[var(--border)] flex items-center justify-between gap-2">
+              <span className="text-caption text-[var(--meta)] num">
+                진행 중 {activeCount} · 종료 {stoppedCount}
+              </span>
+              <OverflowMenu label="세션 목록 정리" items={rosterMenu} placement="up" />
+            </div>
+          ) : null}
         </aside>
 
-        {/* Right Selected Session Detail */}
-        <div className="flex-1 min-w-0 overflow-y-auto scroll-thin p-4 space-y-4">
+        {/* Selected session */}
+        <div className="flex-1 min-w-0 overflow-y-auto scroll-thin p-4 space-y-3">
           {!activeEntry || !activeSession ? (
-            <EmptyState
-              title="실행 중인 실시간 모의투자가 없습니다"
-              description="실행 중인 실시간 모의투자가 없습니다. AI 에이전트(MCP)에게 전략의 실시간 모의투자를 요청하면 Upbit WebSocket 시세(단절 시 REST 자동 보충)로 이곳에서 즉시 관제됩니다."
+            <QueryState
+              status={overviewStatus === 'ready' || overviewStatus === 'empty' ? 'empty' : overviewStatus}
+              subject="모의투자 세션"
+              onRetry={retryOverview}
+              empty={{
+                title: '실행 중인 실시간 모의투자가 없습니다',
+                description:
+                  'AI 에이전트(MCP)에게 전략의 실시간 모의투자를 요청하면 Upbit WebSocket 시세(단절 시 REST 자동 보충)로 이곳에서 관제됩니다.',
+              }}
             />
           ) : (
             <>
-              {/* Active Session Summary & Controls */}
-              <div className="bg-[var(--card)] border border-[var(--border)] rounded-md p-3.5 flex flex-wrap items-center justify-between gap-3">
-                <div className="space-y-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-semibold text-[var(--foreground)]">
-                      {activeEntry.strategy_name}
-                    </span>
+              {overviewQuery.isError ? (
+                <QueryState
+                  status="error"
+                  hasData
+                  subject="모의투자 세션"
+                  error={overviewQuery.error}
+                  lastKnownAtMs={overviewQuery.dataUpdatedAt || null}
+                  onRetry={retryOverview}
+                />
+              ) : null}
+              {/* Session summary and controls */}
+              <div className="bg-[var(--card)] border border-[var(--border)] rounded-md px-3.5 py-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <span className="text-section font-semibold text-[var(--foreground)]">{activeEntry.strategy_name}</span>
                     <StatusBadge tone={toBadgeTone(activeEntry.state_tone)} mono={false}>
                       {activeEntry.state_label_ko}
                     </StatusBadge>
@@ -512,79 +519,98 @@ export function PaperArenaWorkspace() {
                       {activeEntry.interval_label_ko}
                     </StatusBadge>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--muted-foreground)]">
-                    <span>마켓 {activeSession.markets.length}개</span>
-                    <span>·</span>
-                    <span>시작 {formatUtcShort(activeSession.started_at)}</span>
-                    {activeEntry.rules_summary ? (
-                      <>
-                        <span>·</span>
-                        <span className="truncate">{activeEntry.rules_summary}</span>
-                      </>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {activeSession.state === 'RUNNING' ? (
+                      <button
+                        type="button"
+                        disabled={controlsLocked}
+                        onClick={() => void handleLifecycle('pause')}
+                        className="h-7 px-2.5 rounded border border-[var(--border-strong)] bg-[var(--background)] hover:border-[var(--primary)] inline-flex items-center gap-1 disabled:opacity-40"
+                      >
+                        <Pause className="w-3 h-3" />
+                        <span>일시정지</span>
+                      </button>
                     ) : null}
-                    <span>·</span>
-                    <span className="num text-[10px]">{activeSession.session_id}</span>
+                    {activeSession.state === 'PAUSED' ? (
+                      <button
+                        type="button"
+                        disabled={controlsLocked}
+                        onClick={() => void handleLifecycle('resume')}
+                        className="h-7 px-2.5 rounded badge-info inline-flex items-center gap-1 disabled:opacity-40"
+                      >
+                        <Play className="w-3 h-3" />
+                        <span>재개</span>
+                      </button>
+                    ) : null}
+                    {activeSession.state !== 'STOPPED' ? (
+                      <button
+                        type="button"
+                        disabled={controlsLocked}
+                        onClick={() => void handleLifecycle('stop')}
+                        className="h-7 px-2.5 rounded badge-warn inline-flex items-center gap-1 disabled:opacity-40"
+                      >
+                        <Square className="w-3 h-3" />
+                        <span>종료</span>
+                      </button>
+                    ) : null}
+                    <OverflowMenu
+                      label="세션 관리"
+                      items={[
+                        {
+                          label: '세션 삭제…',
+                          onSelect: () => setConfirm({ kind: 'delete', entry: activeEntry }),
+                          disabled: controlsLocked,
+                          danger: true,
+                        },
+                      ]}
+                    />
                   </div>
                 </div>
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {activeSession.state === 'RUNNING' ? (
-                    <button
-                      type="button"
-                      disabled={busy || Boolean(unknownRequestId)}
-                      onClick={() => void handleLifecycle('pause')}
-                      className="h-7 px-2.5 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] inline-flex items-center gap-1 disabled:opacity-40"
-                    >
-                      <Pause className="w-3 h-3" />
-                      <span>일시정지</span>
-                    </button>
-                  ) : null}
-                  {activeSession.state === 'PAUSED' ? (
-                    <button
-                      type="button"
-                      disabled={busy || Boolean(unknownRequestId)}
-                      onClick={() => void handleLifecycle('resume')}
-                      className="h-7 px-2.5 rounded badge-info inline-flex items-center gap-1 disabled:opacity-40"
-                    >
-                      <Play className="w-3 h-3" />
-                      <span>재개</span>
-                    </button>
-                  ) : null}
-                  {activeSession.state !== 'STOPPED' ? (
-                    <button
-                      type="button"
-                      disabled={busy || Boolean(unknownRequestId)}
-                      onClick={() => void handleLifecycle('stop')}
-                      className="h-7 px-2.5 rounded badge-warn inline-flex items-center gap-1 disabled:opacity-40"
-                    >
-                      <Square className="w-3 h-3" />
-                      <span>종료</span>
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    disabled={busy || Boolean(unknownRequestId)}
-                    onClick={() => void handleDeleteSession(activeEntry)}
-                    className="h-7 px-2.5 rounded badge-err inline-flex items-center gap-1 disabled:opacity-40"
-                    title="모의투자 세션 삭제"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                    <span>삭제</span>
-                  </button>
-                </div>
+                <EvidenceLine
+                  fields={[
+                    { label: '세션', value: activeSession.session_id, mono: true },
+                    {
+                      label: '정책',
+                      value: `${activeSession.policy_ref.policy_id}@${activeSession.policy_ref.revision_id}`,
+                      mono: true,
+                    },
+                    { label: '시작', at: activeSession.started_at },
+                    { label: '마지막 판단', at: activeSession.last_evaluated_at },
+                  ]}
+                  receivedAt={overviewQuery.dataUpdatedAt > 0 ? new Date(overviewQuery.dataUpdatedAt).toISOString() : null}
+                  stale={overviewQuery.isError}
+                />
+                {activeEntry.rules_summary ? (
+                  <p className="text-caption text-[var(--muted-foreground)]" title={activeEntry.rules_summary}>
+                    규칙 · {activeEntry.rules_summary}
+                  </p>
+                ) : null}
               </div>
 
-              {/* Per-Market Virtual Account Cards */}
-              <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
-                {activeSession.markets.map((mkt) => {
-                  const mv = marketViewByMarket.get(mkt.market);
-                  const recovery = mv?.recovery_progress ?? null;
-                  const lastRealtimeAt = mv?.last_ws_received_at_utc ?? mkt.last_source_event_at;
-
-                  return (
-                    <div
-                      key={mkt.market}
-                      onClick={() =>
+              {/* Virtual account per market: one row each, so figures line up. */}
+              <section aria-label="마켓별 가상 계좌" className="rounded-md border border-[var(--border)] bg-[var(--card)] overflow-x-auto scroll-thin">
+                <table className="w-full border-collapse text-left text-body">
+                  <thead className="text-caption text-[var(--meta)] whitespace-nowrap">
+                    <tr className="h-8 border-b border-[var(--border)]">
+                      <th className="px-3 font-medium">마켓</th>
+                      <th className="px-2 font-medium">시세 상태</th>
+                      <th className="px-2 font-medium text-right">가상 평가자산</th>
+                      <th className="px-2 font-medium text-right">실현 손익</th>
+                      <th className="px-2 font-medium text-right">미실현 손익</th>
+                      <th className="px-2 font-medium text-right">보유 수량</th>
+                      <th className="px-2 font-medium text-right">낙폭 (MDD)</th>
+                      <th className="px-2 font-medium text-right">가상 체결</th>
+                      <th className="px-2 font-medium">최근 확정봉 (KST)</th>
+                      <th className="px-3 font-medium">마지막 실시간 수신</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {activeSession.markets.map((mkt) => {
+                      const mv = marketViewByMarket.get(mkt.market);
+                      const recovery = mv?.recovery_progress ?? null;
+                      const lastRealtimeAt = mv?.last_ws_received_at_utc ?? mkt.last_source_event_at;
+                      const inspect = () =>
                         inspectEvidence({
                           kind: '모의투자 마켓 계좌',
                           title: `${activeEntry.strategy_name} · ${mkt.market}`,
@@ -598,90 +624,97 @@ export function PaperArenaWorkspace() {
                             detail: mkt.verification.reason,
                           },
                           rawJson: { market: mkt, market_view: mv ?? null },
-                        })
-                      }
-                      className="bg-[var(--card)] border border-[var(--border)] hover:border-[var(--primary)] rounded-md p-3.5 space-y-3 cursor-pointer transition-colors"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="font-semibold text-sm num text-[var(--foreground)]">
-                            {mkt.market}
-                          </span>
-                          <StatusBadge tone="muted" mono={false}>
-                            {activeEntry.interval_label_ko}
-                          </StatusBadge>
-                        </div>
-                        <StatusBadge tone={toBadgeTone(mv?.ws_status_tone ?? 'muted')} mono={false}>
-                          {mv?.ws_status_label_ko ?? '—'}
-                        </StatusBadge>
-                      </div>
+                        });
+                      return (
+                        <Fragment key={mkt.market}>
+                          <tr className="h-10 border-b border-[var(--border)] align-middle">
+                            <td className="px-3 whitespace-nowrap">
+                              <button type="button" onClick={inspect} title="근거 보기" className="num font-semibold hover:underline">
+                                {mkt.market}
+                              </button>
+                            </td>
+                            <td className="px-2 whitespace-nowrap">
+                              <StatusBadge tone={toBadgeTone(mv?.ws_status_tone ?? 'muted')} mono={false}>
+                                {mv?.ws_status_label_ko ?? '—'}
+                              </StatusBadge>
+                            </td>
+                            <td className="px-2 text-right whitespace-nowrap">
+                              <MoneyValue value={mkt.equity} decimals={0} className="font-semibold" />
+                              {mv?.return_ratio ? (
+                                <span className="ml-1.5">
+                                  <DirectionValue ratio={mv.return_ratio} className="text-caption" />
+                                </span>
+                              ) : null}
+                            </td>
+                            <td className="px-2 text-right whitespace-nowrap">
+                              <MoneyValue value={mkt.realized_pnl} decimals={2} signed colored />
+                            </td>
+                            <td className="px-2 text-right whitespace-nowrap">
+                              <MoneyValue value={mkt.unrealized_pnl} decimals={2} signed colored />
+                            </td>
+                            <td className="px-2 text-right whitespace-nowrap">
+                              <QtyValue value={mkt.quantity} maxDecimals={6} />
+                            </td>
+                            <td className="px-2 text-right whitespace-nowrap num">
+                              {formatPercentFromRatio(mkt.drawdown_fraction)}
+                            </td>
+                            <td className="px-2 text-right whitespace-nowrap num">{mkt.fill_count}회</td>
+                            <td className="px-2 whitespace-nowrap num">{formatClock(mkt.last_finalized_candle_at)}</td>
+                            <td className="px-3 whitespace-nowrap num">
+                              {formatAgeSecondsKo(lastRealtimeAt)}
+                            </td>
+                          </tr>
+                          {recovery ? (
+                            <tr className="border-b border-[var(--border)]">
+                              <td colSpan={10} className="px-3 py-1.5 bg-[var(--warn-tint)] shadow-[inset_3px_0_0_0_var(--warn)]">
+                                <StatusGlyph kind="stale" label="끊긴 시간 구간 REST 캔들 보충 진행 중" className="font-semibold" />
+                                <span className="num text-caption text-[var(--muted-foreground)]">
+                                  {' · '}스캔 {recovery.pages_scanned}/{recovery.page_limit} 페이지 · {recovery.rows_scanned}행
+                                  {recovery.pending_absence_confirmation ? ' · 거래소 공백 확인 대기' : ''}
+                                </span>
+                              </td>
+                            </tr>
+                          ) : null}
+                        </Fragment>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </section>
 
-                      <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-[11px]">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[var(--muted-foreground)]">가상 평가자산</span>
-                          <span className="inline-flex items-center gap-1.5">
-                            <MoneyValue value={mkt.equity} decimals={0} className="font-semibold" />
-                            {mv?.return_ratio ? (
-                              <span className="num text-[10px] text-[var(--muted-foreground)]">
-                                ({formatPercentFromRatio(mv.return_ratio, { signed: true })})
-                              </span>
-                            ) : null}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[var(--muted-foreground)]">실현 손익</span>
-                          <MoneyValue value={mkt.realized_pnl} decimals={2} signed colored />
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[var(--muted-foreground)]">미실현 손익</span>
-                          <MoneyValue value={mkt.unrealized_pnl} decimals={2} signed colored />
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[var(--muted-foreground)]">보유 수량</span>
-                          <QtyValue value={mkt.quantity} maxDecimals={6} />
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[var(--muted-foreground)]">낙폭 (MDD)</span>
-                          <span className="num">
-                            {formatPercentFromRatio(mkt.drawdown_fraction)}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[var(--muted-foreground)]">가상 체결</span>
-                          <span className="num">{mkt.fill_count}회</span>
-                        </div>
-                      </div>
-
-                      <div className="pt-2 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--muted-foreground)]">
-                        <span className="num">
-                          최근 확정봉: {formatUtcShort(mkt.last_finalized_candle_at)}
-                        </span>
-                        <span className="inline-flex items-center gap-1 num">
-                          <Activity className="w-3 h-3 text-[var(--primary)]" />
-                          <span>마지막 실시간 수신: {formatAgeSecondsKo(lastRealtimeAt)}</span>
-                        </span>
-                      </div>
-
-                      {recovery ? (
-                        <div className="p-2 rounded badge-warn text-[11px] space-y-0.5">
-                          <div className="font-semibold">
-                            끊긴 시간 구간 REST 캔들 보충 진행 중
-                          </div>
-                          <div className="num">
-                            스캔 {recovery.pages_scanned}/{recovery.page_limit} 페이지 ·{' '}
-                            {recovery.rows_scanned}행
-                            {recovery.pending_absence_confirmation ? ' · 거래소 공백 확인 대기' : ''}
-                          </div>
-                        </div>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </div>
+              {recentReconnects.length > 0 ? (
+                <section aria-label="최근 단절 복구" className="space-y-1">
+                  <h2 className="text-section font-semibold">최근 단절 복구</h2>
+                  <ul className="space-y-1 text-caption text-[var(--muted-foreground)]">
+                    {recentReconnects.map((sample, idx) => (
+                      <li key={`${sample.disconnected_at_utc}-${idx}`}>
+                        <StatusGlyph
+                          kind="ok"
+                          label={`단절 복구 완료: ${sample.disconnected_hm_kst} 끊김 (${sample.duration_ko} 소요) → REST 확정봉 보충 후 실시간 WS 재개`}
+                        />
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ) : null}
             </>
           )}
         </div>
       </div>
+
+      {confirmCopy ? (
+        <ConfirmDialog
+          open
+          title={confirmCopy.title}
+          description={confirmCopy.description}
+          count={confirmCopy.count}
+          confirmLabel={confirmCopy.confirmLabel}
+          irreversible={confirmCopy.irreversible}
+          busy={busy}
+          onConfirm={() => void runConfirmed()}
+          onClose={closeConfirm}
+        />
+      ) : null}
     </section>
   );
 }

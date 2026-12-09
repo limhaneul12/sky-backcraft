@@ -1661,13 +1661,24 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
     expect(screen.getAllByText('ETH 스윙 전략').length).toBeGreaterThan(0);
     expect(screen.getByText('REST 구간 보충 중')).toBeInTheDocument();
 
-    // 1-trip stop-all without client-side paper_session_write loop
-    fireEvent.click(screen.getByRole('button', { name: '전체 일괄 종료' }));
+    // 1-trip stop-all without client-side paper_session_write loop. It lives in the roster menu
+    // and names the count in a confirmation before anything is sent.
+    fireEvent.click(screen.getByRole('button', { name: '세션 목록 정리' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /진행 중 세션 전체 종료 \(1건\)/ }));
+    expect(stopAllCalls).toBe(0);
+    const stopDialog = screen.getByRole('dialog');
+    expect(within(stopDialog).getByText('1건')).toBeInTheDocument();
+    fireEvent.click(within(stopDialog).getByRole('button', { name: '세션 1건 종료' }));
     await waitFor(() => expect(stopAllCalls).toBe(1));
     expect(paperWriteStopCalls).toBe(0);
 
-    // Direct deleteResource without preliminary paper_session_write(stop)
-    fireEvent.click(screen.getByRole('button', { name: '삭제' }));
+    // Delete is not beside 종료: it is in the session menu and confirmed. Direct deleteResource
+    // without preliminary paper_session_write(stop).
+    expect(screen.queryByRole('button', { name: '삭제' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '세션 관리' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '세션 삭제…' }));
+    expect(deleteCalls).toEqual([]);
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '세션 1건 삭제' }));
     await waitFor(() =>
       expect(deleteCalls).toEqual([{ kind: 'paper_session', id: 'paper-session-recover-01' }]),
     );

@@ -234,11 +234,9 @@ A fail-closed block is not a fault: it is the system working, so it is shown as 
 ### 2. `모의투자` (`paper`)
 
 - **Unified Real-Time WS + REST Gap-Recovery Observer** — zero manual paper-session creation or shadow-replay forms, and no `CAS #` or cryptic internal verification codes on cards.
-- **Top WS ↔ REST Continuity Banner**: translates `RealtimeFeedStatus` and `provider_recovery_progress` into plain Korean:
-  - Normal live flow: `"실시간 Upbit WebSocket 수신 중 · 마지막 수신 N.N초 전 · 최근 1분 M건 유입"`.
-  - Disconnect backfill: `"연결 단절 감지 → 끊긴 시간 구간 REST 캔들 보충 중 (스캔 X/Y 페이지) · 보충 완료 즉시 실시간 WS로 이어집니다"`.
-  - Recent catch-up chips from `recent_reconnects`: `"단절 복구 완료: HH:MM 끊김 (duration 소요) → REST 확정봉 보충 후 실시간 WS 재개"`.
-- **Session Roster & Virtual Market Cards**: displays resolved human strategy names (with truncated ID only as muted subtitle), prominent `VIRTUAL / SIMULATED` labeling, per-market candle interval, WS/REST readiness badge, virtual equity, realized/unrealized PnL, holdings, drawdown, fill count, and timestamps. Controls are strictly operational: `일시정지`, `재개`, `종료`, 1-click `삭제`, `전체 일괄 종료`, and `종료 세션 일괄 삭제`.
+- **One feed line** under the header translates `RealtimeFeedStatus` and `provider_recovery_progress` into plain Korean: normal flow `"실시간 Upbit WebSocket 수신 중 · 마지막 수신 N.N초 전 · 최근 1분 M건 유입"`, disconnect backfill with the scanned page count, and a failed read as `"시세 연결 상태를 확인하지 못했습니다"` (never "조회 중" forever). Recent catch-ups are listed under the session as `"단절 복구 완료: HH:MM 끊김 (…) → REST 확정봉 보충 후 실시간 WS 재개"`.
+- **Read states**: the overview uses the shared read-state primitive. A failed read shows the failure with retry in the roster and the main pane and never "no sessions"; a failed refresh keeps the last session under an attention strip.
+- **Roster and market table**: resolved strategy names with the truncated id as muted subtitle, `VIRTUAL / SIMULATED` labelling, an evidence line (session, `policy@revision`, start and last decision in KST, received clock), and one row per market (state, virtual equity with its direction-coloured return, realized and unrealized PnL, holdings, drawdown, fills, last finalized candle in KST, last realtime receipt) so figures line up. Routine controls are `일시정지`, `재개`, `종료`. Destructive actions are not beside them: `세션 삭제…` is in the session `⋯` menu, and `진행 중 세션 전체 종료` and `종료된 세션 전체 삭제` are in the roster-footer `⋯` menu. Each opens a T2 confirmation that names the count and that the action cannot be undone.
 
 ### 3. `실투자` (`live`)
 
