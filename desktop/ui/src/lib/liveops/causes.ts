@@ -93,13 +93,20 @@ const RULES: readonly Rule[] = [
     key: 'paused',
     rank: 1,
     match: exact('TRADING_CONTROL_PAUSED', 'ORDER_ADMISSION_BLOCKED'),
-    action: () => '설정에서 계좌 주문 승인을 다시 허용하면 풀립니다',
+    action: () => '거래 제어를 재개해야 풀립니다 · 이 앱에는 재개 조작이 없고 MCP trading_control로만 가능합니다 (긴급 정지 중에는 재개할 수 없습니다)',
   },
   {
     key: 'grant',
     rank: 1,
-    match: exact('LIVE_GRANT_INACTIVE', 'EFFECT_AUTHORIZATION_BLOCKED'),
-    action: () => '거래 승인(로그인)을 다시 진행해 권한을 받으면 풀립니다',
+    match: exact('LIVE_GRANT_INACTIVE'),
+    action: () => '거래 제어가 실행 중이어야 풀립니다 (시작 또는 재개) · 이 앱에는 그 조작이 없고 MCP trading_control로만 가능합니다',
+  },
+  {
+    // The risk guard refused the order effect right before sending (paused or emergency stop).
+    // What clears the order is its identifier read-back, so no operator step is named.
+    key: 'effect_authorization',
+    rank: 1,
+    match: exact('EFFECT_AUTHORIZATION_BLOCKED'),
   },
   {
     key: 'account_flow',

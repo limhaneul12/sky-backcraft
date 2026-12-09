@@ -25,7 +25,7 @@ const BLOCKED_REASON_KO: Record<string, string> = {
   NON_KRW_CURRENCY_DIFFERS: '원화 외 자산(코인 등)의 수량도 장부와 다릅니다. 원화 입출금만 인정할 수 있습니다',
   NO_KRW_DIFFERENCE: '원화 차이가 없습니다. 인정할 입출금이 없습니다',
   OPEN_OR_RESERVED_ORDERS: '미체결·예약된 주문이 있습니다. 주문이 모두 끝난 뒤 인정할 수 있습니다',
-  EMERGENCY_LATCHED: '긴급 정지가 걸려 있습니다. 해제한 뒤 인정할 수 있습니다',
+  EMERGENCY_LATCHED: '긴급 정지가 걸려 있어 인정할 수 없습니다. 긴급 정지는 이 앱에서 해제할 수 없습니다',
   ACTIVATION_REFERENCE_NOT_VERIFIED: '활성화 기준 평가액이 아직 검증되지 않았습니다',
 };
 
@@ -184,7 +184,11 @@ const REFUSALS: ReadonlyArray<{ code: string; text: string; refreshable: boolean
     text: '미체결·예약된 주문이 있어 인정할 수 없습니다. 주문이 모두 끝난 뒤 다시 시도하세요',
     refreshable: true,
   },
-  { code: 'EMERGENCY_LATCHED', text: '긴급 정지가 걸려 있어 인정할 수 없습니다. 해제한 뒤 다시 시도하세요', refreshable: false },
+  {
+    code: 'EMERGENCY_LATCHED',
+    text: '긴급 정지가 걸려 있어 인정할 수 없습니다. 긴급 정지는 이 앱에서 해제할 수 없습니다',
+    refreshable: false,
+  },
   {
     // Every emitter of this code checks the process-level execution policy fixed when the server
     // started (`LiveExecutionPolicy`), not the runtime send switch, which has its own code.

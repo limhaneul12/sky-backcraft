@@ -151,10 +151,13 @@ describe('PositionManagementBanner', () => {
 
   describe('a held position while the session is not evaluated', () => {
     it.each([
-      ['PAUSED', '포지션 보유 중 · 일시정지 상태에서는 손절이 작동하지 않습니다 · 재개하거나 포지션을 정리하세요'],
+      [
+        'PAUSED',
+        '포지션 보유 중 · 일시정지 상태에서는 손절이 작동하지 않습니다 · 지금은 재개할 수 없습니다 · 포지션을 직접 정리할지 판단하세요',
+      ],
       [
         'NEEDS_RECONCILIATION',
-        '포지션 보유 중 · 대조 필요 상태에서는 손절이 작동하지 않습니다 · 대조를 끝내 재개하거나 포지션을 정리하세요',
+        '포지션 보유 중 · 대조 필요 상태에서는 손절이 작동하지 않습니다 · 대조가 끝나기를 기다리거나 포지션을 직접 정리하세요',
       ],
     ])('says in the Fault register, as an alert with the action, that stop-loss does not run (%s)', (state, sentence) => {
       renderBanner(heldSession({ state: state as never }));
@@ -165,6 +168,13 @@ describe('PositionManagementBanner', () => {
       expect(banner.className).toContain('--error');
       expect(banner.className).not.toContain('--warn-tint');
       expect(within(banner).getByRole('alert')).toContainElement(line);
+    });
+
+    it('offers resume for a paused session only when the server says it can be resumed', () => {
+      const can = heldSession({ state: 'PAUSED' });
+      can.account_risk!.capabilities.can_resume = true;
+      renderBanner(can);
+      expect(screen.getByTestId('position-unevaluated')).toHaveTextContent('재개하거나 포지션을 정리하세요');
     });
 
     it('stays silent for a running session and for a flat one', () => {

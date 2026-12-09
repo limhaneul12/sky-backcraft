@@ -84,7 +84,7 @@ describe('derivePositionManagement', () => {
     const result = derive(session);
     expect(result.status).toBe('unmanaged');
     expect(codes(result)).toEqual(
-      expect.arrayContaining(['ADMISSION_PAUSED', 'SEND_SWITCH_OFF', 'EMERGENCY_LATCHED', 'LIVE_GRANT_INACTIVE']),
+      expect.arrayContaining(['ADMISSION_PAUSED', 'LIVE_POLICY_OFF', 'EMERGENCY_LATCHED', 'LIVE_GRANT_INACTIVE']),
     );
   });
 
@@ -415,6 +415,25 @@ describe('controlInputsFromBundle', () => {
     expect(inputs).toEqual({ liveSendEnabled: false, orderAdmissionBlocked: true, emergencyLatched: false });
   });
 
+  it('does not read the server policy as the send switch, nor a policy-off projection as a pause', () => {
+    const session = heldSession();
+    session.account_risk!.capabilities.live_effects_enabled = true;
+    const noSwitch = controlInputsFromBundle(
+      { live_order_control: null, trading_control: null, emergency_latched: false },
+      session,
+    );
+    expect(noSwitch.liveSendEnabled).toBeNull();
+    const policyOff = controlInputsFromBundle(
+      {
+        live_order_control: null,
+        trading_control: { state: 'DISABLED_BY_CONFIG', live_trading_enabled: false, order_admission_blocked: true } as never,
+        emergency_latched: false,
+      },
+      session,
+    );
+    expect(policyOff.orderAdmissionBlocked).toBeNull();
+  });
+
   it('reports unknown, not off, when no control projection answered', () => {
     const noCaps = heldSession();
     delete noCaps.account_risk;
@@ -440,8 +459,10 @@ describe('operator copy', () => {
         recovery_reason: 'PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK',
       }),
     );
-    expect(first!.restore).toContain('주문 승인을 다시 허용');
+    expect(first!.restore).toContain('스스로 RUNNING으로 돌아옵니다');
     expect(first!.restore).not.toContain('새 세션');
+    // No action is named: it clears by itself once the server's own conditions hold.
+    expect(first!.restore).not.toMatch(/허용하세요|켜세요|재개하세요/);
   });
 
   it('says a candle-gap session cannot be resumed', () => {
@@ -473,8 +494,43 @@ describe('operator copy', () => {
 
   it('keeps the emergency step neutral', () => {
     const [first] = copy(heldSession(), { emergencyLatched: true });
-    expect(first!.restore).toContain('직접 확인');
+    expect(first!.restore).toContain('이 앱에서 해제할 수 없습니다');
+    expect(first!.restore).toContain('시작·재개해도 풀리지 않습니다');
     expect(first!.restore).not.toContain('새 세션');
+  });
+
+  it('names the server start-up policy, not the send switch, when execution is not permitted', () => {
+    const session = withAccount(heldSession(), { admissionBlockReasons: ['LIVE_TRADING_DISABLED'] });
+    const management = derive(session, { liveSendEnabled: false });
+    expect(codes(management)).toEqual(['LIVE_POLICY_OFF']);
+    const [first] = management.reasons.map((reason) => copyForReason(reason, management));
+    expect(first!.sentence).toContain('이 서버 프로세스에서는 실주문 실행이 허용되어 있지 않습니다');
+    expect(first!.restore).toContain('서버를 시작하는 방식으로만 바뀝니다');
+    expect(first!.restore).toContain('전송 스위치로는 풀리지 않습니다');
+    expect(first!.restore).not.toMatch(/스위치를 켜세요/);
+  });
+
+  it('reads the policy off the capabilities too, so the switch is never asked to be turned on', () => {
+    const session = heldSession();
+    session.account_risk!.capabilities.live_effects_enabled = false;
+    expect(codes(derive(session, { liveSendEnabled: false }))).toEqual(['LIVE_POLICY_OFF']);
+  });
+
+  it('does not tell the operator to turn on a switch that the server will not allow, or to allow what it will not', () => {
+    const [admission] = copy(heldSession(), { orderAdmissionBlocked: true });
+    expect(admission!.restore).not.toContain('설정에서');
+    expect(admission!.restore).toContain('MCP trading_control');
+    expect(admission!.restore).toContain('긴급 정지가 없을 때');
+    const grant = heldSession({}, { riskOverrides: { live_grant_active: false } });
+    const [first] = copy(grant);
+    expect(first!.restore).toContain('거래 제어가 실행 중이어야 풀립니다');
+    expect(first!.restore).not.toContain('로그인');
+  });
+
+  it('says a session held for approval cannot be resumed', () => {
+    const [first] = copy(heldSession({ state: 'BLOCKED_APPROVAL' as never }));
+    expect(first!.restore).toContain('재개할 수 없습니다');
+    expect(first!.restore).not.toContain('승인 절차');
   });
 });
 

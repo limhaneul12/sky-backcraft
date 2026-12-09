@@ -36,8 +36,13 @@ const UNEVALUATED_STATE_WORD: Record<string, string> = {
 export function unevaluatedHeldCopy(management: PositionManagement): string | null {
   const word = UNEVALUATED_STATE_WORD[management.sessionState];
   if (!word || management.position !== 'held') return null;
+  // Resume is offered only when the server says it can be done; otherwise only the position is the operator's.
   const action =
-    management.sessionState === 'PAUSED' ? '재개하거나 포지션을 정리하세요' : '대조를 끝내 재개하거나 포지션을 정리하세요';
+    management.sessionState === 'PAUSED'
+      ? management.canResume === true
+        ? '재개하거나 포지션을 정리하세요'
+        : '지금은 재개할 수 없습니다 · 포지션을 직접 정리할지 판단하세요'
+      : '대조가 끝나기를 기다리거나 포지션을 직접 정리하세요';
   return `포지션 보유 중 · ${word} 상태에서는 손절이 작동하지 않습니다 · ${action}`;
 }
 

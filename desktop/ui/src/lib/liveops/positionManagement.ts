@@ -47,6 +47,7 @@ export type ManagementReasonCode =
   | 'SESSION_BLOCKED_APPROVAL'
   | 'SESSION_FAULTED'
   | 'SESSION_STATE_UNRECOGNISED'
+  | 'LIVE_POLICY_OFF'
   | 'SEND_SWITCH_OFF'
   | 'ADMISSION_PAUSED'
   | 'EMERGENCY_LATCHED'
@@ -275,8 +276,13 @@ export function derivePositionManagement(input: ManagementInputs): PositionManag
   if (recoveryReason !== null) reasons.add('SESSION_RECOVERY', 'unmanaged');
 
   if (input.emergencyLatched || risk?.risk.emergency_latched) reasons.add('EMERGENCY_LATCHED', 'unmanaged');
+  // The process-level execution policy (fixed at server start) is not the runtime send switch:
+  // with the policy off the switch cannot be turned on, so only the policy is named.
+  const policyOff =
+    live && (admissionCodes.includes('LIVE_TRADING_DISABLED') || risk?.capabilities.live_effects_enabled === false);
   if (live) {
-    if (input.liveSendEnabled === false) reasons.add('SEND_SWITCH_OFF', 'unmanaged');
+    if (policyOff) reasons.add('LIVE_POLICY_OFF', 'unmanaged');
+    else if (input.liveSendEnabled === false) reasons.add('SEND_SWITCH_OFF', 'unmanaged');
     if (input.orderAdmissionBlocked === true) reasons.add('ADMISSION_PAUSED', 'unmanaged');
     if (risk && risk.risk.live_grant_active === false) reasons.add('LIVE_GRANT_INACTIVE', 'unmanaged');
   }
@@ -307,7 +313,7 @@ export function derivePositionManagement(input: ManagementInputs): PositionManag
         reasons.add('ADMISSION_PAUSED', 'unmanaged');
         continue;
       case 'LIVE_TRADING_DISABLED':
-        reasons.add('SEND_SWITCH_OFF', 'unmanaged');
+        reasons.add('LIVE_POLICY_OFF', 'unmanaged');
         continue;
       case 'LIVE_GRANT_INACTIVE':
         reasons.add('LIVE_GRANT_INACTIVE', 'unmanaged');
@@ -451,18 +457,20 @@ export function controlInputsFromBundle(
     LiveOpsBundleResponse,
     'trading_control' | 'live_order_control' | 'emergency_latched'
   >,
-  session: AutomationSessionView,
+  _session: AutomationSessionView,
 ): Pick<ManagementInputs, 'liveSendEnabled' | 'orderAdmissionBlocked' | 'emergencyLatched'> {
   const order = bundle.live_order_control;
   const trading = bundle.trading_control;
   return {
-    liveSendEnabled:
-      order?.live_trading_enabled ??
-      trading?.live_trading_enabled ??
-      session.account_risk?.capabilities.live_effects_enabled ??
-      null,
+    // `capabilities.live_effects_enabled` is the server's start-up policy, not this switch, so it
+    // is not a fallback: an unanswered switch stays unknown.
+    liveSendEnabled: order?.live_trading_enabled ?? trading?.live_trading_enabled ?? null,
+    // With the policy off the trading-control projection reports admission as blocked whatever
+    // the stored state is, so it cannot vouch for a pause then.
     orderAdmissionBlocked:
-      trading?.order_admission_blocked ?? order?.order_admission_blocked ?? null,
+      trading?.state === 'DISABLED_BY_CONFIG'
+        ? (order?.order_admission_blocked ?? null)
+        : (trading?.order_admission_blocked ?? order?.order_admission_blocked ?? null),
     emergencyLatched: bundle.emergency_latched,
   };
 }
@@ -482,7 +490,8 @@ const RECOVERY_REASON_KO: Record<string, string> = {
   PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK: '재시작 뒤 계좌·주문 대조가 끝나지 않았습니다',
   ORDER_READBACK_REQUIRED: '주문 상태를 읽지 못해 대조가 필요합니다',
   LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION: '계좌 자금 흐름이 세션 기록과 달라 대조가 필요합니다',
-  LIVE_TRADING_DISABLED: '실주문 전송이 꺼져 세션이 멈췄습니다',
+  LIVE_TRADING_DISABLED: '이 서버에서 실주문 실행이 허용되어 있지 않아 세션이 멈췄습니다',
+  LIVE_GRANT_INACTIVE: '세션을 시작할 때 거래 제어가 실행 중이 아니어서 세션이 멈췄습니다',
 };
 
 function recoveryHead(code: string): string {
@@ -510,22 +519,26 @@ const NOT_RESUMABLE_RECOVERY: ReadonlySet<string> = new Set([
 ]);
 
 export function recoveryRestore(code: string | null): string {
-  if (code === null) return '복구 사유가 기록되지 않았습니다. 세션 상태를 확인하고, 해소되지 않으면 새 세션을 시작하세요';
+  if (code === null) return '복구 사유가 기록되지 않았습니다. 세션 상태를 확인하세요';
   const head = recoveryHead(code);
   if (NOT_RESUMABLE_RECOVERY.has(head)) {
     return '이 세션은 재개할 수 없습니다. 중지하고 새 세션을 시작하세요';
   }
   switch (head) {
     case 'PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK':
-      return '계좌 전체 주문 승인을 다시 허용하세요. 대조가 끝나고 잔고·시세가 최신이며 미확정 주문과 긴급 정지가 없으면 세션이 스스로 RUNNING으로 돌아옵니다';
+      return '재시작 뒤 대조가 끝나면 세션이 스스로 RUNNING으로 돌아옵니다. 서버가 실주문 실행을 허용하고, 거래 제어가 실행 중이며(일시정지·긴급 정지 아님), 잔고·시세가 최신이고 미확정 주문이 없어야 합니다';
     case 'ORDER_READBACK_REQUIRED':
-      return '주문 대조가 끝나기를 기다리고 상태를 확인하세요. 해소되지 않으면 새 세션을 시작하세요';
+      return '주문 대조가 끝나면 세션이 스스로 풀립니다. 계좌의 모든 주문이 종료되고, 거래 제어가 실행 중이며, 잔고·시세가 최신이어야 합니다';
     case 'LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION':
-      return '계좌 입출금·자금 흐름 대조 결과를 확인하세요. 해소되지 않으면 새 세션을 시작하세요';
+      return '입출금을 인정하거나 잔고가 장부와 다시 맞으면 일시정지로 돌아옵니다. 그다음 직접 재개해야 합니다';
+    case 'LIVE_TRADING_DISABLED':
+      return '이 세션은 재개할 수 없습니다. 서버의 실주문 실행 허용은 서버를 시작하는 방식으로만 바뀝니다';
+    case 'LIVE_GRANT_INACTIVE':
+      return '이 세션은 재개할 수 없습니다. 중지하고, 거래 제어가 실행 중일 때 새 세션을 시작하세요';
     case 'AWAITING_PROVIDER_ABSENCE_CONFIRMATION':
       return '거래소 확인이 오기를 기다리세요. 허용 시간을 넘기면 세션이 복구 상태로 바뀝니다';
     default:
-      return '원인을 확인하세요. 해소되지 않으면 새 세션을 시작하세요';
+      return '이 앱이 해석하지 못하는 복구 사유입니다. 세션 상태와 서버 로그를 확인하세요';
   }
 }
 
@@ -588,7 +601,7 @@ const REASON_COPY: Record<
   }),
   SESSION_BLOCKED_APPROVAL: () => ({
     sentence: '세션이 승인 대기 상태입니다',
-    restore: '승인 절차를 마치세요',
+    restore: '이 세션은 재개할 수 없습니다 (종료만 가능). 중지하고 새 세션을 시작하세요',
   }),
   SESSION_FAULTED: () => ({
     sentence: '세션에 장애가 발생했습니다',
@@ -598,6 +611,10 @@ const REASON_COPY: Record<
     sentence: `알 수 없는 세션 상태입니다 (${detail ?? '—'})`,
     restore: '세션 상태를 직접 확인하세요',
   }),
+  LIVE_POLICY_OFF: () => ({
+    sentence: '이 서버 프로세스에서는 실주문 실행이 허용되어 있지 않습니다',
+    restore: '서버를 시작하는 방식으로만 바뀝니다 · 실주문 전송 스위치로는 풀리지 않습니다',
+  }),
   SEND_SWITCH_OFF: () => ({
     sentence: '전송 스위치가 꺼져 있습니다',
     restore:
@@ -606,15 +623,16 @@ const REASON_COPY: Record<
   ADMISSION_PAUSED: () => ({
     sentence: '계좌 전체의 주문 승인이 정지되어 있습니다',
     restore:
-      '설정에서 계좌 주문 승인을 다시 허용하세요. 전송 스위치도 켜져 있어야 하며, 긴급 정지는 이 조작으로 풀리지 않습니다',
+      '거래 제어를 재개해야 풀립니다. 이 앱에는 재개 조작이 없고 MCP trading_control의 재개로만 가능하며, 서버가 실주문 실행을 허용하고 긴급 정지가 없을 때만 받아들여집니다',
   }),
   EMERGENCY_LATCHED: () => ({
     sentence: '긴급 정지가 걸려 있습니다',
-    restore: '긴급 정지는 스위치나 승인 재개로 풀리지 않습니다. 해제 방법은 거래 제어 화면에서 직접 확인하세요',
+    restore: '긴급 정지는 이 앱에서 해제할 수 없습니다. 전송 스위치를 켜거나 거래 제어를 시작·재개해도 풀리지 않습니다',
   }),
   LIVE_GRANT_INACTIVE: () => ({
     sentence: '실주문 권한이 활성 상태가 아닙니다',
-    restore: '거래 승인(로그인)을 다시 진행해 권한을 받으세요',
+    restore:
+      '거래 제어가 실행 중이어야 풀립니다 (시작 또는 재개). 이 앱에는 그 조작이 없고 MCP trading_control로만 가능하며, 서버가 실주문 실행을 허용하고 긴급 정지가 없을 때만 받아들여집니다',
   }),
   EXIT_ORDERS_BLOCKED: (_m, detail) => ({
     sentence: `청산 주문도 승인되지 않습니다${detail ? ` (${detail})` : ' (차단 사유 미기록)'}`,
