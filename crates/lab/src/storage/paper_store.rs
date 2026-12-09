@@ -898,32 +898,36 @@ impl Store {
                 market_start.market_rules.clone(),
                 now,
             )?;
-            let warmup_limit = (checkpoint.warmup_required_bars.max(1) as usize)
-                .saturating_mul(4)
-                .clamp(64, 1_500);
+            let decision_rows = pre_start_decision_rows(&checkpoint);
             let pre_start_decision_bars = load_completed_bars_up_to(
                 &self.connection,
                 &market_start.market,
                 decision_interval,
                 None,
                 now,
-                warmup_limit,
+                decision_rows,
             )?;
             let mut pre_start_source_bars = BTreeMap::new();
             for stream in checkpoint.source_streams() {
+                let rows = match pre_start_source_requirement(
+                    &checkpoint,
+                    &stream.market,
+                    stream.interval,
+                    stream.required_bars,
+                    now,
+                )? {
+                    PreStartSourceRows::Load(rows) => rows,
+                    PreStartSourceRows::AboveBound(reason) => {
+                        return Err(LabError::ResourceLimit(reason));
+                    }
+                };
                 let bars = load_completed_bars_up_to(
                     &self.connection,
                     &stream.market,
                     stream.interval,
                     None,
                     now,
-                    warmup_limit.max(pre_start_source_requirement(
-                        &checkpoint,
-                        &stream.market,
-                        stream.interval,
-                        stream.required_bars,
-                        now,
-                    )?),
+                    decision_rows.max(rows),
                 )?;
                 pre_start_source_bars.insert((stream.market, stream.interval), bars);
             }
@@ -1828,61 +1832,66 @@ impl Store {
             if checkpoint.last_finalized_candle_at.is_none()
                 && checkpoint.warmup_completed_bars < checkpoint.warmup_required_bars
             {
-                let warmup_limit = (checkpoint.warmup_required_bars.max(1) as usize)
-                    .saturating_mul(4)
-                    .clamp(64, 1_500);
-                let pre_decision = load_completed_bars_up_to(
-                    &transaction,
-                    &checkpoint.market,
-                    decision_interval,
-                    None,
-                    session_view.started_at,
-                    warmup_limit,
-                )?;
-                let mut pre_sources = BTreeMap::new();
+                let decision_rows = pre_start_decision_rows(checkpoint);
+                let mut source_rows = Vec::new();
+                let mut above_bound = false;
                 for stream in checkpoint.source_streams() {
-                    let bars = match pre_start_source_requirement(
+                    match pre_start_source_requirement(
                         checkpoint,
                         &stream.market,
                         stream.interval,
                         stream.required_bars,
                         session_view.started_at,
-                    ) {
-                        Ok(required) => load_completed_bars_up_to(
+                    )? {
+                        PreStartSourceRows::Load(rows) => {
+                            source_rows.push((stream.market, stream.interval, rows));
+                        }
+                        PreStartSourceRows::AboveBound(reason) => {
+                            above_bound = true;
+                            warn_above_pre_start_bound_once(
+                                session_id,
+                                &stream.market,
+                                stream.interval,
+                                &reason,
+                            );
+                        }
+                    }
+                }
+                // Start rejects an above-bound stream; only an older binary
+                // could have stored one. No load can warm it, so the checkpoint
+                // loads nothing and stays as stored, and the pass continues for
+                // every other checkpoint and session.
+                if !above_bound {
+                    let pre_decision = load_completed_bars_up_to(
+                        &transaction,
+                        &checkpoint.market,
+                        decision_interval,
+                        None,
+                        session_view.started_at,
+                        decision_rows,
+                    )?;
+                    let mut pre_sources = BTreeMap::new();
+                    for (market, interval, rows) in source_rows {
+                        let bars = load_completed_bars_up_to(
                             &transaction,
-                            &stream.market,
-                            stream.interval,
+                            &market,
+                            interval,
                             None,
                             session_view.started_at,
-                            warmup_limit.max(required),
-                        )?,
-                        // Start rejects this; only an older binary could have
-                        // stored such a session. No load can warm the stream, so
-                        // load nothing: a cold stream with no rows defers, and
-                        // the pass continues for every other session.
-                        Err(LabError::ResourceLimit(reason)) => {
-                            tracing::warn!(
-                                session_id = session_view.session_id.as_str(),
-                                market = %stream.market.code(),
-                                interval = ?stream.interval,
-                                %reason,
-                                "paper session can never reach a first decision"
-                            );
-                            Vec::new()
-                        }
-                        Err(error) => return Err(error),
-                    };
-                    pre_sources.insert((stream.market, stream.interval), bars);
-                }
-                let before = checkpoint.checkpoint_digest()?;
-                checkpoint.warm_up_pre_start(
-                    &pre_decision,
-                    &pre_sources,
-                    None,
-                    session_view.started_at,
-                )?;
-                if checkpoint.checkpoint_digest()? != before {
-                    warmup_changed = true;
+                            decision_rows.max(rows),
+                        )?;
+                        pre_sources.insert((market, interval), bars);
+                    }
+                    let before = checkpoint.checkpoint_digest()?;
+                    checkpoint.warm_up_pre_start(
+                        &pre_decision,
+                        &pre_sources,
+                        None,
+                        session_view.started_at,
+                    )?;
+                    if checkpoint.checkpoint_digest()? != before {
+                        warmup_changed = true;
+                    }
                 }
             }
 
@@ -2053,28 +2062,76 @@ fn merge_poll_cursor(
 /// largest single-indicator warmup the policy contract admits (9,999 bars).
 const MAX_PRE_START_SOURCE_BARS: usize = 10_000;
 
+/// Pre-start rows loaded for the decision stream, ending at the start.
+///
+/// Pre-start warmup feeds the `warmup_required_bars - 1` decision closes that
+/// end at the start boundary, so the load covers at least those; the 4x
+/// headroom floor (64..=1,500 rows) keeps every smaller warmup loading what it
+/// always loaded. It needs no bound check: the policy contract caps decision
+/// warmup at 10,000 bars (a 5,000-bar MACD slow window plus a 5,000-bar signal
+/// window less one, plus one for a cross), so this is at most 9,999 rows, within
+/// `MAX_PRE_START_SOURCE_BARS`.
+fn pre_start_decision_rows(checkpoint: &PaperMarketCheckpoint) -> usize {
+    let warmup_bars = checkpoint.warmup_required_bars as usize;
+    warmup_bars
+        .max(1)
+        .saturating_mul(4)
+        .clamp(64, 1_500)
+        .max(warmup_bars.saturating_sub(1))
+}
+
 /// Pre-start rows one source stream needs, ending at `up_to`.
 ///
 /// Pre-start warmup seeds a cold stream at its first feed, the first warmup
 /// decision close (`up_to` when the decision needs no warmup bars), from a
 /// contiguous suffix of `required_bars` rows ending at that close's source
 /// boundary. The loader returns the latest rows up to `up_to`, so the stream
-/// needs its own window plus every source bar after that boundary. Callers load
-/// the larger of this and the decision-stream limit, so a stream that fits that
-/// limit loads exactly it.
+/// needs its own window plus every source bar after that boundary. The
+/// returned count is exact for `up_to`. Callers load the larger of this and
+/// the decision-stream rows, so a stream that fits those loads exactly them.
+///
+/// The bound is judged instead against the worst case over every `up_to`, so
+/// the verdict depends on the policy and intervals but never on the wall clock,
+/// and start and reconcile agree. With `w` warmup closes, decision interval `D`
+/// and source interval `I` (nested, epoch-aligned grids), the first feed sits
+/// `(w - 1) * D` before the start boundary and `up_to` lies less than `D` after
+/// it, so at most `ceil((w * D - min(D, I)) / I)` source boundaries follow the
+/// first feed's: `w * D / I - 1` for a source no coarser than `D`, reached one
+/// second before the next decision boundary, and `ceil((w - 1) * D / I)` for a
+/// coarser source at its worst alignment. The exact count never exceeds it.
+///
+/// Returns `AboveBound` when `required_bars` plus that worst case exceeds
+/// `MAX_PRE_START_SOURCE_BARS`: a start late enough in a decision interval
+/// could never warm that stream.
 ///
 /// # Errors
-/// `ResourceLimit` when the requirement exceeds `MAX_PRE_START_SOURCE_BARS`:
-/// that stream can never warm, so the session could never reach a decision.
+/// Propagates boundary arithmetic failures.
 fn pre_start_source_requirement(
     checkpoint: &PaperMarketCheckpoint,
     market: &MarketId,
     interval: CandleInterval,
     required_bars: usize,
     up_to: UtcTimestamp,
-) -> Result<usize, LabError> {
+) -> Result<PreStartSourceRows, LabError> {
     let decision_interval = checkpoint.plan.spec.decision_interval;
     let warmup_bars = checkpoint.warmup_required_bars.saturating_sub(1);
+    let decision_seconds = interval_seconds(decision_interval)?;
+    let source_seconds = interval_seconds(interval)?;
+    let worst_later_bars = if warmup_bars == 0 {
+        0
+    } else {
+        (u64::from(warmup_bars) * decision_seconds - decision_seconds.min(source_seconds))
+            .div_ceil(source_seconds)
+    };
+    let worst_bars = usize::try_from(worst_later_bars)
+        .map_or(usize::MAX, |later| required_bars.saturating_add(later));
+    if worst_bars > MAX_PRE_START_SOURCE_BARS {
+        return Ok(PreStartSourceRows::AboveBound(format!(
+            "paper source {market} {interval:?} needs up to {worst_bars} completed pre-start bars \
+             at the latest start time in a decision interval, above the \
+             {MAX_PRE_START_SOURCE_BARS}-bar bound"
+        )));
+    }
     let first_feed = if warmup_bars == 0 {
         up_to
     } else {
@@ -2092,14 +2149,54 @@ fn pre_start_source_requirement(
         / interval.duration().num_seconds();
     let later_bars = usize::try_from(later_bars)
         .map_err(|_| LabError::DataCorrupt("paper pre-start source span is negative".into()))?;
-    let bars = required_bars.saturating_add(later_bars);
-    if bars > MAX_PRE_START_SOURCE_BARS {
-        return Err(LabError::ResourceLimit(format!(
-            "paper source {market} {interval:?} needs {bars} completed pre-start bars, above the \
-             {MAX_PRE_START_SOURCE_BARS}-bar bound, so the session could never reach a decision"
-        )));
+    debug_assert!(u64::try_from(later_bars).is_ok_and(|later| later <= worst_later_bars));
+    Ok(PreStartSourceRows::Load(
+        required_bars.saturating_add(later_bars),
+    ))
+}
+
+/// Verdict of [`pre_start_source_requirement`] for one source stream.
+enum PreStartSourceRows {
+    /// Exact rows to load for this start, within the bound.
+    Load(usize),
+    /// The worst-case requirement exceeds the bound; carries the reason.
+    AboveBound(String),
+}
+
+/// Source streams of stored sessions this process has already reported as
+/// above the pre-start bound. Start rejects such streams, so only sessions an
+/// older binary stored can enter: the set never exceeds the above-bound streams
+/// stored before the process started.
+static REPORTED_ABOVE_PRE_START_BOUND: std::sync::Mutex<
+    BTreeSet<(PaperSessionId, MarketId, CandleInterval)>,
+> = std::sync::Mutex::new(BTreeSet::new());
+
+/// Warn once per process for a stored stream that can never warm, rather than
+/// on every reconcile pass.
+fn warn_above_pre_start_bound_once(
+    session_id: &PaperSessionId,
+    market: &MarketId,
+    interval: CandleInterval,
+    reason: &str,
+) {
+    let first = REPORTED_ABOVE_PRE_START_BOUND
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert((session_id.clone(), market.clone(), interval));
+    if first {
+        tracing::warn!(
+            session_id = session_id.as_str(),
+            market = %market.code(),
+            interval = ?interval,
+            %reason,
+            "paper session can never reach a first decision"
+        );
     }
-    Ok(bars)
+}
+
+fn interval_seconds(interval: CandleInterval) -> Result<u64, LabError> {
+    u64::try_from(interval.duration().num_seconds())
+        .map_err(|_| LabError::Internal("candle interval duration is negative".into()))
 }
 
 /// Merge every policy source stream of one checkpoint, keyed by its own market.

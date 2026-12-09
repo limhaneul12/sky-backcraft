@@ -7308,7 +7308,8 @@ fn store_start_rejects_a_source_warmup_above_the_pre_start_bound_atomically()
     let mut store = crate::storage::Store::open(&root.0)?;
     let started_at = ts("2025-01-10T00:00:30Z");
     // On KRW-BTC the D1 SMA9 is the decision stream, so its eight pre-start
-    // warmup closes span 7 days of KRW-BTC M1 bars: 1 + 7 * 1440 = 10,081.
+    // warmup closes span 7 days of KRW-BTC M1 bars, plus up to 1439 more for a
+    // start late in the day: 1 + 7 * 1440 + 1439 = 11,520.
     // On KRW-XRP it is an external source and the M1 stream needs one bar.
     let policy_ref = store
         .write_policy(
@@ -7359,8 +7360,8 @@ fn store_start_rejects_a_source_warmup_above_the_pre_start_bound_atomically()
         };
         assert_eq!(
             message,
-            "paper source KRW-BTC M1 needs 10081 completed pre-start bars, above the \
-             10000-bar bound, so the session could never reach a decision"
+            "paper source KRW-BTC M1 needs up to 11520 completed pre-start bars at the \
+             latest start time in a decision interval, above the 10000-bar bound"
         );
         assert_eq!(
             store.paper_list_sessions(None, 10, started_at)?.total_count,
@@ -7379,5 +7380,169 @@ fn store_start_rejects_a_source_warmup_above_the_pre_start_bound_atomically()
         started_at,
     )?;
     assert_eq!(started.session.state, PaperSessionState::Running);
+    Ok(())
+}
+
+#[test]
+fn store_decision_warmup_above_the_former_row_limit_warms_before_first_decision()
+-> Result<(), Box<dyn std::error::Error>> {
+    // SMA(1502) needs 1,501 pre-start decision closes, one more than the
+    // former 1,500-row decision-stream load: the smallest warmup that stalled.
+    // History published after the start reaches only the reconcile warmup.
+    let start_boundary = ts("2025-03-01T00:00:00Z");
+    let pre_start = 1_501_usize;
+    let history = contiguous_bars(
+        "KRW-BTC",
+        CandleInterval::H1,
+        UtcTimestamp(start_boundary.0 - chrono::Duration::hours(i64::try_from(pre_start)?)),
+        &vec!["100"; pre_start],
+    );
+    let started_at = ts("2025-03-01T00:00:30Z");
+    for history_after_start in [false, true] {
+        let root = PaperFeedTestRoot::new()?;
+        let mut store = crate::storage::Store::open(&root.0)?;
+        let mut batches = Vec::new();
+        if !history_after_start {
+            reconcile_published(
+                &mut store,
+                &mut batches,
+                history.clone(),
+                ts("2025-03-01T00:00:01Z"),
+            )?;
+        }
+        let policy_ref = store
+            .write_policy(
+                &PolicyWrite::Create {
+                    request_id: RequestId::new("paper-long-decision-warmup-policy")?,
+                    definition: rules_revision_with_indicators(
+                        "btc-h1-sma1502",
+                        "btc-h1-sma1502-rev1",
+                        "btc_h1_sma1502",
+                        vec![source_ref_indicator(
+                            "btc_h1_sma1502",
+                            PolicyIndicatorKind::Sma { window: 1_502 },
+                            None,
+                            None,
+                        )],
+                    )
+                    .definition,
+                },
+                started_at,
+            )?
+            .snapshot
+            .reference;
+        let session_id = store
+            .paper_write(
+                &paper_start_write_for_interval(
+                    "paper-long-decision-warmup",
+                    policy_ref,
+                    CandleInterval::H1,
+                    "KRW-BTC",
+                )?,
+                started_at,
+            )?
+            .session
+            .session_id;
+        if history_after_start {
+            reconcile_published(
+                &mut store,
+                &mut batches,
+                history.clone(),
+                ts("2025-03-01T00:00:40Z"),
+            )?;
+        }
+        assert_eq!(
+            store.paper_checkpoints_for_test(&session_id)?[0].warmup_completed_bars,
+            1_501,
+            "history_after_start={history_after_start}"
+        );
+
+        let decided_at = ts("2025-03-01T01:00:01Z");
+        reconcile_published(
+            &mut store,
+            &mut batches,
+            contiguous_bars("KRW-BTC", CandleInterval::H1, start_boundary, &["100"]),
+            decided_at,
+        )?;
+        let session = store.paper_get_session(&session_id, decided_at)?.session;
+        assert_eq!(session.state, PaperSessionState::Running);
+        assert_eq!(
+            session.markets[0].last_finalized_candle_at,
+            Some(ts("2025-03-01T01:00:00Z")),
+            "history_after_start={history_after_start}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn store_start_judges_the_source_pre_start_bound_independent_of_the_time_of_day()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = PaperFeedTestRoot::new()?;
+    let mut store = crate::storage::Store::open(&root.0)?;
+    // D1 SMA(7) seeds the same-market M1 stream at the sixth-latest decision
+    // close. A start in the last minute of the day adds 5 * 1440 + 1439 = 8639
+    // later M1 bars, so an M1 window of 1361 meets the 10,000-row bound exactly
+    // and 1362 exceeds it, whatever the start time.
+    for (window, expected) in [
+        (1_361, None),
+        (
+            1_362,
+            Some(
+                "paper source KRW-BTC M1 needs up to 10001 completed pre-start bars at the \
+                 latest start time in a decision interval, above the 10000-bar bound",
+            ),
+        ),
+    ] {
+        let policy_ref = store
+            .write_policy(
+                &PolicyWrite::Create {
+                    request_id: RequestId::new(format!("paper-bound-clock-policy-{window}"))?,
+                    definition: rules_revision_with_indicators(
+                        &format!("btc-d1-m1-{window}"),
+                        &format!("btc-d1-m1-{window}-rev1"),
+                        "btc_d1_sma_with_m1_sma",
+                        vec![
+                            source_ref_indicator(
+                                "btc_d1_sma7",
+                                PolicyIndicatorKind::Sma { window: 7 },
+                                None,
+                                None,
+                            ),
+                            source_ref_indicator(
+                                "btc_m1_sma",
+                                PolicyIndicatorKind::Sma { window },
+                                Some(CandleInterval::M1),
+                                None,
+                            ),
+                        ],
+                    )
+                    .definition,
+                },
+                ts("2025-01-10T00:00:00Z"),
+            )?
+            .snapshot
+            .reference;
+        for started_at in [ts("2025-01-10T00:00:30Z"), ts("2025-01-10T23:59:30Z")] {
+            let write = paper_start_write_for_interval(
+                &format!("paper-bound-clock-{window}-{}", started_at.0.timestamp()),
+                policy_ref.clone(),
+                CandleInterval::D1,
+                "KRW-BTC",
+            )?;
+            match (store.paper_write(&write, started_at), expected) {
+                (Ok(started), None) => {
+                    assert_eq!(started.session.state, PaperSessionState::Running);
+                }
+                (Err(LabError::ResourceLimit(message)), Some(expected)) => {
+                    assert_eq!(message, expected);
+                }
+                (outcome, expected) => panic!(
+                    "window {window} at {started_at:?}: expected {expected:?}, got {:?}",
+                    outcome.map(|response| response.session.state)
+                ),
+            }
+        }
+    }
     Ok(())
 }

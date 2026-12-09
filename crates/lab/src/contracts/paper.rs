@@ -209,6 +209,15 @@ pub struct PaperPolicyOption {
     pub reference: PolicyRevisionRef,
     pub family: StrategyKind,
     pub name: String,
+    /// Whether the policy compiles into a paper checkpoint for a `KRW-BTC`
+    /// `H1` probe session with probe costs and market rules; when `false`,
+    /// `unavailable_reason` carries the probe failure. `true` does not admit a
+    /// start: a start compiles against its own markets and decision interval
+    /// and can still be rejected, including with `ResourceLimit` when a source
+    /// stream's pre-start warmup, judged at the latest start time in the
+    /// session's decision interval, exceeds the 10,000-bar pre-start bound.
+    /// That bound depends on the session's decision interval, which the probe
+    /// does not know.
     pub supported: bool,
     pub unavailable_reason: Option<String>,
     /// Decision-stream bars required before the first evaluation, computed

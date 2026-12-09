@@ -1368,7 +1368,7 @@ impl tracing_subscriber::fmt::MakeWriter<'_> for CapturedLog {
 #[test]
 #[expect(
     clippy::too_many_lines,
-    reason = "one reconcile pass proves an unwarmable stored session defers with one warning while another session advances"
+    reason = "two reconcile passes prove an unwarmable stored session stays as stored with one warning while a later session advances"
 )]
 fn stored_session_above_the_pre_start_bound_defers_with_a_warning_without_blocking_others() {
     let root = TempRoot::new("feed-pre-start-bound");
@@ -1437,32 +1437,89 @@ fn stored_session_above_the_pre_start_bound_defers_with_a_warning_without_blocki
         None,
         started_at,
     );
+    // Created later, so every pass reconciles the stuck session first.
     let healthy = start_observer_session(
         &mut store,
         &observer.reference,
         "pre-start-bound-healthy",
         btc.clone(),
         CandleInterval::H1,
-        started_at,
+        realtime_fixture_time("2025-01-10T00:00:31Z"),
     );
+    assert!(stuck.created_at < healthy.created_at);
 
+    // Everything the stuck checkpoint would seed its first warmup close
+    // (2025-01-03) from: its eight KRW-XRP D1 warmup closes, nine KRW-BTC D1
+    // closes for the SMA9, and the one KRW-BTC M1 close at that boundary.
     let fetched = realtime_fixture_time("2025-01-10T02:00:01Z");
+    let seed_raw = publish(&store, b"pre-start-bound-seed", fetched);
+    let seed_bar =
+        |market: &str, interval: CandleInterval, open_at: chrono::DateTime<chrono::Utc>| {
+            let mut bar = observation_at(&seed_raw.object, "2025-01-01T00:00:00Z", "100");
+            bar.candle.market = market.into();
+            bar.candle.interval = interval;
+            bar.candle.open_time_utc = UtcTimestamp(open_at);
+            bar.candle.close_time_utc = UtcTimestamp(open_at + interval.duration());
+            bar.content_digest = observation_digest(&bar.candle).expect("seed bar digest");
+            bar.id = crate::contracts::ObservationId::from_seed(bar.content_digest.as_str());
+            bar
+        };
+    let day = |offset: i32| {
+        started_at.0 - chrono::Duration::seconds(30) - chrono::Duration::days(i64::from(offset))
+    };
+    let mut seed = (1..=8)
+        .map(|back| seed_bar("KRW-XRP", CandleInterval::D1, day(back)))
+        .chain((8..=16).map(|back| seed_bar("KRW-BTC", CandleInterval::D1, day(back))))
+        .collect::<Vec<_>>();
+    seed.push(seed_bar(
+        "KRW-BTC",
+        CandleInterval::M1,
+        day(7) - chrono::Duration::minutes(1),
+    ));
+    let stored_checkpoint = |store: &Store| {
+        stored_paper_checkpoint(store, &stuck.session_id)
+            .checkpoint_digest()
+            .expect("stuck checkpoint digest")
+    };
+    let stored_sequence = |store: &Store, at: UtcTimestamp| {
+        store
+            .paper_get_session(&stuck.session_id, at)
+            .expect("read stuck session")
+            .session
+            .sequence
+    };
+    let digest_before = stored_checkpoint(&store);
+    let sequence_before = stored_sequence(&store, started_at);
+
     let raw = publish(&store, b"pre-start-bound-btc-h1", fetched);
     let bars = vec![
         observation_at(&raw.object, "2025-01-10T00:00:00Z", "100"),
         observation_at(&raw.object, "2025-01-10T01:00:00Z", "100"),
     ];
     let log = CapturedLog::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_max_level(tracing::Level::WARN)
-        .with_writer(log.clone())
-        .finish();
-    tracing::subscriber::with_default(subscriber, || {
-        store
-            .reconcile_running_paper_sessions(&[(raw.object, bars)], fetched)
-            .expect("an unwarmable session does not fail the pass");
-    });
+    let dispatch = tracing::Dispatch::new(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(log.clone())
+            .finish(),
+    );
+    let passes = [
+        (
+            vec![(seed_raw.object.clone(), seed), (raw.object, bars)],
+            fetched,
+        ),
+        (Vec::new(), realtime_fixture_time("2025-01-10T02:00:02Z")),
+    ];
+    for (batches, at) in passes {
+        tracing::dispatcher::with_default(&dispatch, || {
+            store
+                .reconcile_running_paper_sessions(&batches, at)
+                .expect("an unwarmable session does not fail the pass");
+        });
+        assert_eq!(stored_checkpoint(&store), digest_before);
+        assert_eq!(stored_sequence(&store, at), sequence_before);
+    }
 
     let stuck = store
         .paper_get_session(&stuck.session_id, fetched)
@@ -1490,7 +1547,7 @@ fn stored_session_above_the_pre_start_bound_defers_with_a_warning_without_blocki
         stuck.session_id.as_str(),
         "market=KRW-BTC",
         "interval=M1",
-        "needs 10081 completed pre-start bars",
+        "needs up to 11520 completed pre-start bars",
     ] {
         assert!(text.contains(expected), "{expected} missing from {text}");
     }
