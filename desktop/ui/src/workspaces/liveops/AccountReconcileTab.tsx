@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import type { DecimalString, AutomationExternalAccountFlowProjection, UpbitAccountBalancesResponse, UpbitOrderRecord, UpbitOrdersPage } from '@/lib/contracts';
 import { formatClock, formatPrice } from '@/lib/decimal';
 import { useWorkbench } from '@/state/workbench';
@@ -92,9 +93,11 @@ function ReconciliationStatus({ view }: { view: BalanceReconciliationView }) {
 function ReconciliationLine({
   view,
   accountFlow,
+  action,
 }: {
   view: BalanceReconciliationView | null;
   accountFlow: AutomationExternalAccountFlowProjection | null;
+  action?: ReactNode;
 }) {
   const { balanceMasked } = useWorkbench();
   return (
@@ -120,6 +123,7 @@ function ReconciliationLine({
         </div>
       </dl>
     ) : null}
+    {action ? <div className="px-3 pb-1.5">{action}</div> : null}
     </div>
   );
 }
@@ -129,6 +133,8 @@ export interface AccountReconcileTabProps {
   reconciliation?: BalanceReconciliationView | null;
   /** Acknowledged deposits and withdrawals; absent when the projection has none. */
   accountFlow?: AutomationExternalAccountFlowProjection | null;
+  /** The "acknowledge deposit/withdrawal" entry for an unexplained difference. */
+  accountFlowAction?: ReactNode;
   /** Nothing is read until the operator presses [지금 조회]. */
   onQuery: () => void;
   querying: boolean;
@@ -160,6 +166,7 @@ export function AccountReconcileTab({
   reconcileNotice = null,
   reconciliation = null,
   accountFlow = null,
+  accountFlowAction = null,
 }: AccountReconcileTabProps) {
   return (
     <div className="text-body">
@@ -207,7 +214,7 @@ export function AccountReconcileTab({
           업비트 계좌 조회에 실패했습니다. 주문이나 잔고는 바뀌지 않았고, 아래 값이 있다면 이전 조회분입니다. 연결을 확인한 뒤 [지금 조회]를 다시 누르세요.
         </p>
       ) : null}
-      {reconciliation || accountFlow ? <ReconciliationLine view={reconciliation} accountFlow={accountFlow} /> : null}
+      {reconciliation || accountFlow ? <ReconciliationLine view={reconciliation} accountFlow={accountFlow} action={accountFlowAction} /> : null}
       {reconcileNotice ? <p role="status" className="px-3 py-1">{reconcileNotice}</p> : null}
 
       {balances ? (

@@ -1,0 +1,539 @@
+import { useEffect, useRef, useState } from 'react';
+import type { AutomationExternalAccountFlowProjection } from '@/lib/contracts';
+import { formatClock, formatPrice, makeRequestId } from '@/lib/decimal';
+import {
+  describeAckRefusal,
+  expectedAmountText,
+  parseAckResponse,
+  referenceAfter,
+  sanitizeAmountInput,
+  typedAmountMatches,
+  type AckDirection,
+  type AckOffer,
+  type AckReceipt,
+  type AckRefusal,
+} from '@/lib/liveops/accountFlowAck';
+import { labelOfSessionState } from '@/lib/liveops/labels';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { ModalShell } from '@/components/ui/Primitives';
+import { formatAge } from '@/components/ui/RelativeTime';
+import { StatusGlyph } from '@/components/ui/StatusGlyph';
+
+const DIRECTION_WORD: Record<AckDirection, string> = { deposit: '입금', withdrawal: '출금' };
+
+/** What the entry points (the ladder row and the reconciliation tab) show instead of a bare button. */
+export function AccountFlowAckEntry({
+  offer,
+  onOpen,
+  onRefresh,
+  refreshing = false,
+}: {
+  offer: AckOffer;
+  onOpen: () => void;
+  onRefresh: () => void;
+  refreshing?: boolean;
+}) {
+  if (offer.kind === 'none') return null;
+  const age = (ms: number | null) => (ms === null ? '읽은 시각 미확인' : `계좌를 읽은 지 ${formatAge(Math.floor(ms / 1000))}`);
+  if (offer.kind === 'blocked') {
+    return (
+      <div data-testid="ack-blocked" className="text-caption space-y-0.5">
+        <StatusGlyph kind="blocked" label="입출금을 인정할 수 없습니다" className="font-semibold text-[var(--foreground)]" />
+        <ul className="pl-4 space-y-0.5">
+          {offer.reasons.map((reason) => (
+            <li key={reason.code} className="flex flex-wrap gap-x-2">
+              <span>{reason.text}</span>
+              <code className="num text-[var(--meta)] select-all">{reason.code}</code>
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  }
+  if (offer.kind === 'no_amount') {
+    return (
+      <p data-testid="ack-no-amount" className="text-caption text-[var(--muted-foreground)]">
+        <StatusGlyph kind="unknown" label="인정할 차이 금액을 확인하지 못했습니다" />
+      </p>
+    );
+  }
+  if (offer.kind === 'stale') {
+    return (
+      <div data-testid="ack-stale" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-caption">
+        <StatusGlyph kind="stale" label={`${age(offer.readAgeMs)} · 오래된 값으로는 인정할 수 없습니다`} />
+        <button
+          type="button"
+          disabled={refreshing}
+          onClick={onRefresh}
+          className="h-6 px-2 rounded border border-[var(--border-strong)] hover:border-[var(--primary)] disabled:opacity-40"
+        >
+          {refreshing ? '불러오는 중' : '새로 불러온 뒤 인정'}
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div data-testid="ack-ready" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-caption">
+      <button
+        type="button"
+        onClick={onOpen}
+        className="h-6 px-2 rounded border border-[var(--error)] text-[var(--error-text)] font-semibold hover:bg-[var(--err-tint)]"
+      >
+        {DIRECTION_WORD[offer.direction]} 인정…
+      </button>
+      <span className="text-[var(--meta)]">{age(offer.readAgeMs)}</span>
+    </div>
+  );
+}
+
+export interface AckSessionRow {
+  sessionId: string;
+  market: string;
+  state: string;
+}
+
+type Phase =
+  | { kind: 'review' }
+  | { kind: 'submitting' }
+  /** The request left but no answer came: the outcome is unknown, the same request id is retried. */
+  | { kind: 'unknown'; message: string }
+  | { kind: 'refused'; refusal: AckRefusal }
+  | { kind: 'done'; receipt: AckReceipt };
+
+export interface AccountFlowAckDialogProps {
+  /** The session and projection the dialog was opened with; the dialog never re-reads them. */
+  sessionId: string;
+  expectedSequence: number;
+  flow: AutomationExternalAccountFlowProjection;
+  /** From the same projection: signed, exact. */
+  delta: string;
+  direction: AckDirection;
+  /** Current roster rows on this account, only to preview which sessions will pause. */
+  sessionsOnAccount: readonly AckSessionRow[];
+  /** The global privacy setting; the amount is shown here only after an explicit reveal. */
+  globallyMasked: boolean;
+  /** Sends the request. Throws on refusal or transport failure; resolves with the raw response. */
+  onSubmit: (request: {
+    requestId: string;
+    sessionId: string;
+    expectedSequence: number;
+    expectedDeltaKrw: string;
+  }) => Promise<unknown>;
+  /** Resumes one session through the existing resume flow; resolves to an error sentence or null. */
+  onResume: (sessionId: string) => Promise<string | null>;
+  /** Re-reads the projection (used before reopening after a stale-amount refusal). */
+  onRefresh: () => void;
+  onClose: () => void;
+}
+
+/**
+ * Tier T3: the highest confirmation in the app. It carries the whole safety burden of a
+ * withdrawal acknowledgement, which lowers the loss reference and so can hide a loss made
+ * outside this app. The amount is revealed only by an explicit action, the operator types it,
+ * a withdrawal needs a second statement, and nothing is optimistic: the result shown is the
+ * server's response.
+ */
+export function AccountFlowAckDialog({
+  sessionId,
+  expectedSequence,
+  flow,
+  delta,
+  direction,
+  sessionsOnAccount,
+  globallyMasked,
+  onSubmit,
+  onResume,
+  onRefresh,
+  onClose,
+}: AccountFlowAckDialogProps) {
+  // One request id per dialog open; a retry of an unknown outcome reuses it, so the server's
+  // idempotency applies. A refusal is terminal for that id, so a new open makes a new one.
+  const [requestId] = useState(() => makeRequestId('auto-ack-flow'));
+  const [phase, setPhase] = useState<Phase>({ kind: 'review' });
+  const [revealed, setRevealed] = useState(false);
+  const [typed, setTyped] = useState('');
+  const [selfWithdrawn, setSelfWithdrawn] = useState(false);
+  const [resumeTarget, setResumeTarget] = useState<string | null>(null);
+  const [resumeBusy, setResumeBusy] = useState(false);
+  const [resumeResult, setResumeResult] = useState<Record<string, string>>({});
+  const sending = useRef(false);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const doneRef = useRef<HTMLButtonElement>(null);
+
+  const expected = expectedAmountText(delta);
+  const amountVisible = !globallyMasked || revealed;
+  const abs = expected;
+  const signedText = amountVisible ? `${direction === 'deposit' ? '+' : '−'}${formatPrice(abs)}` : '••••••';
+  const absText = amountVisible ? formatPrice(abs).replace('₩', '') : '••••••';
+  const adjusted = flow.adjusted_reference_equity_krw ?? null;
+  const after = referenceAfter(adjusted, delta);
+  const amountOk = typedAmountMatches(typed, delta);
+  const withdrawal = direction === 'withdrawal';
+  const canConfirm =
+    amountVisible && amountOk && (!withdrawal || selfWithdrawn) && (phase.kind === 'review' || phase.kind === 'unknown');
+
+  useEffect(() => {
+    if (phase.kind === 'done' || phase.kind === 'refused') doneRef.current?.focus();
+  }, [phase.kind]);
+
+  const submit = async () => {
+    if (!canConfirm || sending.current) return;
+    sending.current = true;
+    setPhase({ kind: 'submitting' });
+    try {
+      const raw = await onSubmit({ requestId, sessionId, expectedSequence, expectedDeltaKrw: delta });
+      const receipt = parseAckResponse(raw);
+      if (receipt) setPhase({ kind: 'done', receipt });
+      else
+        setPhase({
+          kind: 'unknown',
+          message: '서버 응답에 인정 영수증이 없어 반영 여부를 확인하지 못했습니다.',
+        });
+    } catch (error) {
+      const refusal = describeAckRefusal(error);
+      if (refusal) setPhase({ kind: 'refused', refusal });
+      else setPhase({ kind: 'unknown', message: '요청 결과를 확인하지 못했습니다. 서버가 받았을 수 있습니다.' });
+    } finally {
+      sending.current = false;
+    }
+  };
+
+  const confirmLabel = `${DIRECTION_WORD[direction]} ${absText}원 인정`;
+  const closable = phase.kind !== 'submitting';
+
+  const runResume = async () => {
+    const target = resumeTarget;
+    if (!target) return;
+    setResumeBusy(true);
+    const problem = await onResume(target);
+    setResumeBusy(false);
+    setResumeResult((prev) => ({ ...prev, [target]: problem ?? 'ok' }));
+    setResumeTarget(null);
+  };
+
+  return (
+    <>
+      <ModalShell
+        open
+        title="외부 입출금 인정 · 되돌릴 수 없음"
+        subtitle="최고 확인 단계 (T3)"
+        onClose={() => {
+          if (closable) onClose();
+        }}
+        maxWidth="max-w-xl"
+        initialFocusRef={cancelRef}
+        busy={phase.kind === 'submitting'}
+      >
+        <div data-testid="ack-dialog" data-phase={phase.kind} className="space-y-3 text-body">
+          <p className="rounded border border-[var(--error)] bg-[var(--err-tint)] px-3 py-2 shadow-[inset_3px_0_0_0_var(--error)]">
+            <StatusGlyph
+              kind="error"
+              label="앱 밖에서 일어난 입출금을 이 계좌의 기준으로 받아들입니다. 인정하면 되돌릴 수 없습니다."
+              className="font-semibold text-[var(--foreground)] items-start [&>span:last-child]:whitespace-normal"
+            />
+          </p>
+
+          {phase.kind === 'done' ? (
+            <DonePanel
+              receipt={phase.receipt}
+              amountVisible={amountVisible}
+              resumeResult={resumeResult}
+              onAskResume={setResumeTarget}
+            />
+          ) : phase.kind === 'refused' ? (
+            <RefusedPanel refusal={phase.refusal} requestId={requestId} />
+          ) : (
+            <>
+              <dl className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <dt className="text-[var(--meta)] w-28 shrink-0">관측된 차이</dt>
+                  <dd className="flex flex-wrap items-center gap-x-3">
+                    <span className="font-semibold">{DIRECTION_WORD[direction]}</span>
+                    <span data-testid="ack-amount" className="num num-lg font-semibold">
+                      {signedText}
+                    </span>
+                    {globallyMasked ? (
+                      <button
+                        type="button"
+                        onClick={() => setRevealed((value) => !value)}
+                        className="h-6 px-2 rounded border border-[var(--border-strong)] hover:border-[var(--primary)] text-caption"
+                      >
+                        {revealed ? '금액 숨기기' : '금액 보기'}
+                      </button>
+                    ) : null}
+                  </dd>
+                </div>
+                <div className="flex gap-x-3">
+                  <dt className="text-[var(--meta)] w-28 shrink-0">손실 기준 평가액</dt>
+                  <dd data-testid="ack-reference" className="space-y-0.5">
+                    {adjusted === null || after === null ? (
+                      <span>기준 평가액을 확인하지 못했습니다 · 인정 후 값을 보여줄 수 없습니다</span>
+                    ) : (
+                      <>
+                        <div className="num">
+                          지금 {amountVisible ? formatPrice(adjusted) : '••••••'}
+                          <span className="text-[var(--meta)]"> · 서버 값</span>
+                        </div>
+                        <div className="num">
+                          인정 후 {amountVisible ? formatPrice(after) : '••••••'}
+                          <span className="text-[var(--meta)]"> · 계산값</span>
+                        </div>
+                        <div className="text-caption text-[var(--meta)]">
+                          계산값은 이 화면에서 정확한 소수 덧셈으로 계산한 값입니다 (서버 값 아님)
+                        </div>
+                      </>
+                    )}
+                  </dd>
+                </div>
+              </dl>
+
+              <p className="text-[var(--muted-foreground)]">
+                {withdrawal
+                  ? '출금을 인정하면 손실 기준 평가액이 낮아집니다. 앱 밖에서 거래해 생긴 손실도 똑같이 잔고 감소로 보이므로, 이 금액이 손실이라면 인정하는 순간 활성화 손실 한도가 그 손실을 가리게 됩니다.'
+                  : '입금을 인정하면 손실 기준 평가액이 높아집니다. 손실 한도를 느슨하게 만들지 않고 더 엄격하게만 만듭니다.'}
+              </p>
+
+              <div data-testid="ack-sessions" className="space-y-0.5">
+                <p className="font-semibold">이 계좌의 LIVE 세션은 모두 일시정지됩니다</p>
+                <p className="text-[var(--muted-foreground)]">
+                  인정 뒤에는 실행 중이거나 대조 필요 상태였던 모든 세션이 일시정지가 되며, 직접 재개해야 합니다. 포지션을 가진 세션은 일시정지 동안
+                  손절이 작동하지 않습니다.
+                </p>
+                {sessionsOnAccount.length > 0 ? (
+                  <ul className="pl-4 list-disc text-caption">
+                    {sessionsOnAccount.map((row) => (
+                      <li key={row.sessionId}>
+                        <span className="num">{row.market}</span> · <span className="num select-all">{row.sessionId}</span> ·{' '}
+                        {labelOfSessionState(row.state)} (현재 목록 기준)
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-caption text-[var(--meta)]">영향받는 세션 목록은 인정 뒤 서버 응답에서 확인됩니다.</p>
+                )}
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="ack-typed" className="block font-semibold">
+                  금액을 숫자로 입력하세요 (부호 제외 · 원)
+                </label>
+                <div className="flex items-center gap-2">
+                  <span aria-hidden="true" className="num w-4 text-center">
+                    {direction === 'deposit' ? '+' : '−'}
+                  </span>
+                  <input
+                    id="ack-typed"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    spellCheck={false}
+                    disabled={!amountVisible || phase.kind === 'submitting'}
+                    value={typed}
+                    onChange={(event) => setTyped(sanitizeAmountInput(event.target.value, expected))}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') event.preventDefault();
+                    }}
+                    className="control-field h-8 w-56 px-2 num"
+                  />
+                  {amountVisible ? null : (
+                    <span className="text-caption text-[var(--meta)]">먼저 [금액 보기]로 금액을 확인하세요</span>
+                  )}
+                  {typed !== '' && !amountOk ? (
+                    <span role="status" className="text-caption text-[var(--warn)]">
+                      금액이 다릅니다
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+
+              {withdrawal ? (
+                <label className="flex items-start gap-2 rounded border border-[var(--error)] px-3 py-2">
+                  <input
+                    type="checkbox"
+                    checked={selfWithdrawn}
+                    disabled={phase.kind === 'submitting'}
+                    onChange={(event) => setSelfWithdrawn(event.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span className="font-semibold">이 금액은 내가 직접 출금한 것이며, 앱 밖에서의 매매 손실이 아닙니다</span>
+                </label>
+              ) : null}
+
+              {phase.kind === 'unknown' ? (
+                <div role="alert" data-testid="ack-unknown" className="rounded border border-[var(--warn)] bg-[var(--warn-tint)] px-3 py-2 space-y-0.5">
+                  <StatusGlyph kind="warn" label={phase.message} className="font-semibold" />
+                  <p className="text-caption">
+                    같은 요청 번호로 다시 시도하면 서버가 중복을 걸러냅니다.{' '}
+                    <code className="num select-all text-[var(--meta)]">{requestId}</code>
+                  </p>
+                </div>
+              ) : null}
+            </>
+          )}
+
+          <div className="flex items-center justify-end gap-2 pt-1">
+            {phase.kind === 'done' ? (
+              <button
+                ref={doneRef}
+                type="button"
+                onClick={onClose}
+                className="h-8 px-3 rounded border border-[var(--border-control)] bg-[var(--card)] hover:border-[var(--primary)]"
+              >
+                닫기
+              </button>
+            ) : phase.kind === 'refused' ? (
+              <>
+                {phase.refusal.refreshable ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onRefresh();
+                      onClose();
+                    }}
+                    className="h-8 px-3 rounded border border-[var(--border-control)] bg-[var(--card)] hover:border-[var(--primary)]"
+                  >
+                    새로 불러오고 닫기
+                  </button>
+                ) : null}
+                <button
+                  ref={doneRef}
+                  type="button"
+                  onClick={onClose}
+                  className="h-8 px-3 rounded border border-[var(--border-control)] bg-[var(--card)] hover:border-[var(--primary)]"
+                >
+                  닫기
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  ref={cancelRef}
+                  type="button"
+                  onClick={onClose}
+                  disabled={phase.kind === 'submitting'}
+                  className="h-8 px-3 rounded border border-[var(--border-control)] bg-[var(--card)] hover:border-[var(--primary)] disabled:opacity-40"
+                >
+                  취소
+                </button>
+                <button
+                  type="button"
+                  disabled={!canConfirm}
+                  onClick={() => void submit()}
+                  className="h-8 px-3 rounded bg-[var(--fault-solid)] text-white font-semibold hover:brightness-110 disabled:opacity-40"
+                >
+                  {phase.kind === 'submitting' ? '처리 중…' : phase.kind === 'unknown' ? `같은 요청으로 다시 시도 · ${confirmLabel}` : confirmLabel}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </ModalShell>
+      <ConfirmDialog
+        open={resumeTarget !== null}
+        title="세션 재개"
+        description={resumeTarget ?? ''}
+        irreversible="재개하면 이 세션이 다시 신규 주문을 낼 수 있습니다."
+        confirmLabel="세션 재개"
+        busy={resumeBusy}
+        onConfirm={() => void runResume()}
+        onClose={() => setResumeTarget(null)}
+      />
+    </>
+  );
+}
+
+function RefusedPanel({ refusal, requestId }: { refusal: AckRefusal; requestId: string }) {
+  return (
+    <div role="alert" data-testid="ack-refused" className="rounded border border-[var(--error)] bg-[var(--err-tint)] px-3 py-2 space-y-1">
+      <StatusGlyph kind="error" label="서버가 인정을 거절했습니다 · 아무것도 바뀌지 않았습니다" className="font-semibold" />
+      <p>{refusal.text}</p>
+      {refusal.code ? <code className="num text-caption text-[var(--meta)] select-all">{refusal.code}</code> : null}
+      <p className="text-caption text-[var(--meta)]">
+        요청 번호 <code className="num select-all">{requestId}</code>
+      </p>
+    </div>
+  );
+}
+
+function DonePanel({
+  receipt,
+  amountVisible,
+  resumeResult,
+  onAskResume,
+}: {
+  receipt: AckReceipt;
+  amountVisible: boolean;
+  resumeResult: Record<string, string>;
+  onAskResume: (sessionId: string) => void;
+}) {
+  const holding = receipt.affected.filter((item) => item.holds_position);
+  const replayed = receipt.outcome === 'REPLAYED';
+  return (
+    <div data-testid="ack-done" className="space-y-2">
+      <p>
+        <StatusGlyph
+          kind="ok"
+          label={replayed ? '이미 인정된 요청입니다 (서버가 중복을 걸러냈습니다)' : '서버가 입출금을 인정했습니다'}
+          className="font-semibold"
+        />{' '}
+        <span className="num text-[var(--meta)]">
+          {amountVisible ? formatPrice(receipt.amountKrw) : '••••••'} · {formatClock(receipt.acknowledgedAtUtc)} (KST)
+        </span>
+      </p>
+      {holding.length > 0 ? (
+        <div
+          role="alert"
+          data-testid="ack-position-warning"
+          className="rounded bg-[var(--fault-solid)] text-white px-3 py-2 space-y-1"
+        >
+          <p className="font-semibold">◆ 포지션을 보유한 세션이 일시정지 상태입니다 · 손절이 작동하지 않습니다</p>
+          <p>재개하거나 직접 포지션을 정리하세요. 자동으로 재개하지 않습니다.</p>
+        </div>
+      ) : null}
+      {receipt.affected.length === 0 ? (
+        <p className="text-[var(--meta)]">영향받은 세션 목록이 응답에 없습니다. 세션 상태를 직접 확인하세요.</p>
+      ) : (
+        <table data-testid="ack-affected" className="w-full text-left text-caption">
+          <thead className="text-[var(--meta)]">
+            <tr>
+              <th className="font-medium py-1">세션</th>
+              <th className="font-medium">상태 변화</th>
+              <th className="font-medium">포지션</th>
+              <th className="font-medium text-right">조치</th>
+            </tr>
+          </thead>
+          <tbody>
+            {receipt.affected.map((item) => {
+              const result = resumeResult[item.session_id];
+              return (
+                <tr key={item.session_id} className="border-t border-[var(--border)]">
+                  <td className="py-1 num select-all">{item.session_id}</td>
+                  <td>
+                    {labelOfSessionState(item.previous_state)} → {labelOfSessionState(item.state)}
+                  </td>
+                  <td>{item.holds_position ? <span className="font-semibold">보유 중</span> : '없음'}</td>
+                  <td className="text-right">
+                    {result === 'ok' ? (
+                      <StatusGlyph kind="ok" label="재개 요청 반영됨" />
+                    ) : item.state === 'PAUSED' ? (
+                      <>
+                        {result ? <span className="text-[var(--error-text)] mr-2">{result}</span> : null}
+                        <button
+                          type="button"
+                          onClick={() => onAskResume(item.session_id)}
+                          className="h-6 px-2 rounded border border-[var(--border-strong)] hover:border-[var(--primary)]"
+                        >
+                          재개
+                        </button>
+                      </>
+                    ) : null}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}

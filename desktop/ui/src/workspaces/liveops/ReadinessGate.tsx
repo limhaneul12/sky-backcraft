@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { AutomationExternalAccountFlowProjection } from '@/lib/contracts';
 import { deriveCauseLadder, describeAccountFlowFacts, type Cause } from '@/lib/liveops/causes';
 import type { GateCellModel, GateModel } from '@/lib/liveops/readiness';
@@ -25,9 +25,12 @@ const VISIBLE_CAUSES = 3;
 function AccountFlowFactList({
   flow,
   masked,
+  hasAction,
 }: {
   flow: AutomationExternalAccountFlowProjection | null | undefined;
   masked: boolean;
+  /** The acknowledge entry states the blocked reasons in Korean itself. */
+  hasAction: boolean;
 }) {
   const facts = describeAccountFlowFacts(flow, masked);
   if (!facts) return null;
@@ -45,7 +48,7 @@ function AccountFlowFactList({
         <dt className="text-[var(--meta)]">인정 가능 여부</dt>
         <dd>{facts.acknowledgeable ? '인정 가능' : '인정 불가'}</dd>
       </div>
-      {!facts.acknowledgeable && facts.blockedReasons.length > 0 ? (
+      {!hasAction && !facts.acknowledgeable && facts.blockedReasons.length > 0 ? (
         <div className="flex gap-1.5 basis-full">
           <dt className="text-[var(--meta)]">인정할 수 없는 이유</dt>
           <dd className="num select-all" title="원본 코드">
@@ -74,10 +77,12 @@ function GateHeadline({
   model,
   accountFlow,
   balanceMasked,
+  accountFlowAction,
 }: {
   model: GateModel;
   accountFlow: AutomationExternalAccountFlowProjection | null | undefined;
   balanceMasked: boolean;
+  accountFlowAction?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const { headline } = model;
@@ -133,7 +138,8 @@ function GateHeadline({
             <CauseCodes cause={cause} />
             {cause.key === 'account_flow' ? (
               <span className="basis-full">
-                <AccountFlowFactList flow={accountFlow} masked={balanceMasked} />
+                <AccountFlowFactList flow={accountFlow} masked={balanceMasked} hasAction={Boolean(accountFlowAction)} />
+                {accountFlowAction ? <span className="block pt-1">{accountFlowAction}</span> : null}
               </span>
             ) : null}
           </li>
@@ -147,14 +153,22 @@ export function ReadinessGate({
   model,
   accountFlow,
   balanceMasked = true,
+  accountFlowAction,
 }: {
   model: GateModel;
   accountFlow?: AutomationExternalAccountFlowProjection | null;
   balanceMasked?: boolean;
+  /** The "acknowledge deposit/withdrawal" entry, shown in the account-flow row. */
+  accountFlowAction?: ReactNode;
 }) {
   return (
     <section aria-label="신규 진입 준비도" className="shrink-0 border-b border-[var(--border)]">
-      <GateHeadline model={model} accountFlow={accountFlow} balanceMasked={balanceMasked} />
+      <GateHeadline
+        model={model}
+        accountFlow={accountFlow}
+        balanceMasked={balanceMasked}
+        accountFlowAction={accountFlowAction}
+      />
       <dl className="min-h-[68px] grid grid-cols-6 divide-x divide-[var(--border)]">
         {model.cells.map((cell) => {
           const { value, detail } = cellLines(cell);

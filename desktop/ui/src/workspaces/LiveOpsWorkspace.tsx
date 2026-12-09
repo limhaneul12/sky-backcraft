@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { RefreshCw, ShieldCheck } from 'lucide-react';
 import type {
+  AutomationExternalAccountFlowProjection,
   AutomationOrderView,
   LiveOpsBundleResponse,
   UpbitOrderRecord,
@@ -38,6 +39,8 @@ import {
 import { EvidenceLine } from '@/components/ui/EvidenceLine';
 import { deriveQueryStatus, QueryState } from '@/components/ui/QueryState';
 import { useNow } from '@/components/ui/RelativeTime';
+import { deriveAckOffer, ACK_CONFIRMATION, type AckDirection } from '@/lib/liveops/accountFlowAck';
+import { AccountFlowAckDialog, AccountFlowAckEntry } from './liveops/AccountFlowAcknowledge';
 import { AccountReconcileTab } from './liveops/AccountReconcileTab';
 import { BlotterTabs, type BlotterTabId } from './liveops/BlotterTabs';
 import { DailyReviewTab } from './liveops/DailyReviewTab';
@@ -89,6 +92,14 @@ export function LiveOpsWorkspace() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [unknownRequestId, setUnknownRequestId] = useState<string | null>(null);
+  // The dialog is opened with a snapshot of the projection it was opened from and never re-reads it.
+  const [ackTarget, setAckTarget] = useState<{
+    sessionId: string;
+    expectedSequence: number;
+    flow: AutomationExternalAccountFlowProjection;
+    delta: string;
+    direction: AckDirection;
+  } | null>(null);
 
   // Read-only exchange reconcile state
   const [reconcileUuid, setReconcileUuid] = useState('');
@@ -402,6 +413,41 @@ export function LiveOpsWorkspace() {
 
   const effectiveBaseline = bundle?.baseline ?? baselineQuery.data ?? null;
 
+  const accountFlow = activeSession?.account_risk?.external_account_flow ?? null;
+  const ackOffer = deriveAckOffer({
+    flow: accountFlow,
+    receivedAtMs: bundleQuery.dataUpdatedAt > 0 ? bundleQuery.dataUpdatedAt : null,
+    readFailed: bundleQuery.isError,
+    nowMs,
+    maxBalanceAgeSeconds: activeSession?.risk.max_balance_age_seconds ?? null,
+  });
+  const accountFlowAction = (
+    <AccountFlowAckEntry
+      offer={ackOffer}
+      refreshing={bundleQuery.isFetching}
+      onRefresh={() => void bundleQuery.refetch()}
+      onOpen={() => {
+        if (ackOffer.kind !== 'ready' || !activeSession || !accountFlow) return;
+        setAckTarget({
+          sessionId: activeSession.session_id,
+          expectedSequence: activeSession.sequence,
+          flow: accountFlow,
+          delta: ackOffer.delta,
+          direction: ackOffer.direction,
+        });
+      }}
+    />
+  );
+  const sessionsOnAccount = (bundle?.roster ?? [])
+    .filter(
+      (row) =>
+        activeSession !== null &&
+        row.session.account_identity === activeSession.account_identity &&
+        row.session.mode === 'LIVE' &&
+        row.session.state !== 'STOPPED',
+    )
+    .map((row) => ({ sessionId: row.session.session_id, market: row.session.market, state: row.session.state }));
+
   const handleLifecycle = async (action: 'pause' | 'resume' | 'stop') => {
     if (!activeSession) return;
     const actionKo = LIFECYCLE_ACTION_KO[action];
@@ -444,6 +490,53 @@ export function LiveOpsWorkspace() {
       });
     } finally {
       setBusy(false);
+    }
+  };
+
+  const invalidateLiveState = async () => {
+    await queryClient.invalidateQueries({ queryKey: LIVE_OPS_BUNDLE_QUERY_PREFIX });
+    await queryClient.invalidateQueries({ queryKey: SESSION_LIST_QUERY_PREFIX });
+    await queryClient.invalidateQueries({ queryKey: TRADING_CONTROL_STATUS_QUERY_PREFIX });
+    await queryClient.invalidateQueries({ queryKey: LIVE_ORDER_CONTROL_STATUS_QUERY_PREFIX });
+  };
+
+  // Acknowledging an external deposit/withdrawal. The request carries the sequence and amount of
+  // the projection the dialog was opened with; nothing is applied locally, the next read shows it.
+  const submitAccountFlowAck = async (request: {
+    requestId: string;
+    sessionId: string;
+    expectedSequence: number;
+    expectedDeltaKrw: string;
+  }) => {
+    const res = await client.automationSessionWrite({
+      action: 'acknowledge_account_flow',
+      request_id: request.requestId,
+      session_id: request.sessionId,
+      expected_sequence: request.expectedSequence,
+      expected_delta_krw: request.expectedDeltaKrw,
+      confirmation: ACK_CONFIRMATION,
+    });
+    await invalidateLiveState();
+    return res;
+  };
+
+  // Resume of an affected session goes through the same write as the header's resume, with the
+  // sequence of the session as the refreshed roster now reports it.
+  const resumeAffectedSession = async (sessionId: string): Promise<string | null> => {
+    const row = bundle?.roster.find((item) => item.session.session_id === sessionId);
+    if (!row) return '세션 목록을 새로 읽은 뒤 다시 시도하세요';
+    try {
+      await client.automationSessionWrite({
+        action: 'resume',
+        request_id: makeRequestId('auto-resume'),
+        session_id: sessionId,
+        expected_sequence: row.session.sequence,
+      });
+      await invalidateLiveState();
+      pushToast('실투자 세션 재개 요청이 반영되었습니다.', 'ok');
+      return null;
+    } catch (err) {
+      return err instanceof Error ? '재개 결과를 확인하지 못했습니다. 세션 상태를 확인하세요' : '재개에 실패했습니다';
     }
   };
 
@@ -821,8 +914,9 @@ export function LiveOpsWorkspace() {
 
             <ReadinessGate
               model={gateModel}
-              accountFlow={activeSession.account_risk?.external_account_flow ?? null}
+              accountFlow={accountFlow}
               balanceMasked={balanceMasked}
+              accountFlowAction={accountFlowAction}
             />
 
             {/* Sized to its content, capped so a long rule list scrolls inside it; the blotter below
@@ -907,13 +1001,29 @@ export function LiveOpsWorkspace() {
                         }
                       : null
                   }
-                  accountFlow={activeSession.account_risk?.external_account_flow ?? null}
+                  accountFlow={accountFlow}
+                  accountFlowAction={accountFlowAction}
                 />
               ) : null}
             </BlotterTabs>
           </>
         )}
       </div>
+      {ackTarget ? (
+        <AccountFlowAckDialog
+          sessionId={ackTarget.sessionId}
+          expectedSequence={ackTarget.expectedSequence}
+          flow={ackTarget.flow}
+          delta={ackTarget.delta}
+          direction={ackTarget.direction}
+          sessionsOnAccount={sessionsOnAccount}
+          globallyMasked={balanceMasked}
+          onSubmit={submitAccountFlowAck}
+          onResume={resumeAffectedSession}
+          onRefresh={() => void bundleQuery.refetch()}
+          onClose={() => setAckTarget(null)}
+        />
+      ) : null}
     </section>
   );
 }
