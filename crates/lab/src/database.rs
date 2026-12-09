@@ -14,6 +14,14 @@ use tokio::sync::oneshot;
 
 const COMMAND_CAPACITY: usize = 32;
 pub const PRIORITY_CAPACITY: usize = 16;
+/// `ResourceLimit` message for a full normal command queue. The command was
+/// rejected before admission, so the caller may retry it unchanged.
+pub(crate) const COMMAND_QUEUE_FULL: &str = "storage command queue is full";
+
+/// True when `error` is the pre-admission rejection of a full normal queue.
+pub(crate) fn is_command_queue_full(error: &LabError) -> bool {
+    matches!(error, LabError::ResourceLimit(message) if message == COMMAND_QUEUE_FULL)
+}
 type Work = Box<dyn FnOnce(&mut Store) + Send + 'static>;
 enum Command {
     Run(Work),
@@ -59,9 +67,7 @@ impl QueueSender {
             queues.priority.push_back(command);
         } else {
             if queues.normal.len() >= COMMAND_CAPACITY {
-                return Err(LabError::ResourceLimit(
-                    "storage command queue is full".into(),
-                ));
+                return Err(LabError::ResourceLimit(COMMAND_QUEUE_FULL.into()));
             }
             queues.normal.push_back(command);
         }

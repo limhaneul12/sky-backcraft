@@ -58,10 +58,7 @@ fn private_recovery_error_is_transient(error: &LabError) -> bool {
 }
 
 fn is_transient_storage_backpressure(error: &LabError) -> bool {
-    matches!(
-        error,
-        LabError::ResourceLimit(message) if message.contains("storage command queue is full")
-    )
+    crate::database::is_command_queue_full(error)
 }
 
 fn handle_reconcile_outcome(outcome: Result<(), LabError>) -> Result<(), LabError> {

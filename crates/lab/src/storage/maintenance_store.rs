@@ -485,6 +485,7 @@ impl Store {
                 reclaimable_uncomp_bytes,
                 "reclaimable uncompressed bytes",
             )?,
+            runs_awaiting_seal_count: self.count_runs_awaiting_ledger_seal()?,
         })
     }
 

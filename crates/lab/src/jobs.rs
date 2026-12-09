@@ -731,6 +731,12 @@ impl JobService {
     async fn run(self) -> Result<(), LabError> {
         let mut poll = tokio::time::interval(std::time::Duration::from_secs(1));
         poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Published runs whose ledger a stopped or refused seal left DETAIL or
+        // SEALED are finished by the re-seal pass. It runs only when a claim
+        // finds no job (first at start-up, then after each job), and yields
+        // to any job that arrives; see `reseal_while_idle`.
+        let mut ledger_resealer = crate::storage::LedgerResealer::default();
+        let mut reseal_when_idle = true;
         loop {
             if self.inner.stop.is_cancelled() {
                 break;
@@ -742,18 +748,21 @@ impl JobService {
                 .await
             {
                 Ok(attempt) => attempt,
-                Err(LabError::ResourceLimit(ref msg))
-                    if msg.contains("storage command queue is full") =>
-                {
-                    tracing::warn!(event = "job_claim_deferred_queue_full", error = %msg);
+                Err(error) if crate::database::is_command_queue_full(&error) => {
+                    tracing::warn!(event = "job_claim_deferred_queue_full", error = %error);
                     None
                 }
                 Err(error) => return Err(error),
             };
             let Some(attempt) = attempt else {
+                if std::mem::take(&mut reseal_when_idle) {
+                    reseal_when_idle = self.reseal_while_idle(&mut ledger_resealer).await;
+                    continue;
+                }
                 tokio::select! { () = self.inner.stop.cancelled() => break, () = self.inner.wake.notified() => {}, _tick = poll.tick() => {} }
                 continue;
             };
+            reseal_when_idle = true;
             let cancellation = CancellationToken::new();
             *self
                 .inner
@@ -900,17 +909,21 @@ impl JobService {
                 }
             };
             // Seal the run's detailed ledger into content-addressed chunks and
-            // compact the SQLite rows. A failure here never invalidates the
-            // completed run: it stays DETAIL (rows intact) and the next
-            // deployment's runner pass can seal it later.
+            // compact the SQLite rows. Compression, hashing, chunk files and
+            // their verification run off the storage owner; only row reads and
+            // the two compare-and-swap commits use it, so reads stay served.
+            // A failure or shutdown here never invalidates the completed run:
+            // it stays DETAIL or SEALED with its detail rows readable, and the
+            // re-seal pass (`reseal_while_idle`) resumes it from that state the
+            // next time the runner is idle. A failing seal is retried by that
+            // pass after a back-off.
             if let Some(run_id) = sealed_run_id.filter(|_| finished_ok) {
-                let sealed = self
-                    .inner
-                    .database
-                    .call("seal_and_compact_run_ledger", move |store| {
-                        store.seal_and_compact_run_ledger(&run_id)
-                    })
-                    .await;
+                let sealed = crate::storage::seal_and_compact_run_ledger_off_owner(
+                    &self.inner.database,
+                    &run_id,
+                    &self.inner.stop,
+                )
+                .await;
                 match sealed {
                     Ok(stats) => tracing::info!(
                         event = "run_ledger_sealed",
@@ -922,7 +935,7 @@ impl JobService {
                     Err(error) => tracing::warn!(
                         event = "run_ledger_seal_failed",
                         error = %error,
-                        outcome = "run_kept_in_detail_state"
+                        outcome = "run_detail_rows_kept"
                     ),
                 }
             }
@@ -937,6 +950,30 @@ impl JobService {
             tracing::info!(event = "job_attempt_finished", job_id = %job.id, attempt_id = %attempt.id);
         }
         Ok(())
+    }
+
+    /// Run one re-seal pass while the runner is idle, interrupting it as soon
+    /// as a job is submitted (the wake signal) or the runner stops. The pass
+    /// also refuses to start a run while any job attempt is queued, so a
+    /// job waits at most for the seal step in progress to reach its next
+    /// checkpoint. Returns whether another pass should follow at the next
+    /// idle moment.
+    async fn reseal_while_idle(&self, resealer: &mut crate::storage::LedgerResealer) -> bool {
+        let interrupt = self.inner.stop.child_token();
+        let pass = resealer.run_pass(&self.inner.database, &interrupt);
+        tokio::pin!(pass);
+        let report = loop {
+            tokio::select! {
+                report = &mut pass => break report,
+                () = self.inner.wake.notified(), if !interrupt.is_cancelled() => {
+                    interrupt.cancel();
+                }
+            }
+        };
+        // The caller claims right after this returns, so a consumed wake
+        // loses no job. A pass that yielded to a queued job is not re-armed:
+        // that job's completion re-arms it.
+        report.deferred || (report.stopped && !self.inner.stop.is_cancelled())
     }
 
     async fn execute(

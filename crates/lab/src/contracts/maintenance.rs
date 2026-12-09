@@ -319,6 +319,11 @@ pub struct SealedLedgerHealthStats {
     pub reclaimable_detail_rows: u64,
     /// Estimated SQLite bytes reclaimable upon compaction of sealed runs.
     pub reclaimable_estimated_bytes: u64,
+    /// Published runs whose ledger still awaits sealing or compaction (DETAIL,
+    /// or SEALED with chunks). Unlike `runs_detail_count` it excludes runs of
+    /// failed or cancelled attempts, which are never sealed.
+    #[serde(default)]
+    pub runs_awaiting_seal_count: u64,
 }
 
 /// Complete read-only physical health diagnostic snapshot.
