@@ -262,9 +262,12 @@ A fail-closed block is not a fault: it is the system working, so it is shown as 
 ### 4. `서버 · 시스템` (`system`)
 
 - **Runtime & Tunnel Panel**: Tauri host lifecycle (`시작`, `재시작`, `중지`), public domain, local port, auth mode, trading-MCP exposure settings, bounded backend log tail, and in-memory OAuth owner login code copy.
-- **OAuth Clients Panel**: lists connected clients and active/persisted grant counts (`/desktop/ui/oauth-grants`) with per-client revoke and 1-click **`전체 회수 · 목록 비우기`** (`/desktop/ui/oauth-revoke`).
-- **Storage Health (`8 GiB` SQLite Quota) Panel**: effective DB + WAL usage gauge against the `8 GiB` SQLite cap, growth-rate sampling, online backup, WAL checkpoint, and 1-click **`SQLite 일괄 정리 + VACUUM 압축`** (`/desktop/ui/storage-prune`).
-- **Datasets & Schedules Observer Panel**: replaces manual 2-step delete-token forms with a read-first inventory of collected datasets and periodic collection schedules, offering schedule `일시중지 / 재개 / 삭제` and 1-click cleanup of inactive schedules and unreferenced datasets.
+- **Anchor navigation**: a row of buttons under the header scrolls to each panel (`서버 · 터널`, `OAuth 클라이언트`, `저장소`, `데이터셋 · 수집 스케줄`); every panel is a labelled section.
+- **Read states**: each list (OAuth clients, storage usage, datasets, schedules) uses the shared read-state primitive. A failed read shows "불러오지 못했습니다" with retry and the raw message; the OAuth list never says "깨끗함" or "없습니다" for a read that failed, and counts read "—" until loaded.
+- **OAuth Clients Panel**: lists connected clients and grant counts with per-client `회수 · 삭제`, `토큰만 끊기` (reversible, direct) and `전체 회수 · 목록 비우기`.
+- **Storage Health Panel**: effective DB + WAL gauge against the `8 GiB` cap, growth sampling, online backup, WAL checkpoint, `Compact (VACUUM)` and `SQLite 일괄 정리 + VACUUM 압축`.
+- **Datasets & Schedules Panel**: dataset inventory and collection schedules with `일시중지 / 재개` direct and every delete or prune confirmed.
+- **Confirmations (T2)**: prune-all with VACUUM, revoke-all, per-client revoke and delete, schedule delete, inactive-schedule prune, dataset delete and unreferenced-dataset prune each open a dialog that names the outcome and the count and says it cannot be undone. Where the count cannot be known before running (prune-all touches jobs, schedule history and stopped sessions) the dialog says so; a dry-run preview waits on backend request B8.
 
 ## Do's and Don'ts
 
