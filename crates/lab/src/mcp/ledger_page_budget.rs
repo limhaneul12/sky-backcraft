@@ -5,11 +5,17 @@
 //! with HTTP 500. Like the equity chart, the page degrades explicitly instead:
 //! it keeps the longest record prefix that fits, says `BYTE_BUDGET` in
 //! `truncated_reason`, and its `next_cursor` resumes at the first record left
-//! out. A single record that cannot fit is refused; no partial record is sent.
+//! out. A single record that cannot fit is refused; no partial record is sent,
+//! but the refusal names the record (offset, `context`, encoded size) and
+//! carries `skip_cursor`, the cursor of the record after it, so a reader can
+//! continue past it.
 
-use super::{text_result, tool_error};
+use super::{public_error_text, text_result};
 use crate::contracts::{LabError, ModelId};
-use rmcp::{ErrorData as McpError, model::CallToolResult};
+use rmcp::{
+    ErrorData as McpError,
+    model::{CallToolResult, ContentBlock},
+};
 
 /// Room left in the transport cap for the JSON-RPC envelope, request id and
 /// stream framing around the tool result.
@@ -48,11 +54,49 @@ pub(super) fn ledger_page_result(
     if let Some(result) = best {
         return Ok(result);
     }
+    oversized_record_error(value, start_offset, model_id, max_result_bytes)
+}
+
+/// The refusal for a first record that cannot fit on its own: names it and
+/// gives the cursor that resumes after it.
+fn oversized_record_error(
+    value: &serde_json::Value,
+    start_offset: u64,
+    model_id: &ModelId,
+    max_result_bytes: usize,
+) -> Result<CallToolResult, McpError> {
     let section = value["section"].as_str().unwrap_or("ledger");
-    tool_error(&LabError::ResourceLimit(format!(
-        "one {section} record at offset {start_offset} exceeds the {max_result_bytes}-byte \
-         response budget on its own; it cannot be returned through result_query"
-    )))
+    let record = &value["page"]["records"][0];
+    let record_bytes = serde_json::to_vec(record)
+        .map_err(|_| McpError::internal_error("serialize ledger record", None))?
+        .len();
+    let skip_offset = start_offset
+        .checked_add(1)
+        .ok_or_else(|| McpError::internal_error("ledger cursor overflow", None))?;
+    let skip_cursor = serde_json::json!({"model_id": model_id.as_str(), "offset": skip_offset});
+    let error = LabError::ResourceLimit(format!(
+        "one {section} record at offset {start_offset} ({record_bytes} bytes encoded) exceeds \
+         the {max_result_bytes}-byte response budget on its own; it cannot be returned through \
+         result_query; resume after it with cursor {skip_cursor}"
+    ));
+    let mut hint = error.actionable_hint();
+    hint.offending_field = Some(format!("{section}[{start_offset}]"));
+    hint.requested = Some(format!("{record_bytes} bytes"));
+    hint.allowed = Some(format!("{max_result_bytes} bytes"));
+    hint.minimal_fix_hint =
+        "repeat the query with skip_cursor as cursor to continue after this record".into();
+    let mut structured = serde_json::to_value(hint)
+        .map_err(|_| McpError::internal_error("serialize ledger hint", None))?;
+    structured["skip_cursor"] = skip_cursor;
+    structured["record"] = serde_json::json!({
+        "section": section,
+        "offset": start_offset,
+        "context": record.get("context").cloned().unwrap_or(serde_json::Value::Null),
+        "encoded_bytes": record_bytes,
+    });
+    let mut result = CallToolResult::error(vec![ContentBlock::text(public_error_text(&error))]);
+    result.structured_content = Some(structured);
+    Ok(result)
 }
 
 /// `value` with only its first `kept` records, marked as cut by the budget.

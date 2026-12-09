@@ -3,6 +3,8 @@
 
 use super::*;
 
+mod transport;
+
 fn model() -> ModelId {
     ModelId::new("model-budget").expect("model id")
 }
@@ -89,10 +91,27 @@ fn a_page_within_the_budget_is_returned_unchanged() {
 
 #[test]
 fn a_single_record_over_the_budget_is_refused_without_a_partial_page() {
-    let huge = page(1, 4_096, 0, 1);
-    let result = ledger_page_result(&huge, 0, &model(), 2_048).expect("tool result");
+    let huge = page(1, 4_096, 7, 9);
+    let result = ledger_page_result(&huge, 7, &model(), 2_048).expect("tool result");
     assert_eq!(result.is_error, Some(true));
     let text = result.content[0].as_text().expect("text").text.clone();
     assert!(text.starts_with("RESOURCE_LIMIT: "), "{text}");
-    assert!(text.contains("signals record"), "{text}");
+    assert!(text.contains("signals record at offset 7"), "{text}");
+
+    // The refusal names the record and gives the cursor past it.
+    let hint = result.structured_content.expect("structured hint");
+    assert_eq!(hint["error_code"], "RESOURCE_LIMIT");
+    assert_eq!(hint["offending_field"], "signals[7]");
+    assert_eq!(hint["allowed"], "2048 bytes");
+    assert_eq!(
+        hint["skip_cursor"],
+        serde_json::json!({"model_id": "model-budget", "offset": 8})
+    );
+    assert_eq!(hint["record"]["offset"], 7);
+    assert_eq!(hint["record"]["context"]["event_seq"], 7);
+    let record_bytes = serde_json::to_vec(&huge["page"]["records"][0])
+        .expect("encode record")
+        .len();
+    assert_eq!(hint["record"]["encoded_bytes"], record_bytes);
+    assert_eq!(hint["requested"], format!("{record_bytes} bytes"));
 }

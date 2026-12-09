@@ -1170,7 +1170,7 @@ fn paper_market_status_meta(
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::mcp) mod tests {
     use super::*;
     use crate::contracts::{
         AccountState, AssetQuantity, AttemptState, BasisPoints, ContentHash, CostPolicy, DatasetId,
@@ -1260,11 +1260,20 @@ mod tests {
         Decimal::from_str(text).expect("valid test decimal")
     }
 
+    fn seed_completed_run_bundle(store: &mut Store) -> crate::contracts::RunBundle {
+        seed_completed_run_bundle_with(store, |_| {})
+    }
+
+    /// [`seed_completed_run_bundle`] with `adjust` applied to the fixture
+    /// bundle before anything is digested or stored.
     #[expect(
         clippy::too_many_lines,
         reason = "single end-to-end fixture builder materializes raw objects, dataset, plan, and verified run facts"
     )]
-    fn seed_completed_run_bundle(store: &mut Store) -> crate::contracts::RunBundle {
+    pub(in crate::mcp) fn seed_completed_run_bundle_with(
+        store: &mut Store,
+        adjust: impl FnOnce(&mut crate::contracts::RunBundle),
+    ) -> crate::contracts::RunBundle {
         #[derive(serde::Serialize)]
         struct Input<'a> {
             config_digest: &'a ContentHash,
@@ -1273,6 +1282,7 @@ mod tests {
         }
 
         let mut expected = backcraft_reporting::reporting::test_support::multi_market_fixture();
+        adjust(&mut expected);
         for dataset in &mut expected.datasets {
             let mut raw_ids = std::collections::BTreeMap::new();
             for raw in &mut dataset.manifest.raw_objects {

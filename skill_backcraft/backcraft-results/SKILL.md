@@ -38,6 +38,9 @@ and continue with the returned cursor as-is. Do not infer the total count from o
 A page can hold fewer than `limit` records: `truncated_reason: "BYTE_BUDGET"` means large records (for
 example signals with policy traces) filled the response size cap, and `next_cursor` resumes at the first
 record left out. Keep following it; do not lower `limit` and restart.
+If one record cannot fit on its own the call fails with `RESOURCE_LIMIT`; its structured hint names the
+record (`record.offset`, `record.context`, `record.encoded_bytes`) and `skip_cursor` resumes after it.
+Report that record as unreceived, then continue with `skip_cursor`.
 For a display summary curve use `result_query({action:"equity_chart", run_id, model_id, max_points:256})`
 (`max_points` 4–4096 is an upper bound; first and last marks are always kept. The response is capped at 352 KiB,
 so in practice about 350 marks fit: above that the server downsamples further, preserving extremes, and sets
