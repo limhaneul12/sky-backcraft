@@ -2738,3 +2738,115 @@ async fn acknowledgement_retries_the_same_request_after_a_failed_venue_read() ->
     owner.shutdown()?;
     Ok(())
 }
+
+#[derive(Clone)]
+struct CancelCountingVenue {
+    inner: SyntheticLiveVenue,
+    cancel_calls: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl VenueAdapter for CancelCountingVenue {
+    fn is_live(&self) -> bool {
+        true
+    }
+
+    fn account_identity(&self) -> String {
+        self.inner.account_identity()
+    }
+
+    fn account_balances(&self) -> VenueFuture<'_, Vec<VenueAccountBalance>> {
+        self.inner.account_balances()
+    }
+
+    fn order_chance<'a>(&'a self, market: &'a MarketId) -> VenueFuture<'a, VenueOrderChance> {
+        self.inner.order_chance(market)
+    }
+
+    fn submit_order<'a>(
+        &'a self,
+        request: &'a crate::contracts::AutomationOrderRequest,
+        decision_mark: PriceKrw,
+        send_generation: Option<u64>,
+    ) -> VenueFuture<'a, VenueOrderDetail> {
+        self.inner
+            .submit_order(request, decision_mark, send_generation)
+    }
+
+    fn order_by_identifier<'a>(
+        &'a self,
+        identifier: &'a crate::contracts::AutomationOrderIdentifier,
+    ) -> VenueFuture<'a, Option<VenueOrderDetail>> {
+        self.inner.order_by_identifier(identifier)
+    }
+
+    fn cancel_order<'a>(&'a self, uuid: &'a str) -> VenueFuture<'a, VenueOrderDetail> {
+        self.cancel_calls.fetch_add(1, Ordering::SeqCst);
+        self.inner.cancel_order(uuid)
+    }
+}
+
+/// Cancelling an order of a LIVE session is refused by storage with
+/// `LIVE_CANCELLATION_UNSUPPORTED` before any venue call, and the refusal is
+/// recorded as the request's durable rejection.
+#[tokio::test]
+async fn live_cancellation_is_refused_durably_without_a_venue_call() -> TestResult {
+    let root = TestRoot::new()?;
+    let owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
+    let database = owner.handle();
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
+        backcraft_upbit::upbit::risk::RiskConfig::default(),
+    );
+    let control = start_live_control(database.clone(), Arc::new(risk_guard_control)).await?;
+    let cancel_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let adapter: Arc<dyn VenueAdapter> = Arc::new(CancelCountingVenue {
+        inner: SyntheticLiveVenue::new(Arc::new(Mutex::new(SyntheticVenueState::new()))),
+        cancel_calls: Arc::clone(&cancel_calls),
+    });
+    let mut service = make_service_with_live_override(
+        database.clone(),
+        backcraft_market::market_data::UpbitClient::synthetic_local("http://127.0.0.1:1")?,
+        crate::jobs::mock_venue::PersistentMockVenue::new(database.clone()),
+        root.0.clone(),
+        adapter,
+    );
+    let inner = Arc::get_mut(&mut service.inner).ok_or("test service is not yet shared")?;
+    inner.automation_live_venue = UpbitPrivateClient::loopback_fixture(
+        "http://127.0.0.1:1",
+        LiveExecutionPolicy::OperatorEnabled,
+    )?;
+    inner.risk_guard = risk_guard;
+    let close_time = first_post_start_close(UtcTimestamp::now()).1;
+    let (session_id, _, _) =
+        seed_live_session_with_baseline(&database, &service, close_time).await?;
+    let session = read_session(&service, &session_id).await?;
+    let request_id = RequestId::new("live-cancel-unsupported")?;
+    let intent_id = crate::contracts::AutomationIntentId::from_seed("live-cancel-unsupported");
+
+    let refused = service
+        .automation_session_write(AutomationSessionWrite::CancelOrder {
+            request_id: request_id.clone(),
+            session_id: session_id.clone(),
+            expected_sequence: session.sequence,
+            client_identifier: crate::contracts::AutomationOrderIdentifier::from_intent(&intent_id),
+        })
+        .await;
+
+    let Err(crate::contracts::LabError::BlockedEvidence(reason)) = refused else {
+        return Err(format!("LIVE cancellation was not refused: {refused:?}").into());
+    };
+    assert_eq!(reason, "LIVE_CANCELLATION_UNSUPPORTED");
+    assert_eq!(cancel_calls.load(Ordering::SeqCst), 0);
+    let readback = service
+        .automation_session_query(AutomationSessionQuery::Request { request_id })
+        .await?;
+    assert_eq!(readback["state"], "REJECTED");
+    assert_eq!(
+        readback["reason"],
+        "BLOCKED_EVIDENCE: LIVE_CANCELLATION_UNSUPPORTED"
+    );
+    drop(service);
+    drop(control);
+    drop(database);
+    owner.shutdown()?;
+    Ok(())
+}
