@@ -194,6 +194,10 @@ pub enum TransportMode {
     Mock,
 }
 
+/// User agent sent on every private Upbit API request. Wire-visible; it does
+/// not follow the crate version.
+const PRIVATE_API_USER_AGENT: &str = "Sky-BackCraft-P12/0.1.0 (Mac; Rust 1.98.0)";
+
 /// Thread-safe Upbit private API client.
 #[derive(Clone)]
 pub struct UpbitPrivateClient {
@@ -228,7 +232,7 @@ impl UpbitPrivateClient {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent("Sky-BackCraft-P12/0.1.0 (Mac; Rust 1.98.0)")
+            .user_agent(PRIVATE_API_USER_AGENT)
             .build()
             .map_err(|e| ClientError::Network(format!("Failed to build HTTP client: {e}")))?;
 
@@ -1574,6 +1578,14 @@ pub(crate) mod test_support;
 mod response_tests {
     use super::*;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    #[test]
+    fn private_api_user_agent_is_pinned() {
+        assert_eq!(
+            PRIVATE_API_USER_AGENT,
+            "Sky-BackCraft-P12/0.1.0 (Mac; Rust 1.98.0)"
+        );
+    }
 
     async fn fixture_response(
         response: Vec<u8>,

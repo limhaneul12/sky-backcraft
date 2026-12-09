@@ -1216,6 +1216,24 @@ pub fn parse_day_start_utc(day_utc: &str) -> Result<UtcTimestamp, LabError> {
 }
 
 #[cfg(test)]
+mod order_identifier_tests {
+    use super::{AutomationIntentId, AutomationOrderIdentifier};
+    use crate::LabError;
+
+    /// The exchange sees this identifier; its prefix and length are wire bytes.
+    #[test]
+    fn order_identifier_from_intent_is_pinned() -> Result<(), LabError> {
+        let intent = AutomationIntentId::new("intent-pin")?;
+        let identifier = AutomationOrderIdentifier::from_intent(&intent);
+        assert_eq!(
+            identifier.as_str(),
+            "auto-69d5705c18ffbbadfdf117e695a8ed044716881c900d450a0464f581454"
+        );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
 mod risk_policy_boundary_tests {
     use super::{AutomationRiskPolicy, AutomationSessionMode};
     use crate::LabError;
