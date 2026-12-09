@@ -5,7 +5,7 @@
 //! projections; the stream never applies fills or balances to financial state.
 
 use crate::contracts::{MarketId, RealtimeReconnectSample, RealtimeThroughputSample, UtcTimestamp};
-use crate::realtime::FeedTelemetry;
+use crate::market::telemetry::FeedTelemetry;
 use crate::upbit::auth::{
     UPBIT_PRIVATE_WEBSOCKET_ENDPOINT, generate_nonce, verify_private_websocket_endpoint,
 };

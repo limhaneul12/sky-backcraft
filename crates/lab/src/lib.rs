@@ -8,6 +8,7 @@ pub mod database;
 pub mod engine;
 pub mod evidence;
 pub mod jobs;
+mod market;
 pub mod market_data;
 pub mod mcp;
 pub mod oauth;

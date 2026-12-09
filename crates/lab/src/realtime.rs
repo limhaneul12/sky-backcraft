@@ -4,7 +4,6 @@ mod parser;
 mod runtime;
 mod state;
 mod subscription;
-mod telemetry;
 
 #[cfg(test)]
 mod tests;
@@ -24,6 +23,7 @@ use crate::contracts::{
     observation_digest,
 };
 use crate::database::DatabaseHandle;
+use crate::market::telemetry::FeedTelemetry;
 use crate::market_data::UpbitClient;
 use crate::storage::{PersistedProviderRecoveryPage, ProviderFeedRecoveryCursor, RawObjectInput};
 
@@ -33,7 +33,6 @@ use subscription::{canonical_subscriptions, websocket_type_for_interval};
 
 pub use state::LatestMarketPrice;
 pub use subscription::PublicMarketSubscription;
-pub(crate) use telemetry::FeedTelemetry;
 
 struct ProviderRecoveryPage<'a> {
     subscription: &'a PublicMarketSubscription,
