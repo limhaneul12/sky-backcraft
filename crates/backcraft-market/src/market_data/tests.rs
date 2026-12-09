@@ -145,3 +145,53 @@ fn synthetic_local_accepts_only_literal_loopback_http() {
         );
     }
 }
+
+/// Serve one response whose body is `body_len` bytes, then close.
+async fn serve_body_once(
+    body_len: usize,
+) -> std::io::Result<(
+    std::net::SocketAddr,
+    tokio::task::JoinHandle<std::io::Result<()>>,
+)> {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await?;
+        let mut request = [0_u8; 4096];
+        let _ = socket.read(&mut request).await?;
+        let header =
+            format!("HTTP/1.1 200 OK\r\ncontent-length: {body_len}\r\nconnection: close\r\n\r\n");
+        socket.write_all(header.as_bytes()).await?;
+        socket.write_all(&vec![b' '; body_len]).await?;
+        Ok(())
+    });
+    Ok((address, server))
+}
+
+/// The receive ceiling is exact: a body of exactly `MAX_RESPONSE_BYTES` is
+/// read whole, one byte more is refused before it is buffered.
+#[tokio::test]
+async fn probe_body_ceiling_is_exact() -> Result<(), Box<dyn std::error::Error>> {
+    let market = MarketId::parse_upbit("KRW-BTC")?;
+
+    let (address, server) = serve_body_once(MAX_RESPONSE_BYTES).await?;
+    let client = UpbitClient::synthetic_local(&format!("http://{address}"))?;
+    let length = client
+        .request_probe_page(&market, CandleInterval::H1, ProbeCount::default())
+        .await?
+        .consume(async |response, _| response.body.len())
+        .await;
+    server.await??;
+    assert_eq!(length, MAX_RESPONSE_BYTES);
+
+    let (address, server) = serve_body_once(MAX_RESPONSE_BYTES + 1).await?;
+    let client = UpbitClient::synthetic_local(&format!("http://{address}"))?;
+    let refused = client
+        .request_probe_page(&market, CandleInterval::H1, ProbeCount::default())
+        .await;
+    assert!(matches!(refused, Err(LabError::CapacityExceeded(_))));
+    // The client stops reading at the ceiling, so the server may see a reset.
+    let _ = server.await?;
+    Ok(())
+}
