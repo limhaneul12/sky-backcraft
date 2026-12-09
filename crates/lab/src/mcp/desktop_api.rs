@@ -109,23 +109,13 @@ pub fn router_with_runtime(
     exchange: backcraft_upbit::upbit::UpbitExchangeService,
     controllers: &backcraft_upbit::upbit::ExchangeControllers,
 ) -> Router {
-    let priority_database = database.with_priority_default();
-    let mut trading_control =
-        crate::control_services::TradingControlService::production_with_policy(
-            priority_database.clone(),
-            controllers.risk(),
-            exchange.exchange_read_mode(),
-            exchange.live_execution_policy(),
-        );
-    if let Some(gate) = exchange.live_order_send_gate() {
-        trading_control = trading_control.with_live_order_send_gate(gate);
-    }
-    let live_order_control = crate::control_services::LiveOrderControlService::new(
-        priority_database,
-        exchange.live_execution_policy(),
-        controllers.send(),
-        exchange.exchange_read_mode(),
-    );
+    let (trading_control, live_order_control) =
+        crate::control_services::ExchangeControlServices::new(
+            database.with_priority_default(),
+            &exchange,
+            controllers,
+        )
+        .into_parts();
     let state = DesktopApiState {
         database,
         oauth,

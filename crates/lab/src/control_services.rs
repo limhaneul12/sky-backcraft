@@ -6,6 +6,7 @@
 //! code that applies a control request through the database owner.
 
 mod deletion;
+mod exchange;
 mod live_order;
 #[cfg(test)]
 mod live_order_drain_tests;
@@ -14,5 +15,6 @@ mod trading;
 mod trading_journey_tests;
 
 pub use deletion::{DeletionService, PolicyDeleteWriteOutcome, hard_delete_batch};
+pub use exchange::ExchangeControlServices;
 pub use live_order::LiveOrderControlService;
 pub use trading::TradingControlService;

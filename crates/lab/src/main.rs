@@ -1870,16 +1870,14 @@ async fn run_mcp_serve(
         .map_err(|error| {
             LabError::InvalidConfig(format!("initialize private Upbit service: {error}"))
         })?;
-        let mut control = spot_lab::control_services::TradingControlService::production_with_policy(
+        spot_lab::control_services::ExchangeControlServices::new(
             database.with_priority_default(),
-            controllers.risk(),
-            exchange.exchange_read_mode(),
-            exchange.live_execution_policy(),
-        );
-        if let Some(gate) = exchange.live_order_send_gate() {
-            control = control.with_live_order_send_gate(gate);
-        }
-        control.synchronize_from_storage().await?;
+            &exchange,
+            &controllers,
+        )
+        .trading()
+        .synchronize_from_storage()
+        .await?;
         Some((exchange, controllers))
     } else {
         None
@@ -1895,17 +1893,17 @@ async fn run_mcp_serve(
                 "managed OAuth trading requires the credential-backed exchange service".into(),
             )
         })?;
-        let gate = controllers.send().ok_or_else(|| {
-            LabError::InvalidConfig(
+        if controllers.send().is_none() {
+            return Err(LabError::InvalidConfig(
                 "managed OAuth trading requires the shared live-order send gate".into(),
-            )
-        })?;
-        let live_order_control = spot_lab::control_services::LiveOrderControlService::new(
+            ));
+        }
+        let (_, live_order_control) = spot_lab::control_services::ExchangeControlServices::new(
             database.with_priority_default(),
-            exchange.live_execution_policy(),
-            Some(gate),
-            exchange.exchange_read_mode(),
-        );
+            exchange,
+            controllers,
+        )
+        .into_parts();
         oauth
             .bind_managed_live_order_control(live_order_control)
             .map_err(LabError::InvalidConfig)?;

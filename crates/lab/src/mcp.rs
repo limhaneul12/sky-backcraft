@@ -18,8 +18,8 @@ use crate::contracts::{
     PolicyDeleteQueryRequest, PolicyDeleteWriteRequest, PolicyQuery, PolicyWrite, ProbeCount,
     RequestId, ResultQuery, RunId, RunRequest, UtcRange,
 };
-use crate::control_services::LiveOrderControlService;
 use crate::control_services::TradingControlService;
+use crate::control_services::{ExchangeControlServices, LiveOrderControlService};
 use crate::jobs::JobService;
 use crate::oauth::OAuthPermissions;
 use backcraft_market::market_data::UpbitClient;
@@ -1744,22 +1744,12 @@ impl LabMcpService {
             }
         }
         apply_tool_exposure_policy(exposure, &mut tool_router);
-        let priority_database = database.with_priority_default();
-        let mut trading_control = TradingControlService::production_with_policy(
-            priority_database.clone(),
-            controllers.risk(),
-            upbit_exchange.exchange_read_mode(),
-            upbit_exchange.live_execution_policy(),
-        );
-        if let Some(gate) = upbit_exchange.live_order_send_gate() {
-            trading_control = trading_control.with_live_order_send_gate(gate);
-        }
-        let live_order_control = LiveOrderControlService::new(
-            priority_database,
-            upbit_exchange.live_execution_policy(),
-            controllers.send(),
-            upbit_exchange.exchange_read_mode(),
-        );
+        let (trading_control, live_order_control) = ExchangeControlServices::new(
+            database.with_priority_default(),
+            &upbit_exchange,
+            controllers,
+        )
+        .into_parts();
         Self {
             tool_router,
             upbit,
@@ -1784,22 +1774,12 @@ impl LabMcpService {
         controllers: &ExchangeControllers,
     ) -> Self {
         self.managed_send_gate_bound = exchange.live_order_send_gate().is_some();
-        let priority_database = self.database.with_priority_default();
-        self.trading_control = TradingControlService::production_with_policy(
-            priority_database.clone(),
-            controllers.risk(),
-            exchange.exchange_read_mode(),
-            exchange.live_execution_policy(),
-        );
-        if let Some(gate) = exchange.live_order_send_gate() {
-            self.trading_control = self.trading_control.with_live_order_send_gate(gate);
-        }
-        self.live_order_control = LiveOrderControlService::new(
-            priority_database,
-            exchange.live_execution_policy(),
-            controllers.send(),
-            exchange.exchange_read_mode(),
-        );
+        (self.trading_control, self.live_order_control) = ExchangeControlServices::new(
+            self.database.with_priority_default(),
+            &exchange,
+            controllers,
+        )
+        .into_parts();
         self.upbit_exchange = exchange;
         self
     }

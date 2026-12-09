@@ -101,6 +101,15 @@ exist only under `test-support`. The transition decision and the state types sta
 public; the only writer of the persisted control state is storage's apply
 path, called from the control services.
 
+In the runtime, controllers enter through two constructors that start-up
+calls: `ExchangeControlServices::new` (which builds the trading-control and
+live-order control services from an exchange service and its controllers)
+and the job runtime's start, which takes the risk controller. The services
+keep them in private fields, and no runtime item returns a controller. The
+readiness controller never leaves the runtime: the job coordinator, which
+publishes and reads back the private baseline, receives it with the private
+event consumer.
+
 **Durable mutations go through the runtime.** The interface and CLI layers
 call storage for reads and call the runtime for durable mutations. Every
 real-money write (order admission, claim, settlement and cancellation;
