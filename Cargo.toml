@@ -53,6 +53,7 @@ tokio-tungstenite = { version = "0.30.0", default-features = false, features = [
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "json"] }
 toml = "0.9"
+url = "2.5"
 
 [workspace.lints.rust]
 warnings = "deny"

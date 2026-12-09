@@ -3538,7 +3538,7 @@ fn validate_raw_input(
             input.fetched_at,
             metadata,
         )?;
-    } else if reqwest::Url::parse(&input.source_url)
+    } else if url::Url::parse(&input.source_url)
         .is_ok_and(|url| matches!(url.scheme(), "wss" | "ws"))
     {
         return Err(LabError::InvalidConfig(
@@ -3554,7 +3554,7 @@ fn validate_websocket_raw_metadata(
     fetched_at: UtcTimestamp,
     transport: &RawWebSocketTransport,
 ) -> Result<(), LabError> {
-    let url = reqwest::Url::parse(source_url)
+    let url = url::Url::parse(source_url)
         .map_err(|_| LabError::InvalidConfig("invalid WebSocket evidence URL".into()))?;
     let loopback = url.host_str().is_some_and(|host| {
         host == "localhost"

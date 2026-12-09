@@ -40,8 +40,8 @@ Storage depends on contracts, market, engine, research, reporting, paper and
 upbit, and on nothing above it. The domain edges carry the types it persists
 and reads back: engine automation and evidence types, market recovery
 observations, paper checkpoints, research and reporting results, and the
-exchange integration's control state and account balances. Storage also links
-`reqwest`, only to parse and check raw source URLs. Its fixtures for the
+exchange integration's control state and account balances. Storage parses and
+checks raw source URLs with `url`, not the HTTP client. Its fixtures for the
 runtime tests (`storage::test_support`, the mock venue and seeding helpers,
 and the public `Store` connection) exist only under the `test-support`
 feature, which only dev-dependencies enable.

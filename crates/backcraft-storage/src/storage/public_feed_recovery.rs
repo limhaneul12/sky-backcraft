@@ -711,7 +711,7 @@ fn raw_scope_digest(
     market: &MarketId,
     interval: CandleInterval,
 ) -> Result<ContentHash, LabError> {
-    let url = reqwest::Url::parse(&raw.source_url)
+    let url = url::Url::parse(&raw.source_url)
         .map_err(|_| LabError::DataCorrupt("provider-absence source URL is invalid".into()))?;
     let exchange_scope = url.scheme() == "https" && url.host_str() == Some("api.upbit.com");
     let fixture_scope = is_test_fixture_origin(raw, &url);
@@ -772,7 +772,7 @@ fn is_supported_origin(raw: &RawObjectRef) -> bool {
     }
 }
 
-fn is_test_fixture_origin(raw: &RawObjectRef, url: &reqwest::Url) -> bool {
+fn is_test_fixture_origin(raw: &RawObjectRef, url: &url::Url) -> bool {
     #[cfg(any(test, feature = "test-support"))]
     {
         raw.origin == MarketDataOrigin::SyntheticTestOnly
@@ -787,7 +787,7 @@ fn is_test_fixture_origin(raw: &RawObjectRef, url: &reqwest::Url) -> bool {
 }
 
 fn request_to(raw: &RawObjectRef) -> Result<Option<UtcTimestamp>, LabError> {
-    let url = reqwest::Url::parse(&raw.source_url)
+    let url = url::Url::parse(&raw.source_url)
         .map_err(|_| LabError::DataCorrupt("provider-absence source URL is invalid".into()))?;
     let mut to = None;
     for (key, value) in url.query_pairs() {

@@ -22,7 +22,7 @@ backcraft-research = { workspace = true }
 backcraft-upbit = { workspace = true }
 chrono = { workspace = true }
 flate2 = { workspace = true }
-reqwest = { workspace = true }
+url = { workspace = true }
 rusqlite = { workspace = true }
 rust_decimal = { workspace = true }
 schemars = { workspace = true }
