@@ -115,13 +115,40 @@ pub struct ControlDecisionContext {
     pub approval_valid: bool,
 }
 
+/// Result of `decide_transition`. Its fields are private so the only way to
+/// obtain one is the transition function: storage persists the snapshot it
+/// describes, so a caller cannot hand storage a state the rules did not decide.
 #[derive(Debug, Clone, Copy)]
 pub struct ControlDecision {
-    pub state: TradingControlState,
-    pub order_admission_blocked: bool,
-    pub emergency_latched: bool,
-    pub outcome: TradingControlOutcome,
-    pub denied_code: Option<TradingControlDeniedCode>,
+    state: TradingControlState,
+    order_admission_blocked: bool,
+    emergency_latched: bool,
+    outcome: TradingControlOutcome,
+    denied_code: Option<TradingControlDeniedCode>,
+}
+
+impl ControlDecision {
+    #[must_use]
+    pub fn outcome(&self) -> TradingControlOutcome {
+        self.outcome
+    }
+
+    #[must_use]
+    pub fn denied_code(&self) -> Option<TradingControlDeniedCode> {
+        self.denied_code
+    }
+
+    /// The persisted snapshot this decision produces at `sequence`.
+    #[must_use]
+    pub fn snapshot(&self, sequence: u64, observed_at_utc: &str) -> PersistedControlSnapshot {
+        PersistedControlSnapshot {
+            state: self.state,
+            sequence,
+            observed_at_utc: observed_at_utc.to_owned(),
+            order_admission_blocked: self.order_admission_blocked,
+            emergency_latched: self.emergency_latched,
+        }
+    }
 }
 
 #[must_use]

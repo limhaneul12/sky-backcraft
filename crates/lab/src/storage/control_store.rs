@@ -429,21 +429,15 @@ impl Store {
             )));
         }
         let decision = decide_transition(action, &current, context);
-        let sequence = if matches!(decision.outcome, TradingControlOutcome::Acknowledged) {
+        let sequence = if matches!(decision.outcome(), TradingControlOutcome::Acknowledged) {
             current.sequence.checked_add(1).ok_or_else(|| {
                 LabError::ResourceLimit("trading control sequence exhausted".into())
             })?
         } else {
             current.sequence
         };
-        let snapshot = PersistedControlSnapshot {
-            state: decision.state,
-            sequence,
-            observed_at_utc: observed_at_utc.to_owned(),
-            order_admission_blocked: decision.order_admission_blocked,
-            emergency_latched: decision.emergency_latched,
-        };
-        if matches!(decision.outcome, TradingControlOutcome::Acknowledged) {
+        let snapshot = decision.snapshot(sequence, observed_at_utc);
+        if matches!(decision.outcome(), TradingControlOutcome::Acknowledged) {
             let sequence_i64 = i64::try_from(sequence).map_err(|_| {
                 LabError::ResourceLimit("trading control sequence exceeds SQLite capacity".into())
             })?;
@@ -471,10 +465,10 @@ impl Store {
         let receipt = TradingControlReceipt {
             request_id: request_id.to_owned(),
             action,
-            outcome: decision.outcome,
+            outcome: decision.outcome(),
             sequence,
             observed_at_utc: observed_at_utc.to_owned(),
-            denied_code: decision.denied_code,
+            denied_code: decision.denied_code(),
         };
         let outcome = PersistedControlOutcome { snapshot, receipt };
         let outcome_json = serde_json::to_string(&outcome)?;
