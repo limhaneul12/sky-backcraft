@@ -16,10 +16,13 @@ const BOUNDED_CHANNEL_RULE: &str = "RT-BP-001, async 04";
 /// sound in the code that performs that verification.
 const TRUSTED_COVERAGE_CONSTRUCTOR: &str = "trust_storage_verified_spans";
 
-/// Production source directories, relative to the workspace root, that verify
-/// stored provider witnesses and may therefore call
-/// `TRUSTED_COVERAGE_CONSTRUCTOR`. Repoint when storage becomes its own crate.
-const TRUSTED_COVERAGE_CALLERS: &[&str] = &["crates/lab/src/storage"];
+/// Production source files, relative to the workspace root, that verify stored
+/// provider witnesses and may therefore call `TRUSTED_COVERAGE_CONSTRUCTOR`.
+/// Repoint when storage becomes its own crate.
+const TRUSTED_COVERAGE_CALLERS: &[&str] = &[
+    "crates/lab/src/storage/paper_store/provider_recovery.rs",
+    "crates/lab/src/storage/automation_store/candle_gap.rs",
+];
 
 /// Fails when production sources of the given workspace members construct an
 /// unbounded channel. Test code (see `is_test_path` and `#[cfg(test)]`

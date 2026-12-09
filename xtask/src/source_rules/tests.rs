@@ -234,7 +234,10 @@ fn trusted_coverage_constructor_is_allowed_only_in_verifying_storage_and_tests()
     let member = root.join("crates/member");
     let call =
         "fn f() { let _ = VerifiedProviderCoverage::trust_storage_verified_spans(spans); }\n";
-    let allowed = ["crates/member/src/storage"];
+    let allowed = [
+        "crates/member/src/storage/provider_recovery.rs",
+        "crates/member/src/storage/deep/candle_gap.rs",
+    ];
     write(
         &member,
         "src/lib.rs",
@@ -259,12 +262,16 @@ fn trusted_coverage_constructor_is_allowed_only_in_verifying_storage_and_tests()
     write(&member, "src/paper.rs", call);
     write(&member, "src/storage.rs", call);
     write(&member, "src/storage_shim/mint.rs", call);
+    write(&member, "src/storage/other_store.rs", call);
+    write(&member, "src/storage/deep/provider_recovery.rs", call);
     let error = verify_constructor_callers(&root, std::slice::from_ref(&member), &allowed)
-        .expect_err("production call outside storage must fail");
+        .expect_err("production call outside the verifying files must fail");
     for forbidden in [
         "crates/member/src/paper.rs:1",
         "crates/member/src/storage.rs:1",
         "crates/member/src/storage_shim/mint.rs:1",
+        "crates/member/src/storage/other_store.rs:1",
+        "crates/member/src/storage/deep/provider_recovery.rs:1",
     ] {
         assert!(
             error.contains(forbidden),
@@ -273,8 +280,8 @@ fn trusted_coverage_constructor_is_allowed_only_in_verifying_storage_and_tests()
     }
     assert!(error.contains("restricted_to"));
     for exempt in [
-        "provider_recovery.rs",
-        "candle_gap.rs",
+        "crates/member/src/storage/provider_recovery.rs:1",
+        "crates/member/src/storage/deep/candle_gap.rs:1",
         "fixtures",
         "paper/tests.rs",
         "gap_tests.rs",
@@ -293,8 +300,8 @@ fn trusted_coverage_callers_allow_list_matches_the_live_storage_tree() {
         .expect("xtask lives in the workspace root");
     for caller in TRUSTED_COVERAGE_CALLERS {
         assert!(
-            root.join(caller).is_dir(),
-            "{caller} must name an existing storage source directory"
+            root.join(caller).is_file(),
+            "{caller} must name an existing storage source file"
         );
     }
 }
