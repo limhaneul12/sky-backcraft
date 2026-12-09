@@ -101,7 +101,7 @@ describe('SystemGuardStorageWorkspace read states and confirmations', () => {
       if (init?.method === 'POST' && /storage-prune|oauth|resource-delete/.test(url)) writes.push(url);
       return json({ error: 'unavailable' }, 500);
     });
-    fireEvent.click(screen.getByRole('button', { name: /원클릭 SQLite 일괄 정리/ }));
+    fireEvent.click(screen.getByRole('button', { name: /SQLite 일괄 정리/ }));
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).getByText('SQLite 일괄 정리와 물리 압축(VACUUM)')).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: '일괄 정리 + VACUUM 실행' })).toBeInTheDocument();

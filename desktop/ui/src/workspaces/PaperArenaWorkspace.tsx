@@ -594,15 +594,13 @@ export function PaperArenaWorkspace() {
                   <thead className="text-caption text-[var(--meta)] whitespace-nowrap">
                     <tr className="h-8 border-b border-[var(--border)]">
                       <th className="px-3 font-medium">마켓</th>
-                      <th className="px-2 font-medium">시세 상태</th>
                       <th className="px-2 font-medium text-right">가상 평가자산</th>
                       <th className="px-2 font-medium text-right">실현 손익</th>
                       <th className="px-2 font-medium text-right">미실현 손익</th>
                       <th className="px-2 font-medium text-right">보유 수량</th>
-                      <th className="px-2 font-medium text-right">낙폭 (MDD)</th>
+                      <th className="px-2 font-medium text-right">낙폭</th>
                       <th className="px-2 font-medium text-right">가상 체결</th>
-                      <th className="px-2 font-medium">최근 확정봉 (KST)</th>
-                      <th className="px-3 font-medium">마지막 실시간 수신</th>
+                      <th className="px-3 font-medium">확정봉 · 수신 (KST)</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -627,24 +625,22 @@ export function PaperArenaWorkspace() {
                         });
                       return (
                         <Fragment key={mkt.market}>
-                          <tr className="h-10 border-b border-[var(--border)] align-middle">
+                          <tr className="h-14 border-b border-[var(--border)] align-middle">
                             <td className="px-3 whitespace-nowrap">
                               <button type="button" onClick={inspect} title="근거 보기" className="num font-semibold hover:underline">
                                 {mkt.market}
                               </button>
-                            </td>
-                            <td className="px-2 whitespace-nowrap">
-                              <StatusBadge tone={toBadgeTone(mv?.ws_status_tone ?? 'muted')} mono={false}>
-                                {mv?.ws_status_label_ko ?? '—'}
-                              </StatusBadge>
+                              <div className="mt-0.5">
+                                <StatusBadge tone={toBadgeTone(mv?.ws_status_tone ?? 'muted')} mono={false}>
+                                  {mv?.ws_status_label_ko ?? '—'}
+                                </StatusBadge>
+                              </div>
                             </td>
                             <td className="px-2 text-right whitespace-nowrap">
                               <MoneyValue value={mkt.equity} decimals={0} className="font-semibold" />
-                              {mv?.return_ratio ? (
-                                <span className="ml-1.5">
-                                  <DirectionValue ratio={mv.return_ratio} className="text-caption" />
-                                </span>
-                              ) : null}
+                              <div>
+                                {mv?.return_ratio ? <DirectionValue ratio={mv.return_ratio} className="text-caption" /> : null}
+                              </div>
                             </td>
                             <td className="px-2 text-right whitespace-nowrap">
                               <MoneyValue value={mkt.realized_pnl} decimals={2} signed colored />
@@ -659,14 +655,14 @@ export function PaperArenaWorkspace() {
                               {formatPercentFromRatio(mkt.drawdown_fraction)}
                             </td>
                             <td className="px-2 text-right whitespace-nowrap num">{mkt.fill_count}회</td>
-                            <td className="px-2 whitespace-nowrap num">{formatClock(mkt.last_finalized_candle_at)}</td>
                             <td className="px-3 whitespace-nowrap num">
-                              {formatAgeSecondsKo(lastRealtimeAt)}
+                              <div>{formatClock(mkt.last_finalized_candle_at)}</div>
+                              <div className="text-caption text-[var(--muted-foreground)]">{formatAgeSecondsKo(lastRealtimeAt)}</div>
                             </td>
                           </tr>
                           {recovery ? (
                             <tr className="border-b border-[var(--border)]">
-                              <td colSpan={10} className="px-3 py-1.5 bg-[var(--warn-tint)] shadow-[inset_3px_0_0_0_var(--warn)]">
+                              <td colSpan={8} className="px-3 py-1.5 bg-[var(--warn-tint)] shadow-[inset_3px_0_0_0_var(--warn)]">
                                 <StatusGlyph kind="stale" label="끊긴 시간 구간 REST 캔들 보충 진행 중" className="font-semibold" />
                                 <span className="num text-caption text-[var(--muted-foreground)]">
                                   {' · '}스캔 {recovery.pages_scanned}/{recovery.page_limit} 페이지 · {recovery.rows_scanned}행

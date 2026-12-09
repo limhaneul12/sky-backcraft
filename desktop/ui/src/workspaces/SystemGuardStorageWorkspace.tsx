@@ -56,6 +56,27 @@ function splitMiddleTruncation(value: string): { head: string; tail: string } {
   };
 }
 
+const TRANSPORT_LABEL_KO: Record<string, string> = {
+  TAURI_CONNECTED: 'Tauri 호스트 연결됨',
+  STANDALONE_CONNECTED: '루프백 직접 연결됨',
+  OFFLINE_DISCONNECTED: '연결 안 됨',
+};
+
+const RUNTIME_STATE_LABEL_KO: Record<string, string> = {
+  running: '실행 중',
+  stopped: '중지됨',
+  starting: '시작 중',
+  stopping: '중지 중',
+  failed: '실패',
+  error: '오류',
+};
+
+/** An unknown state prints as itself; a missing state is "확인 안 됨", never a guess. */
+function runtimeStateLabel(state: string | null | undefined): string {
+  if (!state) return '확인 안 됨';
+  return RUNTIME_STATE_LABEL_KO[state.toLowerCase()] ?? state;
+}
+
 function formatCadenceKo(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return '—';
   if (seconds < 60) return `매 ${seconds}초`;
@@ -606,7 +627,7 @@ export function SystemGuardStorageWorkspace() {
       return { tone: 'warn', label: 'Upbit API 미연결 (.env 0600 확인)' };
     }
     if (exchangeReadMode === 'LIVE_READ' || upbitCredsConfigured === true) {
-      return { tone: 'ok', label: 'Upbit API 연결됨 (LIVE_READ)' };
+      return { tone: 'ok', label: 'Upbit API 연결됨 (실계좌 조회 전용)' };
     }
     if (upbitCredsConfigured === false) {
       return { tone: 'warn', label: 'Upbit API 미연결 (.env 0600 확인)' };
@@ -645,16 +666,18 @@ export function SystemGuardStorageWorkspace() {
       <div className="shrink-0 px-4 py-2 bg-[var(--card)] border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">
           <h1 className="text-section font-semibold">서버 · 시스템</h1>
-          <StatusBadge tone={transportMode === 'OFFLINE_DISCONNECTED' ? 'warn' : 'ok'}>
-            {transportMode}
-          </StatusBadge>
+          <span title={transportMode}>
+            <StatusBadge tone={transportMode === 'OFFLINE_DISCONNECTED' ? 'warn' : 'ok'} mono={false}>
+              {TRANSPORT_LABEL_KO[transportMode] ?? transportMode}
+            </StatusBadge>
+          </span>
         </div>
         <button
           type="button"
           onClick={() => setWsDrawerOpen(true)}
           className="h-7 px-2.5 rounded badge-info font-medium"
         >
-          WebSocket 헬스 모니터 열기
+          실시간 연결 상태 보기
         </button>
       </div>
 
@@ -695,9 +718,11 @@ export function SystemGuardStorageWorkspace() {
               <Server className="w-4 h-4 text-[var(--primary)]" />
               <span>로컬 MCP 서버 · Tauri 호스트 · 터널</span>
             </div>
-            <StatusBadge tone={runtimeStatus?.state?.toLowerCase() === 'running' ? 'ok' : 'muted'}>
-              {inTauri ? (runtimeStatus?.state ?? 'UNKNOWN').toUpperCase() : 'STANDALONE BROWSER'}
-            </StatusBadge>
+            <span title={inTauri ? (runtimeStatus?.state ?? undefined) : 'STANDALONE BROWSER'}>
+              <StatusBadge tone={runtimeStatus?.state?.toLowerCase() === 'running' ? 'ok' : 'muted'} mono={false}>
+                {inTauri ? runtimeStateLabel(runtimeStatus?.state) : '브라우저 단독 진단'}
+              </StatusBadge>
+            </span>
           </div>
 
           <div
@@ -1054,7 +1079,7 @@ export function SystemGuardStorageWorkspace() {
                             </span>
                             {c.pinned ? <StatusBadge tone="muted">고정</StatusBadge> : null}
                           </div>
-                          <div className="text-caption text-[var(--muted-foreground)] break-all">
+                          <div className="text-caption text-[var(--muted-foreground)] break-words">
                             {c.client_id} · access {c.active_access_tokens ?? 0} · refresh{' '}
                             {c.active_refresh_tokens ?? 0}
                           </div>
@@ -1078,7 +1103,7 @@ export function SystemGuardStorageWorkspace() {
                                 pinned: Boolean(c.pinned),
                               })
                             }
-                            className="px-2 py-0.5 rounded badge-err disabled:opacity-40"
+                            className="px-2 py-0.5 rounded badge-err whitespace-nowrap disabled:opacity-40"
                           >
                             {c.pinned ? '토큰 회수' : '회수 · 삭제'}
                           </button>
@@ -1118,34 +1143,48 @@ export function SystemGuardStorageWorkspace() {
           ) : null}
 
           <div className="h-3 rounded bg-[var(--background)] border border-[var(--border)] overflow-hidden flex">
-            <div className="h-full bg-[var(--chart-1)]" style={{ width: `${dbMainPct}%` }} title="SQLite Main DB" />
-            <div className="h-full bg-[var(--chart-4)]" style={{ width: `${walPct}%` }} title="SQLite WAL" />
-            <div className="h-full bg-[var(--chart-3)]" style={{ width: `${Math.min(100 - dbMainPct - walPct, rawPct)}%` }} title="Raw Objects" />
+            <div className="h-full bg-[var(--chart-1)]" style={{ width: `${dbMainPct}%` }} title="주 DB (SQLite Main DB)" />
+            <div className="h-full bg-[var(--chart-4)]" style={{ width: `${walPct}%` }} title="쓰기 로그 (SQLite WAL)" />
+            <div className="h-full bg-[var(--chart-3)]" style={{ width: `${Math.min(100 - dbMainPct - walPct, rawPct)}%` }} title="원본 데이터 (Raw)" />
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-caption num">
-            <div>Main DB: {formatBytes(usage?.sqlite.allocated_bytes)}</div>
-            <div>WAL: {formatBytes(usage?.sqlite.wal_bytes)}</div>
-            <div>Raw: {formatBytes(usage?.raw_bytes)}</div>
-            <div>Sealed: {formatBytes(usage?.sealed_ledger_bytes)}</div>
-            <div>Exports: {formatBytes(usage?.exports_bytes)}</div>
-            <div>
-              Backups: {formatBytes(usage?.managed_backup_bytes)} ({usage?.managed_backup_count ?? 0}/
-              {usage?.managed_backup_limit_count ?? 8})
-            </div>
-          </div>
+          <dl className="grid grid-cols-2 sm:grid-cols-3 gap-x-3 gap-y-1.5 text-caption">
+            {(
+              [
+                ['주 DB', 'Main DB', formatBytes(usage?.sqlite.allocated_bytes)],
+                ['쓰기 로그', 'WAL', formatBytes(usage?.sqlite.wal_bytes)],
+                ['원본 데이터', 'Raw', formatBytes(usage?.raw_bytes)],
+                ['봉인 원장', 'Sealed', formatBytes(usage?.sealed_ledger_bytes)],
+                ['내보내기', 'Exports', formatBytes(usage?.exports_bytes)],
+                [
+                  '백업',
+                  'Backups',
+                  usage
+                    ? `${formatBytes(usage.managed_backup_bytes)} (${usage.managed_backup_count}/${usage.managed_backup_limit_count})`
+                    : '—',
+                ],
+              ] as Array<[string, string, string]>
+            ).map(([label, technical, value]) => (
+              <div key={technical} className="min-w-0">
+                <dt className="text-[var(--muted-foreground)]">
+                  {label} <span className="text-[var(--meta)]">{technical}</span>
+                </dt>
+                <dd className="num text-body">{value}</dd>
+              </div>
+            ))}
+          </dl>
 
           <button
             type="button"
             disabled={!client || storageBusy}
             onClick={() => setConfirm({ kind: 'prune-all' })}
-            className="w-full h-8 px-3 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-40"
+            className="h-7 px-2.5 rounded border border-[var(--border-strong)] bg-[var(--background)] hover:border-[var(--primary)] inline-flex items-center gap-1.5 disabled:opacity-40"
           >
             <Sparkles className="w-3.5 h-3.5" />
             <span>
               {storageBusy
-                ? 'SQLite 일괄 정리 및 VACUUM 압축 중…'
-                : '원클릭 SQLite 일괄 정리 + VACUUM 압축 (미참조 데이터셋·작업 정리)'}
+                ? 'SQLite 정리·압축 중…'
+                : 'SQLite 일괄 정리 + 물리 압축 (VACUUM)…'}
             </span>
           </button>
 
@@ -1200,15 +1239,15 @@ export function SystemGuardStorageWorkspace() {
               }
               className="h-7 px-2.5 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] disabled:opacity-40"
             >
-              WAL 체크포인트
+              쓰기 로그 체크포인트 (WAL)
             </button>
             <button
               type="button"
               disabled={!client || storageBusy}
               onClick={() => void handleStorageOp('물리 압축 (VACUUM)', { action: 'compact' })}
-              className="h-7 px-2.5 rounded badge-warn disabled:opacity-40"
+              className="h-7 px-2.5 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] disabled:opacity-40"
             >
-              Compact (VACUUM)
+              물리 압축 (VACUUM)
             </button>
           </div>
 

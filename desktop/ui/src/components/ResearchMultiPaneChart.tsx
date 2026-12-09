@@ -18,7 +18,8 @@ import type {
   ChartOverlayPoint,
   EquityChartPoint,
 } from '@/lib/contracts';
-import { parseDecimal } from '@/lib/decimal';
+import { formatPrice, parseDecimal } from '@/lib/decimal';
+import { useWorkbench } from '@/state/workbench';
 
 export type ChartFillMarker = ChartMarkerDto;
 
@@ -155,6 +156,7 @@ export function ResearchMultiPaneChart({
   showMarkers,
   theme,
 }: ResearchMultiPaneChartProps) {
+  const { balanceMasked } = useWorkbench();
   const priceContainerRef = useRef<HTMLDivElement>(null);
   const equityContainerRef = useRef<HTMLDivElement>(null);
   const ddContainerRef = useRef<HTMLDivElement>(null);
@@ -179,14 +181,25 @@ export function ResearchMultiPaneChart({
     const secondary = token('--unknown', isDark ? '#a87ffb' : '#7c3aed');
     const markerNeutral = token('--warn', '#e5a93c');
 
+    // TradingView's licence requires an attribution notice and a link on the page. The library
+    // would draw its mark inside every pane, so it is turned off here and one notice with the
+    // link is drawn under the chart instead.
     const commonLayout = {
+      attributionLogo: false,
       background: { type: ColorType.Solid, color: bg },
       textColor: text,
       fontSize: 12,
       fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
     };
+    // The same price-scale width on every pane keeps the shared time axis aligned.
+    const commonPriceScale = { borderColor: border, minimumWidth: 96 };
     const commonGrid = { vertLines: { visible: false }, horzLines: { color: grid } };
     const priceLocalization = { priceFormatter: formatKrwTick, timeFormatter: formatKstCrosshair };
+    // Equity is a balance: under privacy the axis shows a mask. The curve keeps its shape.
+    const equityLocalization = {
+      priceFormatter: balanceMasked ? () => '••••••' : formatKrwTick,
+      timeFormatter: formatKstCrosshair,
+    };
     const percentLocalization = { priceFormatter: formatPercentTick, timeFormatter: formatKstCrosshair };
     const commonTimeScale = {
       borderColor: border,
@@ -196,6 +209,8 @@ export function ResearchMultiPaneChart({
     };
 
     const charts: IChartApi[] = [];
+    // Every plotted timestamp, so all panes can share one padded time window.
+    const allTimes: number[] = [];
     const parsedEma20 = showEma ? parseOverlaySeries(ema20) : [];
     const parsedEma60 = showEma ? parseOverlaySeries(ema60) : [];
     const preparedMarkers =
@@ -230,14 +245,16 @@ export function ResearchMultiPaneChart({
         layout: commonLayout,
         localization: priceLocalization,
         width: priceEl.clientWidth || 640,
-        height: 220,
+        height: priceEl.clientHeight || 220,
         grid: commonGrid,
         crosshair: { mode: CrosshairMode.Normal },
-        rightPriceScale: { borderColor: border },
+        rightPriceScale: commonPriceScale,
         timeScale: commonTimeScale,
       });
 
       const candleSeries = priceChart.addSeries(CandlestickSeries, {
+        lastValueVisible: false,
+        priceLineVisible: false,
         upColor,
         downColor,
         borderUpColor: upColor,
@@ -265,6 +282,7 @@ export function ResearchMultiPaneChart({
         }
       }
       candleSeries.setData(dedupByTime(parsedCandles));
+      for (const point of parsedCandles) allTimes.push(Number(point.time));
       attachEmaOverlays(priceChart);
 
       if (preparedMarkers.length > 0) {
@@ -278,12 +296,12 @@ export function ResearchMultiPaneChart({
     // 2. Equity Curve Pane
     const eqChart = createChart(eqEl, {
       layout: commonLayout,
-      localization: priceLocalization,
+      localization: equityLocalization,
       width: eqEl.clientWidth || 640,
-      height: 150,
+      height: eqEl.clientHeight || 150,
       grid: commonGrid,
       crosshair: { mode: CrosshairMode.Normal },
-      rightPriceScale: { borderColor: border },
+      rightPriceScale: commonPriceScale,
       timeScale: commonTimeScale,
     });
     const eqSeries = eqChart.addSeries(AreaSeries, {
@@ -292,6 +310,7 @@ export function ResearchMultiPaneChart({
       bottomColor: 'rgba(79, 143, 247, 0.0)',
       lineWidth: 2,
       priceLineVisible: false,
+      lastValueVisible: false,
     });
 
     const parsedEq: Array<{ time: UTCTimestamp; value: number }> = [];
@@ -323,13 +342,15 @@ export function ResearchMultiPaneChart({
         layout: commonLayout,
         localization: priceLocalization,
         width: priceEl.clientWidth || 640,
-        height: 200,
+        height: priceEl.clientHeight || 200,
         grid: commonGrid,
         crosshair: { mode: CrosshairMode.Normal },
-        rightPriceScale: { borderColor: border },
+        rightPriceScale: commonPriceScale,
         timeScale: commonTimeScale,
       });
       const markSeries = priceChart.addSeries(LineSeries, {
+        lastValueVisible: false,
+        priceLineVisible: false,
         color: token('--foreground', isDark ? '#ebedf0' : '#17191d'),
         lineWidth: 2,
       });
@@ -342,6 +363,7 @@ export function ResearchMultiPaneChart({
       charts.push(priceChart);
     }
 
+    for (const point of [...uniqueEq, ...uniqueDd, ...uniqueMarks]) allTimes.push(Number(point.time));
     eqSeries.setData(uniqueEq);
 
     if (!priceChart && preparedMarkers.length > 0 && uniqueEq.length > 0) {
@@ -356,10 +378,10 @@ export function ResearchMultiPaneChart({
       layout: commonLayout,
       localization: percentLocalization,
       width: ddEl.clientWidth || 640,
-      height: 110,
+      height: ddEl.clientHeight || 110,
       grid: commonGrid,
       crosshair: { mode: CrosshairMode.Normal },
-      rightPriceScale: { borderColor: border },
+      rightPriceScale: commonPriceScale,
       timeScale: commonTimeScale,
     });
     const ddSeries = ddChart.addSeries(AreaSeries, {
@@ -368,20 +390,43 @@ export function ResearchMultiPaneChart({
       topColor: 'rgba(110, 168, 255, 0.0)',
       bottomColor: isDark ? 'rgba(110, 168, 255, 0.22)' : 'rgba(29, 78, 216, 0.14)',
       lineWidth: 1,
+      priceLineVisible: false,
+      lastValueVisible: false,
     });
     ddSeries.setData(uniqueDd);
     ddChart.timeScale().fitContent();
     charts.push(ddChart);
 
-    // Synchronize visible time range across all panes
+    // One shared window by timestamp (not by bar index, which differs between panes), padded a
+    // little at both ends so the first and last time labels are not cut by the pane edge.
+    if (allTimes.length > 0) {
+      const first = Math.min(...allTimes);
+      const last = Math.max(...allTimes);
+      const pad = Math.max((last - first) * 0.03, 60);
+      // A label centred on a tick at the very edge is cut in half, so ticks inside the outer
+      // 4% of the window print nothing.
+      const windowFrom = first - pad;
+      const windowTo = last + pad;
+      const margin = (windowTo - windowFrom) * 0.04;
+      const edgeSafeTick = (time: unknown, tickMarkType?: number) =>
+        typeof time === 'number' && (time < windowFrom + margin || time > windowTo - margin)
+          ? ''
+          : formatKstTick(time, tickMarkType);
+      for (const chart of charts) {
+        chart.applyOptions({ timeScale: { tickMarkFormatter: edgeSafeTick } });
+        chart.timeScale().setVisibleRange?.({ from: (first - pad) as UTCTimestamp, to: (last + pad) as UTCTimestamp });
+      }
+    }
+
+    // Synchronize the visible time range across all panes
     let syncing = false;
     charts.forEach((source) => {
-      source.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+      source.timeScale().subscribeVisibleTimeRangeChange?.((range) => {
         if (syncing || !range) return;
         syncing = true;
         for (const target of charts) {
           if (target !== source) {
-            target.timeScale().setVisibleLogicalRange(range);
+            target.timeScale().setVisibleRange?.(range);
           }
         }
         syncing = false;
@@ -390,10 +435,19 @@ export function ResearchMultiPaneChart({
 
     const resizeObserver = new ResizeObserver(() => {
       if (priceChart && priceEl) {
-        priceChart.applyOptions({ width: priceEl.clientWidth || 640 });
+        priceChart.applyOptions({
+          width: priceEl.clientWidth || 640,
+          ...(priceEl.clientHeight ? { height: priceEl.clientHeight } : {}),
+        });
       }
-      eqChart.applyOptions({ width: eqEl.clientWidth || 640 });
-      ddChart.applyOptions({ width: ddEl.clientWidth || 640 });
+      eqChart.applyOptions({
+        width: eqEl.clientWidth || 640,
+        ...(eqEl.clientHeight ? { height: eqEl.clientHeight } : {}),
+      });
+      ddChart.applyOptions({
+        width: ddEl.clientWidth || 640,
+        ...(ddEl.clientHeight ? { height: ddEl.clientHeight } : {}),
+      });
     });
 
     if (priceEl) resizeObserver.observe(priceEl);
@@ -406,14 +460,21 @@ export function ResearchMultiPaneChart({
         c.remove();
       }
     };
-  }, [candles, ema20, ema60, equityPoints, markers, showEma, showMarkers, theme]);
+  }, [balanceMasked, candles, ema20, ema60, equityPoints, markers, showEma, showMarkers, theme]);
 
   const hasPricePane = candles.length > 0 || equityPoints.some((pt) => Boolean(pt.mark_price));
+  // The last value is read from the decimal strings, not from the plotted floats.
+  const lastClose = candles.length > 0 ? candles[candles.length - 1]?.close : undefined;
+  const lastEquity = equityPoints.length > 0 ? equityPoints[equityPoints.length - 1]?.equity : undefined;
 
   return (
-    <div className="space-y-2" data-testid="research-chart">
+    <div
+      data-testid="research-chart"
+      className="flex flex-col gap-2"
+      style={{ height: 'clamp(440px, calc(100vh - 360px), 680px)' }}
+    >
       {/* Legend: what each colour on the price pane means, drawn once. */}
-      <ul aria-label="차트 범례" className="flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-caption text-[var(--muted-foreground)]">
+      <ul aria-label="차트 범례" className="shrink-0 flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-caption text-[var(--muted-foreground)]">
         <li className="inline-flex items-center gap-1.5">
           <span aria-hidden="true" className="inline-block w-3 h-3 rounded-sm" style={{ background: 'var(--dir-up)' }} />
           상승 · 매수 ↑
@@ -437,34 +498,54 @@ export function ResearchMultiPaneChart({
         <li className="ml-auto">시간축 KST · 가격 단위 원</li>
       </ul>
       {hasPricePane ? (
-        <div className="rounded border border-[var(--border)] overflow-hidden bg-[var(--background)]">
-          <div className="px-2.5 py-1 border-b border-[var(--border)] bg-[var(--content)] text-caption text-[var(--meta)] flex justify-between">
-            <span>
+        <div className="flex-[5] min-h-0 flex flex-col rounded border border-[var(--border)] overflow-hidden bg-[var(--background)]">
+          <div className="shrink-0 px-2.5 py-1 border-b border-[var(--border)] bg-[var(--content)] text-caption text-[var(--meta)] flex justify-between gap-3">
+            <span className="truncate">
               {candles.length > 0
                 ? '가격 (원) · 캔들 · 지표 오버레이 · 확정 체결/차단 마커'
                 : '마크 가격 (원) · EMA 오버레이 · 확정 체결/차단 마커'}
             </span>
-            <span className="num">{candles.length > 0 ? `${candles.length} bars` : `${equityPoints.length} marks`}</span>
+            <span className="num shrink-0">
+              {lastClose !== undefined ? `마지막 종가 ${formatPrice(lastClose)} · ` : ''}
+              {candles.length > 0 ? `${candles.length} bars` : `${equityPoints.length} marks`}
+            </span>
           </div>
-          <div ref={priceContainerRef} className="w-full h-[210px]" />
+          <div ref={priceContainerRef} className="w-full flex-1 min-h-[120px]" />
         </div>
       ) : null}
 
-      <div className="rounded border border-[var(--border)] overflow-hidden bg-[var(--background)]">
-        <div className="px-2.5 py-1 border-b border-[var(--border)] bg-[var(--content)] text-caption text-[var(--meta)] flex justify-between">
-          <span>자산 곡선 (원) — 단일 불변 실행/모델 전용 (타 기간·타 마켓 병합 없음)</span>
-          <span className="num">{equityPoints.length} marks</span>
+      <div className="flex-[3] min-h-0 flex flex-col rounded border border-[var(--border)] overflow-hidden bg-[var(--background)]">
+        <div className="shrink-0 px-2.5 py-1 border-b border-[var(--border)] bg-[var(--content)] text-caption text-[var(--meta)] flex justify-between gap-3">
+          <span className="truncate">자산 곡선 (원) — 단일 불변 실행/모델 전용 (타 기간·타 마켓 병합 없음)</span>
+          <span className="num shrink-0">
+            {lastEquity !== undefined ? `마지막 ${formatPrice(lastEquity, { masked: balanceMasked })} · ` : ''}
+            {equityPoints.length} marks
+          </span>
         </div>
-        <div ref={equityContainerRef} className="w-full h-[150px]" />
+        <div ref={equityContainerRef} className="w-full flex-1 min-h-[90px]" />
       </div>
 
-      <div className="rounded border border-[var(--border)] overflow-hidden bg-[var(--background)]">
-        <div className="px-2.5 py-1 border-b border-[var(--border)] bg-[var(--content)] text-caption text-[var(--meta)] flex justify-between">
+      <div className="flex-[2] min-h-0 flex flex-col rounded border border-[var(--border)] overflow-hidden bg-[var(--background)]">
+        <div className="shrink-0 px-2.5 py-1 border-b border-[var(--border)] bg-[var(--content)] text-caption text-[var(--meta)] flex justify-between">
           <span>낙폭 (%)</span>
           <span className="num">시간축 동기화</span>
         </div>
-        <div ref={ddContainerRef} className="w-full h-[110px]" />
+        <div ref={ddContainerRef} className="w-full flex-1 min-h-[70px]" />
       </div>
+
+      {/* The licence requires the attribution notice and a link to TradingView on the page. */}
+      <p className="shrink-0 text-right text-caption text-[var(--meta)]">
+        차트{' '}
+        <a
+          href="https://www.tradingview.com/"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="underline hover:text-[var(--foreground)]"
+        >
+          TradingView Lightweight Charts™
+        </a>{' '}
+        · © TradingView, Inc.
+      </p>
     </div>
   );
 }

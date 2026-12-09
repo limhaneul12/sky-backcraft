@@ -1130,7 +1130,7 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
     expect(within(gateSection).getByText('2 / 3회')).toBeInTheDocument();
     await waitFor(() =>
       expect(
-        within(gateSection).getByText('신규 진입 보류 · 실주문 전송이 꺼져 있습니다'),
+        within(gateSection).getByText('근본 원인 · 실주문 전송이 꺼져 있습니다'),
       ).toBeInTheDocument(),
     );
 
@@ -2008,7 +2008,7 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
 
     const standaloneStrip = await screen.findByTestId('system-connectivity-strip');
     expect(within(standaloneStrip).getByText('루프백 진단 모드')).toHaveClass('badge-muted');
-    expect(within(standaloneStrip).getByText('Upbit API 연결됨 (LIVE_READ)')).toHaveClass('badge-ok');
+    expect(within(standaloneStrip).getByText('Upbit API 연결됨 (실계좌 조회 전용)')).toHaveClass('badge-ok');
     expect(within(standaloneStrip).getByText('http://127.0.0.1:49200')).toBeInTheDocument();
     // Shared TanStack Query cache: switching to Tab 4 adds zero redundant trading_control requests
     expect(tradingControlCalls).toBe(1);

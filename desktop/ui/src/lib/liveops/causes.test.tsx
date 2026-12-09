@@ -140,7 +140,7 @@ function gateDto(overrides: Partial<GateModelDto['headline']>): GateModelDto {
 }
 
 describe('ReadinessGate cause ladder', () => {
-  it('names the root cause and one next step, keeps the rest behind a button, never says 기타 사유', () => {
+  it('shows the first three causes with their next step, collapses the rest behind a counted button, never says 기타 사유', () => {
     const model = adaptGateModel(
       gateDto({
         raw_reasons: ['SESSION_NOT_RUNNING', 'LIVE_ACCOUNT_FLOW_UNRECONCILED', 'LOSS_LIMIT_REACHED', 'NEW_CODE'],
@@ -148,16 +148,26 @@ describe('ReadinessGate cause ladder', () => {
     );
     render(<ReadinessGate model={model} />);
     const gate = screen.getByLabelText('신규 진입 준비도');
-    expect(within(gate).getByText(`신규 진입 차단 · ${FLOW_TEXT}`)).toBeInTheDocument();
+    const list = within(gate).getByRole('list', { name: '차단 사유' });
+    const items = within(list).getAllByRole('listitem');
+    expect(items).toHaveLength(3);
+    expect(items[0]).toHaveTextContent(`근본 원인 · ${FLOW_TEXT}`.split(' — ')[0]!);
     expect(within(gate).getByText(FLOW_ACTION)).toBeInTheDocument();
-    expect(within(gate).queryByText('SESSION_NOT_RUNNING')).not.toBeInTheDocument();
     expect(gate.textContent).not.toContain('기타 사유');
+    expect(within(gate).queryByText('NEW_CODE')).not.toBeInTheDocument();
 
-    fireEvent.click(within(gate).getByRole('button', { name: '외 3건' }));
-    const all = within(gate).getByRole('list', { name: '전체 사유' });
-    expect(within(all).getByText('NEW_CODE', { selector: 'code' })).toBeInTheDocument();
-    expect(within(all).getByText('이 앱이 알지 못하는 코드')).toBeInTheDocument();
-    expect(within(all).getByText('SESSION_NOT_RUNNING')).toBeInTheDocument();
+    fireEvent.click(within(gate).getByRole('button', { name: '외 1건' }));
+    expect(within(list).getAllByRole('listitem')).toHaveLength(4);
+    expect(within(list).getByText('NEW_CODE', { selector: 'code' })).toBeInTheDocument();
+    expect(within(list).getByText('이 앱이 알지 못하는 코드')).toBeInTheDocument();
+    expect(within(gate).getByRole('button', { name: '접기' })).toBeInTheDocument();
+  });
+
+  it('shows no collapse control when three or fewer causes exist', () => {
+    const model = adaptGateModel(gateDto({ raw_reasons: ['LIVE_TRADING_DISABLED', 'LIVE_ACCOUNT_FLOW_UNRECONCILED', 'SESSION_NOT_RUNNING'] }));
+    render(<ReadinessGate model={model} />);
+    expect(screen.queryByRole('button', { name: /^외 \d+건$/ })).not.toBeInTheDocument();
+    expect(within(screen.getByRole('list', { name: '차단 사유' })).getAllByRole('listitem')).toHaveLength(3);
   });
 
   it('shows the unexplained difference as three labelled facts under the account-flow cause', () => {
@@ -178,11 +188,10 @@ describe('ReadinessGate cause ladder', () => {
     expect(within(facts).getByText('인정할 수 없는 이유').nextSibling).toHaveTextContent('NO_EVIDENCE');
   });
 
-  it('keeps the facts reachable when a higher-ranked cause is the root', () => {
+  it('keeps the facts visible when a higher-ranked cause is the root', () => {
     const model = adaptGateModel(gateDto({ raw_reasons: ['LIVE_TRADING_DISABLED', 'LIVE_ACCOUNT_FLOW_UNRECONCILED'] }));
     render(<ReadinessGate model={model} accountFlow={flow()} balanceMasked={false} />);
-    expect(screen.queryByTestId('account-flow-facts')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '외 1건' }));
+    // Within the first three causes, so the facts are shown without a click.
     expect(screen.getByTestId('account-flow-facts')).toBeInTheDocument();
   });
 

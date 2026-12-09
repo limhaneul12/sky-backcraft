@@ -18,6 +18,9 @@ function verdictOf(text: string): string {
   return cut > 0 ? text.slice(0, cut) : text;
 }
 
+/** How many causes show without a click. */
+const VISIBLE_CAUSES = 3;
+
 /** The unexplained balance difference as three labelled facts. */
 function AccountFlowFactList({
   flow,
@@ -91,52 +94,50 @@ function GateHeadline({
       </p>
     );
   }
-  const { root, rest } = ladder;
+  // The first three causes are always shown, root first, each with its one-line next step.
+  // Only the remainder is collapsed, and the control says how many are left.
+  const all = [ladder.root, ...ladder.rest];
+  const shown = all.slice(0, VISIBLE_CAUSES);
+  const hidden = all.slice(VISIBLE_CAUSES);
+  const rows = open ? all : shown;
   return (
     <div data-testid="cause-ladder" className="border-b border-[var(--border)]">
       <div className="min-h-8 px-3 flex items-center justify-between gap-3">
         <p className="min-w-0 text-body font-semibold" title={headline.text}>
           <StatusGlyph
             kind={headline.glyph}
-            label={`${verdictOf(headline.text)} · ${root.label}`}
+            label={verdictOf(headline.text)}
             className="items-start [&>span:last-child]:whitespace-normal"
           />
         </p>
-        {rest.length > 0 ? (
+        {hidden.length > 0 ? (
           <button
             type="button"
             aria-expanded={open}
             onClick={() => setOpen((value) => !value)}
             className="shrink-0 h-6 px-2 rounded border border-[var(--border-strong)] text-caption hover:border-[var(--primary)]"
           >
-            {open ? '접기' : `외 ${rest.length}건`}
+            {open ? '접기' : `외 ${hidden.length}건`}
           </button>
         ) : null}
       </div>
-      {root.action || root.key === 'account_flow' ? (
-        <div className="px-3 pb-1.5 -mt-0.5 space-y-0.5 text-caption text-[var(--muted-foreground)]">
-          {root.action ? <p>{root.action}</p> : null}
-          {root.key === 'account_flow' ? <AccountFlowFactList flow={accountFlow} masked={balanceMasked} /> : null}
-        </div>
-      ) : null}
-      {open ? (
-        <ul aria-label="전체 사유" className="px-3 pb-2 space-y-1 text-caption">
-          {[root, ...rest].map((cause, index) => (
-            <li key={cause.key} className="flex flex-wrap items-baseline gap-x-2">
-              <span className="font-semibold">{index === 0 ? `근본 원인 · ${cause.label}` : cause.label}</span>
-              <CauseCodes cause={cause} />
-              {cause.known || index === 0 ? null : (
-                <span className="text-[var(--warn)]">이 앱이 알지 못하는 코드</span>
-              )}
-              {cause.key === 'account_flow' && index > 0 ? (
-                <span className="basis-full">
-                  <AccountFlowFactList flow={accountFlow} masked={balanceMasked} />
-                </span>
-              ) : null}
-            </li>
-          ))}
-        </ul>
-      ) : null}
+      <ol aria-label="차단 사유" className="px-3 pb-2 space-y-1 text-caption">
+        {rows.map((cause, index) => (
+          <li key={cause.key} className="flex flex-wrap items-baseline gap-x-2">
+            <span className="font-semibold text-[var(--foreground)]">
+              {index === 0 ? `근본 원인 · ${cause.label}` : cause.label}
+            </span>
+            {cause.action ? <span className="text-[var(--muted-foreground)]">{cause.action}</span> : null}
+            {cause.known ? null : <span className="text-[var(--warn)]">이 앱이 알지 못하는 코드</span>}
+            <CauseCodes cause={cause} />
+            {cause.key === 'account_flow' ? (
+              <span className="basis-full">
+                <AccountFlowFactList flow={accountFlow} masked={balanceMasked} />
+              </span>
+            ) : null}
+          </li>
+        ))}
+      </ol>
     </div>
   );
 }
