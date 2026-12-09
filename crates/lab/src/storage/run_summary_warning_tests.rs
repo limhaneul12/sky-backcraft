@@ -94,12 +94,12 @@ fn published_summary(label: &str, latency_ms: u64) -> RunResultSummary {
 #[test]
 fn rounded_latency_run_summary_carries_the_warning_and_zero_latency_has_none() {
     let rounded = published_summary("summary-latency-rounded", 60_000);
-    assert_eq!(rounded.warnings.len(), 1);
-    assert!(
-        rounded.warnings[0].starts_with("LATENCY_ROUNDED_UP: requested latency_ms 60000"),
-        "{:?}",
-        rounded.warnings
-    );
+    // The same note the plan response carries for this spec, byte for byte.
+    let mut spec = crate::reporting::tests::multi_market_fixture().plan.spec;
+    spec.latency_ms = 60_000;
+    let plan_note = backcraft_research::planning::latency_rounding_warning(&spec)
+        .expect("a sub-bar latency is rounded");
+    assert_eq!(rounded.warnings, vec![plan_note]);
 
     let immediate = published_summary("summary-latency-zero", 0);
     assert!(immediate.warnings.is_empty());
