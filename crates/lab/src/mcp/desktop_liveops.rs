@@ -153,6 +153,35 @@ fn live_send_status(
     }
 }
 
+/// The bundle's one live-send answer: the control read, else the selected
+/// LIVE session's own readiness (read under the runtime's live execution
+/// policy, `source: SESSION_READINESS`), else `UNKNOWN`. The roster and the
+/// gate cell both use it, so one bundle never gives two answers.
+fn resolve_live_send(
+    control: LiveSendStatusDto,
+    session: Option<&AutomationSessionView>,
+    entry_readiness: Option<&crate::contracts::TradableReadinessBreakdown>,
+) -> LiveSendStatusDto {
+    if control.state != LiveSendStateDto::Unknown
+        || !session.is_some_and(|value| value.mode == AutomationSessionMode::Live)
+    {
+        return control;
+    }
+    let Some(readiness) = entry_readiness else {
+        return control;
+    };
+    LiveSendStatusDto {
+        state: if readiness.transmission_permitted {
+            LiveSendStateDto::On
+        } else {
+            LiveSendStateDto::Off
+        },
+        reason: None,
+        source: Some("SESSION_READINESS".to_owned()),
+        observed_at_utc: None,
+    }
+}
+
 /// 6-state x mode presentation view for one `LiveOps` roster row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -427,8 +456,7 @@ pub(super) async fn live_ops_bundle(
         None => None,
     };
 
-    let live_send_state = live_send_status(live_order_control.as_ref(), trading_control.as_ref());
-    let live_send_enabled = live_send_state.state == LiveSendStateDto::On;
+    let control_live_send = live_send_status(live_order_control.as_ref(), trading_control.as_ref());
 
     let realtime_status = state.jobs.as_ref().map(JobService::realtime_status);
 
@@ -452,7 +480,8 @@ pub(super) async fn live_ops_bundle(
         Err(error) => return super::lab_error_response(&error),
     };
 
-    let roster = build_live_roster(&sessions, &policy_names, live_send_state.state);
+    let control_state = control_live_send.state;
+    let mut roster = build_live_roster(&sessions, &policy_names, control_state);
 
     let selected_row = select_active_roster_row(&roster, request.selected_session_id.as_deref());
     let active_strategy_name = selected_row.map(|row| row.strategy_name.clone());
@@ -524,6 +553,18 @@ pub(super) async fn live_ops_bundle(
             None,
         )
     };
+
+    let live_send_state = resolve_live_send(
+        control_live_send,
+        active_session.as_ref(),
+        dashboard
+            .as_ref()
+            .and_then(|dash| dash.entry_readiness.as_ref()),
+    );
+    let live_send_enabled = live_send_state.state == LiveSendStateDto::On;
+    if live_send_state.state != control_state {
+        roster = build_live_roster(&sessions, &policy_names, live_send_state.state);
+    }
 
     let emergency_latched = is_emergency_latched(
         active_session.as_ref(),
@@ -1167,22 +1208,12 @@ fn build_gate_model(
 
     let emergency_latched =
         is_emergency_latched(session, dashboard, trading_control, live_order_control);
-    // Without a control read, the session's own readiness (read under the
-    // runtime's live execution policy) decides; with neither it stays UNKNOWN.
-    let live_send = match live_send_status(live_order_control, trading_control).state {
-        LiveSendStateDto::Unknown => {
-            entry_readiness.map_or(LiveSendStateDto::Unknown, |readiness| {
-                if session.is_some_and(|value| value.mode == AutomationSessionMode::Live)
-                    && readiness.transmission_permitted
-                {
-                    LiveSendStateDto::On
-                } else {
-                    LiveSendStateDto::Off
-                }
-            })
-        }
-        read => read,
-    };
+    let live_send = resolve_live_send(
+        live_send_status(live_order_control, trading_control),
+        session,
+        entry_readiness,
+    )
+    .state;
 
     let mut raw_reasons = entry_readiness
         .map(|readiness| {

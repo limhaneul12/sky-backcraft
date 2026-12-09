@@ -2,7 +2,8 @@
 //! worded or glyphed as OFF anywhere in the live-ops projection.
 
 use super::super::{
-    LiveSendStateDto, build_control_cell, build_live_roster, live_send_status, session_status_view,
+    LiveSendStateDto, build_control_cell, build_gate_model, build_live_roster, live_send_status,
+    resolve_live_send, session_status_view,
 };
 use super::{LiveOpsTempRoot, make_session, post_live_ops};
 use crate::contracts::{AutomationSessionMode, AutomationSessionState};
@@ -100,4 +101,52 @@ async fn bundle_without_control_services_reports_unknown_live_send() {
     assert!(body["live_send_state"]["reason"].as_str().is_some());
     assert_eq!(body["live_send_enabled"], false);
     owner.shutdown().expect("shutdown owner");
+}
+
+#[test]
+fn readiness_fallback_gives_the_roster_and_the_gate_one_answer() {
+    let session = live_session();
+    let readiness = crate::contracts::TradableReadinessBreakdown {
+        execution_state: AutomationSessionState::Running,
+        data_ready: true,
+        trading_control_active: true,
+        transmission_permitted: true,
+        order_capable: true,
+        active_holding_risk_krw: None,
+        can_enter_new_position: true,
+        market_condition_satisfied: Some(true),
+        recorded_decision_at_utc: None,
+        entry_block_reasons: Vec::new(),
+        cumulative_entries_used: None,
+        cumulative_entry_limit: None,
+    };
+    let dashboard = super::make_dashboard(&session, readiness.clone());
+
+    let resolved = resolve_live_send(
+        live_send_status(None, None),
+        Some(&session),
+        Some(&readiness),
+    );
+    assert_eq!(resolved.state, LiveSendStateDto::On);
+    assert_eq!(resolved.source.as_deref(), Some("SESSION_READINESS"));
+    assert_eq!(resolved.reason, None);
+
+    let roster = build_live_roster(
+        std::slice::from_ref(&session),
+        &HashMap::new(),
+        resolved.state,
+    );
+    let gate = build_gate_model(Some(&session), Some(&dashboard), None, None, None);
+    assert_eq!(roster[0].status_view.mode_label, "LIVE · 전송 ON");
+    assert_eq!(gate.cells[0].headline, roster[0].status_view.mode_label);
+
+    // A non-LIVE selection is no evidence about live sending.
+    let mock = make_session(
+        "sess-mock",
+        AutomationSessionMode::Mock,
+        AutomationSessionState::Running,
+    );
+    let unresolved = resolve_live_send(live_send_status(None, None), Some(&mock), Some(&readiness));
+    assert_eq!(unresolved.state, LiveSendStateDto::Unknown);
+    assert_eq!(unresolved.source, None);
 }
