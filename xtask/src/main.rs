@@ -571,6 +571,15 @@ fn check() -> Result<(), String> {
         .current_dir(&root);
     status(&mut command, "cargo check")?;
 
+    // `--all-targets` unifies dev-only `test-support` features onto library
+    // code, so a production use of a test-support item would pass above.
+    // Check the shipped targets again without test targets.
+    let mut command = cargo_command(&root)?;
+    command
+        .args(["check", "--locked", "--workspace", "--lib", "--bins"])
+        .current_dir(&root);
+    status(&mut command, "cargo check (production targets)")?;
+
     let mut command = cargo_command(&root)?;
     command
         .args(["clippy", "--locked", "--workspace", "--all-targets"])
