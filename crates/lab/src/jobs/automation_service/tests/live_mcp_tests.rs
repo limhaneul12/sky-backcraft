@@ -1742,7 +1742,8 @@ async fn private_bootstrap_exact_reads_pending_orders_and_marks_only_bounded_cov
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = ws_frame_body;
 
-    let (producer, consumer) = private_account_realtime_channels(&private_client);
+    let (producer, consumer) =
+        private_account_realtime_channels(&private_client).expect("first private channels");
     let private_task = tokio::spawn(run_private_account_stream_for_test(
         private_client.clone(),
         cancellation.clone(),

@@ -341,7 +341,15 @@ impl JobRuntime {
         };
         inner.public_market_feed = public_market_feed;
         let private_channels =
-            realtime_runtime::private_channels(&service.inner.automation_live_venue);
+            match realtime_runtime::private_channels(&service.inner.automation_live_venue) {
+                Ok(channels) => channels,
+                Err(error) => {
+                    if let Some(owner) = market_owner {
+                        let _joined = owner.shutdown().await;
+                    }
+                    return Err(error);
+                }
+            };
         let (private_producer, private_consumer) = match private_channels {
             Some((producer, consumer)) => (Some(producer), Some(consumer)),
             None => (None, None),

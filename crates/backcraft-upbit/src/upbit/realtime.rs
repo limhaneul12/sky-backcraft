@@ -875,36 +875,38 @@ pub struct PrivateRealtimeConsumer {
 ///
 /// It is not `Clone` and has no public constructor.
 /// [`private_account_realtime_channels`] issues it inside the consumer it
-/// returns, and only the first consumer of a fence gets an authorized one;
-/// any later consumer's controller refuses both transitions, so readiness
-/// stays closed. The consumer belongs to the component that publishes the
-/// durable baseline and reads back buffered orders. Reads and the closing
-/// transitions stay on the shared fence, reachable through `Deref`.
+/// returns, once per fence; a second request for the same fence is refused
+/// with [`PrivateRealtimeError::ReadinessControllerAlreadyIssued`]. The
+/// consumer belongs to the component that publishes the durable baseline and
+/// reads back buffered orders. Reads and the closing transitions stay on the
+/// shared fence, reachable through `Deref`.
 pub struct PrivateReadinessController {
     fence: PrivateReadinessFence,
-    authorized: bool,
 }
 
 impl PrivateReadinessController {
-    fn issue(fence: PrivateReadinessFence) -> Self {
-        let authorized = !fence
+    fn issue(fence: PrivateReadinessFence) -> Result<Self, PrivateRealtimeError> {
+        if fence
             .shared
             .readiness_controller_issued
-            .swap(true, Ordering::AcqRel);
-        Self { fence, authorized }
+            .swap(true, Ordering::AcqRel)
+        {
+            return Err(PrivateRealtimeError::ReadinessControllerAlreadyIssued);
+        }
+        Ok(Self { fence })
     }
 
     /// Admit decisions only for the exact generation whose recovery Main handled.
     #[must_use]
     pub fn mark_ready(&self, generation: u64) -> bool {
-        self.authorized && self.fence.mark_ready(generation)
+        self.fence.mark_ready(generation)
     }
 
     /// Refresh the reconciliation clock of the admitted generation; see
     /// [`PrivateReadinessFence`] for why this cannot reopen a generation.
     #[must_use]
     pub fn record_reconciled(&self, generation: u64) -> bool {
-        self.authorized && self.fence.record_reconciled(generation)
+        self.fence.record_reconciled(generation)
     }
 }
 
@@ -917,24 +919,29 @@ impl std::ops::Deref for PrivateReadinessController {
 }
 
 /// Create bounded event and latest-health channels for one Upbit client/account.
-#[must_use]
+///
+/// # Errors
+/// [`PrivateRealtimeError::ReadinessControllerAlreadyIssued`] when channels
+/// were already created for this client's readiness fence (clones of a client
+/// share it): its one readiness controller belongs to the first consumer.
 pub fn private_account_realtime_channels(
     client: &UpbitPrivateClient,
-) -> (PrivateRealtimeProducer, PrivateRealtimeConsumer) {
-    let (event_sender, events) = mpsc::channel(PRIVATE_EVENT_CAPACITY);
+) -> Result<(PrivateRealtimeProducer, PrivateRealtimeConsumer), PrivateRealtimeError> {
     let readiness = client.private_readiness_fence();
+    let controller = PrivateReadinessController::issue(readiness.clone())?;
+    let (event_sender, events) = mpsc::channel(PRIVATE_EVENT_CAPACITY);
     let health = readiness.subscribe_health();
-    (
+    Ok((
         PrivateRealtimeProducer {
             events: event_sender,
-            readiness: readiness.clone(),
+            readiness,
         },
         PrivateRealtimeConsumer {
             events,
             health,
-            readiness: PrivateReadinessController::issue(readiness),
+            readiness: controller,
         },
-    )
+    ))
 }
 
 /// Safe private stream failures. Provider response text, request headers and
@@ -961,6 +968,8 @@ pub enum PrivateRealtimeError {
     GenerationExhausted,
     #[error("private realtime shared state is unavailable")]
     InternalState,
+    #[error("the private readiness controller of this account client was already issued")]
+    ReadinessControllerAlreadyIssued,
 }
 
 struct PrivateStreamLease {

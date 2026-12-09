@@ -84,8 +84,8 @@ recovery, stop, owner failure, manual restart), and the
 refreshes its reconciliation clock (`record_reconciled`). The realtime
 channel constructor issues that controller inside the consumer it returns,
 which goes to the job coordinator that publishes the durable baseline and
-reads back buffered orders; only the first consumer of a fence gets an
-authorized controller. A live client exists outside the exchange integration
+reads back buffered orders. A fence has one controller: a second request for
+channels on the same fence is an error, and job start-up fails on it. A live client exists outside the exchange integration
 only through the exchange-service constructors: the raw client constructors,
 `LiveOrderSendGate::new_disabled` and credential loading are crate-private
 (the gate constructor is public only under `test-support`), the constructors

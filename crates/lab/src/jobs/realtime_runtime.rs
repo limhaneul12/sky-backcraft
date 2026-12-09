@@ -107,10 +107,13 @@ pub(super) fn start_public_feed(
 
 pub(super) fn private_channels(
     client: &UpbitPrivateClient,
-) -> Option<(PrivateRealtimeProducer, PrivateRealtimeConsumer)> {
-    client
-        .is_live()
-        .then(|| private_account_realtime_channels(client))
+) -> Result<Option<(PrivateRealtimeProducer, PrivateRealtimeConsumer)>, LabError> {
+    if !client.is_live() {
+        return Ok(None);
+    }
+    private_account_realtime_channels(client)
+        .map(Some)
+        .map_err(|error| LabError::Internal(format!("private realtime channels: {error}")))
 }
 
 pub(super) fn spawn_private_stream(

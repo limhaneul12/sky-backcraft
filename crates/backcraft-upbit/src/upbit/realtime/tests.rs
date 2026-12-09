@@ -157,19 +157,21 @@ fn private_readiness_requires_the_current_generation_bootstrap_ack() {
 }
 
 #[test]
-fn only_the_first_consumer_of_a_fence_can_open_it() {
+fn a_second_consumer_of_a_fence_is_refused_and_the_first_still_opens_it() {
     let client = UpbitPrivateClient::new_mock();
-    let (_, first) = private_account_realtime_channels(&client);
-    let (_, second) = private_account_realtime_channels(&client.clone());
+    let (_, first) = private_account_realtime_channels(&client).unwrap();
+    let second = private_account_realtime_channels(&client.clone());
+    assert!(matches!(
+        second,
+        Err(PrivateRealtimeError::ReadinessControllerAlreadyIssued)
+    ));
     let fence = client.private_readiness_fence();
     let generation = fence.begin_initial().unwrap();
     fence.mark_recovering(generation).unwrap();
 
-    assert!(!second.readiness.mark_ready(generation));
     assert!(!fence.is_ready());
     assert!(first.readiness.mark_ready(generation));
     assert!(fence.is_ready());
-    assert!(!second.readiness.record_reconciled(generation));
     assert!(first.readiness.record_reconciled(generation));
 }
 
@@ -380,7 +382,7 @@ fn private_stream_rejects_unsupported_endpoint_and_malformed_frames() {
 #[tokio::test]
 async fn saturated_private_event_queue_invalidates_and_advances_the_generation() {
     let client = UpbitPrivateClient::new_mock();
-    let (producer, mut consumer) = private_account_realtime_channels(&client);
+    let (producer, mut consumer) = private_account_realtime_channels(&client).unwrap();
     for _ in 0..PRIVATE_EVENT_CAPACITY {
         producer
             .events
@@ -442,7 +444,7 @@ async fn local_private_stream_buffers_orders_reconnects_and_does_not_wait_for_my
     .unwrap();
     let client_clone = client.clone();
     let endpoint = format!("ws://{websocket_address}/websocket/v1/private");
-    let (producer, mut consumer) = private_account_realtime_channels(&client);
+    let (producer, mut consumer) = private_account_realtime_channels(&client).unwrap();
     let cancellation = CancellationToken::new();
     let stream = tokio::spawn(run_private_account_stream_for_test(
         client,
@@ -673,7 +675,7 @@ async fn manual_restart_recovers_a_terminal_private_authentication_error() {
     .unwrap();
     let readiness = client.private_readiness_fence();
     let endpoint = format!("ws://{websocket_address}/websocket/v1/private");
-    let (producer, mut consumer) = private_account_realtime_channels(&client);
+    let (producer, mut consumer) = private_account_realtime_channels(&client).unwrap();
 
     let websocket = tokio::spawn(async move {
         let (stream, _) = timeout(Duration::from_secs(3), websocket_listener.accept())
@@ -833,7 +835,7 @@ async fn actual_provider_private_stream_smoke_is_read_only() {
     let client =
         UpbitPrivateClient::new_live_with_policy(credentials, LiveExecutionPolicy::Disabled)
             .unwrap_or_else(|_| panic!("read-only Upbit client could not be constructed"));
-    let (producer, mut consumer) = private_account_realtime_channels(&client);
+    let (producer, mut consumer) = private_account_realtime_channels(&client).unwrap();
     let cancellation = CancellationToken::new();
     let stream = tokio::spawn(run_private_account_stream(
         client.clone(),
