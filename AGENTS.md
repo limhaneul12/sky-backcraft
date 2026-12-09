@@ -40,6 +40,7 @@ Canonical entrypoints:
 - portable repository closure: `make check` (Rust gates, script syntax/tests, built-helper identity and isolated DB restart)
 - Linux container equivalent: `make ci`
 - macOS changes: `make native-check`; package generation also verifies the staged and archive-restored helper
+- Git hooks: `make hooks` registers `.pre-commit-config.yaml` (pre-commit and pre-push); hooks call the entrypoints above and do not replace `make check`
 
 `cargo xtask deps` is explicit and fail-closed (requires project-owned `deny.toml`); `cargo xtask extended` includes it only when `HARNESS.toml [verification].supply_chain = true`.
 

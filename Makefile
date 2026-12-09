@@ -1,7 +1,7 @@
 SHELL := /bin/sh
 HELPER ?= $(if $(CARGO_TARGET_DIR),$(CARGO_TARGET_DIR),target)/debug/spot-lab
 
-.PHONY: ci ci-cold check scripts-check rebuild package verify-install native-check verify-helper
+.PHONY: ci ci-cold check scripts-check hooks hooks-run rebuild package verify-install native-check verify-helper
 
 ci ci-cold:
 	@set -eu; image_id_file=$$(mktemp "$${TMPDIR:-/tmp}/sky-backcraft-ci-image.XXXXXX"); \
@@ -34,8 +34,20 @@ check:
 
 scripts-check:
 	python3 -m compileall -q scripts/python
-	@set -eu; for script in scripts/shell/*.sh; do sh -n "$$script"; done
+	@set -eu; for script in scripts/shell/*.sh scripts/shell/hooks/*.sh; do sh -n "$$script"; done
 	python3 -B -m unittest discover -s scripts/python/tests -p 'test_*.py'
+
+# Git hooks use the pre-commit framework (.pre-commit-config.yaml); this target
+# only registers them and never installs pre-commit itself.
+hooks:
+	@command -v pre-commit >/dev/null 2>&1 || { \
+	  printf 'pre-commit is not installed; install it (https://pre-commit.com) and rerun make hooks\n' >&2; exit 1; }
+	pre-commit install
+
+hooks-run:
+	@command -v pre-commit >/dev/null 2>&1 || { \
+	  printf 'pre-commit is not installed; install it (https://pre-commit.com) and rerun make hooks-run\n' >&2; exit 1; }
+	pre-commit run --all-files
 
 rebuild:
 	./scripts/shell/docker-rebuild.sh

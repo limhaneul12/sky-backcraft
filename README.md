@@ -494,6 +494,31 @@ connectivity, or continuation of an operating paper session. Those require their
 own current evidence; historical delivery receipts remain tied to their original
 source. `cargo xtask extended` retains the optional documentation and deeper checks.
 
+### Git hooks
+
+`.pre-commit-config.yaml` wires the same repository gates into Git through the
+[pre-commit](https://pre-commit.com) framework. Register them with `make hooks`
+(it needs `pre-commit` already installed and does not install it); run every
+commit-stage hook over the whole tree with `make hooks-run`.
+
+| Stage | Command | Runs when |
+| --- | --- | --- |
+| commit | `cargo xtask rules` | always |
+| commit | `cargo xtask fmt` | Rust files outside `desktop/src-tauri/` change |
+| commit | `cargo fmt --manifest-path desktop/src-tauri/Cargo.toml --all -- --check` | `desktop/src-tauri/` changes |
+| commit | `make scripts-check` | `scripts/` or the `Makefile` changes |
+| commit | `bun run typecheck` and `bun run test` in `desktop/ui` | `desktop/ui/` changes; skipped with a notice when `desktop/ui/node_modules` is absent |
+| push | `cargo xtask check` | always |
+| manual | `cargo xtask ci`, `make check` | `pre-commit run --hook-stage manual --all-files` |
+
+The hooks call the same `cargo xtask rules` as `cargo xtask ci`, `make check` and
+CI. Besides the Cargo baseline, `rules` rejects unbounded channel constructor calls and imports in
+production sources, a tracked or staged path under `.agents/`, `.claude/` or
+`.codex/`, a tracked `.env` or `.env.*` file other than `.env.example`, an untracked
+`Cargo.lock`, and workspace members not on edition 2024. Hooks
+are a local convenience: `git commit --no-verify` and `git push --no-verify` skip
+them, so `make check` remains the closure.
+
 Official exchange references: [minute candles](https://docs.upbit.com/kr/reference/list-candles-minutes),
 [day candles](https://docs.upbit.com/kr/reference/list-candles-days), and
 [rate limits](https://docs.upbit.com/kr/reference/rate-limits).

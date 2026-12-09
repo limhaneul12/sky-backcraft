@@ -3,6 +3,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 
+mod source_rules;
+mod tracked_paths;
+
 const NORMAL_RULES: &[&str] = &[
     "README.md",
     "00-overview.md",
@@ -328,7 +331,11 @@ fn rules() -> Result<(), String> {
     }
     verify_declared_toolchain_available(&root, &toolchain)?;
     verify_cargo_baseline(&root, &policy)?;
-    verify_workspace_lints(&root, &toolchain, &policy)?;
+    let metadata = cargo_metadata(&root, &toolchain)?;
+    let packages = metadata_packages(&metadata)?;
+    verify_workspace_members(packages, &policy)?;
+    source_rules::verify_bounded_channels(&root, &member_roots(packages)?)?;
+    tracked_paths::verify_tracked_paths(&root)?;
     println!("xtask rules: PASS");
     Ok(())
 }
@@ -410,16 +417,53 @@ fn cargo_metadata(root: &Path, policy: &ToolchainPolicy) -> Result<serde_json::V
         .map_err(|error| format!("cargo metadata returned invalid JSON: {error}"))
 }
 
-fn verify_workspace_lints(
-    root: &Path,
-    toolchain: &ToolchainPolicy,
-    policy: &HarnessPolicy,
-) -> Result<(), String> {
-    let metadata = cargo_metadata(root, toolchain)?;
-    let packages = metadata
+fn metadata_packages(metadata: &serde_json::Value) -> Result<&[serde_json::Value], String> {
+    metadata
         .get("packages")
         .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| "cargo metadata has no packages array".to_owned())?;
+        .map(Vec::as_slice)
+        .ok_or_else(|| "cargo metadata has no packages array".to_owned())
+}
+
+fn package_str<'a>(package: &'a serde_json::Value, field: &str) -> Result<&'a str, String> {
+    package
+        .get(field)
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| format!("cargo metadata package missing {field}"))
+}
+
+/// Source roots of the workspace members: each package's manifest directory.
+fn member_roots(packages: &[serde_json::Value]) -> Result<Vec<PathBuf>, String> {
+    packages
+        .iter()
+        .map(|package| {
+            let manifest_path = package_str(package, "manifest_path")?;
+            Path::new(manifest_path)
+                .parent()
+                .map(Path::to_path_buf)
+                .ok_or_else(|| format!("manifest path has no directory: {manifest_path}"))
+        })
+        .collect()
+}
+
+/// normal 02: current code uses Rust Edition 2024; the project profile records
+/// no compatibility exception, so every member must resolve to it.
+fn verify_member_edition(package: &serde_json::Value) -> Result<(), String> {
+    let name = package_str(package, "name")?;
+    let edition = package_str(package, "edition")?;
+    if edition == "2024" {
+        Ok(())
+    } else {
+        Err(format!(
+            "workspace member {name:?} uses edition {edition:?}; normal 02 requires \"2024\""
+        ))
+    }
+}
+
+fn verify_workspace_members(
+    packages: &[serde_json::Value],
+    policy: &HarnessPolicy,
+) -> Result<(), String> {
     let expected_approved = match &policy.unsafe_policy {
         UnsafePolicy::Forbid => BTreeSet::new(),
         UnsafePolicy::ApprovedCrates(crates) => crates.clone(),
@@ -427,14 +471,9 @@ fn verify_workspace_lints(
     let mut seen_approved = BTreeSet::new();
 
     for package in packages {
-        let name = package
-            .get("name")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| "cargo metadata package missing name".to_owned())?;
-        let manifest_path = package
-            .get("manifest_path")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| "cargo metadata package missing manifest_path".to_owned())?;
+        verify_member_edition(package)?;
+        let name = package_str(package, "name")?;
+        let manifest_path = package_str(package, "manifest_path")?;
         let manifest = read_toml(Path::new(manifest_path))?;
 
         if expected_approved.contains(name) {
@@ -626,7 +665,7 @@ fn perf() -> Result<(), String> {
 mod tests {
     use super::*;
 
-    fn temporary_test_root(name: &str) -> PathBuf {
+    pub(super) fn temporary_test_root(name: &str) -> PathBuf {
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("system clock must be after Unix epoch")
@@ -687,5 +726,28 @@ mod tests {
         assert!(malformed_error.contains("invalid TOML"));
 
         fs::remove_dir_all(root).expect("test root should be removed");
+    }
+
+    #[test]
+    fn member_edition_must_be_2024_and_member_roots_are_manifest_directories() {
+        let package = |edition: &str| {
+            serde_json::json!({
+                "name": "member",
+                "edition": edition,
+                "manifest_path": "/workspace/crates/member/Cargo.toml",
+            })
+        };
+        assert_eq!(verify_member_edition(&package("2024")), Ok(()));
+        let error =
+            verify_member_edition(&package("2021")).expect_err("an older edition must fail");
+        assert!(
+            error.contains("\"member\" uses edition \"2021\""),
+            "{error}"
+        );
+        assert!(error.contains("normal 02"), "{error}");
+        assert_eq!(
+            member_roots(&[package("2024")]),
+            Ok(vec![PathBuf::from("/workspace/crates/member")])
+        );
     }
 }

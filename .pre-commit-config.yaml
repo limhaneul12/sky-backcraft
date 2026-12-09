@@ -1,0 +1,71 @@
+# Git hooks for the pre-commit framework. Install with `make hooks`.
+#
+# Every hook calls a repository entry point, so the hooks, `cargo xtask ci`,
+# `make check` and CI run the same checks. Structural rules live in
+# `cargo xtask rules` (xtask/src); this file only decides when they run.
+# Hooks run from the repository root, so cargo resolves the toolchain pinned by
+# rust-toolchain.toml and honours an existing CARGO_TARGET_DIR.
+default_install_hook_types: [pre-commit, pre-push]
+default_stages: [pre-commit]
+
+repos:
+  - repo: local
+    hooks:
+      # --- pre-commit ---------------------------------------------------
+      - id: xtask-rules
+        name: cargo xtask rules
+        entry: cargo xtask rules
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: xtask-fmt
+        name: cargo xtask fmt
+        entry: cargo xtask fmt
+        language: system
+        pass_filenames: false
+        files: \.rs$
+        exclude: ^desktop/src-tauri/
+      - id: desktop-tauri-fmt
+        name: cargo fmt (desktop/src-tauri)
+        entry: cargo fmt --manifest-path desktop/src-tauri/Cargo.toml --all -- --check
+        language: system
+        pass_filenames: false
+        files: ^desktop/src-tauri/
+      - id: scripts-check
+        name: make scripts-check
+        entry: make scripts-check
+        language: system
+        pass_filenames: false
+        files: ^(scripts/|Makefile$)
+      - id: desktop-ui-check
+        name: desktop/ui typecheck and tests
+        entry: scripts/shell/hooks/desktop-ui-check.sh
+        language: system
+        pass_filenames: false
+        files: ^desktop/ui/
+        verbose: true
+
+      # --- pre-push -----------------------------------------------------
+      - id: xtask-check
+        name: cargo xtask check (check + clippy)
+        entry: cargo xtask check
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
+      # --- manual: `pre-commit run --hook-stage manual --all-files` -----
+      - id: xtask-ci
+        name: cargo xtask ci
+        entry: cargo xtask ci
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [manual]
+      - id: make-check
+        name: make check
+        entry: make check
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [manual]
