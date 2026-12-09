@@ -1,22 +1,37 @@
 //! Fixtures shared by the paper tests and by the storage and runtime tests that
 //! drive paper sessions.
 
-use super::*;
-use crate::contracts::{
+#![expect(
+    clippy::expect_used,
+    clippy::missing_errors_doc,
+    clippy::missing_panics_doc,
+    clippy::must_use_candidate,
+    clippy::panic,
+    reason = "test fixtures fail loudly on malformed literals"
+)]
+
+use super::{
+    AssetQuantity, BasisPoints, CandleInterval, CandleObservation, ContentHash, CostPolicy,
+    Decimal, ExecutionPolicy, FrozenPolicyRevision, LabError, MarketId, ObservationId,
+    PaperMarketCheckpoint, PaperMarketRuleScenario, PaperMarketSnapshot, PaperSessionId,
+    PaperSourceBars, PolicyRevisionRef, PriceKrw, QuoteAmount, RequestId, SignalRecord, TickBand,
+    UtcTimestamp, Weight, observation_digest,
+};
+use backcraft_contracts::{
     BoolExpr, CandleRecord, CompareOp, NumericExpr, PaperMarketStart, PaperSessionWrite,
     PolicyDefinition, PolicyId, PolicyIndicator, PolicyIndicatorKind, PolicyOrigin, PolicyProgram,
     PolicyRevisionId, PolicyRule, PolicySignalExpiry, PolicyTarget, RulesProgram, StrategyKind,
 };
 
-pub(crate) fn dec(value: &str) -> Decimal {
+pub fn dec(value: &str) -> Decimal {
     value.parse().expect("valid decimal")
 }
 
-pub(crate) fn ts(value: &str) -> UtcTimestamp {
+pub fn ts(value: &str) -> UtcTimestamp {
     UtcTimestamp::parse_rfc3339(value).expect("valid timestamp")
 }
 
-pub(crate) fn candle_obs(
+pub fn candle_obs(
     _label: &str,
     market: &str,
     interval: CandleInterval,
@@ -51,7 +66,7 @@ pub(crate) fn candle_obs(
     }
 }
 
-pub(crate) fn candle_obs_at(
+pub fn candle_obs_at(
     id: &str,
     market: &str,
     interval: CandleInterval,
@@ -63,7 +78,7 @@ pub(crate) fn candle_obs_at(
     candle_obs(id, market, interval, &open_at, open, close)
 }
 
-pub(crate) fn constant_bars(
+pub fn constant_bars(
     prefix: &str,
     start_open: UtcTimestamp,
     count: usize,
@@ -88,7 +103,7 @@ pub(crate) fn constant_bars(
         .collect()
 }
 
-pub(crate) fn zero_cost_policy() -> CostPolicy {
+pub fn zero_cost_policy() -> CostPolicy {
     let zero = BasisPoints::new(Decimal::ZERO).expect("zero bps");
     CostPolicy {
         buy_fee_bps: zero,
@@ -102,7 +117,7 @@ pub(crate) fn zero_cost_policy() -> CostPolicy {
     }
 }
 
-pub(crate) fn simple_rules() -> PaperMarketRuleScenario {
+pub fn simple_rules() -> PaperMarketRuleScenario {
     PaperMarketRuleScenario::SimulatedScenario {
         min_notional: QuoteAmount::new(dec("10")).expect("min notional"),
         quantity_step: AssetQuantity::new(dec("0.1")).expect("step"),
@@ -114,7 +129,7 @@ pub(crate) fn simple_rules() -> PaperMarketRuleScenario {
     }
 }
 
-pub(crate) fn mtf_rules_revision() -> FrozenPolicyRevision {
+pub fn mtf_rules_revision() -> FrozenPolicyRevision {
     let definition = PolicyDefinition {
         schema_version: "1.0".into(),
         name: "paper_mtf_source_gate".into(),
@@ -170,7 +185,7 @@ pub(crate) fn mtf_rules_revision() -> FrozenPolicyRevision {
     }
 }
 
-pub(crate) fn mtf_checkpoint(
+pub fn mtf_checkpoint(
     session_id: &PaperSessionId,
     started_at: UtcTimestamp,
 ) -> Result<PaperMarketCheckpoint, LabError> {
@@ -191,7 +206,7 @@ pub(crate) fn mtf_checkpoint(
     )
 }
 
-pub(crate) fn rules_revision_with_indicators(
+pub fn rules_revision_with_indicators(
     policy_id: &str,
     revision_id: &str,
     name: &str,
@@ -226,14 +241,14 @@ pub(crate) fn rules_revision_with_indicators(
     }
 }
 
-pub(crate) fn mtf_start_write(
+pub fn mtf_start_write(
     request_id: &str,
     policy_ref: PolicyRevisionRef,
 ) -> Result<PaperSessionWrite, LabError> {
     paper_start_write_for_interval(request_id, policy_ref, CandleInterval::M1, "KRW-BTC")
 }
 
-pub(crate) fn paper_start_write_for_interval(
+pub fn paper_start_write_for_interval(
     request_id: &str,
     policy_ref: PolicyRevisionRef,
     interval: CandleInterval,
@@ -258,7 +273,7 @@ pub(crate) fn paper_start_write_for_interval(
 }
 
 /// Same-market source map for the KRW-BTC checkpoint fixtures.
-pub(crate) fn btc_sources<const N: usize>(
+pub fn btc_sources<const N: usize>(
     streams: [(CandleInterval, Vec<CandleObservation>); N],
 ) -> PaperSourceBars {
     let btc = MarketId::parse_upbit("KRW-BTC").expect("valid market");
@@ -268,7 +283,7 @@ pub(crate) fn btc_sources<const N: usize>(
         .collect()
 }
 
-pub(crate) fn h1_history(
+pub fn h1_history(
     prefix: &str,
     first_open: UtcTimestamp,
     closes: &[&str],
@@ -293,10 +308,10 @@ pub(crate) fn h1_history(
         .collect()
 }
 
-pub(crate) struct PaperFeedTestRoot(pub(crate) std::path::PathBuf);
+pub struct PaperFeedTestRoot(pub std::path::PathBuf);
 
 impl PaperFeedTestRoot {
-    pub(crate) fn new() -> Result<Self, std::io::Error> {
+    pub fn new() -> Result<Self, std::io::Error> {
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(std::io::Error::other)?
@@ -316,7 +331,7 @@ impl Drop for PaperFeedTestRoot {
     }
 }
 
-pub(crate) fn test_require(
+pub fn test_require(
     condition: bool,
     message: impl Into<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -327,7 +342,7 @@ pub(crate) fn test_require(
     }
 }
 
-pub(crate) fn test_require_eq<T: std::fmt::Debug + PartialEq>(
+pub fn test_require_eq<T: std::fmt::Debug + PartialEq>(
     expected: &T,
     actual: &T,
     label: &str,
@@ -339,7 +354,7 @@ pub(crate) fn test_require_eq<T: std::fmt::Debug + PartialEq>(
     }
 }
 
-pub(crate) fn paper_economic_snapshot(
+pub fn paper_economic_snapshot(
     market: &PaperMarketSnapshot,
 ) -> Result<serde_json::Value, serde_json::Error> {
     serde_json::to_value((
@@ -354,7 +369,7 @@ pub(crate) fn paper_economic_snapshot(
     ))
 }
 
-pub(crate) fn source_ref_indicator(
+pub fn source_ref_indicator(
     id: &str,
     indicator: PolicyIndicatorKind,
     source_interval: Option<CandleInterval>,
@@ -370,7 +385,7 @@ pub(crate) fn source_ref_indicator(
 
 /// KRW-XRP M15 decisions gated by KRW-BTC H1 SMA(2) > 150, the fixture of
 /// `policy_engine::tests::cross_market_backtest_enforces_strict_causality_pit_invariance_and_fail_closed_admission`.
-pub(crate) fn btc_regime_filter_revision() -> FrozenPolicyRevision {
+pub fn btc_regime_filter_revision() -> FrozenPolicyRevision {
     let mut revision = rules_revision_with_indicators(
         "xrp-btc-filter",
         "xrp-btc-filter-rev1",
@@ -410,7 +425,7 @@ pub(crate) fn btc_regime_filter_revision() -> FrozenPolicyRevision {
     revision
 }
 
-pub(crate) fn contiguous_bars(
+pub fn contiguous_bars(
     market: &str,
     interval: CandleInterval,
     first_open: UtcTimestamp,
@@ -434,7 +449,7 @@ pub(crate) fn contiguous_bars(
         .collect()
 }
 
-pub(crate) fn policy_value(signal: &SignalRecord, id: &str) -> f64 {
+pub fn policy_value(signal: &SignalRecord, id: &str) -> f64 {
     signal
         .indicators
         .policy_values

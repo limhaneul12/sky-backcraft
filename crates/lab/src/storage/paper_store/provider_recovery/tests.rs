@@ -293,7 +293,7 @@ fn large_provider_gap_continues_same_session_after_restart_and_rechecks_consumed
 
     // The proof page's 11:00 anchor plus 200 subsequent real fixture candles
     // exceeds the 199-bar per-tick recovery bound by two decision bars.
-    let post_gap_count = usize::try_from(crate::paper::MAX_PAPER_RECOVERY_BARS)? + 1;
+    let post_gap_count = usize::try_from(backcraft_paper::paper::MAX_PAPER_RECOVERY_BARS)? + 1;
     let post_gap_opens = (0..post_gap_count)
         .map(|index| {
             UtcTimestamp(
@@ -703,7 +703,7 @@ fn mtf_recovery_checkpoint(
     store: &TestStore,
     session_id: &PaperSessionId,
     market: &MarketId,
-) -> Result<crate::paper::PaperMarketCheckpoint, Box<dyn std::error::Error>> {
+) -> Result<backcraft_paper::paper::PaperMarketCheckpoint, Box<dyn std::error::Error>> {
     let encoded: String = store.connection.query_row(
         "SELECT checkpoint_json FROM paper_market_checkpoints WHERE session_id=?1 AND market=?2",
         rusqlite::params![session_id.as_str(), market.code()],
@@ -1102,8 +1102,7 @@ fn provider_recovery_releases_virtual_reservation_before_catchup_marks()
     );
     let cp = mtf_recovery_checkpoint(&store, &sid, &market)?;
     let pending = cp
-        .pending
-        .as_ref()
+        .pending()
         .expect("fixture has an actual passive order")
         .order
         .clone();

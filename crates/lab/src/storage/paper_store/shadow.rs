@@ -6,12 +6,14 @@ use crate::contracts::{
     PaperSessionStartRequest, PaperSessionState, PaperShadowRequest, PaperVerificationStatus,
     RawObjectId, RawObjectRef,
 };
-use crate::paper::shadow::{PaperShadowContext, PaperShadowReadPlan, PaperShadowSourceObservation};
-use crate::paper::{
+use crate::storage::Store;
+use backcraft_paper::paper::shadow::{
+    PaperShadowContext, PaperShadowReadPlan, PaperShadowSourceObservation,
+};
+use backcraft_paper::paper::{
     MAX_PAPER_SESSION_VERIFICATION_EVENTS, MAX_PAPER_SESSION_VERIFICATION_OBSERVATIONS,
     PaperShadowInput,
 };
-use crate::storage::Store;
 use rusqlite::OptionalExtension;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -163,7 +165,7 @@ impl Store {
                 decision_availability.insert(bar.id.clone(), available_at);
             }
         }
-        let reconcile_read_bounds = crate::paper::shadow::reconcile_read_bounds(
+        let reconcile_read_bounds = backcraft_paper::paper::shadow::reconcile_read_bounds(
             &context.baseline_events,
             &decision_availability,
         );

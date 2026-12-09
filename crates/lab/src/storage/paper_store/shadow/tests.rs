@@ -207,9 +207,9 @@ fn saved_paper_shadow_fences_are_read_only_and_replay_uses_virtual_fills()
     );
 
     let context = store.paper_shadow_context(&request)?;
-    let plan = crate::paper::shadow::prepare(context)?;
+    let plan = backcraft_paper::paper::shadow::prepare(context)?;
     let input = store.paper_shadow_observations(plan)?;
-    let report = crate::paper::shadow::evaluate(input)?;
+    let report = backcraft_paper::paper::shadow::evaluate(input)?;
     assert!(report.baseline.fill_count > 0);
     assert!(report.baseline.cumulative_fees.get() > Decimal::ZERO);
     assert_eq!(

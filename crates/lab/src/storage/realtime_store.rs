@@ -8,7 +8,7 @@ use crate::contracts::{
     PrivateStreamObservation, ProviderAbsenceAnchor, StoredPrivateStreamObservation, UtcTimestamp,
     observation_digest,
 };
-use crate::paper::{
+use backcraft_paper::paper::{
     MAX_PAPER_MARKETS_PER_SESSION, PAPER_CHECKPOINT_SCHEMA_VERSION, PaperMarketCheckpoint,
 };
 use rusqlite::{OptionalExtension, params};

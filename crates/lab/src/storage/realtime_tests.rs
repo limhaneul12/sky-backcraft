@@ -1083,7 +1083,7 @@ fn active_paper_observer_errors_keep_view_before_checkpoint_order() {
 fn stored_paper_checkpoint(
     store: &Store,
     session_id: &crate::contracts::PaperSessionId,
-) -> crate::paper::PaperMarketCheckpoint {
+) -> backcraft_paper::paper::PaperMarketCheckpoint {
     let json: String = store
         .connection
         .query_row(
@@ -1099,7 +1099,7 @@ fn stored_paper_checkpoint(
 fn rewrite_paper_checkpoint(
     store: &Store,
     session_id: &crate::contracts::PaperSessionId,
-    edit: impl FnOnce(&mut crate::paper::PaperMarketCheckpoint),
+    edit: impl FnOnce(&mut backcraft_paper::paper::PaperMarketCheckpoint),
 ) {
     let mut checkpoint = stored_paper_checkpoint(store, session_id);
     edit(&mut checkpoint);
@@ -1195,7 +1195,7 @@ fn external_source_stream_is_subscribed_and_anchored_after_restart_without_stray
     // checkpoint's own market filed as external. Both point at no candle, so
     // any attempt to anchor them would fail rather than pass silently.
     let xrp = MarketId::parse_upbit("KRW-XRP").expect("XRP market");
-    let stray = |interval| crate::paper::PaperSourceCursor {
+    let stray = |interval| backcraft_paper::paper::PaperSourceCursor {
         interval,
         last_bar_close_utc: Some(realtime_fixture_time("2025-01-01T01:00:00Z")),
         last_bar_digest: Some(ContentHash::of_bytes(b"no such candle")),

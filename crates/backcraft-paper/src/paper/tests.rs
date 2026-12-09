@@ -4,7 +4,7 @@ use super::test_support::{
     rules_revision_with_indicators, simple_rules, source_ref_indicator, ts, zero_cost_policy,
 };
 use super::*;
-use crate::contracts::{
+use backcraft_contracts::{
     NumericExpr, PolicyDefinition, PolicyId, PolicyIndicator, PolicyIndicatorKind, PolicyOrigin,
     PolicyProgram, PolicyRevisionId, PolicyTarget, StateParameters, StrategyKind, StrategySpec,
 };
@@ -56,9 +56,9 @@ fn paper_catch_up_refuses_unresolved_pending_order_without_changing_checkpoint()
         CandleInterval::H1,
         1,
         ExecutionPolicy::PassiveBuy {
-            offset_bps: crate::contracts::BasisPoints::new(dec("100"))?,
+            offset_bps: backcraft_contracts::BasisPoints::new(dec("100"))?,
             penetration_ticks: 1,
-            fill_fraction: crate::contracts::PassiveFraction::Full,
+            fill_fraction: backcraft_contracts::PassiveFraction::Full,
             ttl_execution_bars: 1,
             participation_cap: Weight::new(Decimal::ONE)?,
         },
@@ -538,8 +538,8 @@ fn stale_pre_start_warmup_waits_for_fresh_seed_before_s1_evaluation()
             .fills
             .iter()
             .all(|fill| match &fill.timing {
-                crate::contracts::FillTiming::Exact { at } => *at > started_at,
-                crate::contracts::FillTiming::Interval { accounting_at, .. } => {
+                backcraft_contracts::FillTiming::Exact { at } => *at > started_at,
+                backcraft_contracts::FillTiming::Interval { accounting_at, .. } => {
                     *accounting_at > started_at
                 }
             })
@@ -592,7 +592,7 @@ fn paper_mtf_cold_source_defers_without_partial_evaluation_or_cursor_mutation()
     assert!(first_deferred.events.is_empty());
     assert_eq!(
         first_deferred.preparation.as_ref().map(|fact| fact.status),
-        Some(crate::contracts::DecisionPreparationStatus::AwaitingPolicySources)
+        Some(backcraft_contracts::DecisionPreparationStatus::AwaitingPolicySources)
     );
     let second_deferred = no_source_checkpoint.step_bar(
         &second_incomplete_live,
@@ -987,7 +987,7 @@ fn paper_mtf_bootstraps_from_fresh_contiguous_suffix_before_first_decision()
 #[test]
 fn provider_coverage_accounts_for_source_suffix_without_advancing_actual_cursor()
 -> Result<(), Box<dyn std::error::Error>> {
-    use crate::contracts::{
+    use backcraft_contracts::{
         ProviderAbsenceAnchor, ProviderAbsenceSnapshotRef, ProviderAbsenceSpan, RawObjectId,
     };
     let mut cp = mtf_checkpoint(
@@ -1070,7 +1070,7 @@ fn provider_coverage_accounts_for_source_suffix_without_advancing_actual_cursor(
 }
 
 fn verified_h1_omission_10_to_11(market: &MarketId) -> Result<VerifiedProviderCoverage, LabError> {
-    use crate::contracts::{
+    use backcraft_contracts::{
         ProviderAbsenceAnchor, ProviderAbsenceSnapshotRef, ProviderAbsenceSpan, RawObjectId,
     };
 
@@ -1122,9 +1122,9 @@ fn paper_mtf_wait_preserves_pending_and_replays_same_bar_after_h1_arrives()
         CandleInterval::M1,
         0,
         ExecutionPolicy::PassiveBuy {
-            offset_bps: crate::contracts::BasisPoints::new(dec("100"))?,
+            offset_bps: backcraft_contracts::BasisPoints::new(dec("100"))?,
             penetration_ticks: 1,
-            fill_fraction: crate::contracts::PassiveFraction::Full,
+            fill_fraction: backcraft_contracts::PassiveFraction::Full,
             ttl_execution_bars: 1,
             participation_cap: Weight::new(Decimal::ONE)?,
         },
@@ -1155,13 +1155,13 @@ fn paper_mtf_wait_preserves_pending_and_replays_same_bar_after_h1_arrives()
     let evaluation = backcraft_engine::strategy::StrategyEvaluation {
         decision_trace: None,
         decision_time: signal_bar.candle.close_time_utc,
-        state_before: crate::contracts::PositionState::Cash,
-        state_after: crate::contracts::PositionState::Cash,
+        state_before: backcraft_contracts::PositionState::Cash,
+        state_after: backcraft_contracts::PositionState::Cash,
         raw_target_weight: target,
         constrained_target_weight: target,
         reasons: Vec::new(),
-        indicators: crate::contracts::IndicatorSnapshot {
-            version: crate::contracts::INDICATOR_VERSION.into(),
+        indicators: backcraft_contracts::IndicatorSnapshot {
+            version: backcraft_contracts::INDICATOR_VERSION.into(),
             ema: None,
             bar_sigma: None,
             annual_vol: None,
@@ -1531,8 +1531,9 @@ fn paper_mtf_source_rows_validate_lazily_and_preserve_duplicate_semantics()
     conflicting_duplicate.candle.close = PriceKrw::new(dec("85"))?;
     conflicting_duplicate.candle.high = PriceKrw::new(dec("85"))?;
     conflicting_duplicate.content_digest = observation_digest(&conflicting_duplicate.candle)?;
-    conflicting_duplicate.id =
-        crate::contracts::ObservationId::from_seed(conflicting_duplicate.content_digest.as_str());
+    conflicting_duplicate.id = backcraft_contracts::ObservationId::from_seed(
+        conflicting_duplicate.content_digest.as_str(),
+    );
     conflicting_rows.push(conflicting_duplicate);
     let mut conflicting_checkpoint = base;
     let before_conflicting_duplicate = conflicting_checkpoint.checkpoint_digest()?;
@@ -1751,7 +1752,7 @@ fn step_signals(
 )]
 fn paper_external_source_market_matches_hand_computed_backtest_without_lookahead()
 -> Result<(), Box<dyn std::error::Error>> {
-    use crate::contracts::{
+    use backcraft_contracts::{
         CollectRequest, DatasetManifest, DatasetSnapshot, DatasetStatus, MarketDataOrigin,
     };
     let btc = MarketId::parse_upbit("KRW-BTC")?;
@@ -2001,7 +2002,7 @@ fn paper_defers_on_late_external_bar_then_evaluates_the_decision_once()
     assert!(waiting.events.is_empty());
     assert_eq!(
         waiting.preparation.map(|preparation| preparation.status),
-        Some(crate::contracts::DecisionPreparationStatus::AwaitingPolicySources)
+        Some(backcraft_contracts::DecisionPreparationStatus::AwaitingPolicySources)
     );
     assert_eq!(checkpoint.checkpoint_digest()?, before);
 

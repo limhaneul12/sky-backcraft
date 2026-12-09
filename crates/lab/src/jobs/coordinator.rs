@@ -238,8 +238,9 @@ impl JobService {
         self.refresh_public_market_subscriptions(active_subscriptions)
             .await?;
         if let Some(feed) = &self.inner.public_market_feed {
-            let count =
-                crate::contracts::ProbeCount::try_from(crate::paper::MAX_PAPER_RECOVERY_BARS)?;
+            let count = crate::contracts::ProbeCount::try_from(
+                backcraft_paper::paper::MAX_PAPER_RECOVERY_BARS,
+            )?;
             if let Err(error) = feed
                 .reconcile_one_subscription(count, &self.inner.stop)
                 .await

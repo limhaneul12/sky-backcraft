@@ -11,7 +11,7 @@ pub(super) fn deferred_event(
     bar: &CandleObservation,
     preparation: &crate::contracts::DecisionPreparation,
     now: UtcTimestamp,
-) -> Result<Option<crate::paper::PendingPaperEvent>, LabError> {
+) -> Result<Option<backcraft_paper::paper::PendingPaperEvent>, LabError> {
     if preparation.observation_id != bar.id
         || preparation.market.code() != bar.candle.market
         || preparation.interval != bar.candle.interval
@@ -47,7 +47,7 @@ pub(super) fn deferred_event(
     {
         return Ok(None);
     }
-    Ok(Some(crate::paper::PendingPaperEvent {
+    Ok(Some(backcraft_paper::paper::PendingPaperEvent {
         kind: PaperEventKind::DecisionDeferred,
         market: Some(preparation.market.clone()),
         candle: Some(PaperCandleReference {

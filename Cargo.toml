@@ -6,6 +6,7 @@ members = [
     "crates/backcraft-market",
     "crates/backcraft-research",
     "crates/backcraft-reporting",
+    "crates/backcraft-paper",
     "crates/lab",
 ]
 resolver = "3"
@@ -20,6 +21,7 @@ backcraft-engine = { path = "crates/backcraft-engine" }
 backcraft-market = { path = "crates/backcraft-market" }
 backcraft-research = { path = "crates/backcraft-research" }
 backcraft-reporting = { path = "crates/backcraft-reporting" }
+backcraft-paper = { path = "crates/backcraft-paper" }
 chrono = { version = "0.4", features = ["serde"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }

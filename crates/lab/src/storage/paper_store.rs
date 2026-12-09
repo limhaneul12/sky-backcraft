@@ -14,7 +14,7 @@ use crate::contracts::{
     PaperSessionWrite, PaperVerification, PaperVerificationStatus, PolicyId, PolicyRevisionId,
     PolicyRevisionRef, RawObjectRef, RequestId, SCHEMA_VERSION, UtcTimestamp,
 };
-use crate::paper::{
+use backcraft_paper::paper::{
     MAX_ACTIVE_PAPER_SESSIONS, MAX_PAPER_MARKETS_PER_SESSION, MAX_PAPER_RECOVERY_BARS,
     MAX_PAPER_SESSION_VERIFICATION_EVENT_BYTES, MAX_PAPER_SESSION_VERIFICATION_EVENTS,
     MAX_PAPER_SESSION_VERIFICATION_JSON_BYTES, MAX_PAPER_SESSION_VERIFICATION_OBSERVATION_BYTES,
@@ -304,7 +304,7 @@ impl Store {
         }
 
         let observation_ids =
-            crate::paper::verification_observation_ids(&event_rows, &checkpoint_rows);
+            backcraft_paper::paper::verification_observation_ids(&event_rows, &checkpoint_rows);
         if observation_ids.len() > MAX_PAPER_SESSION_VERIFICATION_OBSERVATIONS {
             set_unavailable_paper_verification(session, "OBSERVATION_REFERENCES_OVER_40000");
             return Ok(());
@@ -431,7 +431,7 @@ impl Store {
     ) -> Result<(), LabError> {
         let mut view = view.clone();
         for market in &mut view.markets {
-            market.verification = crate::paper::default_paper_verification();
+            market.verification = backcraft_paper::paper::default_paper_verification();
         }
         let json = serde_json::to_string(&view).map_err(json_error)?;
         self.connection
@@ -1632,7 +1632,7 @@ impl Store {
             let checkpoint = &mut checkpoints[cp_index];
             if !decision_bars.is_empty() {
                 let mut source_frame =
-                    PreparedPaperSourceFrame::new(&checkpoint.evaluator, source_bars);
+                    PreparedPaperSourceFrame::new(checkpoint.evaluator(), source_bars);
                 for bar in decision_bars {
                     let outcome = checkpoint.step_bar_with_prepared_sources(
                         bar,
@@ -1897,7 +1897,10 @@ impl Store {
             }
 
             if let Some(gap) = checkpoint.pre_start_warmup_gap(session_view.started_at)? {
-                if matches!(gap, crate::paper::PreStartWarmupGap::SourceHistory { .. }) {
+                if matches!(
+                    gap,
+                    backcraft_paper::paper::PreStartWarmupGap::SourceHistory { .. }
+                ) {
                     tracing::debug!(market = %checkpoint.market.code(), sources = ?checkpoint.source_cursors,
                         external_sources = ?checkpoint.external_source_cursors,
                         "paper first decision waiting for causal source warmup");
@@ -1926,7 +1929,7 @@ impl Store {
                 load_source_bars_after(&transaction, checkpoint, session_view.started_at, now)?;
 
             let mut source_frame =
-                PreparedPaperSourceFrame::new(&checkpoint.evaluator, &source_bars)
+                PreparedPaperSourceFrame::new(checkpoint.evaluator(), &source_bars)
                     .with_provider_coverage(&coverage);
             for bar in &decision_bars {
                 let outcome =
@@ -2464,12 +2467,12 @@ fn set_paper_verification(
 }
 
 fn set_failed_paper_verification(session: &mut PaperSessionView, code: &'static str) {
-    let results = crate::paper::failed_paper_verification(session, code);
+    let results = backcraft_paper::paper::failed_paper_verification(session, code);
     set_paper_verification(session, &results);
 }
 
 fn set_unavailable_paper_verification(session: &mut PaperSessionView, code: &'static str) {
-    let results = crate::paper::unavailable_paper_verification(session, code);
+    let results = backcraft_paper::paper::unavailable_paper_verification(session, code);
     set_paper_verification(session, &results);
 }
 

@@ -396,8 +396,9 @@ impl LivePair {
             candidate_policy_ref: self.candidate_ref.clone(),
             cutoff,
         };
-        let plan = crate::paper::shadow::prepare(self.store.paper_shadow_context(&request)?)?;
-        crate::paper::shadow::evaluate(self.store.paper_shadow_observations(plan)?)
+        let plan =
+            backcraft_paper::paper::shadow::prepare(self.store.paper_shadow_context(&request)?)?;
+        backcraft_paper::paper::shadow::evaluate(self.store.paper_shadow_observations(plan)?)
     }
 
     /// Decisions the live candidate session recorded: `(decision cutoff, raw target)`.
@@ -578,7 +579,7 @@ fn shadow_never_trims_required_warm_up_to_fit_post_start_rows()
         candidate_policy_ref: pair.candidate_ref.clone(),
         cutoff,
     };
-    let plan = crate::paper::shadow::prepare(pair.store.paper_shadow_context(&request)?)?;
+    let plan = backcraft_paper::paper::shadow::prepare(pair.store.paper_shadow_context(&request)?)?;
     let decision_bars = load_event_decision_bars(
         &pair.store.connection,
         &plan.context.baseline_events,
@@ -706,7 +707,7 @@ fn shadow_step_does_not_see_rows_a_later_reconcile_with_the_same_now_read()
             .last_finalized_candle_at
             .ok_or("baseline never decided")?,
     };
-    let plan = crate::paper::shadow::prepare(pair.store.paper_shadow_context(&request)?)?;
+    let plan = backcraft_paper::paper::shadow::prepare(pair.store.paper_shadow_context(&request)?)?;
     let input = pair.store.paper_shadow_observations(plan)?;
     let d1_bound = *input
         .reconcile_read_bounds
@@ -717,7 +718,7 @@ fn shadow_step_does_not_see_rows_a_later_reconcile_with_the_same_now_read()
         "the D1 step read at {d1_bound:?}, before the M15 page stored at {m15_page_persisted_at:?}"
     );
     // Neither the live D1 step nor its replay had the 02:00-03:00 M15 bars.
-    drop(crate::paper::shadow::evaluate(input)?);
+    drop(backcraft_paper::paper::shadow::evaluate(input)?);
     pair.assert_shadow_matches_live()
 }
 

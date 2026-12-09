@@ -13,14 +13,14 @@ use crate::contracts::{
     PaperMarketStart, PaperSessionState, PaperSessionWrite, PolicyId, PolicyIndicator,
     PolicyIndicatorKind, PolicyRevisionId, PolicyRule, PolicyTarget, PolicyWrite, StrategyKind,
 };
-use crate::paper::test_support::{
+use backcraft_paper::paper::test_support::{
     PaperFeedTestRoot, btc_regime_filter_revision, btc_sources, candle_obs, candle_obs_at,
     constant_bars, contiguous_bars, dec, h1_history, mtf_checkpoint, mtf_rules_revision,
     mtf_start_write, paper_economic_snapshot, paper_start_write_for_interval, policy_value,
     rules_revision_with_indicators, simple_rules, source_ref_indicator, test_require,
     test_require_eq, ts, zero_cost_policy,
 };
-use crate::paper::{PaperSourceCursor, shadow};
+use backcraft_paper::paper::{PaperSourceCursor, shadow};
 use rust_decimal::Decimal;
 use std::collections::BTreeMap;
 

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rust_decimal::Decimal;
 
-use crate::contracts::{
+use backcraft_contracts::{
     AccountMark, CandleInterval, CandleObservation, ContentHash, EventContext, FillId, FillRecord,
     FillTiming, MarkKind, MarketId, ObservationId, OrderId, OrderRecord, OrderStatus,
     PaperEventKind, PaperProviderRecovery, PaperProviderRecoveryPhase, PaperSessionCommandAction,
@@ -18,26 +18,27 @@ use crate::contracts::{
 
 use super::PaperMarketCheckpoint;
 
-pub(crate) const MAX_PAPER_SESSION_VERIFICATION_EVENTS: usize = 20_000;
-pub(crate) const MAX_PAPER_SESSION_VERIFICATION_OBSERVATIONS: usize = 40_000;
-pub(crate) const MAX_PAPER_SESSION_VERIFICATION_EVENT_BYTES: usize = 512 * 1024 * 1024;
-pub(crate) const MAX_PAPER_SESSION_VERIFICATION_OBSERVATION_BYTES: usize = 128 * 1024 * 1024;
-pub(crate) const MAX_PAPER_SESSION_VERIFICATION_JSON_BYTES: usize = 512 * 1024 * 1024;
+pub const MAX_PAPER_SESSION_VERIFICATION_EVENTS: usize = 20_000;
+pub const MAX_PAPER_SESSION_VERIFICATION_OBSERVATIONS: usize = 40_000;
+pub const MAX_PAPER_SESSION_VERIFICATION_EVENT_BYTES: usize = 512 * 1024 * 1024;
+pub const MAX_PAPER_SESSION_VERIFICATION_OBSERVATION_BYTES: usize = 128 * 1024 * 1024;
+pub const MAX_PAPER_SESSION_VERIFICATION_JSON_BYTES: usize = 512 * 1024 * 1024;
 const MAX_FINDINGS: usize = 8;
 const VERIFICATION_SCOPE: &str = "SCOPE=ACCOUNTING+EVENT+REFERENCES+FACT_IDEMPOTENCE; NOT_VERIFIED=STRATEGY_LOGIC,PROVIDER_FIRST_SEEN,DYNAMIC_COST_PROVENANCE,BENCHMARK_ACCOUNTING,EVENT_HASH_CHAIN,REQUEST_RECEIPT_REPLAY,EPISODE_ANALYTICS";
 
 // These tuples retain the SQL row metadata needed for parity checks. They are
 // storage rows, not duplicate/normalized versions of the persisted DTOs.
-pub(crate) struct StoredEventRow {
-    pub(crate) sql_sequence: i64,
-    pub(crate) sql_market: Option<String>,
-    pub(crate) sql_kind: String,
-    pub(crate) event: PaperSessionEvent,
+pub struct StoredEventRow {
+    pub sql_sequence: i64,
+    pub sql_market: Option<String>,
+    pub sql_kind: String,
+    pub event: PaperSessionEvent,
 }
-pub(crate) type StoredCheckpointRow = (String, i64, PaperMarketCheckpoint);
+pub type StoredCheckpointRow = (String, i64, PaperMarketCheckpoint);
 pub(crate) type StoredSessionRow = (i64, i64);
 
-pub(crate) fn unavailable_paper_verification(
+#[must_use]
+pub fn unavailable_paper_verification(
     session: &PaperSessionView,
     code: &'static str,
 ) -> BTreeMap<MarketId, PaperVerification> {
@@ -48,7 +49,8 @@ pub(crate) fn unavailable_paper_verification(
     all_markets_with(session, &findings)
 }
 
-pub(crate) fn failed_paper_verification(
+#[must_use]
+pub fn failed_paper_verification(
     session: &PaperSessionView,
     code: &'static str,
 ) -> BTreeMap<MarketId, PaperVerification> {
@@ -59,7 +61,8 @@ pub(crate) fn failed_paper_verification(
     all_markets_with(session, &findings)
 }
 
-pub(crate) fn verification_observation_ids(
+#[must_use]
+pub fn verification_observation_ids(
     event_rows: &[StoredEventRow],
     checkpoint_rows: &[StoredCheckpointRow],
 ) -> BTreeSet<ObservationId> {
@@ -153,7 +156,7 @@ impl Findings {
     }
 }
 
-pub(crate) fn verify_paper_session(
+pub fn verify_paper_session(
     session: &PaperSessionView,
     session_row: StoredSessionRow,
     event_rows: &[StoredEventRow],
@@ -177,7 +180,7 @@ pub(crate) fn verify_paper_session(
     }
 
     let mut global = Findings::default();
-    if session.mode != crate::contracts::PaperSessionMode::Simulated {
+    if session.mode != backcraft_contracts::PaperSessionMode::Simulated {
         global.fail("SESSION_MODE");
     }
     if u64::try_from(session_row.0).ok() != Some(session.sequence)
@@ -826,7 +829,7 @@ fn verify_checkpoint_transitions(
 
 fn verify_market(
     session: &PaperSessionView,
-    snapshot: &crate::contracts::PaperMarketSnapshot,
+    snapshot: &backcraft_contracts::PaperMarketSnapshot,
     checkpoint: &PaperMarketCheckpoint,
     event_rows: &[StoredEventRow],
     observations: &ValidatedObservations<'_>,
@@ -849,7 +852,7 @@ fn verify_market(
 
 fn verify_checkpoint_identity(
     session: &PaperSessionView,
-    snapshot: &crate::contracts::PaperMarketSnapshot,
+    snapshot: &backcraft_contracts::PaperMarketSnapshot,
     checkpoint: &PaperMarketCheckpoint,
     findings: &mut Findings,
 ) {
@@ -931,7 +934,7 @@ struct MarketFacts<'a> {
 
 fn collect_market_facts<'a>(
     session: &PaperSessionView,
-    snapshot: &crate::contracts::PaperMarketSnapshot,
+    snapshot: &backcraft_contracts::PaperMarketSnapshot,
     checkpoint: &'a PaperMarketCheckpoint,
     event_rows: &'a [StoredEventRow],
     observations: &ValidatedObservations<'_>,
@@ -989,7 +992,7 @@ fn collect_market_facts<'a>(
 fn collect_event_facts<'a>(
     event: &'a PaperSessionEvent,
     session: &PaperSessionView,
-    snapshot: &crate::contracts::PaperMarketSnapshot,
+    snapshot: &backcraft_contracts::PaperMarketSnapshot,
     checkpoint: &PaperMarketCheckpoint,
     observations: &ValidatedObservations<'_>,
     facts: &mut MarketFacts<'a>,
@@ -1011,7 +1014,7 @@ fn collect_event_facts<'a>(
 fn collect_signals_and_orders<'a>(
     event: &'a PaperSessionEvent,
     session: &PaperSessionView,
-    snapshot: &crate::contracts::PaperMarketSnapshot,
+    snapshot: &backcraft_contracts::PaperMarketSnapshot,
     checkpoint: &PaperMarketCheckpoint,
     observations: &ValidatedObservations<'_>,
     facts: &mut MarketFacts<'a>,
@@ -1074,7 +1077,7 @@ fn collect_signals_and_orders<'a>(
 
 fn collect_fills_and_marks<'a>(
     event: &'a PaperSessionEvent,
-    snapshot: &crate::contracts::PaperMarketSnapshot,
+    snapshot: &backcraft_contracts::PaperMarketSnapshot,
     checkpoint: &PaperMarketCheckpoint,
     facts: &mut MarketFacts<'a>,
     findings: &mut Findings,
@@ -1107,7 +1110,7 @@ fn collect_fills_and_marks<'a>(
 
 fn verify_event_episode_control(
     event: &PaperSessionEvent,
-    snapshot: &crate::contracts::PaperMarketSnapshot,
+    snapshot: &backcraft_contracts::PaperMarketSnapshot,
     checkpoint: &PaperMarketCheckpoint,
     findings: &mut Findings,
 ) {
@@ -1135,7 +1138,7 @@ fn verify_event_episode_control(
 }
 
 fn replay_market_facts(
-    snapshot: &crate::contracts::PaperMarketSnapshot,
+    snapshot: &backcraft_contracts::PaperMarketSnapshot,
     checkpoint: &PaperMarketCheckpoint,
     observations: &ValidatedObservations<'_>,
     facts: &mut MarketFacts<'_>,
@@ -1202,7 +1205,7 @@ fn replay_market_facts(
 
 fn verify_market_projections(
     session: &PaperSessionView,
-    snapshot: &crate::contracts::PaperMarketSnapshot,
+    snapshot: &backcraft_contracts::PaperMarketSnapshot,
     checkpoint: &PaperMarketCheckpoint,
     facts: &MarketFacts<'_>,
     replay: &Replay,
@@ -1265,9 +1268,9 @@ fn created_order_parent_is_causal(
 fn passive_fill_matches_limit(
     order_type: SimulatedOrderType,
     order_side: Side,
-    requested_price: Option<crate::contracts::PriceKrw>,
+    requested_price: Option<backcraft_contracts::PriceKrw>,
     fill_side: Side,
-    fill_price: crate::contracts::PriceKrw,
+    fill_price: backcraft_contracts::PriceKrw,
 ) -> bool {
     order_type != SimulatedOrderType::PassiveBuyLimit
         || (order_side == Side::Buy
@@ -1278,7 +1281,7 @@ fn passive_fill_matches_limit(
 fn verify_event_shape(
     event: &PaperSessionEvent,
     session: &PaperSessionView,
-    snapshot: &crate::contracts::PaperMarketSnapshot,
+    snapshot: &backcraft_contracts::PaperMarketSnapshot,
     observations: &ValidatedObservations<'_>,
     provider_coverage: &VerifiedProviderCoverage,
     sequence: &mut CandleSequence,
@@ -1342,7 +1345,7 @@ fn verify_event_shape(
 fn verify_candle_processed_event_shape(
     event: &PaperSessionEvent,
     session: &PaperSessionView,
-    snapshot: &crate::contracts::PaperMarketSnapshot,
+    snapshot: &backcraft_contracts::PaperMarketSnapshot,
     observations: &ValidatedObservations<'_>,
     provider_coverage: &VerifiedProviderCoverage,
     sequence: &mut CandleSequence,
@@ -1397,7 +1400,7 @@ fn verify_candle_processed_event_shape(
 
 fn verify_catchup_event_shape(
     event: &PaperSessionEvent,
-    candle: &crate::contracts::PaperCandleReference,
+    candle: &backcraft_contracts::PaperCandleReference,
     findings: &mut Findings,
 ) {
     if let Some(recovery) = event.provider_recovery.as_ref()
@@ -1419,7 +1422,7 @@ fn verify_catchup_event_shape(
 
 fn verify_candle_sequence(
     event: &PaperSessionEvent,
-    candle: &crate::contracts::PaperCandleReference,
+    candle: &backcraft_contracts::PaperCandleReference,
     market: &MarketId,
     interval: CandleInterval,
     provider_coverage: &VerifiedProviderCoverage,
@@ -1448,7 +1451,7 @@ fn verify_candle_sequence(
 fn verify_recovery_required_event_shape(
     event: &PaperSessionEvent,
     session: &PaperSessionView,
-    snapshot: &crate::contracts::PaperMarketSnapshot,
+    snapshot: &backcraft_contracts::PaperMarketSnapshot,
     observations: &ValidatedObservations<'_>,
     findings: &mut Findings,
 ) {
@@ -1538,7 +1541,7 @@ fn verify_control_event_shape(
 }
 
 fn validate_candle_reference(
-    reference: &crate::contracts::PaperCandleReference,
+    reference: &backcraft_contracts::PaperCandleReference,
     market: &MarketId,
     expected_interval: CandleInterval,
     decision_boundary: Option<UtcTimestamp>,
@@ -1747,7 +1750,7 @@ fn verify_fill_references(
             || fill.liquidity_source_close_time <= source.candle.open_time_utc);
     let terminal_valid = !fill.artificial_terminal_exit
         || (checkpoint.plan.spec.terminal_policy
-            == crate::contracts::TerminalPolicy::LiquidateScenario
+            == backcraft_contracts::TerminalPolicy::LiquidateScenario
             && fill_time == checkpoint.plan.spec.range.end()
             && fill_time <= order.expires_at);
     if !time_valid || !source_valid || !decision_valid || !liquidity_valid || !terminal_valid {
@@ -1889,7 +1892,7 @@ fn same_order_identity(left: &OrderRecord, right: &OrderRecord) -> bool {
 
 fn verify_checkpoint_and_snapshot(
     checkpoint: &PaperMarketCheckpoint,
-    snapshot: &crate::contracts::PaperMarketSnapshot,
+    snapshot: &backcraft_contracts::PaperMarketSnapshot,
     replay: &Replay,
     findings: &mut Findings,
 ) {
@@ -1903,7 +1906,7 @@ fn verify_checkpoint_and_snapshot(
 }
 
 fn verify_snapshot_account_projection(
-    snapshot: &crate::contracts::PaperMarketSnapshot,
+    snapshot: &backcraft_contracts::PaperMarketSnapshot,
     replay: &Replay,
     findings: &mut Findings,
 ) {
@@ -2007,7 +2010,7 @@ fn verify_checkpoint_account_projection(
 }
 
 fn verify_snapshot_mark_projection(
-    snapshot: &crate::contracts::PaperMarketSnapshot,
+    snapshot: &backcraft_contracts::PaperMarketSnapshot,
     replay: &Replay,
     findings: &mut Findings,
 ) {
@@ -2037,7 +2040,7 @@ fn verify_snapshot_mark_projection(
             if mark.peak_equity.get().checked_sub(mark.equity.get())
                 != snapshot
                     .drawdown_amount
-                    .map(crate::contracts::QuoteAmount::get)
+                    .map(backcraft_contracts::QuoteAmount::get)
             {
                 findings.fail("SNAPSHOT_DRAWDOWN_AMOUNT");
             }
@@ -2128,7 +2131,7 @@ fn verify_fill_fee_terms(
 
 fn within_numeric_tolerance(left: Decimal, right: Decimal) -> bool {
     left.checked_sub(right)
-        .is_some_and(|residual| residual.abs() <= crate::contracts::NUMERIC_TOLERANCE)
+        .is_some_and(|residual| residual.abs() <= backcraft_contracts::NUMERIC_TOLERANCE)
 }
 
 #[derive(Clone, Copy)]
@@ -2628,7 +2631,7 @@ mod tests;
 #[cfg(test)]
 mod provider_recovery_coverage_tests {
     use super::*;
-    use crate::contracts::{
+    use backcraft_contracts::{
         PaperCandleReference, PaperProviderRecovery, PaperProviderRecoveryPhase,
         ProviderAbsenceAnchor, ProviderAbsenceSnapshotRef, ProviderAbsenceSpan, RawObjectId,
     };

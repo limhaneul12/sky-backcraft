@@ -22,14 +22,14 @@ pub(crate) async fn evaluate(
         .bounded_saved_review(
             "paper_shadow_context",
             move |store| store.paper_shadow_context(&request),
-            crate::paper::shadow::prepare,
+            backcraft_paper::paper::shadow::prepare,
         )
         .await?;
     service
         .bounded_saved_review(
             "paper_shadow_observations",
             move |store| store.paper_shadow_observations(plan),
-            crate::paper::shadow::evaluate,
+            backcraft_paper::paper::shadow::evaluate,
         )
         .await
 }

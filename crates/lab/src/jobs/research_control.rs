@@ -81,7 +81,7 @@ impl JobService {
                 })
                 .await?;
             if let Some(requirements) = requirements {
-                let count = ProbeCount::try_from(crate::paper::MAX_PAPER_RECOVERY_BARS)?;
+                let count = ProbeCount::try_from(backcraft_paper::paper::MAX_PAPER_RECOVERY_BARS)?;
                 let mut batches = Vec::with_capacity(requirements.len());
                 for requirement in &requirements {
                     let batch = tokio::select! {
@@ -937,7 +937,8 @@ impl JobService {
         if due.is_empty() {
             return true;
         }
-        let Ok(count) = ProbeCount::try_from(crate::paper::MAX_PAPER_RECOVERY_BARS) else {
+        let Ok(count) = ProbeCount::try_from(backcraft_paper::paper::MAX_PAPER_RECOVERY_BARS)
+        else {
             return true;
         };
         let mut batches = Vec::new();

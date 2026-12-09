@@ -4,7 +4,7 @@
 //! virtual order reservation, fill, cost attribution, mark, and episode follows
 //! the exact spot accounting invariants without re-running from bar zero.
 
-use crate::contracts::{
+use backcraft_contracts::{
     AccountMark, AdmissionStatus, AssetQuantity, BasisPoints, CandleInterval, CandleObservation,
     CapitalMode, CausalExecutionPolicy, ContentHash, CostPolicy, DatasetId, ENGINE_VERSION,
     EpisodeRecord, EvidenceSnapshot, EvidenceUnavailablePolicy, ExecutionPolicy, ExperimentSpec,
@@ -34,10 +34,10 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub(crate) mod shadow;
+pub mod shadow;
 mod verification;
-pub(crate) use shadow::PaperShadowInput;
-pub(crate) use verification::{
+pub use shadow::PaperShadowInput;
+pub use verification::{
     MAX_PAPER_SESSION_VERIFICATION_EVENT_BYTES, MAX_PAPER_SESSION_VERIFICATION_EVENTS,
     MAX_PAPER_SESSION_VERIFICATION_JSON_BYTES, MAX_PAPER_SESSION_VERIFICATION_OBSERVATION_BYTES,
     MAX_PAPER_SESSION_VERIFICATION_OBSERVATIONS, StoredCheckpointRow, StoredEventRow,
@@ -87,7 +87,7 @@ pub(crate) fn usable_before_start(bar: &CandleObservation, started_at: UtcTimest
 
 /// Pre-start warm-up a checkpoint still lacks before it may decide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PreStartWarmupGap {
+pub enum PreStartWarmupGap {
     /// Fewer contiguous decision bars ending at the start boundary were observed than needed.
     DecisionBars {
         interval: CandleInterval,
@@ -128,11 +128,11 @@ impl std::fmt::Display for PreStartWarmupGap {
 /// One non-decision source stream the compiled policy requires, with its
 /// persisted cursor. `market` is the effective source market: the checkpoint
 /// market for same-market streams, the explicit `source_market` otherwise.
-pub(crate) struct PaperSourceStream<'a> {
-    pub(crate) market: MarketId,
-    pub(crate) interval: CandleInterval,
-    pub(crate) required_bars: usize,
-    pub(crate) cursor: Option<&'a PaperSourceCursor>,
+pub struct PaperSourceStream<'a> {
+    pub market: MarketId,
+    pub interval: CandleInterval,
+    pub required_bars: usize,
+    pub cursor: Option<&'a PaperSourceCursor>,
 }
 
 struct PlannedPaperSourceBar<'a> {
@@ -160,14 +160,15 @@ struct PreparedPaperSourceStream<'a> {
 }
 
 /// Per-operation view over one immutable source map; never persisted in a checkpoint.
-pub(crate) struct PreparedPaperSourceFrame<'a> {
+pub struct PreparedPaperSourceFrame<'a> {
     requirements: Vec<(MarketId, CandleInterval, usize)>,
     streams: BTreeMap<(MarketId, CandleInterval), PreparedPaperSourceStream<'a>>,
     provider_coverage: VerifiedProviderCoverage,
 }
 
 impl<'a> PreparedPaperSourceFrame<'a> {
-    pub(crate) fn new(evaluator: &PolicyEvaluator, source_bars: &'a PaperSourceBars) -> Self {
+    #[must_use]
+    pub fn new(evaluator: &PolicyEvaluator, source_bars: &'a PaperSourceBars) -> Self {
         let indicators = evaluator.cross_source_indicators();
         let requirements = evaluator.cross_source_requirements();
         let mut streams = BTreeMap::new();
@@ -216,7 +217,8 @@ impl<'a> PreparedPaperSourceFrame<'a> {
         }
     }
 
-    pub(crate) fn with_provider_coverage(mut self, coverage: &VerifiedProviderCoverage) -> Self {
+    #[must_use]
+    pub fn with_provider_coverage(mut self, coverage: &VerifiedProviderCoverage) -> Self {
         self.provider_coverage = coverage.clone();
         self
     }
@@ -376,7 +378,7 @@ pub struct PendingPaperEvent {
     pub candle: Option<PaperCandleReference>,
     pub source_event_at: Option<UtcTimestamp>,
     pub finalized_at: Option<UtcTimestamp>,
-    pub preparation: Option<crate::contracts::DecisionPreparation>,
+    pub preparation: Option<backcraft_contracts::DecisionPreparation>,
     pub signals: Vec<SignalRecord>,
     pub orders: Vec<OrderRecord>,
     pub order_events: Vec<OrderRecord>,
@@ -392,7 +394,7 @@ pub struct PaperStepOutcome {
     pub did_advance: bool,
     pub recovery_required: Option<String>,
     pub recovery_cause: Option<PaperRecoveryCause>,
-    pub preparation: Option<crate::contracts::DecisionPreparation>,
+    pub preparation: Option<backcraft_contracts::DecisionPreparation>,
 }
 
 /// Build the canonical start options for the paper session creation form.
@@ -616,6 +618,18 @@ pub fn request_payload_digest<T: Serialize>(
 }
 
 impl PaperMarketCheckpoint {
+    /// The compiled policy evaluator this market continues from.
+    #[must_use]
+    pub fn evaluator(&self) -> &PolicyEvaluator {
+        &self.evaluator
+    }
+
+    /// The order still pending execution, if any.
+    #[must_use]
+    pub fn pending(&self) -> Option<&PendingExecution> {
+        self.pending.as_ref()
+    }
+
     /// Create an initial checkpoint for one market at session creation time.
     ///
     /// # Errors
@@ -938,7 +952,7 @@ impl PaperMarketCheckpoint {
     ///
     /// # Errors
     /// Propagates source-boundary calculation errors.
-    pub(crate) fn pre_start_warmup_gap(
+    pub fn pre_start_warmup_gap(
         &self,
         started_at: UtcTimestamp,
     ) -> Result<Option<PreStartWarmupGap>, LabError> {
@@ -978,7 +992,11 @@ impl PaperMarketCheckpoint {
         )
     }
 
-    pub(crate) fn catch_up_with_provider_coverage(
+    /// [`Self::catch_up_paused_bars`] with the provider coverage the caller verified.
+    ///
+    /// # Errors
+    /// Has the failure contract of [`Self::catch_up_paused_bars`].
+    pub fn catch_up_with_provider_coverage(
         &mut self,
         decision_bars: &[CandleObservation],
         source_bars: &PaperSourceBars,
@@ -1203,8 +1221,12 @@ impl PaperMarketCheckpoint {
         self.step_bar_with_prepared_sources(bar, &mut source_frame, evidence, now_utc)
     }
 
+    /// [`Self::step_bar`] over a source frame the caller prepared once.
+    ///
+    /// # Errors
+    /// Has the failure contract of [`Self::step_bar`].
     #[allow(clippy::too_many_lines)]
-    pub(crate) fn step_bar_with_prepared_sources(
+    pub fn step_bar_with_prepared_sources(
         &mut self,
         bar: &CandleObservation,
         source_frame: &mut PreparedPaperSourceFrame<'_>,
@@ -1294,7 +1316,7 @@ impl PaperMarketCheckpoint {
             return Ok(PaperStepOutcome {
                 preparation: Some(self.decision_preparation(
                     bar,
-                    crate::contracts::DecisionPreparationStatus::AwaitingPolicySources,
+                    backcraft_contracts::DecisionPreparationStatus::AwaitingPolicySources,
                 )),
                 events: Vec::new(),
                 did_advance: false,
@@ -1317,7 +1339,7 @@ impl PaperMarketCheckpoint {
             return Ok(PaperStepOutcome {
                 preparation: Some(self.decision_preparation(
                     bar,
-                    crate::contracts::DecisionPreparationStatus::AwaitingPolicySources,
+                    backcraft_contracts::DecisionPreparationStatus::AwaitingPolicySources,
                 )),
                 events: Vec::new(),
                 did_advance: false,
@@ -1549,9 +1571,9 @@ impl PaperMarketCheckpoint {
         let mut event = self.drain_candle_event(bar, bar_digest, now_utc);
         if event.signals.is_empty() {
             let status = if next_seen < u64::from(self.warmup_required_bars) {
-                crate::contracts::DecisionPreparationStatus::PolicyWarmup
+                backcraft_contracts::DecisionPreparationStatus::PolicyWarmup
             } else {
-                crate::contracts::DecisionPreparationStatus::AwaitingExecutionBar
+                backcraft_contracts::DecisionPreparationStatus::AwaitingExecutionBar
             };
             event.preparation = Some(self.decision_preparation(bar, status));
         }
@@ -1663,7 +1685,8 @@ impl PaperMarketCheckpoint {
     /// cross-market alike, ordered by `(market code, interval duration)`.
     /// Enumeration follows the policy, never the cursor maps, so a stored
     /// cursor the policy does not read is never subscribed, loaded or recovered.
-    pub(crate) fn source_streams(&self) -> Vec<PaperSourceStream<'_>> {
+    #[must_use]
+    pub fn source_streams(&self) -> Vec<PaperSourceStream<'_>> {
         self.evaluator
             .cross_source_requirements()
             .into_iter()
@@ -2080,9 +2103,9 @@ impl PaperMarketCheckpoint {
     fn decision_preparation(
         &self,
         bar: &CandleObservation,
-        status: crate::contracts::DecisionPreparationStatus,
-    ) -> crate::contracts::DecisionPreparation {
-        crate::contracts::DecisionPreparation {
+        status: backcraft_contracts::DecisionPreparationStatus,
+    ) -> backcraft_contracts::DecisionPreparation {
+        backcraft_contracts::DecisionPreparation {
             status,
             market: self.market.clone(),
             interval: bar.candle.interval,
@@ -2318,7 +2341,7 @@ fn build_single_market_plan(
     })
 }
 
-#[cfg(test)]
-pub(crate) mod test_support;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 #[cfg(test)]
 mod tests;

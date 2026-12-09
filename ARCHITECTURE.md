@@ -18,7 +18,8 @@ crates/
   backcraft-research     research suites, pure planning, portfolio
   backcraft-reporting    results, reviews, exports, export replay,
                          decision analysis, the accounting verifier
-  backcraft-paper        paper trading
+  backcraft-paper        paper sessions over the engine, their checkpoints,
+                         shadow comparison and session verification
   backcraft-upbit        exchange integration without storage
   backcraft-storage      the SQLite owner, migrations and every store
   backcraft-runtime      job runner, automation service, realtime feeds,
@@ -129,7 +130,7 @@ behaviour. Every stage is accepted only if:
 | 3 | Merge the database owner into storage | done |
 | 4 | Move control services to the runtime; split planning and collection publish paths | done |
 | 5 | Relocate tests that would create dev-dependency cycles | done |
-| 6 | Extract market, engine, research, reporting, paper, upbit, storage, runtime, interface, one crate per step | in progress: market, engine, research and reporting done |
+| 6 | Extract market, engine, research, reporting, paper, upbit, storage, runtime, interface, one crate per step | in progress: market, engine, research, reporting and paper done |
 | 7 | Rename the binary crate to `backcraft-cli` / `backcraft` | planned |
 
 Until stage 6 completes, the not-yet-extracted modules remain in `crates/lab`,

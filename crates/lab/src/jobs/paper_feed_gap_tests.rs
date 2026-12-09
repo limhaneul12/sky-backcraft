@@ -6,7 +6,7 @@ use crate::contracts::{
     PaperSessionId, RequestId, UtcTimestamp,
 };
 use crate::contracts::{PaperSessionState, PaperSessionView, PaperSessionWrite, PolicyWrite};
-use crate::paper::test_support::{
+use backcraft_paper::paper::test_support::{
     PaperFeedTestRoot, mtf_rules_revision, mtf_start_write, paper_economic_snapshot, test_require,
     test_require_eq,
 };

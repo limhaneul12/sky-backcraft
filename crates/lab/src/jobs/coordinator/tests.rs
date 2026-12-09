@@ -209,7 +209,7 @@ async fn shared_public_feed_drives_paper_and_mock_from_one_confirmed_candle()
     // The joined coordinator bootstraps the same bounded history requested by
     // paper recovery. Keep this provider fixture honest about that count rather
     // than relying on an earlier two-row cache to bypass bootstrap validation.
-    let history = (0..crate::paper::MAX_PAPER_RECOVERY_BARS)
+    let history = (0..backcraft_paper::paper::MAX_PAPER_RECOVERY_BARS)
         .map(|offset| {
             let open_at = UtcTimestamp(open.0 - interval.duration() * i32::try_from(offset)?);
             Ok(candle_json(

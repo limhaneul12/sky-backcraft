@@ -1,7 +1,7 @@
 //! Deterministic, in-memory candidate evaluation against observed PAPER history.
 
 use super::{PaperMarketCheckpoint, PaperSourceBars, PreparedPaperSourceFrame};
-use crate::contracts::{
+use backcraft_contracts::{
     CandleInterval, CandleObservation, ContentHash, FrozenPolicyRevision, LabError, ObservationId,
     PaperEventKind, PaperMarketSnapshot, PaperSessionEvent, PaperSessionId,
     PaperSessionStartRequest, PaperSessionView, PaperShadowDecisionDifference,
@@ -16,38 +16,38 @@ const PAPER_SHADOW_SCHEMA_VERSION: &str = "1.0";
 const PRICE_COST_SCHEMA_VERSION: &str = "quantity-weighted-quote-v2";
 
 /// Sequence-fenced saved PAPER metadata loaded before source requirements are resolved.
-pub(crate) struct PaperShadowContext {
-    pub(crate) request: PaperShadowRequest,
-    pub(crate) session: PaperSessionView,
-    pub(crate) configuration: PaperSessionStartRequest,
-    pub(crate) baseline_market: PaperMarketSnapshot,
-    pub(crate) baseline_policy: FrozenPolicyRevision,
-    pub(crate) candidate_policy: FrozenPolicyRevision,
-    pub(crate) baseline_events: Vec<PaperSessionEvent>,
-    pub(crate) decision_bars: Vec<CandleObservation>,
+pub struct PaperShadowContext {
+    pub request: PaperShadowRequest,
+    pub session: PaperSessionView,
+    pub configuration: PaperSessionStartRequest,
+    pub baseline_market: PaperMarketSnapshot,
+    pub baseline_policy: FrozenPolicyRevision,
+    pub candidate_policy: FrozenPolicyRevision,
+    pub baseline_events: Vec<PaperSessionEvent>,
+    pub decision_bars: Vec<CandleObservation>,
 }
 
 /// Candidate-derived source requirements and its isolated empty PAPER checkpoint.
-pub(crate) struct PaperShadowReadPlan {
-    pub(crate) context: PaperShadowContext,
-    pub(crate) source_requirements: Vec<(CandleInterval, usize)>,
-    pub(crate) candidate_checkpoint: PaperMarketCheckpoint,
+pub struct PaperShadowReadPlan {
+    pub context: PaperShadowContext,
+    pub source_requirements: Vec<(CandleInterval, usize)>,
+    pub candidate_checkpoint: PaperMarketCheckpoint,
 }
 
 /// A source observation plus the persisted witness for when it first became available.
 #[derive(Debug, Clone, serde::Serialize)]
-pub(crate) struct PaperShadowSourceObservation {
-    pub(crate) observation: CandleObservation,
-    pub(crate) available_at: UtcTimestamp,
+pub struct PaperShadowSourceObservation {
+    pub observation: CandleObservation,
+    pub available_at: UtcTimestamp,
 }
 
 /// Bounded saved observations attached to a prepared shadow evaluation.
-pub(crate) struct PaperShadowInput {
-    pub(crate) plan: PaperShadowReadPlan,
-    pub(crate) source_bars: BTreeMap<CandleInterval, Vec<PaperShadowSourceObservation>>,
+pub struct PaperShadowInput {
+    pub plan: PaperShadowReadPlan,
+    pub source_bars: BTreeMap<CandleInterval, Vec<PaperShadowSourceObservation>>,
     /// Each saved decision event's sequence and the latest time the read that processed it
     /// provably reached, from [`reconcile_read_bounds`].
-    pub(crate) reconcile_read_bounds: BTreeMap<u64, UtcTimestamp>,
+    pub reconcile_read_bounds: BTreeMap<u64, UtcTimestamp>,
 }
 
 /// For each saved decision event (keyed by its sequence), the latest time the read that
@@ -62,7 +62,8 @@ pub(crate) struct PaperShadowInput {
 /// rows only a later reconcile read; the running max in event order never does. For a single
 /// reconcile that processes a catch-up batch it can only show a step fewer rows than the live read
 /// had, so the replay fails closed instead of deciding on rows the live step never saw.
-pub(crate) fn reconcile_read_bounds(
+#[must_use]
+pub fn reconcile_read_bounds(
     events: &[PaperSessionEvent],
     decision_availability: &BTreeMap<ObservationId, UtcTimestamp>,
 ) -> BTreeMap<u64, UtcTimestamp> {
@@ -95,7 +96,7 @@ pub(crate) fn reconcile_read_bounds(
 /// When the saved session processed this decision event; the replay steps the candidate then.
 fn processed_at(
     event: &PaperSessionEvent,
-    candle: &crate::contracts::PaperCandleReference,
+    candle: &backcraft_contracts::PaperCandleReference,
 ) -> UtcTimestamp {
     event.source_event_at.unwrap_or(candle.close_time)
 }
@@ -118,7 +119,7 @@ struct ShadowInputDigest<'a> {
 ///
 /// # Errors
 /// Rejects invalid candidate policies, unsupported session configuration, or warmup bounds.
-pub(crate) fn prepare(context: PaperShadowContext) -> Result<PaperShadowReadPlan, LabError> {
+pub fn prepare(context: PaperShadowContext) -> Result<PaperShadowReadPlan, LabError> {
     // Saved shadow input is keyed by interval on the request market only.
     if [&context.baseline_policy, &context.candidate_policy]
         .iter()
@@ -187,7 +188,7 @@ pub(crate) fn prepare(context: PaperShadowContext) -> Result<PaperShadowReadPlan
 /// # Errors
 /// Rejects identity mismatches, missing causal observations, divergent saved cutoffs, and exact
 /// accounting overflows.
-pub(crate) fn evaluate(input: PaperShadowInput) -> Result<PaperShadowReport, LabError> {
+pub fn evaluate(input: PaperShadowInput) -> Result<PaperShadowReport, LabError> {
     validate_input(&input)?;
     let input_digest = input_digest(&input)?;
     let PaperShadowInput {
@@ -293,7 +294,7 @@ fn replay_candidate(
             false,
         );
         let outcome = if event.provider_recovery.as_ref().is_some_and(|recovery| {
-            recovery.phase == crate::contracts::PaperProviderRecoveryPhase::CatchUp
+            recovery.phase == backcraft_contracts::PaperProviderRecoveryPhase::CatchUp
         }) {
             candidate.catch_up_paused_bars(
                 std::slice::from_ref(bar),
@@ -527,8 +528,8 @@ fn validate_input(input: &PaperShadowInput) -> Result<(), LabError> {
     context.request.validate()?;
     if context.session.session_id != context.request.session_id
         || context.session.sequence != context.request.expected_session_sequence
-        || context.session.state != crate::contracts::PaperSessionState::Running
-        || context.session.mode != crate::contracts::PaperSessionMode::Simulated
+        || context.session.state != backcraft_contracts::PaperSessionState::Running
+        || context.session.mode != backcraft_contracts::PaperSessionMode::Simulated
         || context.session.policy_ref != context.request.expected_baseline_policy_ref
         || context.baseline_policy.reference != context.request.expected_baseline_policy_ref
         || context.candidate_policy.reference != context.request.candidate_policy_ref
@@ -548,7 +549,7 @@ fn validate_input(input: &PaperShadowInput) -> Result<(), LabError> {
         ));
     }
     if context.baseline_market.verification.status
-        != crate::contracts::PaperVerificationStatus::Pass
+        != backcraft_contracts::PaperVerificationStatus::Pass
     {
         return Err(LabError::BlockedEvidence(
             "paper shadow baseline is not independently verified".into(),
@@ -656,7 +657,7 @@ fn compare_decisions(
             )?;
         }
         if (decision_differs || risk_differs || execution_differs)
-            && result.examples.len() < crate::contracts::MAX_PAPER_SHADOW_DIFFERENCES
+            && result.examples.len() < backcraft_contracts::MAX_PAPER_SHADOW_DIFFERENCES
         {
             result.examples.push(PaperShadowDecisionDifference {
                 decision_cutoff: cutoff,
@@ -706,7 +707,7 @@ fn risk_reasons(signal: &SignalRecord) -> Vec<ReasonCode> {
 
 fn model_summary(
     source: PaperShadowModelSource,
-    policy_ref: crate::contracts::PolicyRevisionRef,
+    policy_ref: backcraft_contracts::PolicyRevisionRef,
     snapshot: &PaperMarketSnapshot,
     decision_count: u64,
     order_count: u64,
@@ -744,7 +745,7 @@ fn count_orders(events: &[PaperSessionEvent]) -> Result<u64, LabError> {
 }
 
 fn sum_fees<'a>(
-    fills: impl IntoIterator<Item = &'a crate::contracts::FillRecord>,
+    fills: impl IntoIterator<Item = &'a backcraft_contracts::FillRecord>,
 ) -> Result<Decimal, LabError> {
     fills.into_iter().try_fold(Decimal::ZERO, |sum, fill| {
         sum.checked_add(fill.fee.get())
@@ -753,7 +754,7 @@ fn sum_fees<'a>(
 }
 
 fn sum_price_costs<'a>(
-    fills: impl IntoIterator<Item = &'a crate::contracts::FillRecord>,
+    fills: impl IntoIterator<Item = &'a backcraft_contracts::FillRecord>,
 ) -> Result<Decimal, LabError> {
     fills.into_iter().try_fold(Decimal::ZERO, |sum, fill| {
         let cost = backcraft_reporting::reporting::fill_price_cost_quote(fill)?.get();

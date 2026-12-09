@@ -1,5 +1,5 @@
 use super::*;
-use crate::contracts::{
+use backcraft_contracts::{
     AssetQuantity, BasisPoints, CandleRecord, CostPolicy, ExecutionPolicy, MarketId, ObservationId,
     PaperMarketRuleScenario, PolicyDefinition, PolicyOrigin, PolicyProgram, PolicyRevisionId,
     PolicyRevisionRef, PriceKrw, QuoteAmount, StrategyKind, StrategySpec, TickBand, Weight,
@@ -50,7 +50,7 @@ fn checkpoint(started_at: UtcTimestamp) -> Result<PaperMarketCheckpoint, LabErro
     };
     let policy = FrozenPolicyRevision {
         reference: PolicyRevisionRef {
-            policy_id: crate::contracts::PolicyId::new("policy-shadow-pit")?,
+            policy_id: backcraft_contracts::PolicyId::new("policy-shadow-pit")?,
             revision_id: PolicyRevisionId::new("revision-shadow-pit")?,
             definition_digest: ContentHash::of_value(&definition)?,
         },

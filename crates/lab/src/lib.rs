@@ -9,7 +9,6 @@ pub mod jobs;
 pub mod mcp;
 pub mod oauth;
 pub mod observability;
-pub mod paper;
 pub mod plan_preparation;
 pub mod realtime;
 pub mod realtime_events;
