@@ -49,7 +49,15 @@ import {
   type AckDirection,
   type AckLiveView,
 } from '@/lib/liveops/accountFlowAck';
+import {
+  ControlNotSentError,
+  controlAvailability,
+  controlNotSendableReason,
+  type ControlAction,
+} from '@/lib/liveops/tradingControl';
 import { AccountFlowAckDialog, AccountFlowAckEntry } from './liveops/AccountFlowAcknowledge';
+import { TradingControlBlock, useTradingControlRead } from './liveops/TradingControlBlock';
+import { TradingControlDialog, type TradingControlDialogProps, type TradingControlReview } from './liveops/TradingControlDialog';
 import { AccountReconcileTab } from './liveops/AccountReconcileTab';
 import { BlotterTabs, type BlotterTabId } from './liveops/BlotterTabs';
 import { DailyReviewTab } from './liveops/DailyReviewTab';
@@ -109,6 +117,13 @@ export function LiveOpsWorkspace() {
     delta: string;
     direction: AckDirection;
   } | null>(null);
+
+  // The trading-control permit dialog is opened on the status read the operator was looking at; it
+  // keeps that read's sequence and never takes another one.
+  const [controlTarget, setControlTarget] = useState<{ action: ControlAction; reviewed: TradingControlReview } | null>(null);
+  const controlRead = useTradingControlRead(nowMs);
+  const controlLive = useRef(controlRead);
+  controlLive.current = controlRead;
 
   // Read-only exchange reconcile state
   const [reconcileUuid, setReconcileUuid] = useState('');
@@ -547,6 +562,48 @@ export function LiveOpsWorkspace() {
     return res;
   };
 
+  // Start, resume or pause of account-wide admission. The desktop attestation is the approval on
+  // this transport, so no token is sent (the same as the emergency stop). Just before sending, the
+  // read as it is now must still offer this action on the state and sequence that were reviewed;
+  // the explicit retry of an unknown outcome skips that check, because the first attempt may be
+  // what moved the sequence, and the server's idempotency answers it with the stored receipt.
+  const submitTradingControl: TradingControlDialogProps['onSubmit'] = async (request) => {
+    if (!request.retry) {
+      const live = controlLive.current;
+      const blocked = controlNotSendableReason(
+        { action: request.action, ...request.reviewed },
+        {
+          availability: controlAvailability(live.view)[request.action],
+          state: live.status?.state ?? null,
+          sequence: live.status?.sequence ?? null,
+        },
+      );
+      if (blocked) throw new ControlNotSentError(blocked);
+    }
+    const res = await client.tradingControl({
+      action: request.action,
+      request_id: request.requestId,
+      expected_sequence: request.expectedSequence,
+      approval_token: null,
+    });
+    await invalidateLiveState();
+    return res;
+  };
+
+  const openControlDialog = (action: ControlAction) => {
+    const { status, receivedAtMs, view } = controlRead;
+    if (!status || receivedAtMs === null || !controlAvailability(view)[action].available) return;
+    setControlTarget({
+      action,
+      reviewed: {
+        state: status.state,
+        sequence: status.sequence,
+        observedAtUtc: status.observed_at_utc,
+        receivedAtMs,
+      },
+    });
+  };
+
   // Resume of an affected session goes through the same write as the header's resume, with the
   // sequence of the session as the refreshed roster now reports it.
   const resumeAffectedSession = async (sessionId: string): Promise<string | null> => {
@@ -951,6 +1008,8 @@ export function LiveOpsWorkspace() {
               accountFlowAction={accountFlowAction}
             />
 
+            <TradingControlBlock read={controlRead} onOpen={openControlDialog} />
+
             {/* Sized to its content, capped so a long rule list scrolls inside it; the blotter below
                 takes whatever height is left. */}
             <div className="shrink-0 min-h-0 overflow-hidden" style={{ maxHeight: 'clamp(150px, 30vh, 280px)' }}>
@@ -1041,6 +1100,24 @@ export function LiveOpsWorkspace() {
           </>
         )}
       </div>
+      {controlTarget ? (
+        <TradingControlDialog
+          action={controlTarget.action}
+          reviewed={controlTarget.reviewed}
+          sendSwitch={controlRead.sendSwitch}
+          sessions={bundle ? bundle.roster.map((row) => row.session) : null}
+          globallyMasked={balanceMasked}
+          current={{
+            state: controlRead.status?.state ?? null,
+            sequence: controlRead.status?.sequence ?? null,
+            receivedAtMs: controlRead.receivedAtMs,
+            usable: controlRead.view.health === 'FRESH',
+          }}
+          onSubmit={submitTradingControl}
+          onRefresh={controlRead.refetch}
+          onClose={() => setControlTarget(null)}
+        />
+      ) : null}
       {ackTarget ? (
         <AccountFlowAckDialog
           sessionId={ackTarget.sessionId}

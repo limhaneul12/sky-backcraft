@@ -3,50 +3,14 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { RefreshCw } from 'lucide-react';
 import { formatClock, formatQty, makeRequestId } from '@/lib/decimal';
 import { labelOfSessionState, labelOfTradingControlState } from '@/lib/liveops/labels';
-import { derivePositionHolding } from '@/lib/liveops/positionManagement';
+import { liveHeldPositions } from '@/lib/liveops/positionManagement';
 import { sessionListQuery, tradingControlStatusQuery } from '@/lib/liveops/queries';
-import type { AutomationSessionView } from '@/lib/contracts';
 import { useWorkbench } from '@/state/workbench';
 import { ErrorBanner, ModalShell, StatusBadge } from './ui/Primitives';
 import { StatusGlyph } from './ui/StatusGlyph';
 
 const SNAPSHOT_TTL_SECONDS = 30;
 const MAX_LISTED_POSITIONS = 6;
-
-interface HeldRow {
-  key: string;
-  market: string;
-  quantity: string | null | undefined;
-  state: string;
-  holding: 'held' | 'unknown';
-}
-
-/**
- * The LIVE positions the session list shows, one row per account and market. A held position
- * is listed with its quantity; one that cannot be told (the balance is late or missing) is listed
- * as unknown rather than left out, because an emergency stop leaves it unmanaged either way.
- */
-function heldRows(items: readonly AutomationSessionView[]): HeldRow[] {
-  const rows = new Map<string, HeldRow>();
-  for (const session of items) {
-    if (session.mode !== 'LIVE') continue;
-    const holding = derivePositionHolding(session);
-    if (holding === 'none') continue;
-    // A closed session with no readable balance says nothing about the account.
-    if (holding === 'unknown' && session.state === 'STOPPED') continue;
-    const key = `${session.account_identity}|${session.market}`;
-    const existing = rows.get(key);
-    if (existing && (existing.holding === 'held' || holding === 'unknown')) continue;
-    rows.set(key, {
-      key,
-      market: session.market,
-      quantity: session.account_risk?.balance.base_total,
-      state: session.state,
-      holding,
-    });
-  }
-  return [...rows.values()];
-}
 
 export function EmergencyStopModal() {
   const { estopModalOpen, setEstopModalOpen, client, pushToast, inspectEvidence, authExpired, balanceMasked } =
@@ -86,7 +50,7 @@ export function EmergencyStopModal() {
   // An answer without a session array is as unreadable as a failed read: never "no positions".
   const sessionItems = sessionsQuery.data?.items;
   const positions = useMemo(
-    () => (Array.isArray(sessionItems) ? heldRows(sessionItems) : null),
+    () => (Array.isArray(sessionItems) ? liveHeldPositions(sessionItems) : null),
     [sessionItems],
   );
   const positionsUnreadable = sessionsQuery.isError || (sessionsQuery.data !== undefined && !Array.isArray(sessionItems));

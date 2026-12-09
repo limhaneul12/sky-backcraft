@@ -1,0 +1,376 @@
+import type { TradingControlStatus } from '@/lib/contracts';
+import { CONTROL_STALE_MS } from './controlFreshness';
+import { remedy, renderRemedy, type Remedy } from './remedy';
+
+/**
+ * The account-wide trading-control permit: start (from STANDBY), resume (from PAUSED) and pause
+ * (from RUNNING). The server decides (`decide_transition`, upbit/control.rs); this module only
+ * decides what the app may OFFER. The status response does not say which actions are permitted,
+ * so availability mirrors the server's transition table and `tradingControl.test.ts` pins every
+ * state against every action. Everything fails closed: an unread, stale, failed or unrecognised
+ * state offers nothing.
+ *
+ * The emergency stop is never offered here and nothing here clears it.
+ */
+export type ControlAction = 'start' | 'resume' | 'pause';
+
+export const CONTROL_ACTIONS: readonly ControlAction[] = ['start', 'resume', 'pause'];
+
+export const CONTROL_ACTION_KO: Record<ControlAction, string> = {
+  start: '시작',
+  resume: '재개',
+  pause: '일시정지',
+};
+
+export type UnavailableCode =
+  | 'EMERGENCY_LATCHED'
+  | 'POLICY_OFF'
+  | 'AUTH_EXPIRED'
+  | 'READ_LOADING'
+  | 'READ_FAILED'
+  | 'READ_STALE'
+  | 'STATE_REFUSED'
+  | 'STATE_UNKNOWN';
+
+export type ActionAvailability =
+  | { available: true }
+  | { available: false; code: UnavailableCode; reason: string };
+
+/** The state of the read the operator is looking at. */
+export type ControlReadHealth = 'FRESH' | 'LOADING' | 'FAILED' | 'STALE';
+
+export interface ControlReadView {
+  /** The last successful status; `null` when none was ever read. */
+  status: TradingControlStatus | null;
+  health: ControlReadHealth;
+  authExpired: boolean;
+}
+
+/**
+ * Health of a polled read for a permit. Stricter than the chip classification: a read that is
+ * being refetched but is older than the bound still does not count, and a failed last attempt
+ * never counts even when older data exists.
+ */
+export function controlReadHealth(input: {
+  hasData: boolean;
+  isError: boolean;
+  isLoading: boolean;
+  dataUpdatedAtMs: number;
+  nowMs: number;
+}): ControlReadHealth {
+  if (!input.hasData) return input.isLoading ? 'LOADING' : 'FAILED';
+  if (input.isError) return 'FAILED';
+  const age = Math.max(0, input.nowMs - input.dataUpdatedAtMs);
+  return age > CONTROL_STALE_MS ? 'STALE' : 'FRESH';
+}
+
+const NO = (code: UnavailableCode, reason: string): ActionAvailability => ({ available: false, code, reason });
+const YES: ActionAvailability = { available: true };
+
+/** Per state, the refusal the server would give an action it does not accept. */
+const STATE_REFUSAL: Record<'STANDBY' | 'RUNNING' | 'PAUSED', Partial<Record<ControlAction, string>>> = {
+  STANDBY: {
+    resume: '대기 상태에서는 시작만 받아들입니다',
+    pause: '실행 중일 때만 일시정지할 수 있습니다 (지금은 대기 상태라 주문이 나가지 않습니다)',
+  },
+  RUNNING: {
+    start: '이미 실행 중입니다',
+    resume: '이미 실행 중입니다',
+  },
+  PAUSED: {
+    start: '일시정지 상태에서는 재개만 받아들입니다',
+    pause: '이미 일시정지 상태입니다',
+  },
+};
+
+/** The one action the server accepts from each state when the policy is on and nothing is latched. */
+const ACCEPTED: Record<'STANDBY' | 'RUNNING' | 'PAUSED', ControlAction> = {
+  STANDBY: 'start',
+  RUNNING: 'pause',
+  PAUSED: 'resume',
+};
+
+export const EMERGENCY_UNAVAILABLE =
+  '긴급 정지가 걸려 있어 서버가 받아들이지 않습니다. 이 버전에는 긴급 정지를 해제하는 방법이 없습니다';
+export const POLICY_OFF_UNAVAILABLE =
+  '이 서버 프로세스에서는 실주문 실행이 허용되어 있지 않습니다 (서버 시작 설정 --live-order-control). 이 상태에서는 시작·재개를 서버가 거절하고, 일시정지가 받아들여지는지는 읽은 값으로 알 수 없습니다';
+
+/**
+ * What the app offers for each action given the read in view. Mirrors `decide_transition`:
+ * the emergency latch refuses everything, Start and Resume need the server policy, Start is
+ * accepted only from STANDBY, Resume only from PAUSED and Pause only from RUNNING.
+ */
+export function controlAvailability(view: ControlReadView): Record<ControlAction, ActionAvailability> {
+  const all = (blocked: ActionAvailability): Record<ControlAction, ActionAvailability> => ({
+    start: blocked,
+    resume: blocked,
+    pause: blocked,
+  });
+  if (view.authExpired) {
+    return all(NO('AUTH_EXPIRED', '백엔드 인증이 만료되어 제어가 잠겨 있습니다. 시스템 · 저장소에서 연결을 확인하세요'));
+  }
+  const status = view.status;
+  if (!status) {
+    return all(
+      view.health === 'LOADING'
+        ? NO('READ_LOADING', '거래 제어 상태를 읽는 중입니다')
+        : NO('READ_FAILED', '거래 제어 상태를 읽지 못해 제어를 제공하지 않습니다'),
+    );
+  }
+  if (view.health === 'FAILED') {
+    return all(NO('READ_FAILED', '마지막 읽기가 실패했습니다. 오래된 값으로는 제어하지 않습니다 · 새로 불러오세요'));
+  }
+  if (view.health === 'STALE') {
+    return all(NO('READ_STALE', '읽은 상태가 오래되었습니다. 새로 불러온 뒤에만 제어할 수 있습니다'));
+  }
+  if (view.health === 'LOADING') return all(NO('READ_LOADING', '거래 제어 상태를 읽는 중입니다'));
+  if (status.emergency_latched === true || status.state === 'EMERGENCY_STOP_ACTIVE') {
+    return all(NO('EMERGENCY_LATCHED', EMERGENCY_UNAVAILABLE));
+  }
+  if (status.state === 'DISABLED_BY_CONFIG') return all(NO('POLICY_OFF', POLICY_OFF_UNAVAILABLE));
+  if (status.state !== 'STANDBY' && status.state !== 'RUNNING' && status.state !== 'PAUSED') {
+    return all(NO('STATE_UNKNOWN', '이 앱이 알지 못하는 거래 제어 상태입니다'));
+  }
+  const accepted = ACCEPTED[status.state];
+  const refusal = STATE_REFUSAL[status.state];
+  const out = {} as Record<ControlAction, ActionAvailability>;
+  for (const action of CONTROL_ACTIONS) {
+    out[action] = action === accepted ? YES : NO('STATE_REFUSED', refusal[action] ?? '지금 상태에서는 받아들이지 않습니다');
+  }
+  return out;
+}
+
+/* ---------- the server's answer ---------- */
+
+export type ControlDenialCode = 'LIVE_TRADING_DISABLED' | 'APPROVAL_REQUIRED' | 'INVALID_STATE';
+
+/** What each denial the server can give means, as a typed remedy (see `remedy.ts`). */
+const DENIALS: Record<ControlDenialCode, Remedy> = {
+  LIVE_TRADING_DISABLED: remedy(
+    'operator:server-setting',
+    '이 서버 프로세스에서는 실주문 실행이 허용되어 있지 않아 서버가 시작·재개를 받아들이지 않았습니다',
+  ),
+  APPROVAL_REQUIRED: remedy('none', '서버가 이 요청의 승인을 인정하지 않아 받아들이지 않았습니다'),
+  INVALID_STATE: remedy('refresh', '서버의 현재 상태에서는 이 조작을 받아들이지 않습니다'),
+};
+
+/** The denials this build recognises, for the structural table in `remedies.test.ts`. */
+export const CONTROL_DENIAL_REMEDIES: ReadonlyArray<{ code: string; remedy: Remedy }> = Object.entries(DENIALS).map(
+  ([code, step]) => ({ code, remedy: step }),
+);
+
+export interface ControlRefusal {
+  /** Raw code, shown secondary and copyable; null when the server named none. */
+  code: string | null;
+  text: string;
+  remedy: Remedy;
+  /** Reading the state again can fix it. */
+  refreshable: boolean;
+  /**
+   * `none_changed`: the server answered with a recognised refusal, so nothing was recorded.
+   * `unconfirmed`: an error this build cannot place; it may or may not have been applied.
+   * `not_sent`: this app stopped the request itself, so the server never saw it.
+   */
+  certainty: 'none_changed' | 'unconfirmed' | 'not_sent';
+}
+
+export interface ControlApplied {
+  /** The receipt's own sequence: the sequence this request resulted in. */
+  receiptSequence: number;
+  receiptObservedAtUtc: string;
+  /** The state and sequence in the same response (the current read, not necessarily the request's result). */
+  state: string;
+  sequence: number;
+  requestId: string;
+  action: string;
+}
+
+export type ControlOutcome =
+  | { kind: 'applied'; applied: ControlApplied }
+  | { kind: 'refused'; refusal: ControlRefusal }
+  /** The response does not carry this request's receipt: the outcome is not confirmed. */
+  | { kind: 'unconfirmed'; message: string };
+
+const refusalFrom = (
+  code: string | null,
+  step: Remedy,
+  certainty: ControlRefusal['certainty'],
+  refreshable: boolean,
+): ControlRefusal => ({ code, text: renderRemedy(step) ?? '', remedy: step, refreshable, certainty });
+
+const ACTION_WIRE: Record<ControlAction, string> = { start: 'start', resume: 'resume', pause: 'pause' };
+
+/**
+ * Reads the response to a mutation. Only a receipt that names this request id and action counts;
+ * a response without one is an unconfirmed outcome, never success. A `DENIED` receipt is the
+ * server's recognised refusal (it arrives as a normal response, with nothing changed).
+ */
+export function readControlResponse(
+  action: ControlAction,
+  requestId: string,
+  response: TradingControlStatus | null | undefined,
+): ControlOutcome {
+  const receipt = response?.receipt;
+  if (!response || !receipt || receipt.request_id !== requestId || receipt.action !== ACTION_WIRE[action]) {
+    return { kind: 'unconfirmed', message: '서버 응답에 이 요청의 영수증이 없어 반영 여부를 확인하지 못했습니다.' };
+  }
+  if (receipt.outcome === 'DENIED') {
+    const code = receipt.denied_code ?? response.denied_code ?? null;
+    const known = code !== null && Object.hasOwn(DENIALS, code) ? DENIALS[code as ControlDenialCode] : null;
+    const step = known ?? remedy('none', '이 앱이 알지 못하는 거절 사유입니다 · 서버 로그를 확인하세요');
+    return {
+      kind: 'refused',
+      refusal: refusalFrom(code, step, 'none_changed', known?.kind === 'refresh'),
+    };
+  }
+  if (receipt.outcome !== 'ACKNOWLEDGED') {
+    return { kind: 'unconfirmed', message: '서버 영수증의 결과를 이 앱이 해석하지 못해 반영 여부를 확인하지 못했습니다.' };
+  }
+  return {
+    kind: 'applied',
+    applied: {
+      receiptSequence: receipt.sequence,
+      receiptObservedAtUtc: receipt.observed_at_utc,
+      state: response.state,
+      sequence: response.sequence,
+      requestId,
+      action: receipt.action,
+    },
+  };
+}
+
+export type ControlFailure =
+  | { kind: 'refused'; refusal: ControlRefusal }
+  /** The write may or may not have been applied: only a retry with the same request id settles it. */
+  | { kind: 'unknown'; message: string; code: string | null };
+
+function errorCodeOf(payload: unknown): string | null {
+  if (typeof payload !== 'object' || payload === null) return null;
+  const code = (payload as { error_code?: unknown }).error_code;
+  return typeof code === 'string' && code !== '' ? code : null;
+}
+
+const UNKNOWN_TEXT = '요청 결과를 확인하지 못했습니다. 서버가 받았을 수 있습니다.';
+
+/**
+ * Sorts a thrown error into what the screen may honestly say. A refusal this build recognises
+ * (a documented pre-commit conflict) is "nothing changed". The server's own `OUTCOME_UNKNOWN`
+ * and every transport failure are an unknown outcome. Any other server error is shown with its
+ * raw code and no claim either way. The free-text fix hint is never shown.
+ */
+export function classifyControlFailure(error: unknown): ControlFailure {
+  const unknown = (message: string, code: string | null = null): ControlFailure => ({ kind: 'unknown', message, code });
+  if (!(error instanceof Error)) return unknown(UNKNOWN_TEXT);
+  const payload = (error as { payload?: unknown }).payload;
+  const status = (error as { httpStatus?: number }).httpStatus;
+  const rawCode = (error as { code?: unknown }).code;
+  const errorCode = errorCodeOf(payload);
+  if (typeof status === 'number') return unknown(UNKNOWN_TEXT);
+  let haystack = error.message;
+  if (payload !== undefined) {
+    try {
+      haystack += ` ${typeof payload === 'string' ? payload : JSON.stringify(payload)}`;
+    } catch {
+      /* unreadable payload: the message alone is searched */
+    }
+  }
+  if (errorCode === 'OUTCOME_UNKNOWN' || haystack.includes('OUTCOME_UNKNOWN')) {
+    return unknown('서버가 결과를 알 수 없다고 답했습니다. 반영되었을 수도, 아닐 수도 있습니다.', 'OUTCOME_UNKNOWN');
+  }
+  const refused = (code: string, step: Remedy, refreshable: boolean): ControlFailure => ({
+    kind: 'refused',
+    refusal: refusalFrom(code, step, 'none_changed', refreshable),
+  });
+  if (String(rawCode) === '-32602') {
+    return refused(
+      '-32602',
+      remedy('none', '서버가 요청 형식을 받아들이지 않았습니다. 이 앱과 서버 버전이 맞지 않을 수 있습니다'),
+      false,
+    );
+  }
+  if (/trading control sequence conflict|trading control state changed during compare-and-swap/i.test(haystack)) {
+    return refused('SEQUENCE_CONFLICT', remedy('refresh', '그 사이 거래 제어 상태가 바뀌었습니다'), true);
+  }
+  if (/request_id was already used for a different command/i.test(haystack)) {
+    return refused(
+      'REQUEST_ID_REUSED',
+      remedy('none', '같은 요청 번호가 이미 다른 명령에 쓰였습니다. 창을 닫고 새로 여세요'),
+      true,
+    );
+  }
+  if (rawCode === 'TOOL_ERROR') {
+    return {
+      kind: 'refused',
+      refusal: refusalFrom(
+        errorCode,
+        remedy('none', '이 앱이 알지 못하는 사유입니다. 거래 제어 상태를 직접 확인한 뒤 새로 여세요'),
+        'unconfirmed',
+        true,
+      ),
+    };
+  }
+  return unknown(UNKNOWN_TEXT);
+}
+
+/* ---------- what a permit affects, from the roster the operator is looking at ---------- */
+
+export interface PermitSessionRow {
+  sessionId: string;
+  market: string;
+  state: string;
+}
+
+/**
+ * The LIVE sessions of a roster, split by whether admission being permitted lets them act: only
+ * a RUNNING session sends orders. The split is of the list as read, which may be older than the
+ * server; the screen labels it so.
+ */
+export function permitSessions(
+  items: ReadonlyArray<{ session_id: string; market: string; state: string; mode: string }> | null,
+): { running: PermitSessionRow[]; others: PermitSessionRow[] } | null {
+  if (items === null) return null;
+  const rows = items
+    .filter((item) => item.mode === 'LIVE')
+    .map((item) => ({ sessionId: item.session_id, market: item.market, state: item.state }));
+  return {
+    running: rows.filter((row) => row.state === 'RUNNING'),
+    others: rows.filter((row) => row.state !== 'RUNNING' && row.state !== 'STOPPED'),
+  };
+}
+
+/** The state a request is expected to leave, to flag a response that says otherwise. */
+export const STATE_AFTER: Record<ControlAction, string> = {
+  start: 'RUNNING',
+  resume: 'RUNNING',
+  pause: 'PAUSED',
+};
+
+/** Thrown by the sender when the live read no longer matches what the dialog was opened on. */
+export class ControlNotSentError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ControlNotSentError';
+  }
+}
+
+export interface ControlLiveView {
+  availability: ActionAvailability;
+  state: string | null;
+  sequence: number | null;
+}
+
+/**
+ * Compares what the operator reviewed with the read as it is now, at the moment of sending.
+ * Returns the reason the request must not leave, or `null` when it may. The sequence sent is the
+ * one that was reviewed, so a changed sequence or state means the review is out of date.
+ */
+export function controlNotSendableReason(
+  reviewed: { action: ControlAction; state: string; sequence: number },
+  live: ControlLiveView,
+): string | null {
+  if (!live.availability.available) return `그 사이 이 조작을 제공할 수 없게 되었습니다 (${live.availability.reason})`;
+  if (live.state !== reviewed.state || live.sequence !== reviewed.sequence) {
+    return '그 사이 거래 제어 상태가 바뀌었습니다';
+  }
+  return null;
+}

@@ -137,7 +137,7 @@ export function GlobalAuthorityBanner() {
         role="alert"
         glyph="error"
         message="백엔드 인증 만료 — 긴급 정지 포함 모든 제어 잠김 · 세션 실행 여부 확인 불가"
-        detail="재시작하면 실행 중이던 세션은 계좌·주문 재대조 전까지 멈추고 · 거래 제어는 실행 중으로 남지 않아 시작·재개가 필요하며 · 실주문 전송은 꺼짐으로 초기화"
+        detail="재시작하면 실행 중이던 세션은 계좌·주문 재대조 전까지 멈추고 · 거래 제어는 실행 중으로 남지 않아 시작·재개가 필요하며(인증을 되살린 뒤 실투자 화면의 &quot;거래 제어&quot; 블록) · 실주문 전송은 꺼짐으로 초기화"
         action={{ label: '서버 · 시스템으로 이동', onClick: () => setWorkspace('system') }}
       />
     );

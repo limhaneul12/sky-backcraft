@@ -462,7 +462,7 @@ describe('operator copy', () => {
     expect(first!.remedy.kind).toBe('operator:resume-trading-control');
     expect(first!.restore).toContain('재시작 뒤 거래 제어는 실행 중으로 남지 않습니다');
     expect(first!.restore).toContain('거래 제어가 실행 중이고');
-    expect(first!.restore).toContain('이 앱 화면에는 그 조작이 없습니다');
+    expect(first!.restore).toContain('"거래 제어" 블록에서 시작하거나 재개해야 합니다');
     expect(first!.restore).not.toMatch(/스스로|기다리세요|새 세션/);
   });
 
@@ -532,7 +532,8 @@ describe('operator copy', () => {
   it('does not tell the operator to turn on a switch that the server will not allow, or to allow what it will not', () => {
     const [admission] = copy(heldSession(), { orderAdmissionBlocked: true });
     expect(admission!.restore).not.toContain('설정에서');
-    expect(admission!.restore).toContain('이 앱 화면에는 그 조작이 없습니다');
+    expect(admission!.restore).toContain('"거래 제어" 블록에서 시작하거나 재개해야 합니다');
+    expect(admission!.restore).not.toContain('그 조작이 없습니다');
     expect(admission!.restore).not.toContain('MCP');
     expect(admission!.restore).toContain('긴급 정지가 없을 때');
     const grant = heldSession({}, { riskOverrides: { live_grant_active: false } });

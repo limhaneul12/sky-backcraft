@@ -18,7 +18,7 @@ export type RemedyKind =
   | 'wait-server'
   /** The operator resumes the session. */
   | 'operator:resume-session'
-  /** Trading control has to be started or resumed; this app has no control for that. */
+  /** Trading control has to be started or resumed, in the "거래 제어" block of the live-ops screen. */
   | 'operator:resume-trading-control'
   /** The external deposit or withdrawal is acknowledged (KRW only), then the session resumed. */
   | 'operator:acknowledge-flow'
@@ -56,7 +56,7 @@ const KIND_SENTENCE: Record<RemedyKind, string | null> = {
   'wait-server': '이 앱에서 할 일은 없습니다',
   'operator:resume-session': '세션은 직접 재개해야 합니다',
   'operator:resume-trading-control':
-    '거래 제어가 실행 중이 아니면 시작하거나 재개해야 하며, 이 앱 화면에는 그 조작이 없습니다',
+    '거래 제어가 실행 중이 아니면 실투자 화면의 "거래 제어" 블록에서 시작하거나 재개해야 합니다. 그 블록은 방금 읽은 상태가 허용할 때만 조작을 제공합니다',
   'operator:acknowledge-flow':
     '원화 입금·출금 차이만 인정할 수 있습니다. 풀린 뒤에도 세션은 직접 재개해야 합니다',
   'operator:server-setting':
@@ -75,7 +75,7 @@ const KIND_SHORT: Record<RemedyKind, string | null> = {
   refresh: '새로 불러와야 합니다',
   'wait-server': '서버가 조건을 확인하면 풀립니다',
   'operator:resume-session': '세션을 직접 재개해야 합니다',
-  'operator:resume-trading-control': '거래 제어를 시작하거나 재개해야 합니다',
+  'operator:resume-trading-control': '"거래 제어" 블록에서 거래 제어를 시작하거나 재개해야 합니다',
   'operator:acknowledge-flow': '원화 입금·출금은 인정할 수 있습니다 (코인 수량 차이는 이 앱에서 풀 수 없음)',
   'operator:server-setting': '서버 시작 설정이 바뀌어야 합니다',
   'operator:new-session': '재개할 수 없어 중지한 뒤 새 세션이 필요합니다',

@@ -185,7 +185,7 @@ describe('PositionManagementBanner', () => {
       ],
       [
         'PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK',
-        ['거래 제어를 시작하거나 재개해야 합니다'],
+        ['"거래 제어" 블록에서 거래 제어를 시작하거나 재개해야 합니다'],
         ['스스로', '기다리'],
       ],
       ['ORDER_READBACK_REQUIRED', ['서버가 조건을 확인하면 풀립니다'], ['거래 제어를']],

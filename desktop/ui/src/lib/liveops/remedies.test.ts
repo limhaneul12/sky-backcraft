@@ -17,6 +17,7 @@ import {
   type PositionManagement,
 } from '@/lib/liveops/positionManagement';
 import { isMarketAffecting, renderRemedy, renderRemedyShort, type Remedy, type RemedyKind } from '@/lib/liveops/remedy';
+import { CONTROL_DENIAL_REMEDIES } from '@/lib/liveops/tradingControl';
 import { unevaluatedHeldCopy } from '@/workspaces/liveops/PositionManagementBanner';
 
 /**
@@ -80,6 +81,13 @@ const LADDER: Record<string, RemedyKind> = {
   MARKET_CONDITION_UNMET: 'none',
   ENTRY_EVIDENCE_UNAVAILABLE: 'none',
   NO_RECORDED_ENTRY_REQUEST: 'none',
+};
+
+/** Denials of the trading-control permit itself (`TradingControlDeniedCode`): kind per code. */
+const CONTROL_DENIALS: Record<string, RemedyKind> = {
+  LIVE_TRADING_DISABLED: 'operator:server-setting',
+  APPROVAL_REQUIRED: 'none',
+  INVALID_STATE: 'refresh',
 };
 
 /**
@@ -258,6 +266,9 @@ function collectPrinted(): Printed[] {
     const reason = describeBlockedReasons([code])[0]!;
     printed.push({ key: `ack-blocked:${code}`, text: reason.text, remedy: reason.remedy });
   }
+  for (const entry of CONTROL_DENIAL_REMEDIES) {
+    printed.push({ key: `control-denial:${entry.code}`, text: renderRemedy(entry.remedy) ?? '', remedy: entry.remedy });
+  }
   return printed;
 }
 
@@ -318,6 +329,19 @@ describe('server code to next step: the typed remedy kind per code', () => {
     const reason = describeBlockedReasons([code])[0]!;
     expect(reason.remedy.kind).toBe(kind);
     expect(reason.text).toBe(renderRemedy(reason.remedy));
+  });
+
+  it.each(Object.entries(CONTROL_DENIALS))('trading-control denial %s -> %s', (code, kind) => {
+    const entry = CONTROL_DENIAL_REMEDIES.find((candidate) => candidate.code === code)!;
+    expect(entry.remedy.kind).toBe(kind);
+  });
+
+  it('names the "거래 제어" block, not a missing control, wherever a step is to start or resume trading control', () => {
+    for (const code of ['TRADING_CONTROL_PAUSED', 'ORDER_ADMISSION_BLOCKED', 'LIVE_GRANT_INACTIVE']) {
+      const text = deriveCauseLadder([code])!.root.action ?? '';
+      expect(text, code).toContain('"거래 제어" 블록');
+      expect(text, code).not.toMatch(/조작이 없습니다|이 앱 화면에는/);
+    }
   });
 
   it('shows an unknown blocked reason raw with no step', () => {
