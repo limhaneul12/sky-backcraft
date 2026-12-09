@@ -4,8 +4,8 @@ use crate::contracts::{
     AdmissionStatus, BacktestPreflightResponse, CandleInterval, ContentHash, DatasetId,
     DatasetSnapshot, EvidenceSnapshot, ExperimentSpec, FrozenPolicyRevision, LabError, LimitItem,
     LimitReport, MAX_DATASET_ROWS, MarketId, ModelAdmission, ModelId, PlanId, PlanRequest,
-    PolicyRevisionRef, RequestSize, ResolvedPlan, RuleProvenance, StrategyKind, StrategySpec,
-    UtcTimestamp, Weight, active_limits, evaluation_days_ceil, experiment_config_digest,
+    PolicyRevisionRef, ResolvedPlan, RuleProvenance, StrategyKind, StrategySpec, UtcTimestamp,
+    Weight, active_limits, experiment_config_digest, model_event_count, request_size,
 };
 use crate::database::DatabaseHandle;
 use crate::evidence::EvidenceEvaluator;
@@ -291,30 +291,6 @@ fn model_count(spec: &ExperimentSpec) -> Result<usize, LabError> {
         .ok_or_else(|| LabError::ResourceLimit("model count overflow".into()))
 }
 
-fn model_event_count(spec: &ExperimentSpec) -> Result<u64, LabError> {
-    let decision_bars = u64::try_from(spec.range.bars(spec.decision_interval)?)
-        .map_err(|_| LabError::ResourceLimit("decision count overflow".into()))?;
-    let execution_bars = u64::try_from(spec.range.bars(spec.execution_resolution)?)
-        .map_err(|_| LabError::ResourceLimit("execution count overflow".into()))?;
-    let estimated = decision_bars
-        .checked_mul(12)
-        .and_then(|n| n.checked_add(execution_bars))
-        .ok_or_else(|| LabError::ResourceLimit("event estimate overflow".into()))?;
-    Ok(estimated)
-}
-
-/// Calculate bounded presentation metadata without changing the immutable plan.
-/// # Errors
-/// Rejects unrepresentable counts in corrupt or unsupported plan values.
-pub fn plan_size(plan: &ResolvedPlan) -> Result<RequestSize, LabError> {
-    request_size(
-        &plan.spec,
-        plan.admissions.len(),
-        model_event_count(&plan.spec)?,
-        Some(plan.estimated_events),
-    )
-}
-
 /// Estimate the backtest event budget assuming every candidate model is eligible.
 /// # Errors
 /// Returns an error for an invalid specification or unrepresentable event count.
@@ -358,28 +334,6 @@ pub fn preflight_experiment_spec(
         within_limits: exceeded_limits.is_empty(),
         exceeded_limits,
         segment_mode_guidance: "Independent windows reset capital and policy state. Continuous segments carry both across boundaries. Internal segmentation does not raise the limits of a single run.".to_owned(),
-    })
-}
-
-fn request_size(
-    spec: &ExperimentSpec,
-    model_count: usize,
-    max_model_events: u64,
-    run_events: Option<u64>,
-) -> Result<RequestSize, LabError> {
-    let evaluation_seconds =
-        u64::try_from((spec.range.end().0 - spec.range.start().0).num_seconds())
-            .map_err(|_| LabError::InvalidConfig("plan range duration is invalid".into()))?;
-    Ok(RequestSize {
-        evaluation_days: Some(evaluation_days_ceil(evaluation_seconds)),
-        evaluation_seconds: Some(evaluation_seconds),
-        collection_rows: None,
-        model_count: Some(
-            u64::try_from(model_count)
-                .map_err(|_| LabError::ResourceLimit("model count exceeds u64".into()))?,
-        ),
-        max_model_events: Some(max_model_events),
-        run_events,
     })
 }
 

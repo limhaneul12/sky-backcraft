@@ -139,7 +139,7 @@ pub fn reproduction_package(directory: &Path) -> Result<ReproductionPackage, Lab
     let bundle = package.bundle;
     let manifest = package.manifest;
     let replay_manifest_identity_sha256 = ContentHash::of_value(&manifest)?;
-    let frozen_plan_size = crate::planning::plan_size(&bundle.plan)?;
+    let frozen_plan_size = crate::contracts::plan_size(&bundle.plan)?;
     let models = bundle
         .models
         .iter()

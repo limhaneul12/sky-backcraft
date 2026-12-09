@@ -2512,7 +2512,7 @@ impl LabMcpService {
         let result = crate::planning::prepare(&self.database, request)
             .await
             .and_then(|plan| {
-                let size = crate::planning::plan_size(&plan)?;
+                let size = crate::contracts::plan_size(&plan)?;
                 let mut value = serde_json::to_value(plan)?;
                 value["active_limits"] = serde_json::to_value(crate::contracts::active_limits())?;
                 value["request_size"] = serde_json::to_value(size)?;
