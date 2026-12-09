@@ -16,6 +16,9 @@ use crate::contracts::{
     MAX_DECISION_ANALYSIS_FACTS, MAX_DECISION_ANALYSIS_INPUT_BYTES, PaperEventKind,
     PolicyRevisionRef, SavedFactCaptureStatus, SignalRecord, UtcTimestamp,
 };
+use crate::reporting::decision_analysis::{
+    DecisionAnalysisObservation, DecisionAnalysisReadSnapshot, DecisionAnalysisSourceData,
+};
 use rusqlite::params;
 #[cfg(test)]
 use rust_decimal::Decimal;
@@ -51,31 +54,6 @@ impl DecisionAnalysisReadBudget {
             .checked_add(Duration::from_millis(MAX_DECISION_ANALYSIS_STORAGE_MILLIS))
             .ok_or_else(|| LabError::ResourceLimit("decision analysis deadline overflow".into()))
     }
-}
-
-/// One explicitly clocked non-decision saved observation.
-#[derive(Debug, Clone)]
-pub(crate) struct DecisionAnalysisObservation {
-    pub kind: String,
-    pub basis_time: DecisionAnalysisObservationClock,
-    pub scope: DecisionAnalysisObservationScope,
-    pub at: Option<UtcTimestamp>,
-}
-
-/// Complete, bounded facts needed to produce every decision-analysis projection.
-#[derive(Debug, Clone)]
-pub(crate) struct DecisionAnalysisSourceData {
-    pub source_snapshot: DecisionAnalysisSourceSnapshot,
-    pub decisions: Vec<DecisionAnalysisDecisionDetail>,
-    /// At most one latest actual pre-period record per market, only loaded for previous compare.
-    pub predecessor_candidates: Vec<DecisionAnalysisDecisionDetail>,
-    pub observations: Vec<DecisionAnalysisObservation>,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct DecisionAnalysisReadSnapshot {
-    pub selected: DecisionAnalysisSourceData,
-    pub compared: Option<DecisionAnalysisSourceData>,
 }
 
 #[derive(Default)]

@@ -656,7 +656,7 @@ fn load_session_details(
 fn project_session_decisions(
     store: &Store,
     session_id: &crate::contracts::AutomationSessionId,
-    snapshot: crate::storage::DecisionAnalysisReadSnapshot,
+    snapshot: crate::reporting::decision_analysis::DecisionAnalysisReadSnapshot,
     overview_query: DecisionAnalysisQuery,
     selected_intent_id: Option<&str>,
 ) -> (

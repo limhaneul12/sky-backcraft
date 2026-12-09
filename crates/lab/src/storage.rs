@@ -32,7 +32,6 @@ pub use crate::contracts::{
     DatasetDigests, dataset_digests, dataset_id, normalized_request_digest, observation_digest,
 };
 pub use artifact_read::ArtifactChunkRead;
-pub(crate) use decision_analysis::{DecisionAnalysisReadSnapshot, DecisionAnalysisSourceData};
 pub use delete_store::DirectResourceDeleteOutcome;
 pub(crate) use delete_store::PolicyDeleteAdmission;
 pub use equity_chart::EquityChartProjection;

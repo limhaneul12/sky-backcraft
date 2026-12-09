@@ -9,9 +9,6 @@ use crate::contracts::{
     RecordedDecisionExplanation, RecordedDecisionReason, RecordedDecisionStage,
     RecordedExecutionState, SavedFactCaptureStatus, SignalId, UtcTimestamp,
 };
-use crate::storage::decision_analysis::{
-    DecisionAnalysisObservation, DecisionAnalysisReadSnapshot, DecisionAnalysisSourceData,
-};
 use rust_decimal::Decimal;
 
 #[test]
