@@ -1,6 +1,6 @@
 import { StatusGlyph, type StatusGlyphKind } from '@/components/ui/StatusGlyph';
 import { formatAge } from '@/components/ui/RelativeTime';
-import { formatUtcShort } from '@/lib/decimal';
+import { formatClock } from '@/lib/decimal';
 import {
   PROTECT_NOW,
   STOP_LOSS_LINE,
@@ -71,7 +71,7 @@ export function PositionManagementBanner({
   const candleClock =
     ageSeconds === null
       ? '확정 봉 기록 없음'
-      : `마지막 확정 봉 ${formatUtcShort(management.lastFinalizedCandleAt)} · ${formatAge(ageSeconds)}`;
+      : `마지막 확정 봉 ${formatClock(management.lastFinalizedCandleAt)} · ${formatAge(ageSeconds)}`;
 
   const liveProps =
     status === 'unmanaged' ? { role: 'alert' } : status === 'at-risk' ? { role: 'status' } : {};
@@ -84,15 +84,15 @@ export function PositionManagementBanner({
       className={`shrink-0 min-h-14 px-3 py-[3px] flex items-start justify-between gap-3 border-b border-[var(--border)] ${SURFACE[status]}`}
     >
       <div key={status} {...liveProps} className="min-w-0 flex-1 flex flex-col justify-center self-center">
-        <p className={`text-[13px] leading-[18px] font-semibold ${HEADLINE_TONE[status]}`}>
+        <p className={`text-body font-semibold ${HEADLINE_TONE[status]}`}>
           <StatusGlyph kind={GLYPH[status]} label={HEADLINE[status]} className="items-start [&>span:last-child]:whitespace-normal" />
         </p>
         {warning ? (
           <>
-            <p className="text-[12px] leading-4 font-semibold" title={rawCode}>
+            <p className="text-caption font-semibold" title={rawCode}>
               {PROTECT_NOW}
             </p>
-            <ul className="text-[12px] leading-4 space-y-0.5">
+            <ul className="text-caption space-y-0.5">
               {management.reasons.map((reason) => {
                 const copy = copyForReason(reason, management);
                 return (
@@ -109,20 +109,20 @@ export function PositionManagementBanner({
           <p
             data-testid="position-management-stop-loss"
             data-stop-loss={management.stopLoss}
-            className={`text-[12px] leading-4 ${management.stopLoss === 'armed' ? '' : 'text-[var(--warning)]'}`}
+            className={`text-caption ${management.stopLoss === 'armed' ? '' : 'text-[var(--warning)]'}`}
           >
             <StatusGlyph kind="warn" label={stopLossLine} className="items-start [&>span:last-child]:whitespace-normal" />
           </p>
         ) : null}
         {management.notes.map((note) => (
-          <p key={`${note.code}|${note.detail ?? ''}`} className="text-[12px] leading-4 text-[var(--muted-foreground)]" title={rawCode}>
+          <p key={`${note.code}|${note.detail ?? ''}`} className="text-caption text-[var(--muted-foreground)]" title={rawCode}>
             {copyForNote(note, management)}
           </p>
         ))}
       </div>
       {status === 'flat' ? null : (
         <span
-          className="shrink-0 pt-0.5 text-[11px] num text-[var(--muted-foreground)] whitespace-nowrap"
+          className="shrink-0 pt-0.5 text-caption num text-[var(--meta)] whitespace-nowrap"
           data-testid="position-management-clock"
         >
           {candleClock}

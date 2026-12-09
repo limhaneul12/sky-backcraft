@@ -45,6 +45,7 @@ import { DecisionDetail, type DecisionFlow } from './liveops/DecisionDetail';
 import { DecisionsTab, decisionKey } from './liveops/DecisionsTab';
 import { OrdersTab } from './liveops/OrdersTab';
 import { PositionManagementBanner } from './liveops/PositionManagementBanner';
+import { PositionProtectionCard } from './liveops/PositionProtectionCard';
 import { ReadinessGate } from './liveops/ReadinessGate';
 import { SessionHeader } from './liveops/SessionHeader';
 import { SessionRoster } from './liveops/SessionRoster';
@@ -810,6 +811,14 @@ export function LiveOpsWorkspace() {
               <PositionManagementBanner management={positionManagement} nowMs={nowMs} />
             ) : null}
 
+            {positionManagement ? (
+              <PositionProtectionCard
+                session={activeSession}
+                management={positionManagement}
+                balanceMasked={balanceMasked}
+              />
+            ) : null}
+
             <ReadinessGate
               model={gateModel}
               accountFlow={activeSession.account_risk?.external_account_flow ?? null}
@@ -818,7 +827,7 @@ export function LiveOpsWorkspace() {
 
             <div
               className="shrink-0 overflow-hidden"
-              style={{ height: 'clamp(180px, 24vh, 220px)' }}
+              style={{ height: 'clamp(150px, 20vh, 200px)' }}
             >
               <DecisionDetail
                 detail={decisionDetail}

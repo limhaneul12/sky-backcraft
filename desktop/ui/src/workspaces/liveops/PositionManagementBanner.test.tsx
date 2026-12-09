@@ -90,7 +90,7 @@ describe('PositionManagementBanner', () => {
     expect(screen.queryByRole('status')).toBeNull();
     expect(banner).toHaveTextContent('포지션 보유 · 세션이 확정 봉마다 판단하고 있습니다');
     expect(screen.queryByTestId('position-management-stop-loss')).toBeNull();
-    expect(within(banner).getByTestId('position-management-clock')).toHaveTextContent('12-08 00:00:00Z · 1분 전');
+    expect(within(banner).getByTestId('position-management-clock')).toHaveTextContent('12-08 09:00:00 · 1분 전');
   });
 
   it('keeps a held position with no hard stop visible beside the managed status', () => {

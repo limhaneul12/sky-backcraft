@@ -88,6 +88,26 @@ export function formatKrw(
   return `${symbol}${grouped}`;
 }
 
+/**
+ * A KRW unit price exactly as the projection gave it: grouped integer part, fraction kept
+ * digit for digit. `formatKrw` rounds to whole won, which is wrong for a price quoted to
+ * several decimals.
+ */
+export function formatPrice(
+  value: DecimalInput,
+  options?: { masked?: boolean; unavailableText?: string },
+): string {
+  const parsed = parseDecimal(value);
+  if (parsed === null) {
+    return options?.unavailableText ?? UNAVAILABLE_PLACEHOLDER;
+  }
+  if (options?.masked) {
+    return MASKED_PLACEHOLDER;
+  }
+  const grouped = groupDecimalString(parsed.abs().toFixed());
+  return `${parsed.isNeg() ? '−' : ''}₩${grouped}`;
+}
+
 export function formatSignedKrw(
   value: DecimalInput,
   options?: { decimals?: number; masked?: boolean; unavailableText?: string },

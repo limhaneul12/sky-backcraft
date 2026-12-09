@@ -1,6 +1,7 @@
 import type { DecisionAnalysisDecisionDetail } from '@/lib/contracts';
 import { labelOfDecisionAction, labelOfExecutionState } from '@/lib/liveops/labels';
-import type { ConditionRowModel } from '@/lib/liveops/trace';
+import type { ConditionRowModel, NormalizedOutcomeTone } from '@/lib/liveops/trace';
+import { StatusGlyph, type StatusGlyphKind } from '@/components/ui/StatusGlyph';
 
 export interface DecisionFlow {
   decisions: number;
@@ -53,7 +54,15 @@ function conclusionText(explanation: DecisionAnalysisDecisionDetail['explanation
   return `${action} · ${labelOfExecutionState(explanation.execution_state)}`;
 }
 
-const NOTE = 'px-3 py-1 text-[11px] text-[var(--muted-foreground)]';
+const NOTE = 'px-3 py-1 text-caption text-[var(--meta)]';
+
+/** The tone is the backend's; an unmet rule is ordinary, so it never turns red here. */
+const VERDICT_GLYPH: Record<NormalizedOutcomeTone, StatusGlyphKind> = {
+  ok: 'ok',
+  muted: 'off',
+  warn: 'warn',
+  err: 'error',
+};
 
 export function DecisionDetail({
   detail,
@@ -67,7 +76,7 @@ export function DecisionDetail({
   if (!detail) {
     return (
       <section aria-label="판단 상세" className="h-full overflow-auto border-b border-[var(--border)]">
-        <p className="p-3 text-[13px] text-[var(--muted-foreground)]">
+        <p className="p-3 text-body text-[var(--muted-foreground)]">
           {failed
             ? '판단 상세를 불러오지 못했습니다. 저장된 기록은 그대로입니다. 판단 탭에서 다시 선택하세요.'
             : loading
@@ -90,26 +99,26 @@ export function DecisionDetail({
       aria-busy={loading}
       className="h-full flex flex-col min-h-0 border-b border-[var(--border)]"
     >
-      <p className="shrink-0 px-3 pt-1 text-[13px] truncate" title={reasons.join(' ')}>
+      <p className="shrink-0 px-3 pt-1 text-body truncate" title={reasons.join(' ')}>
         <strong>{conclusionText(explanation)}</strong>
         {reasons[0] ? <span className="text-[var(--muted-foreground)]"> — {reasons[0]}</span> : null}
         {failed ? <span className="text-[var(--warning)]"> · 갱신 실패, 이전 판단 표시</span> : null}
       </p>
       {decisive ? (
-        <p className="shrink-0 px-3 text-[13px] truncate">
+        <p className="shrink-0 px-3 text-body truncate">
           결정 조건: {decisive.displayName} · {decisive.outcome.label}
         </p>
       ) : null}
 
       {rows.length === 0 ? (
         <div className="flex-1 min-h-0 overflow-auto scroll-thin">
-          <ul className="px-3 py-1 text-[13px] space-y-0.5">
+          <ul className="px-3 py-1 text-body space-y-0.5">
             {(reasons.length ? reasons : ['저장된 사유가 없습니다.']).map((reason, index) => (
               <li key={`${index}-${reason}`}>{reason}</li>
             ))}
           </ul>
           {recentFlow ? (
-            <p className="px-3 text-[13px] num">
+            <p className="px-3 text-body num">
               최근 48시간: 판단 {recentFlow.decisions} → 주문 {recentFlow.orders} → 체결 {recentFlow.fills}
             </p>
           ) : null}
@@ -117,12 +126,14 @@ export function DecisionDetail({
         </div>
       ) : (
         <div className="flex-1 min-h-0 overflow-auto scroll-thin mt-1">
-          <table className="w-full border-collapse text-[13px] text-left">
-            <thead className="sticky top-0 bg-[var(--content)] text-[11px] text-[var(--muted-foreground)]">
+          <table className="w-full border-collapse text-body text-left">
+            <thead className="sticky top-0 bg-[var(--content)] text-caption text-[var(--meta)]">
               <tr className="h-7 border-b border-[var(--border)]">
                 <th className="px-3 font-medium w-20">역할</th>
                 <th className="px-2 font-medium">정책 조건</th>
                 <th className="px-2 font-medium">판정</th>
+                {/* Backend request B7: structured current value and distance to trigger.
+                    Until the rule row carries them, this one column prints the backend's own text. */}
                 <th className="px-3 font-medium text-right">비교 값</th>
               </tr>
             </thead>
@@ -140,7 +151,9 @@ export function DecisionDetail({
                       {row.displayName}
                       {isDecisive ? <span className="font-semibold"> · 결정 조건</span> : null}
                     </td>
-                    <td className="px-2 whitespace-nowrap">{row.outcome.detailLabel}</td>
+                    <td className="px-2 whitespace-nowrap">
+                      <StatusGlyph kind={VERDICT_GLYPH[row.outcome.tone] ?? 'unknown'} label={row.outcome.detailLabel} />
+                    </td>
                     <td className="px-3 text-right num whitespace-nowrap">
                       <span aria-hidden="true">{row.evidence.text}</span>
                       <span className="sr-only">{row.evidence.srText}</span>
