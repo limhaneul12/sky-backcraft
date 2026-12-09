@@ -407,13 +407,38 @@ fn data_reasons(
     let execution_needed = spec.range.with_warmup(1, spec.execution_resolution)?;
 
     // Check decision interval bars
-    check_prepared_stream(
+    let decision_rows = check_prepared_stream(
         datasets,
         market,
         spec.decision_interval,
         backcraft_engine::policy_engine::SourceWindow::declared_warmup(needed, spec.range.start()),
         &mut reasons,
     );
+    // Stream preparation accepts a hole that a recorded no-trade span covers,
+    // but the policy evaluator observes decision bars without provider
+    // coverage and refuses any hole, warm-up included. Report it now, not
+    // as a DATA_GAP after compute.
+    if let Some((close, open)) = decision_rows
+        .as_deref()
+        .and_then(backcraft_engine::policy_engine::first_stream_gap)
+    {
+        push_reason(
+            &mut reasons,
+            format!(
+                "BLOCKED_DATA[DATA_GAP]: market={market} interval={:?} window=[{}..{}) - decision stream is not continuous: {}; the policy needs contiguous decision bars through its {warmup}-bar warm-up, so choose a range whose decision window (range plus warm-up) excludes this span",
+                spec.decision_interval,
+                needed.start(),
+                needed.end(),
+                backcraft_engine::policy_engine::describe_missing_bars(
+                    datasets,
+                    &market.code(),
+                    spec.decision_interval,
+                    close,
+                    open,
+                ),
+            ),
+        );
+    }
 
     // Check execution resolution bars
     let execution_rows = check_prepared_stream(
@@ -575,6 +600,7 @@ mod tests {
     };
     use rust_decimal::Decimal;
 
+    mod decision_warmup_gap;
     mod latency_warning;
 
     fn sample_spec(capital_mode: Option<CapitalMode>) -> ExperimentSpec {
