@@ -1173,7 +1173,8 @@ impl JobService {
                     &cancelled,
                 )?
             };
-            let benchmarks = crate::portfolio::portfolio_benchmarks(&plan, &datasets, &spec)?;
+            let benchmarks =
+                crate::portfolio::portfolio_benchmarks(&plan, &datasets, &spec, &ledger)?;
             Ok::<_, LabError>((
                 ledger,
                 serde_json::to_value(&benchmarks).map_err(|error| {

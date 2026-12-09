@@ -10,14 +10,14 @@ use crate::contracts::checked::{
     add as checked_add, div as checked_div, mul as checked_mul, sub as checked_sub,
 };
 use crate::contracts::{
-    AdmissionStatus, ArbitrationPolicy, AssetQuantity, BasisPoints, BenchmarkKind, BenchmarkResult,
-    CandleObservation, ContentHash, DatasetSnapshot, LabError, MAX_PORTFOLIO_EVENTS, MarketId,
-    ModelId, PortfolioAttribution, PortfolioFillRecord, PortfolioIntentRecord, PortfolioLedger,
-    PortfolioMarkRecord, PortfolioRejectionReason, PortfolioRejectionRecord, PortfolioSpec,
-    PortfolioStatus, PortfolioTotals, PriceKrw, QuoteAmount, ReasonCode, RegimeEntryAction,
-    RegimeGateAction, RegimeGateSpec, RegimeLabel, RegimeObservation, RegimePositionAction,
-    ResolvedPlan, RunId, Side, SignedAmount, StrategyBinding, StrategyKind, TerminalPolicy,
-    UtcTimestamp, Weight,
+    AdmissionStatus, ArbitrationPolicy, AssetQuantity, BasisPoints, BenchmarkDrawdownMethod,
+    BenchmarkKind, BenchmarkResult, CandleObservation, ContentHash, DatasetSnapshot, LabError,
+    MAX_PORTFOLIO_EVENTS, MarketId, ModelId, PortfolioAttribution, PortfolioFillRecord,
+    PortfolioIntentRecord, PortfolioLedger, PortfolioMarkRecord, PortfolioRejectionReason,
+    PortfolioRejectionRecord, PortfolioSpec, PortfolioStatus, PortfolioTotals, PriceKrw,
+    QuoteAmount, ReasonCode, RegimeEntryAction, RegimeGateAction, RegimeGateSpec, RegimeLabel,
+    RegimeObservation, RegimePositionAction, ResolvedPlan, RunId, Side, SignedAmount,
+    StrategyBinding, StrategyKind, TerminalPolicy, UtcTimestamp, Weight,
 };
 use crate::engine::execution::{bps_rate, floor_to_step, market_price, tick_for};
 use crate::policy_engine::{CrossIntervalFeed, PolicyEvaluator, PreparedBarCache};
@@ -2410,52 +2410,64 @@ fn reconcile(slots: &[MarketSlot], cash: &SharedCash) -> Result<(), LabError> {
     Ok(())
 }
 
-/// Entry open and the in-window close path of one held market.
+/// Entry open and held-position closes of one market at the run's mark times.
 ///
-/// The path starts at the first bar opening at or after the plan start and
-/// ends at the bar closing exactly at the plan end; bars outside the window
-/// never enter it.
+/// The position is bought at the first execution open at or after the plan
+/// start and valued at the close of the execution bar ending at each mark
+/// time after the start, so the benchmark samples exactly the instants the
+/// run's own equity and drawdown sample. The last mark must be the plan end.
 fn benchmark_close_path(
     plan: &ResolvedPlan,
     datasets: &[DatasetSnapshot],
     market: &MarketId,
-) -> Result<(Decimal, Vec<(UtcTimestamp, Decimal)>), LabError> {
+    mark_times: &[UtcTimestamp],
+) -> Result<(Decimal, Vec<Decimal>), LabError> {
     let bars = crate::engine::observations_for_range(
         datasets,
         market,
         plan.spec.execution_resolution,
         None,
     )?;
-    let first_index =
-        bars.partition_point(|bar| bar.candle.open_time_utc < plan.spec.range.start());
     let first_open = bars
-        .get(first_index)
+        .get(bars.partition_point(|bar| bar.candle.open_time_utc < plan.spec.range.start()))
         .map(|bar| bar.candle.open.get())
         .ok_or_else(|| LabError::DataGap("benchmark first open missing".into()))?;
-    let terminal_index = bars
-        .binary_search_by_key(&plan.spec.range.end(), |bar| bar.candle.close_time_utc)
-        .map_err(|_| LabError::DataGap("benchmark terminal close missing".into()))?;
-    let closes = bars
-        .get(first_index..=terminal_index)
-        .ok_or_else(|| LabError::DataGap("benchmark window has no completed bar".into()))?
+    if mark_times.last() != Some(&plan.spec.range.end()) {
+        return Err(LabError::DataGap(
+            "benchmark needs the run's terminal mark at the plan end".into(),
+        ));
+    }
+    let closes = mark_times
         .iter()
-        .map(|bar| (bar.candle.close_time_utc, bar.candle.close.get()))
-        .collect();
+        .filter(|time| **time > plan.spec.range.start())
+        .map(|time| {
+            bars.binary_search_by_key(time, |bar| bar.candle.close_time_utc)
+                .map(|index| bars[index].candle.close.get())
+                .map_err(|_| {
+                    LabError::DataGap(format!("benchmark close for {market} missing at {time}"))
+                })
+        })
+        .collect::<Result<Vec<_>, LabError>>()?;
     Ok((first_open, closes))
 }
 
-/// Same-period benchmarks for one portfolio plan: cash, per-market buy-and-hold
+/// Same-period benchmarks for one portfolio run: cash, per-market buy-and-hold
 /// and an equal-weight static allocation. Gross price paths, no cost model.
-/// Each drawdown is the largest peak-to-later-trough loss on the held close
-/// path inside the plan window, starting from the initial cash.
+/// Each drawdown is the largest peak-to-later-trough loss of the held value,
+/// starting from the initial cash and valued at the run's own mark times, so
+/// it is sampled exactly like the run's drawdown.
 ///
 /// # Errors
-/// Rejects missing boundary bars, differing market grids or arithmetic failures.
+/// Rejects missing boundary bars, a ledger without its terminal mark or
+/// arithmetic failures.
 pub fn portfolio_benchmarks(
     plan: &ResolvedPlan,
     datasets: &[DatasetSnapshot],
     spec: &PortfolioSpec,
+    ledger: &PortfolioLedger,
 ) -> Result<Vec<BenchmarkResult>, LabError> {
+    let method = Some(BenchmarkDrawdownMethod::HeldValueAtStrategyMarks);
+    let mark_times: Vec<UtcTimestamp> = ledger.marks.iter().map(|mark| mark.time).collect();
     let initial = spec.initial_cash.get();
     let mut results = vec![BenchmarkResult {
         kind: BenchmarkKind::Cash,
@@ -2463,13 +2475,15 @@ pub fn portfolio_benchmarks(
         terminal_equity: QuoteAmount::new(initial)?,
         total_return: Decimal::ZERO,
         max_drawdown: Weight::new(Decimal::ZERO)?,
+        drawdown_method: method,
     }];
     for asset in &spec.assets {
-        let (first_open, closes) = benchmark_close_path(plan, datasets, &asset.market)?;
+        let (first_open, closes) =
+            benchmark_close_path(plan, datasets, &asset.market, &mark_times)?;
         let qty = checked_div(initial, first_open, "benchmark quantity")?;
         let equities = closes
             .iter()
-            .map(|(_, close)| checked_mul(qty, *close, "benchmark equity"))
+            .map(|close| checked_mul(qty, *close, "benchmark equity"))
             .collect::<Result<Vec<_>, LabError>>()?;
         let terminal = equities
             .last()
@@ -2486,30 +2500,21 @@ pub fn portfolio_benchmarks(
                 "benchmark return",
             )?,
             max_drawdown: Weight::new(drawdown)?,
+            drawdown_method: method,
         });
     }
     let asset_count = u64::try_from(spec.assets.len())
         .map_err(|_| LabError::ResourceLimit("asset count overflow".into()))?;
     if asset_count > 0 {
         let per_asset = checked_div(initial, Decimal::from(asset_count), "static split")?;
-        // One summed equity per shared close time; markets must share the grid.
-        let mut path: Option<Vec<(UtcTimestamp, Decimal)>> = None;
+        // Every market is valued at the same mark times, so paths add by index.
+        let mut equities: Vec<Decimal> = Vec::new();
         for asset in &spec.assets {
-            let (first_open, closes) = benchmark_close_path(plan, datasets, &asset.market)?;
+            let (first_open, closes) =
+                benchmark_close_path(plan, datasets, &asset.market, &mark_times)?;
             let qty = checked_div(per_asset, first_open, "static quantity")?;
-            let path = path
-                .get_or_insert_with(|| closes.iter().map(|(at, _)| (*at, Decimal::ZERO)).collect());
-            if path.len() != closes.len() {
-                return Err(LabError::DataGap(
-                    "static benchmark market grids differ".into(),
-                ));
-            }
-            for ((at, equity), (close_at, close)) in path.iter_mut().zip(&closes) {
-                if at != close_at {
-                    return Err(LabError::DataGap(
-                        "static benchmark market grids differ".into(),
-                    ));
-                }
+            equities.resize(closes.len(), Decimal::ZERO);
+            for (equity, close) in equities.iter_mut().zip(&closes) {
                 *equity = checked_add(
                     *equity,
                     checked_mul(qty, *close, "static equity")?,
@@ -2517,11 +2522,6 @@ pub fn portfolio_benchmarks(
                 )?;
             }
         }
-        let equities: Vec<Decimal> = path
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(_, equity)| equity)
-            .collect();
         let terminal = equities
             .last()
             .copied()
@@ -2536,6 +2536,7 @@ pub fn portfolio_benchmarks(
                 "static return",
             )?,
             max_drawdown: Weight::new(maximum_drawdown(std::iter::once(initial).chain(equities))?)?,
+            drawdown_method: method,
         });
     }
     Ok(results)

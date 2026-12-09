@@ -709,7 +709,9 @@ fn benchmarks_are_comparable_on_the_same_period() {
         "0.015",
         ArbitrationPolicy::Priority,
     );
-    let benchmarks = portfolio_benchmarks(&plan, &[btc, xrp], &spec).expect("benchmarks");
+    let datasets = [btc, xrp];
+    let ledger = run(&plan, &datasets, &spec);
+    let benchmarks = portfolio_benchmarks(&plan, &datasets, &spec, &ledger).expect("benchmarks");
     assert_eq!(benchmarks.len(), 4, "cash, BTC B&H, XRP B&H, static");
     let cash = benchmarks
         .iter()

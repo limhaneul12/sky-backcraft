@@ -29,6 +29,29 @@ pub struct PortfolioRunSummary {
     pub benchmarks: serde_json::Value,
     pub error: Option<String>,
     pub fact_count: u64,
+    /// Read-time notes about stored content; omitted when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+/// Benchmarks stored before the drawdown method was recorded used the
+/// superseded peak-to-terminal method; stored rows are never rewritten.
+const LEGACY_BENCHMARK_DRAWDOWN_WARNING: &str = "LEGACY_BENCHMARK_DRAWDOWN: benchmark \
+max_drawdown was computed with a superseded method (peak-to-terminal over every dataset bar, \
+not the run's window and marks) and is not comparable with the run's drawdown; plan and run \
+the portfolio again under a new request_id for a correct figure";
+
+fn benchmark_warnings(benchmarks: &serde_json::Value) -> Vec<String> {
+    let legacy = benchmarks.as_array().is_some_and(|items| {
+        items
+            .iter()
+            .any(|item| item.get("drawdown_method").is_none())
+    });
+    if legacy {
+        vec![LEGACY_BENCHMARK_DRAWDOWN_WARNING.to_owned()]
+    } else {
+        Vec::new()
+    }
 }
 
 struct PreparedPortfolioPublication {
@@ -65,7 +88,7 @@ impl Store {
                 Ok(())
             } else {
                 Err(LabError::Conflict(
-                    "portfolio publication identity already exists with different or unprovable content".into(),
+                    "portfolio publication identity already exists with different or unprovable content; submit the portfolio run under a new request_id".into(),
                 ))
             };
         }
@@ -442,6 +465,10 @@ impl Store {
                 |row| row.get(0),
             )
             .map_err(sql_error)?;
+        let benchmarks = benchmarks
+            .map(|text| serde_json::from_str(&text).map_err(json_error))
+            .transpose()?
+            .unwrap_or(serde_json::Value::Null);
         Ok(Some(PortfolioRunSummary {
             run_id: run_id.clone(),
             request_id,
@@ -458,10 +485,8 @@ impl Store {
                 .map(|text| serde_json::from_str(&text).map_err(json_error))
                 .transpose()?
                 .unwrap_or(serde_json::Value::Null),
-            benchmarks: benchmarks
-                .map(|text| serde_json::from_str(&text).map_err(json_error))
-                .transpose()?
-                .unwrap_or(serde_json::Value::Null),
+            warnings: benchmark_warnings(&benchmarks),
+            benchmarks,
             error,
             fact_count: u64::try_from(fact_count)
                 .map_err(|_| LabError::DataCorrupt("negative portfolio fact count".into()))?,

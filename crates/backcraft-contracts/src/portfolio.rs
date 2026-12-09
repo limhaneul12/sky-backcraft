@@ -352,6 +352,15 @@ pub enum BenchmarkKind {
     StaticAllocation,
 }
 
+/// How a benchmark's `max_drawdown` was computed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum BenchmarkDrawdownMethod {
+    /// Largest peak-to-later-trough loss of the held value, starting from the
+    /// initial cash and valued at the run's own equity mark times.
+    HeldValueAtStrategyMarks,
+}
+
 /// One benchmark equity path summary.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -362,4 +371,9 @@ pub struct BenchmarkResult {
     #[schemars(with = "String")]
     pub total_return: Decimal,
     pub max_drawdown: Weight,
+    /// Absent on benchmarks stored before the method was recorded; their
+    /// `max_drawdown` used the superseded peak-to-terminal method over every
+    /// dataset bar and is not comparable with the run's drawdown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawdown_method: Option<BenchmarkDrawdownMethod>,
 }

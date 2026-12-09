@@ -1,4 +1,6 @@
 use super::*;
+#[path = "legacy_benchmark_tests.rs"]
+mod legacy_benchmark;
 #[path = "realtime_tests.rs"]
 mod realtime;
 #[path = "replan_latency_tests.rs"]
