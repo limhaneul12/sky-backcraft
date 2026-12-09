@@ -131,6 +131,30 @@ carry no order effect, and each is named here:
 - OAuth client and refresh-grant state, which the interface owns as its own
   credential store.
 
+**What storage takes on the caller's word.** Storage enforces request
+identity, sequences, the risk policy's arithmetic and the order state
+machine inside its transactions, but four inputs it cannot check and takes
+as given. Its only production callers for them are the runtime's control
+services and jobs:
+
+- `ControlDecisionContext { approval_valid, live_trading_enabled }` for a
+  trading-control transition. The trading-control service sets
+  `live_trading_enabled` from its exchange service's `LiveExecutionPolicy`,
+  and `approval_valid` from the entry point (the trusted operator
+  attestation) or from comparing the request's token with the token the
+  service was built with.
+- `LiveExecutionPolicy` on automation writes, admission and claims. Jobs read
+  it from the private venue client, whose policy the exchange service
+  constructor fixed.
+- `effective_gate_enabled` (with the expected send generation) when a
+  live-order control request begins. The live-order control service reads
+  both from the send gate under the controller's transition lock; the
+  unavailable-control path passes `false`.
+- The venue's order detail used to settle, reconcile or finalize a
+  cancellation. Jobs pass the venue response after checking that its
+  identifier matches the order and that the venue client serves the
+  session's account.
+
 **Pure helpers move down, database-bound code moves up.** Candle resampling
 and plan-size arithmetic are pure and are used by several layers, so they live
 in contracts. Planning is split into a pure planner (research) and the part
