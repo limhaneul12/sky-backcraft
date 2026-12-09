@@ -8,6 +8,8 @@ mod live_order;
 #[cfg(test)]
 mod live_order_drain_tests;
 mod trading;
+#[cfg(test)]
+mod trading_journey_tests;
 
 pub use live_order::LiveOrderControlService;
 pub use trading::TradingControlService;
