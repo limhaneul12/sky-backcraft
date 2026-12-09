@@ -13,8 +13,9 @@ crates/
   backcraft-market       market-data types and feed telemetry
   backcraft-engine       backtest engine, policy engine and compiler, indicators,
                          evidence, verification, the pure automation core
-  backcraft-research     research suites, pure planning, portfolio, replay
-  backcraft-reporting    results, reviews, exports, decision analysis
+  backcraft-research     research suites, pure planning, portfolio
+  backcraft-reporting    results, reviews, exports, export replay,
+                         decision analysis
   backcraft-paper        paper trading
   backcraft-upbit        exchange integration without storage
   backcraft-storage      the SQLite owner, migrations and every store
@@ -53,6 +54,20 @@ in contracts. Planning is split into a pure planner (research) and the part
 that loads inputs from storage (runtime). Collection publish paths follow the
 same rule.
 
+**Replay sits with reporting.** Export replay reads the export package type
+and the semantic digest that reporting owns, and re-runs the engine. Its
+lowest possible layer is therefore reporting, not research; nothing in
+reporting depends on replay, so placing it there adds no cycle and needs no
+inverted interface.
+
+**Tests live in the lowest layer that owns what they exercise.** A test that
+drives a lower module through a higher one (the planner, the store, the job
+runtime, a control service) lives with the higher one, so no crate needs a
+dev-dependency on a crate above it. Fixtures shared across layers are
+`#[cfg(test)]` `test_support` modules of the lower layer; when that layer
+becomes a crate they are exposed only through an opt-in `test-support`
+feature that production builds do not enable.
+
 **Proof types are minted in one place.** Types that assert a verification
 happened, such as verified provider-absence coverage, may only be constructed
 by the code that performs the verification. Where a crate boundary would force
@@ -90,7 +105,7 @@ behaviour. Every stage is accepted only if:
 | 2 | Move pure helpers into contracts; move decision-analysis DTOs to reporting and feed telemetry to market | done |
 | 3 | Merge the database owner into storage | done |
 | 4 | Move control services to the runtime; split planning and collection publish paths | done |
-| 5 | Relocate tests that would create dev-dependency cycles | planned |
+| 5 | Relocate tests that would create dev-dependency cycles | done |
 | 6 | Extract market, engine, research, reporting, paper, upbit, storage, runtime, interface, one crate per step | planned |
 | 7 | Rename the binary crate to `backcraft-cli` / `backcraft` | planned |
 
