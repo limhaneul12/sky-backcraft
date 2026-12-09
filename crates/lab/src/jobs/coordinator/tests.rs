@@ -177,9 +177,11 @@ async fn shared_public_feed_drives_paper_and_mock_from_one_confirmed_candle()
     let database = owner.handle();
 
     // The feed under test reads the wall clock. If a minute boundary passed
-    // mid-test, the forming frame below would become a completed candle the REST
-    // fixture does not hold, and the feed would correctly fall back to REST-only
-    // recovery. Start the exchange early in a minute so it stays inside it.
+    // before the provenance read, the forming frame below would become a
+    // completed candle the REST fixture does not hold, and the feed would
+    // correctly fall back to REST-only recovery. Start the exchange early in a
+    // minute, and bound every wait up to that read by the end of the minute, so
+    // a slow run fails with a named timeout instead of a provenance mismatch.
     let into_minute = UtcTimestamp::now().0.timestamp().rem_euclid(60);
     if into_minute >= 35 {
         let next_minute = u64::try_from(61 - into_minute)?;
@@ -189,6 +191,8 @@ async fn shared_public_feed_drives_paper_and_mock_from_one_confirmed_candle()
     let interval = CandleInterval::M1;
     let close = backcraft_engine::scheduling::latest_completed_boundary(now, interval)?;
     let open = UtcTimestamp(close.0 - interval.duration());
+    let minute_deadline = tokio::time::Instant::now()
+        + (close.0 + interval.duration() - now.0 - chrono::Duration::seconds(1)).to_std()?;
     let started_at = UtcTimestamp(open.0 + chrono::Duration::seconds(5));
     let candle_json = |open_at: UtcTimestamp, price: i64| {
         serde_json::json!({
@@ -477,14 +481,11 @@ async fn shared_public_feed_drives_paper_and_mock_from_one_confirmed_candle()
     // This fixture creates sessions through direct Store calls, so explicitly
     // wake the coordinator as the service admission path does after a write.
     feed.wake().notify_one();
-    let subscription = tokio::time::timeout(
-        std::time::Duration::from_secs(15),
-        subscription_rx,
-    )
+    let subscription = tokio::time::timeout_at(minute_deadline, subscription_rx)
     .await
     .map_err(|error| {
         std::io::Error::other(format!(
-            "public WS subscription timed out: {error}; health={:?}; status={:?}; server_finished={}; requirements={requirements:?}",
+            "public WS subscription did not arrive inside the fixture minute: {error}; health={:?}; status={:?}; server_finished={}; requirements={requirements:?}",
             feed.health(),
             service.realtime_status(),
             ws_server.is_finished(),
@@ -494,7 +495,7 @@ async fn shared_public_feed_drives_paper_and_mock_from_one_confirmed_candle()
     assert_eq!(subscription[1]["type"], "candle.1m");
     let mut health_receiver = feed.subscribe_health();
     let mut first_feed_error = None;
-    let readiness = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+    let readiness = tokio::time::timeout_at(minute_deadline, async {
         loop {
             // The forming frame is sent after the completed one on the same
             // socket, so its price as the latest means both have been accepted.
@@ -533,15 +534,22 @@ async fn shared_public_feed_drives_paper_and_mock_from_one_confirmed_candle()
             "server still running".into()
         };
         return Err(std::io::Error::other(format!(
-            "public WS per-key readiness timed out: {error}; first_feed_error={first_feed_error:?}; health={health:?}; status={:?}; server_finished={server_finished}; server_result={server_result}; frame={frame_diagnostic}; requirements={requirements:?}",
+            "public WS per-key readiness not reached inside the fixture minute: {error}; first_feed_error={first_feed_error:?}; health={health:?}; status={:?}; server_finished={server_finished}; server_result={server_result}; frame={frame_diagnostic}; requirements={requirements:?}",
             service.realtime_status(),
         ))
         .into());
     }
     let count = crate::contracts::ProbeCount::try_from(2_u32)?;
-    let (_, shared_observations) = feed
-        .read_or_bootstrap_observations(&market, interval, count)
-        .await?;
+    let (_, shared_observations) = tokio::time::timeout_at(
+        minute_deadline,
+        feed.read_or_bootstrap_observations(&market, interval, count),
+    )
+    .await
+    .map_err(|error| {
+        std::io::Error::other(format!(
+            "shared feed read did not finish inside the fixture minute: {error}"
+        ))
+    })??;
     let shared_candle = shared_observations
         .iter()
         .find(|observation| observation.candle.close_time_utc == close)
