@@ -4,8 +4,9 @@ use super::tests::{
 };
 use super::*;
 use crate::contracts::{
-    ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION, AutomationExternalAccountFlowProjection,
-    AutomationRequestReadbackState, AutomationSessionId, SignedAmount,
+    ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION, AutomationAccountFlowAffectedSession,
+    AutomationExternalAccountFlowProjection, AutomationRequestReadbackState, AutomationSessionId,
+    SignedAmount,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -798,6 +799,19 @@ impl Fixture {
             .map_err(sql_error)
     }
 
+    fn sequence_of(&self, session: &AutomationSessionId) -> Result<u64, LabError> {
+        let sequence: i64 = self
+            .store
+            .connection
+            .query_row(
+                "SELECT sequence FROM automation_sessions WHERE session_id=?1",
+                [session.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(sql_error)?;
+        from_sql_u64(sequence)
+    }
+
     fn events_of(&self, session: &AutomationSessionId, kind: &str) -> Result<i64, LabError> {
         self.store
             .connection
@@ -836,7 +850,68 @@ fn acknowledgement_settles_each_live_session_on_the_account_by_its_state() -> Re
     let restart_reason = "PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK";
     let held = fixture.seed_session("flow-held", "NEEDS_RECONCILIATION", Some(restart_reason))?;
     let stopped = fixture.seed_session("flow-stopped", "STOPPED", None)?;
-    fixture.acknowledge("ack-sessions", 10, "50000", &[krw(150_000)])?;
+    let paused_before = fixture.sequence_of(&paused)?;
+    let applied = fixture.acknowledge("ack-sessions", 10, "50000", &[krw(150_000)])?;
+
+    let affected = |session: &AutomationSessionId,
+                    previous_state: AutomationSessionState,
+                    state: AutomationSessionState| {
+        AutomationAccountFlowAffectedSession {
+            session_id: session.clone(),
+            previous_state,
+            state,
+            holds_position: false,
+        }
+    };
+    let acknowledgement = applied
+        .account_flow_acknowledgement
+        .ok_or_else(|| LabError::DataCorrupt("acknowledgement receipt missing".into()))?;
+    assert_eq!(
+        acknowledgement.affected_sessions,
+        vec![
+            affected(
+                &acting,
+                AutomationSessionState::Running,
+                AutomationSessionState::Paused
+            ),
+            affected(
+                &held,
+                AutomationSessionState::NeedsReconciliation,
+                AutomationSessionState::NeedsReconciliation
+            ),
+            affected(
+                &paused,
+                AutomationSessionState::Paused,
+                AutomationSessionState::Paused
+            ),
+            affected(
+                &running,
+                AutomationSessionState::Running,
+                AutomationSessionState::Paused
+            ),
+        ]
+    );
+    // Every session that received the acknowledgement event advanced its
+    // sequence, so a command prepared before it conflicts.
+    assert_eq!(fixture.sequence_of(&paused)?, paused_before + 1);
+    let stale_resume = AutomationSessionWrite::Resume {
+        request_id: RequestId::new("stale-resume-after-acknowledgement")?,
+        session_id: paused.clone(),
+        expected_sequence: paused_before,
+    };
+    let resume_at = fixture.at(20);
+    fixture
+        .store
+        .automation_begin_request(&stale_resume, None, resume_at)?;
+    match fixture
+        .store
+        .automation_write_with_policy(&stale_resume, None, None, resume_at, POLICY)
+    {
+        Err(LabError::Conflict(reason)) => {
+            assert!(reason.contains("sequence conflict"), "{reason}");
+        }
+        other => panic!("expected a stale resume to conflict, got {other:?}"),
+    }
 
     for session in [&acting, &running] {
         assert_eq!(fixture.state_of(session)?, ("PAUSED".to_owned(), None));
@@ -862,6 +937,109 @@ fn acknowledgement_settles_each_live_session_on_the_account_by_its_state() -> Re
         )?,
         0
     );
+    Ok(())
+}
+
+#[test]
+fn a_divergent_read_leaves_a_held_session_reason_through_the_acknowledgement()
+-> Result<(), LabError> {
+    let reference = [krw(100_000), coin("BTC", 1)];
+    let mut fixture = Fixture::new("held-fence", &reference, Some(1_000))?;
+    let acting = fixture.session.clone();
+    let restart_reason = "PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK";
+    let held = fixture.seed_session("flow-held", "NEEDS_RECONCILIATION", Some(restart_reason))?;
+    let held_state = (
+        "NEEDS_RECONCILIATION".to_owned(),
+        Some(restart_reason.to_owned()),
+    );
+    let deposited = [krw(150_000), coin("BTC", 1)];
+
+    // The read taken for the held session diverges before anyone acknowledges.
+    assert!(matches!(
+        fixture.record(5, &deposited),
+        Err(LabError::BlockedEvidence(_))
+    ));
+    assert_eq!(
+        fixture.state_of(&acting)?,
+        (
+            "NEEDS_RECONCILIATION".to_owned(),
+            Some(ACCOUNT_FLOW_RECONCILIATION_REASON.to_owned())
+        )
+    );
+    assert_eq!(fixture.state_of(&held)?, held_state);
+    assert_eq!(fixture.events_of(&held, "NEEDS_RECONCILIATION")?, 0);
+
+    let applied = fixture.acknowledge("ack-held", 10, "50000", &deposited)?;
+    assert_eq!(fixture.state_of(&acting)?, ("PAUSED".to_owned(), None));
+    assert_eq!(fixture.state_of(&held)?, held_state);
+    assert_eq!(fixture.events_of(&held, "PAUSED")?, 0);
+    let affected = applied
+        .account_flow_acknowledgement
+        .map(|acknowledgement| acknowledgement.affected_sessions)
+        .unwrap_or_default();
+    assert_eq!(
+        affected,
+        vec![
+            AutomationAccountFlowAffectedSession {
+                session_id: acting,
+                previous_state: AutomationSessionState::NeedsReconciliation,
+                state: AutomationSessionState::Paused,
+                holds_position: true,
+            },
+            AutomationAccountFlowAffectedSession {
+                session_id: held,
+                previous_state: AutomationSessionState::NeedsReconciliation,
+                state: AutomationSessionState::NeedsReconciliation,
+                holds_position: true,
+            },
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_stale_unevaluable_read_still_renders_the_view_with_a_block_reason() -> Result<(), LabError> {
+    let fixture = Fixture::new("unevaluable", &[krw(100_000)], None)?;
+    // A recorded read the ledger comparison rejects as corrupt.
+    let balances = [krw(100_000), krw(0)];
+    let balances_json = serde_json::to_string(&balances).map_err(json_error)?;
+    let digest = ContentHash::of_value(&balances)?;
+    let observed_at = fixture.at(1);
+    fixture
+        .store
+        .connection
+        .execute(
+            "INSERT INTO automation_account_snapshots(\
+                 snapshot_sequence,account_identity,observed_at_utc,source_mode,balances_json,\
+                 balances_digest,created_at_utc\
+             ) SELECT MAX(snapshot_sequence)+1,?1,?2,'LIVE',?3,?4,?2 \
+               FROM automation_account_snapshots",
+            params![
+                fixture.account,
+                observed_at.to_rfc3339(),
+                balances_json,
+                digest.as_str()
+            ],
+        )
+        .map_err(sql_error)?;
+
+    let stale_at = 2 + i64::from(baseline_test_risk_policy()?.max_balance_age_seconds);
+    let risk = fixture.risk(stale_at)?;
+    assert!(
+        risk.effective_loss
+            .block_reasons
+            .iter()
+            .any(|reason| reason == "LIVE_ACTIVATION_ACCOUNT_SNAPSHOT_NOT_FRESH"),
+        "{:?}",
+        risk.effective_loss.block_reasons
+    );
+    let flow = risk
+        .external_account_flow
+        .ok_or_else(|| LabError::DataCorrupt("external account flow projection missing".into()))?;
+    assert!(flow.unexplained.is_none());
+
+    // A fresh read the loss guard depends on still fails closed.
+    assert!(matches!(fixture.view(1), Err(LabError::DataCorrupt(_))));
     Ok(())
 }
 

@@ -3518,7 +3518,7 @@ impl LabMcpService {
     }
 
     #[tool(
-        description = "Start a frozen-policy LIVE strategy automation session (MOCK mode is retired; real-time paper trading uses paper_session_write on the desktop or via `spot-lab call`), record/verify an account daily starting baseline, acknowledge an exact external KRW deposit/withdrawal on a LIVE account (acknowledge_account_flow: fresh account read, confirmation ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW; withdrawals only from the desktop app; every running or flow-fenced LIVE session on the account becomes PAUSED and needs an explicit resume), or pause, resume, stop, or cancel an owned automation order",
+        description = "Start a frozen-policy LIVE strategy automation session (MOCK mode is retired; real-time paper trading uses paper_session_write on the desktop or via `spot-lab call`), record/verify an account daily starting baseline, acknowledge an exact external KRW deposit/withdrawal on a LIVE account (acknowledge_account_flow: fresh account read, confirmation ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW; withdrawals only from the desktop app; every running or flow-fenced LIVE session on the account becomes PAUSED and needs an explicit resume, listed in account_flow_acknowledgement.affected_sessions; sessions holding a position are unprotected while paused, so resume them (or close the position) right after acknowledging), or pause, resume, stop, or cancel an owned automation order",
         input_schema = tagged_schema::<AutomationSessionWrite>(),
         annotations(
             title = "Strategy Automation Write",

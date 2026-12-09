@@ -1295,6 +1295,29 @@ export interface AutomationExternalAccountFlowProjection {
   unexplained?: AutomationUnexplainedAccountFlow | null;
 }
 
+/** One LIVE session settled by an external account-flow acknowledgement. */
+export interface AutomationAccountFlowAffectedSession {
+  session_id: string;
+  previous_state: AutomationSessionState;
+  state: AutomationSessionState;
+  /** Account-level: the acknowledged read holds the session market's base asset. */
+  holds_position: boolean;
+}
+
+/** `account_flow_acknowledgement` in the `acknowledge_account_flow` response. */
+export interface AutomationAccountFlowAcknowledgementView {
+  request_id: string;
+  account_identity: string;
+  session_id: string;
+  currency: string;
+  amount_krw: DecimalString;
+  snapshot_sequence: number;
+  control_sequence: number;
+  acknowledged_at_utc: UtcTimestamp;
+  /** Omitted when empty. A paused or held session holding a position has no stop-loss management until resumed. */
+  affected_sessions?: AutomationAccountFlowAffectedSession[];
+}
+
 export interface AutomationAccountRiskProjection {
   balance: AutomationBalanceProjection;
   risk: AutomationRiskUsageProjection;

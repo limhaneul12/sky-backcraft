@@ -19,13 +19,15 @@ use super::{
     UpbitAccountBalance, UtcTimestamp, account_has_nonterminal_orders,
     compare_account_balance_ledger, from_sql_u64, insert_account_snapshot, insert_event,
     insert_request, is_terminal_automation_rejection, load_live_activation_reference,
-    load_view_with_policy, next_event_sequence, params, reject_reserved_orders_for_session,
-    request_action, request_digest, settle_account_snapshot, sql_error, to_sql_u64,
+    load_view_with_policy, next_event_sequence, params, parse_state,
+    reject_reserved_orders_for_session, request_action, request_digest, settle_account_snapshot,
+    sql_error, to_sql_u64,
 };
 use crate::contracts::{
     ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION, AutomationAccountFlowAcknowledgementView,
-    AutomationExternalAccountFlowProjection, AutomationRequestReadbackState, AutomationSessionId,
-    AutomationUnexplainedAccountFlow, QuoteAmount, SignedAmount,
+    AutomationAccountFlowAffectedSession, AutomationExternalAccountFlowProjection,
+    AutomationRequestReadbackState, AutomationSessionId, AutomationUnexplainedAccountFlow,
+    MarketId, QuoteAmount, SignedAmount,
 };
 
 /// The only currency whose external flow can be acknowledged.
@@ -182,6 +184,11 @@ pub(super) struct LiveLedgerRead {
     /// `None` when the read cannot be evaluated at all (for example it
     /// predates a durable fill); such a read is not reconciled evidence.
     comparison: Option<AccountLedgerComparison>,
+    /// Why the comparison could not be computed, when the cause is neither
+    /// missing evidence nor a conflict. The view still renders without it;
+    /// only the loss guard of a fresh read returns it, as it did before the
+    /// comparison was shared.
+    failure: Option<LabError>,
 }
 
 impl LiveLedgerRead {
@@ -192,28 +199,38 @@ impl LiveLedgerRead {
         observed_at: UtcTimestamp,
         balances: &[UpbitAccountBalance],
     ) -> Result<Self, LabError> {
-        let comparison = match compare_account_balance_ledger(
+        let (comparison, failure) = match compare_account_balance_ledger(
             connection,
             account_identity,
             observed_at,
             balances,
             None,
         ) {
-            Ok(comparison) => Some(comparison),
-            Err(LabError::BlockedEvidence(_)) => None,
-            Err(error) => return Err(error),
+            Ok(comparison) => (Some(comparison), None),
+            Err(LabError::BlockedEvidence(_) | LabError::Conflict(_)) => (None, None),
+            Err(error @ (LabError::Internal(_) | LabError::StoragePressure(_))) => {
+                return Err(error);
+            }
+            Err(error) => (None, Some(error)),
         };
         Ok(Self {
             snapshot_sequence,
             observed_at,
             comparison,
+            failure,
         })
     }
 
-    pub(super) fn reconciles(&self) -> bool {
-        self.comparison
+    /// Whether the read reconciles with the ledger. A recorded evaluation
+    /// failure is returned instead, once.
+    pub(super) fn reconciles(&mut self) -> Result<bool, LabError> {
+        if let Some(error) = self.failure.take() {
+            return Err(error);
+        }
+        Ok(self
+            .comparison
             .as_ref()
-            .is_some_and(|comparison| comparison.first_divergence().is_none())
+            .is_some_and(|comparison| comparison.first_divergence().is_none()))
     }
 }
 
@@ -511,7 +528,7 @@ fn acknowledge_in_transaction(
             |row| row.get(0),
         )
         .map_err(sql_error)?;
-    let acknowledgement = AutomationAccountFlowAcknowledgementView {
+    let mut acknowledgement = AutomationAccountFlowAcknowledgementView {
         request_id: request.request_id.clone(),
         account_identity: account_identity.to_owned(),
         session_id: session_id.clone(),
@@ -520,6 +537,7 @@ fn acknowledge_in_transaction(
         snapshot_sequence: recorded.sequence,
         control_sequence: from_sql_u64(control_sequence)?,
         acknowledged_at_utc: now,
+        affected_sessions: Vec::new(),
     };
     transaction
         .execute(
@@ -561,39 +579,14 @@ fn acknowledge_in_transaction(
             "automation session changed during account-flow acknowledgement".into(),
         ));
     }
-    let affected = {
-        let mut statement = transaction
-            .prepare(
-                "SELECT session_id FROM automation_sessions \
-                 WHERE account_identity=?1 AND mode='LIVE' \
-                   AND state IN ('RUNNING','PAUSED','NEEDS_RECONCILIATION') \
-                 ORDER BY session_id",
-            )
-            .map_err(sql_error)?;
-        statement
-            .query_map([account_identity], |row| row.get::<_, String>(0))
-            .map_err(sql_error)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(sql_error)?
-    };
-    for raw_id in affected {
-        let affected_id = AutomationSessionId::new(raw_id)?;
-        insert_event(
-            transaction,
-            &affected_id,
-            next_event_sequence(transaction, &affected_id)?,
-            AutomationEventKind::BaselineRecorded,
-            now,
-            serde_json::json!({
-                "reason": ACKNOWLEDGED_EVENT_REASON,
-                "request_id": request.request_id.as_str(),
-                "acknowledging_session_id": session_id.as_str(),
-                "currency": ACKNOWLEDGEABLE_CURRENCY,
-                "amount_krw": computed.to_string(),
-                "snapshot_sequence": recorded.sequence,
-            }),
-        )?;
-    }
+    let affected = record_acknowledgement_on_sessions(
+        transaction,
+        request,
+        account_identity,
+        computed,
+        recorded.sequence,
+        now,
+    )?;
     // Settlement moves sessions fenced for the account flow to PAUSED.
     match settle_account_snapshot(transaction, &read, &recorded, live_execution_policy)? {
         AccountSnapshotSettlement::Settled => {}
@@ -607,6 +600,7 @@ fn acknowledge_in_transaction(
     // when no account read had fenced it yet. Sessions in NEEDS_RECONCILIATION
     // for another reason keep that state and reason.
     pause_running_live_sessions(transaction, account_identity, request.request_id, now)?;
+    acknowledgement.affected_sessions = affected_session_outcomes(transaction, affected, balances)?;
     let refreshed = load_view_with_policy(transaction, session_id, now, live_execution_policy)?
         .ok_or_else(|| {
             LabError::DataCorrupt("automation session disappeared after acknowledgement".into())
@@ -641,6 +635,130 @@ fn acknowledge_in_transaction(
         now,
     )?;
     Ok(response)
+}
+
+/// A LIVE session that received the acknowledgement, with its state before
+/// settlement.
+struct AcknowledgedSession {
+    session_id: AutomationSessionId,
+    previous_state: AutomationSessionState,
+    market: MarketId,
+}
+
+/// Records the acknowledgement on every RUNNING, PAUSED or held LIVE session of
+/// the account and advances each sequence, so a command prepared before the
+/// acknowledgement conflicts instead of acting on the settled session.
+fn record_acknowledgement_on_sessions(
+    transaction: &Transaction<'_>,
+    request: &AcknowledgementRequest<'_>,
+    account_identity: &str,
+    amount_krw: Decimal,
+    snapshot_sequence: u64,
+    now: UtcTimestamp,
+) -> Result<Vec<AcknowledgedSession>, LabError> {
+    let rows = {
+        let mut statement = transaction
+            .prepare(
+                "SELECT session_id,state,sequence,market FROM automation_sessions \
+                 WHERE account_identity=?1 AND mode='LIVE' \
+                   AND state IN ('RUNNING','PAUSED','NEEDS_RECONCILIATION') \
+                 ORDER BY session_id",
+            )
+            .map_err(sql_error)?;
+        statement
+            .query_map([account_identity], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(sql_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(sql_error)?
+    };
+    let mut sessions = Vec::with_capacity(rows.len());
+    for (raw_id, raw_state, raw_sequence, raw_market) in rows {
+        let affected_id = AutomationSessionId::new(raw_id)?;
+        // The acting session's sequence already advanced with its own check.
+        if &affected_id != request.session_id {
+            let sequence = from_sql_u64(raw_sequence)?;
+            let next_sequence = sequence.checked_add(1).ok_or_else(|| {
+                LabError::ResourceLimit("automation sequence exhausted by acknowledgement".into())
+            })?;
+            let changed = transaction
+                .execute(
+                    "UPDATE automation_sessions SET sequence=?1,updated_at_utc=?2 \
+                     WHERE session_id=?3 AND sequence=?4",
+                    params![
+                        to_sql_u64(next_sequence)?,
+                        now.to_rfc3339(),
+                        affected_id.as_str(),
+                        to_sql_u64(sequence)?,
+                    ],
+                )
+                .map_err(sql_error)?;
+            if changed != 1 {
+                return Err(LabError::Conflict(
+                    "automation session changed while recording an acknowledged flow".into(),
+                ));
+            }
+        }
+        insert_event(
+            transaction,
+            &affected_id,
+            next_event_sequence(transaction, &affected_id)?,
+            AutomationEventKind::BaselineRecorded,
+            now,
+            serde_json::json!({
+                "reason": ACKNOWLEDGED_EVENT_REASON,
+                "request_id": request.request_id.as_str(),
+                "acknowledging_session_id": request.session_id.as_str(),
+                "currency": ACKNOWLEDGEABLE_CURRENCY,
+                "amount_krw": amount_krw.to_string(),
+                "snapshot_sequence": snapshot_sequence,
+            }),
+        )?;
+        sessions.push(AcknowledgedSession {
+            session_id: affected_id,
+            previous_state: parse_state(&raw_state)?,
+            market: MarketId::parse_upbit(&raw_market)?,
+        });
+    }
+    Ok(sessions)
+}
+
+/// The settled state of each acknowledged session and whether the acknowledged
+/// account read holds its market's base asset.
+fn affected_session_outcomes(
+    transaction: &Transaction<'_>,
+    sessions: Vec<AcknowledgedSession>,
+    balances: &[UpbitAccountBalance],
+) -> Result<Vec<AutomationAccountFlowAffectedSession>, LabError> {
+    sessions
+        .into_iter()
+        .map(|session| {
+            let state: String = transaction
+                .query_row(
+                    "SELECT state FROM automation_sessions WHERE session_id=?1",
+                    [session.session_id.as_str()],
+                    |row| row.get(0),
+                )
+                .map_err(sql_error)?;
+            let base = session.market.base.code();
+            let holds_position = balances.iter().any(|balance| {
+                balance.currency == base
+                    && (balance.balance > Decimal::ZERO || balance.locked > Decimal::ZERO)
+            });
+            Ok(AutomationAccountFlowAffectedSession {
+                session_id: session.session_id,
+                previous_state: session.previous_state,
+                state: parse_state(&state)?,
+                holds_position,
+            })
+        })
+        .collect()
 }
 
 fn pause_running_live_sessions(

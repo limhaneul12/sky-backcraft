@@ -963,6 +963,24 @@ pub struct AutomationAccountFlowAcknowledgementView {
     pub snapshot_sequence: u64,
     pub control_sequence: u64,
     pub acknowledged_at_utc: UtcTimestamp,
+    /// Every LIVE session on the account the acknowledgement settled. A paused
+    /// or held session is not ticked, so an open position it manages has no
+    /// stop-loss management until it is resumed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub affected_sessions: Vec<AutomationAccountFlowAffectedSession>,
+}
+
+/// One LIVE session settled by an external account-flow acknowledgement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationAccountFlowAffectedSession {
+    pub session_id: AutomationSessionId,
+    pub previous_state: AutomationSessionState,
+    pub state: AutomationSessionState,
+    /// The acknowledged account read holds the session market's base asset
+    /// (balance plus locked above zero). This is account-level: sessions that
+    /// share a market on the account report the same value.
+    pub holds_position: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

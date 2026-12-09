@@ -6999,7 +6999,7 @@ fn effective_loss_projection(
     day_baseline: Option<&AutomationAccountDayBaselineView>,
     legacy_mock_baseline: Option<&AutomationLegacyMockBaselineView>,
     activation_reference: Option<&StoredLiveActivationReference>,
-    live_ledger: Option<&account_flow::LiveLedgerRead>,
+    live_ledger: Option<&mut account_flow::LiveLedgerRead>,
     acknowledged_flow_krw: Decimal,
     balance_freshness: AutomationFreshness,
     feed_freshness: AutomationFreshness,
@@ -7033,7 +7033,11 @@ fn effective_loss_projection(
                 block_reasons.push("LIVE_ACTIVATION_FEED_NOT_FRESH".into());
             }
             Some(reference) => {
-                if !live_ledger.is_some_and(account_flow::LiveLedgerRead::reconciles) {
+                let reconciles = match live_ledger {
+                    Some(ledger) => ledger.reconciles()?,
+                    None => false,
+                };
+                if !reconciles {
                     block_reasons.push("LIVE_ACCOUNT_FLOW_UNRECONCILED".into());
                 }
                 if block_reasons.is_empty() {
@@ -7285,7 +7289,9 @@ fn load_account_risk_projection(
         .as_ref()
         .map(|_| account_flow::current_acknowledged_account_flow(connection, account_identity))
         .transpose()?;
-    let live_ledger = match (
+    // A read whose comparison cannot be computed still renders: the loss guard
+    // shows a block reason and the projection has no unexplained flow.
+    let mut live_ledger = match (
         activation_reference.as_ref(),
         snapshot_sequence.zip(observed_at),
     ) {
@@ -7309,7 +7315,7 @@ fn load_account_risk_projection(
         day_baseline.as_ref(),
         legacy_mock_baseline.as_ref(),
         activation_reference.as_ref(),
-        live_ledger.as_ref(),
+        live_ledger.as_mut(),
         acknowledged_flow
             .as_ref()
             .map_or(Decimal::ZERO, |flow| flow.total_krw),
@@ -7743,11 +7749,13 @@ fn settle_account_snapshot(
 /// withdrawals, or trades before either policy evaluation or order admission.
 const ACCOUNT_FLOW_RECONCILIATION_REASON: &str = "LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION";
 
-// Known limitation: a LIVE session already in NEEDS_RECONCILIATION for another
-// reason (for example restart readback) is re-fenced here and its original
-// reason is overwritten by the account-flow reason. Both reasons block entry,
-// and every later divergent read re-fences, so keeping the original reason
-// would be safe; it is not done yet.
+// Fences RUNNING and PAUSED LIVE sessions only. A session already in
+// NEEDS_RECONCILIATION keeps its own reason (for example restart readback):
+// replacing it would let the acknowledgement's clear step release that hold
+// as PAUSED and lose the pending readback. Leaving it is safe because orders
+// stay blocked while the flow is unexplained: the ledger check runs at
+// admission and again at the send claim, and every later divergent read
+// fences again.
 fn persist_account_flow_reconciliation(
     transaction: &Transaction<'_>,
     account_identity: &str,
@@ -7757,9 +7765,8 @@ fn persist_account_flow_reconciliation(
     let sessions = {
         let mut statement = transaction
             .prepare(
-                "SELECT session_id,state,sequence,recovery_reason FROM automation_sessions \
-                 WHERE account_identity=?1 AND mode='LIVE' \
-                   AND state IN ('RUNNING','PAUSED','NEEDS_RECONCILIATION') \
+                "SELECT session_id,state,sequence FROM automation_sessions \
+                 WHERE account_identity=?1 AND mode='LIVE' AND state IN ('RUNNING','PAUSED') \
                  ORDER BY session_id",
             )
             .map_err(sql_error)?;
@@ -7769,19 +7776,13 @@ fn persist_account_flow_reconciliation(
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, i64>(2)?,
-                    row.get::<_, Option<String>>(3)?,
                 ))
             })
             .map_err(sql_error)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(sql_error)?
     };
-    for (raw_id, state, raw_sequence, recovery_reason) in sessions {
-        if state == "NEEDS_RECONCILIATION"
-            && recovery_reason.as_deref() == Some(ACCOUNT_FLOW_RECONCILIATION_REASON)
-        {
-            continue;
-        }
+    for (raw_id, state, raw_sequence) in sessions {
         let session_id = crate::contracts::AutomationSessionId::new(raw_id)?;
         let sequence = from_sql_u64(raw_sequence)?;
         let next_sequence = sequence.checked_add(1).ok_or_else(|| {
