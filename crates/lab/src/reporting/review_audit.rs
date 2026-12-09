@@ -20,7 +20,7 @@ pub use source_indicators::{
 
 use crate::contracts::{
     ContentHash, LabError, ReviewAuditBasis, ReviewAuditDiagnostic, ReviewAuditKind,
-    ReviewAuditReport, ReviewAuditReportDigestProjection, ReviewAuditStatus,
+    ReviewAuditReport, ReviewAuditStatus,
 };
 
 pub(crate) struct ReportDraft {
@@ -97,29 +97,15 @@ pub(crate) fn build_report(mut draft: ReportDraft) -> Result<ReviewAuditReport, 
     draft
         .exact_residuals
         .sort_by(|left, right| left.path.cmp(&right.path));
-    let projection = ReviewAuditReportDigestProjection {
-        kind: draft.kind,
-        basis: draft.basis,
-        status: draft.status,
-        evidence_digest: &draft.evidence_digest,
-        evidence_digests: &draft.evidence_digests,
-        approval_evidence_origin: draft.approval_evidence_origin.as_ref(),
-        diagnostics: &draft.diagnostics,
-        residuals: &draft.residuals,
-        exact_residuals: (!draft.exact_residuals.is_empty())
-            .then_some(draft.exact_residuals.as_slice()),
-    };
-    let result_digest = ContentHash::of_value(&projection)?;
-    Ok(ReviewAuditReport {
-        kind: draft.kind,
-        basis: draft.basis,
-        status: draft.status,
-        evidence_digest: draft.evidence_digest,
-        evidence_digests: draft.evidence_digests,
-        approval_evidence_origin: draft.approval_evidence_origin,
-        diagnostics: draft.diagnostics,
-        residuals: draft.residuals,
-        exact_residuals: draft.exact_residuals,
-        result_digest,
-    })
+    ReviewAuditReport::seal(
+        draft.kind,
+        draft.basis,
+        draft.status,
+        draft.evidence_digest,
+        draft.evidence_digests,
+        draft.approval_evidence_origin,
+        draft.diagnostics,
+        draft.residuals,
+        draft.exact_residuals,
+    )
 }

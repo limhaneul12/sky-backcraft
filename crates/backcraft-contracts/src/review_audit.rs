@@ -318,6 +318,52 @@ pub struct ReviewAuditDiagnostic {
 }
 
 impl ReviewAuditReport {
+    /// Build a report whose `result_digest` is the digest of its immutable
+    /// projection. Callers pass fields already in canonical order.
+    ///
+    /// # Errors
+    /// Returns a serialization error only when computing the result digest.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per digested report field, mirroring the projection"
+    )]
+    pub fn seal(
+        kind: ReviewAuditKind,
+        basis: ReviewAuditBasis,
+        status: ReviewAuditStatus,
+        evidence_digest: ContentHash,
+        evidence_digests: Vec<ContentHash>,
+        approval_evidence_origin: Option<MachineContractApprovalOrigin>,
+        diagnostics: Vec<ReviewAuditDiagnostic>,
+        residuals: Vec<ReviewAuditResidual>,
+        exact_residuals: Vec<ReviewAuditExactResidual>,
+    ) -> Result<Self, LabError> {
+        let projection = ReviewAuditReportDigestProjection {
+            kind,
+            basis,
+            status,
+            evidence_digest: &evidence_digest,
+            evidence_digests: &evidence_digests,
+            approval_evidence_origin: approval_evidence_origin.as_ref(),
+            diagnostics: &diagnostics,
+            residuals: &residuals,
+            exact_residuals: (!exact_residuals.is_empty()).then_some(exact_residuals.as_slice()),
+        };
+        let result_digest = ContentHash::of_value(&projection)?;
+        Ok(Self {
+            kind,
+            basis,
+            status,
+            evidence_digest,
+            evidence_digests,
+            approval_evidence_origin,
+            diagnostics,
+            residuals,
+            exact_residuals,
+            result_digest,
+        })
+    }
+
     /// Verify that the returned report has the digest of its immutable projection.
     ///
     /// # Errors
@@ -345,16 +391,16 @@ impl ReviewAuditReport {
 }
 
 #[derive(Serialize)]
-pub struct ReviewAuditReportDigestProjection<'a> {
-    pub kind: ReviewAuditKind,
-    pub basis: ReviewAuditBasis,
-    pub status: ReviewAuditStatus,
-    pub evidence_digest: &'a ContentHash,
-    pub evidence_digests: &'a [ContentHash],
+struct ReviewAuditReportDigestProjection<'a> {
+    kind: ReviewAuditKind,
+    basis: ReviewAuditBasis,
+    status: ReviewAuditStatus,
+    evidence_digest: &'a ContentHash,
+    evidence_digests: &'a [ContentHash],
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub approval_evidence_origin: Option<&'a MachineContractApprovalOrigin>,
-    pub diagnostics: &'a [ReviewAuditDiagnostic],
-    pub residuals: &'a [ReviewAuditResidual],
+    approval_evidence_origin: Option<&'a MachineContractApprovalOrigin>,
+    diagnostics: &'a [ReviewAuditDiagnostic],
+    residuals: &'a [ReviewAuditResidual],
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub exact_residuals: Option<&'a [ReviewAuditExactResidual]>,
+    exact_residuals: Option<&'a [ReviewAuditExactResidual]>,
 }
