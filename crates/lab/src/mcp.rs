@@ -23,8 +23,8 @@ use crate::control_services::TradingControlService;
 use crate::jobs::JobService;
 use crate::oauth::OAuthPermissions;
 use backcraft_market::market_data::UpbitClient;
+use backcraft_storage::storage::ResultPage;
 use backcraft_storage::storage::owner::DatabaseHandle;
-use backcraft_storage::storage::{PolicyDeleteAdmission, ResultPage};
 use backcraft_upbit::upbit::client::{UpbitOrderDetail, UpbitTestOrderRequest};
 use backcraft_upbit::upbit::control::TradingControlRequest;
 use backcraft_upbit::upbit::live_order_control::LiveOrderControlRequest;
@@ -2415,60 +2415,17 @@ impl LabMcpService {
             )));
         }
         let request: PolicyDeleteWriteRequest = parse_arguments(arguments)?;
-        let admission_request = request.clone();
-        let admission = self
-            .database
-            .call("policy_delete_request_admit", move |store| {
-                store.begin_policy_delete_request(&admission_request)
-            })
-            .await;
-        let admission = match admission {
-            Ok(admission) => admission,
-            Err(error) => return tool_error(&error),
-        };
-        match admission {
-            PolicyDeleteAdmission::Rejected(error) => typed_tool_error(&error),
-            PolicyDeleteAdmission::Existing(readback) => text_result(&readback),
-            PolicyDeleteAdmission::Started => {
-                let mut policy_ids = request
-                    .items
-                    .iter()
-                    .map(|item| item.policy_id.clone())
-                    .collect::<Vec<_>>();
-                policy_ids.sort_unstable();
-                for policy_id in policy_ids {
-                    let request_id = request.request_id.clone();
-                    if let Err(error) = self
-                        .database
-                        .call("policy_delete_item", move |store| {
-                            store.apply_policy_delete_item(&request_id, &policy_id)
-                        })
-                        .await
-                    {
-                        // Do not retry an admitted item. The owner queue orders this
-                        // typed readback after the uncertain operation if it is live.
-                        let request_id = request.request_id.clone();
-                        return match self
-                            .database
-                            .call("policy_delete_readback", move |store| {
-                                store.policy_delete_readback(&request_id)
-                            })
-                            .await
-                        {
-                            Ok(readback) if readback.found => text_result(&readback),
-                            _ => tool_error(&error),
-                        };
-                    }
-                }
-                let request_id = request.request_id;
-                let readback = self
-                    .database
-                    .call("policy_delete_readback", move |store| {
-                        store.policy_delete_readback(&request_id)
-                    })
-                    .await;
-                result_or_error(readback)
+        match crate::control_services::DeletionService::new(self.database.clone())
+            .write_policy_delete(request)
+            .await
+        {
+            Ok(crate::control_services::PolicyDeleteWriteOutcome::Rejected(error)) => {
+                typed_tool_error(&error)
             }
+            Ok(crate::control_services::PolicyDeleteWriteOutcome::Readback(readback)) => {
+                text_result(&readback)
+            }
+            Err(error) => tool_error(&error),
         }
     }
 
@@ -2918,11 +2875,8 @@ impl LabMcpService {
                 "destructive operations are disabled when public_no_auth is enabled; authenticated local or bearer access required".into(),
             )));
         }
-        let result = self
-            .database
-            .call("resource_hard_delete", move |store| {
-                store.execute_hard_delete(&request, crate::contracts::UtcTimestamp::now())
-            })
+        let result = crate::control_services::DeletionService::new(self.database.clone())
+            .hard_delete(request)
             .await;
         result_or_error(result)
     }

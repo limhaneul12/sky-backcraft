@@ -101,6 +101,27 @@ exist only under `test-support`. The transition decision and the state types sta
 public; the only writer of the persisted control state is storage's apply
 path, called from the control services.
 
+**Durable mutations go through the runtime.** The interface and CLI layers
+call storage for reads and call the runtime for durable mutations. Every
+real-money write (order admission, claim, settlement and cancellation;
+trading control; live-order control; account-flow acknowledgement; session
+lifecycle; recovery) is reachable only through the runtime's jobs and control
+services. Every hard delete (policy deletion, resource hard delete, the
+desktop's direct delete and the hard-delete batch) goes through the runtime's
+`DeletionService`. The direct storage writes that remain above the runtime
+carry no order effect, and each is named here:
+
+- policy registry writes and sweeps (`mcp.rs` and the CLI), and the CLI's
+  built-in policy reseed;
+- the desktop's stop-all for paper sessions;
+- the CLI's offline research-suite and collection-schedule create, pause and
+  resume; its local job cancellation request and evidence registration; and
+  its derived-dataset and debrief-receipt import commands;
+- storage maintenance from the desktop (prune) and the offline CLI (compact,
+  backup);
+- OAuth client and refresh-grant state, which the interface owns as its own
+  credential store.
+
 **Pure helpers move down, database-bound code moves up.** Candle resampling
 and plan-size arithmetic are pure and are used by several layers, so they live
 in contracts. Planning is split into a pure planner (research) and the part

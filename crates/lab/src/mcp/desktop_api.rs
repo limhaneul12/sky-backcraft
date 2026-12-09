@@ -17,7 +17,7 @@ pub use desktop_charts_paper::{
     RunLedgerCsvResponse,
 };
 
-use crate::contracts::{LabError, UtcTimestamp};
+use crate::contracts::LabError;
 use crate::oauth::{OAuthGrantsSnapshot, OAuthState};
 use axum::{
     Router,
@@ -293,11 +293,8 @@ async fn resource_delete(State(state): State<DesktopApiState>, body: Bytes) -> R
     };
     let kind = request.kind;
     let id = request.id;
-    let result = state
-        .database
-        .call("desktop_ui_resource_delete", move |store| {
-            store.direct_delete_resource(&kind, &id, UtcTimestamp::now())
-        })
+    let result = crate::control_services::DeletionService::new(state.database.clone())
+        .delete_resource_directly(kind, id)
         .await;
     match result {
         Ok(outcome) => json_response(StatusCode::OK, &outcome),
@@ -439,6 +436,7 @@ pub(super) fn lab_error_response(error: &LabError) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contracts::UtcTimestamp;
     use axum::body::to_bytes;
     use backcraft_storage::storage::owner::DatabaseOwner;
     use std::path::PathBuf;

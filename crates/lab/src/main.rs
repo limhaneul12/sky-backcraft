@@ -899,14 +899,11 @@ async fn run_offline_maintenance(
                 .await?
         }
         StorageMaintenanceAction::HardDeleteBatch { requests } => {
-            database
-                .call("hard_delete_batch_cli", move |store| {
-                    Ok(StorageMaintenanceResult::HardDeleteBatch {
-                        outcomes: store
-                            .execute_hard_delete_batch(&requests, UtcTimestamp::now())?,
-                    })
-                })
-                .await?
+            StorageMaintenanceResult::HardDeleteBatch {
+                outcomes: spot_lab::control_services::DeletionService::new(database.clone())
+                    .hard_delete_batch_offline(requests)
+                    .await?,
+            }
         }
         StorageMaintenanceAction::CreateBackup { request_id } => {
             database

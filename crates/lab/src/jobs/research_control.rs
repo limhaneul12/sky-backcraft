@@ -579,9 +579,10 @@ impl JobService {
                 }
                 self.refuse_under_active_jobs().await?;
                 let outcomes = self
-                    .admitted("hard_delete_batch", move |store| {
-                        store.execute_hard_delete_batch(&requests, UtcTimestamp::now())
-                    })
+                    .admitted(
+                        "hard_delete_batch",
+                        crate::control_services::hard_delete_batch(requests),
+                    )
                     .await?;
                 Ok(StorageMaintenanceResult::HardDeleteBatch { outcomes })
             }
