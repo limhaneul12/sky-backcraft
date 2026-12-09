@@ -8,7 +8,7 @@ use crate::{
         ContentHash, ENGINE_VERSION, INDICATOR_VERSION, LabError, ModelLedger, ROUNDING_VERSION,
         RunBundle, SCHEMA_VERSION, ValidationReport, ValidationStatus, experiment_config_digest,
     },
-    reporting::{ReadExportResult, semantic_digest},
+    reporting::{BuildIdentity, ReadExportResult, semantic_digest},
 };
 use std::collections::BTreeSet;
 
@@ -16,6 +16,8 @@ const REPLAY_CHECK_ID: &str = "replay-report-v2";
 
 /// Replay the complete frozen plan in original admission order and compare the
 /// qualified package only after global event sequences have been reproduced.
+/// `build` is the running binary's identity; the package must name the same
+/// source, lockfile and toolchain.
 ///
 /// # Errors
 ///
@@ -23,8 +25,11 @@ const REPLAY_CHECK_ID: &str = "replay-report-v2";
 /// lockfile, toolchain or algorithm versions. Engine/input/cancellation errors
 /// are preserved. A deterministic result mismatch is returned as a `FAIL`
 /// [`ValidationReport`].
-pub fn replay_package(package: &ReadExportResult) -> Result<ValidationReport, LabError> {
-    replay_package_with_cancel(package, &|| false)
+pub fn replay_package(
+    package: &ReadExportResult,
+    build: &BuildIdentity,
+) -> Result<ValidationReport, LabError> {
+    replay_package_with_cancel(package, build, &|| false)
 }
 
 /// Cancellation-aware form of [`replay_package`]. Cancellation is observed
@@ -36,9 +41,10 @@ pub fn replay_package(package: &ReadExportResult) -> Result<ValidationReport, La
 /// [`LabError::Cancelled`] when `cancelled` becomes true.
 pub fn replay_package_with_cancel(
     package: &ReadExportResult,
+    build: &BuildIdentity,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<ValidationReport, LabError> {
-    validate_compiled_provenance(&package.bundle)?;
+    validate_compiled_provenance(&package.bundle, build)?;
     validate_frozen_replay_inputs(package)?;
     let replayed_models = replay_models(&package.bundle, cancelled)?;
     let mut full_replay = RunBundle {
@@ -151,9 +157,9 @@ fn replay_models(
     Ok(models)
 }
 
-fn validate_compiled_provenance(source: &RunBundle) -> Result<(), LabError> {
-    let compiled_source = ContentHash::try_from(env!("SPOT_LAB_SOURCE_SHA256").to_owned())?;
-    let compiled_lock = ContentHash::try_from(env!("SPOT_LAB_LOCK_SHA256").to_owned())?;
+fn validate_compiled_provenance(source: &RunBundle, build: &BuildIdentity) -> Result<(), LabError> {
+    let compiled_source = ContentHash::try_from(build.source_sha256.to_owned())?;
+    let compiled_lock = ContentHash::try_from(build.lockfile_sha256.to_owned())?;
     let manifest = &source.manifest;
     let mut incompatible = Vec::new();
     if manifest.source_digest != compiled_source {
@@ -162,7 +168,7 @@ fn validate_compiled_provenance(source: &RunBundle) -> Result<(), LabError> {
     if manifest.lockfile_digest != compiled_lock {
         incompatible.push("lockfile_digest");
     }
-    if manifest.toolchain != env!("SPOT_LAB_TOOLCHAIN") {
+    if manifest.toolchain != build.toolchain {
         incompatible.push("toolchain");
     }
     if manifest.schema_version != SCHEMA_VERSION {
@@ -223,14 +229,19 @@ fn usize_to_u64(value: usize, label: &str) -> Result<u64, LabError> {
 mod tests {
     use super::*;
 
+    const BUILD: BuildIdentity = BuildIdentity {
+        git_revision: "replay-test-revision",
+        source_sha256: "1111111111111111111111111111111111111111111111111111111111111111",
+        lockfile_sha256: "2222222222222222222222222222222222222222222222222222222222222222",
+        toolchain: "replay-test-toolchain",
+    };
+
     #[test]
     fn replay_runs_full_order_before_qualified_scope_filter() -> Result<(), LabError> {
         let mut bundle = crate::reporting::tests::multi_market_fixture();
-        bundle.manifest.source_digest =
-            ContentHash::try_from(env!("SPOT_LAB_SOURCE_SHA256").to_owned())?;
-        bundle.manifest.lockfile_digest =
-            ContentHash::try_from(env!("SPOT_LAB_LOCK_SHA256").to_owned())?;
-        bundle.manifest.toolchain = env!("SPOT_LAB_TOOLCHAIN").to_owned();
+        bundle.manifest.source_digest = ContentHash::try_from(BUILD.source_sha256.to_owned())?;
+        bundle.manifest.lockfile_digest = ContentHash::try_from(BUILD.lockfile_sha256.to_owned())?;
+        bundle.manifest.toolchain = BUILD.toolchain.to_owned();
         bundle.manifest.engine_version = ENGINE_VERSION.to_owned();
         bundle.manifest.indicator_version = INDICATOR_VERSION.to_owned();
         bundle.manifest.rounding_version = ROUNDING_VERSION.to_owned();
@@ -248,10 +259,10 @@ mod tests {
             validation: crate::reporting::verify_run(&bundle),
             bundle: bundle.clone(),
         };
-        let full_report = replay_package(&full)?;
+        let full_report = replay_package(&full, &BUILD)?;
         assert_eq!(full_report.status, ValidationStatus::Pass);
         assert!(matches!(
-            replay_package_with_cancel(&full, &|| true),
+            replay_package_with_cancel(&full, &BUILD, &|| true),
             Err(LabError::Cancelled(_))
         ));
 
@@ -276,7 +287,7 @@ mod tests {
             validation: crate::reporting::verify_run(&scoped_bundle),
             bundle: scoped_bundle,
         };
-        let scoped_report = replay_package(&scoped)?;
+        let scoped_report = replay_package(&scoped, &BUILD)?;
         assert_eq!(scoped_report.status, ValidationStatus::Pass);
         assert_eq!(scoped_report.checked_models, 1);
         Ok(())
@@ -298,7 +309,7 @@ mod tests {
             bundle,
         };
         assert!(matches!(
-            replay_package(&package),
+            replay_package(&package, &BUILD),
             Err(LabError::InputHashMismatch(message)) if message.contains("source_digest")
         ));
     }
@@ -307,11 +318,9 @@ mod tests {
     fn replay_uses_only_frozen_policy_definition_and_exact_manifest_lineage() -> Result<(), LabError>
     {
         let mut bundle = crate::reporting::tests::policy_fixture();
-        bundle.manifest.source_digest =
-            ContentHash::try_from(env!("SPOT_LAB_SOURCE_SHA256").to_owned())?;
-        bundle.manifest.lockfile_digest =
-            ContentHash::try_from(env!("SPOT_LAB_LOCK_SHA256").to_owned())?;
-        bundle.manifest.toolchain = env!("SPOT_LAB_TOOLCHAIN").to_owned();
+        bundle.manifest.source_digest = ContentHash::try_from(BUILD.source_sha256.to_owned())?;
+        bundle.manifest.lockfile_digest = ContentHash::try_from(BUILD.lockfile_sha256.to_owned())?;
+        bundle.manifest.toolchain = BUILD.toolchain.to_owned();
         bundle.manifest.engine_version = ENGINE_VERSION.to_owned();
         bundle.manifest.indicator_version = INDICATOR_VERSION.to_owned();
         bundle.manifest.rounding_version = ROUNDING_VERSION.to_owned();
@@ -329,12 +338,15 @@ mod tests {
             manifest,
             bundle,
         };
-        assert_eq!(replay_package(&package)?.status, ValidationStatus::Pass);
+        assert_eq!(
+            replay_package(&package, &BUILD)?.status,
+            ValidationStatus::Pass
+        );
 
         let mut wrong_lineage = package;
         wrong_lineage.manifest.policy_revisions.clear();
         assert!(matches!(
-            replay_package(&wrong_lineage),
+            replay_package(&wrong_lineage, &BUILD),
             Err(LabError::InputHashMismatch(message)) if message.contains("manifest lineage")
         ));
         Ok(())

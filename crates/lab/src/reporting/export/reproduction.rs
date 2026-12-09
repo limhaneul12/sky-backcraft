@@ -8,6 +8,7 @@ use crate::contracts::{
     ROUNDING_VERSION, ReasonCode, RequestSize, RunManifest, Side, SignalOutcome, UtcRange,
     UtcTimestamp, Weight, active_limits,
 };
+use crate::reporting::BuildIdentity;
 use serde::Serialize;
 use std::path::Path;
 
@@ -131,10 +132,15 @@ struct FillEvidence {
 
 /// Read and independently verify an existing replay export, then project only
 /// typed evidence and hashes. The original inputs remain the replay authority.
+/// `build` is the running binary's identity; a revision or toolchain is
+/// published only when the package names exactly that value.
 ///
 /// # Errors
 /// Propagates export verification, ledger and serialization failures.
-pub fn reproduction_package(directory: &Path) -> Result<ReproductionPackage, LabError> {
+pub fn reproduction_package(
+    directory: &Path,
+    build: &BuildIdentity,
+) -> Result<ReproductionPackage, LabError> {
     let package = read_export_package(directory)?;
     let bundle = package.bundle;
     let manifest = package.manifest;
@@ -170,7 +176,7 @@ pub fn reproduction_package(directory: &Path) -> Result<ReproductionPackage, Lab
             &bundle.manifest.indicator_version,
             &bundle.manifest.rounding_version,
         ))?,
-        build: build_evidence(&bundle.manifest),
+        build: build_evidence(&bundle.manifest, build),
         replay_qualification: manifest.replay_qualification,
         replay_manifest_identity_sha256,
         original_artifact_sha256: manifest
@@ -217,19 +223,18 @@ pub fn reproduction_package(directory: &Path) -> Result<ReproductionPackage, Lab
     })
 }
 
-fn build_evidence(manifest: &RunManifest) -> BuildEvidence {
+fn build_evidence(manifest: &RunManifest, build: &BuildIdentity) -> BuildEvidence {
     // Only publish versions whose exact value is known to the running binary.
     // Hashes still bind older or arbitrary source metadata.
     BuildEvidence {
-        code_revision: (manifest.code_revision.as_deref() == Some(env!("SPOT_LAB_GIT_REVISION")))
-            .then_some(env!("SPOT_LAB_GIT_REVISION")),
+        code_revision: (manifest.code_revision.as_deref() == Some(build.git_revision))
+            .then_some(build.git_revision),
         engine_version: (manifest.engine_version == ENGINE_VERSION).then_some(ENGINE_VERSION),
         indicator_version: (manifest.indicator_version == INDICATOR_VERSION)
             .then_some(INDICATOR_VERSION),
         rounding_version: (manifest.rounding_version == ROUNDING_VERSION)
             .then_some(ROUNDING_VERSION),
-        toolchain: (manifest.toolchain == env!("SPOT_LAB_TOOLCHAIN"))
-            .then_some(env!("SPOT_LAB_TOOLCHAIN")),
+        toolchain: (manifest.toolchain == build.toolchain).then_some(build.toolchain),
     }
 }
 

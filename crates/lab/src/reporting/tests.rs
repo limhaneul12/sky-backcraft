@@ -339,6 +339,14 @@ fn semantic_digest_excludes_occurrence_metadata_but_retains_economic_timing() {
     );
 }
 
+/// Identity of the binary that runs these tests' reproduction packages.
+const TEST_BUILD: super::BuildIdentity = super::BuildIdentity {
+    git_revision: "reporting-test-revision",
+    source_sha256: "3333333333333333333333333333333333333333333333333333333333333333",
+    lockfile_sha256: "4444444444444444444444444444444444444444444444444444444444444444",
+    toolchain: "reporting-test-toolchain",
+};
+
 #[test]
 fn reproduction_package_is_derived_from_verified_facts_and_masks_free_form_metadata() {
     let mut bundle = policy_fixture();
@@ -348,8 +356,8 @@ fn reproduction_package_is_derived_from_verified_facts_and_masks_free_form_metad
     refresh_bundle_hashes(&mut bundle);
     let root = unique_temp_root();
     let export = export_run(&bundle, &root, None).expect("export");
-    let package =
-        super::export::reproduction::reproduction_package(&export.directory).expect("evidence");
+    let package = super::export::reproduction::reproduction_package(&export.directory, &TEST_BUILD)
+        .expect("evidence");
     let json = serde_json::to_value(package).expect("serialize evidence");
     assert!(!json.to_string().contains(private));
     assert_eq!(json["evidence"]["free_form_metadata"], "[REDACTED]");
@@ -382,7 +390,9 @@ fn reproduction_package_is_derived_from_verified_facts_and_masks_free_form_metad
         .open(export.directory.join("review.json"))
         .expect("open review");
     review.write_all(b"\n").expect("tamper review");
-    assert!(super::export::reproduction::reproduction_package(&export.directory).is_err());
+    assert!(
+        super::export::reproduction::reproduction_package(&export.directory, &TEST_BUILD).is_err()
+    );
     fs::remove_dir_all(root).expect("remove temp export");
 }
 
@@ -419,7 +429,8 @@ fn export_review_and_reproduction_bytes_are_pinned_for_fixed_inputs() {
     );
 
     let withheld =
-        super::export::reproduction::reproduction_package(&export.directory).expect("evidence");
+        super::export::reproduction::reproduction_package(&export.directory, &TEST_BUILD)
+            .expect("evidence");
     let withheld_bytes = serde_json::to_vec(&withheld).expect("serialize evidence");
     assert_eq!(
         ContentHash::of_bytes(&withheld_bytes).as_str(),
@@ -439,14 +450,15 @@ fn export_review_and_reproduction_bytes_are_pinned_for_fixed_inputs() {
     fs::remove_dir_all(&root).expect("remove temp export");
 
     // A manifest naming the running build publishes exactly those two values.
-    let (revision, toolchain) = (env!("SPOT_LAB_GIT_REVISION"), env!("SPOT_LAB_TOOLCHAIN"));
+    let (revision, toolchain) = (TEST_BUILD.git_revision, TEST_BUILD.toolchain);
     bundle.manifest.code_revision = Some(revision.to_owned());
     bundle.manifest.toolchain = toolchain.to_owned();
     refresh_bundle_hashes(&mut bundle);
     let root = unique_temp_root();
     let export = export_run(&bundle, &root, None).expect("export");
     let published = serde_json::to_value(
-        super::export::reproduction::reproduction_package(&export.directory).expect("evidence"),
+        super::export::reproduction::reproduction_package(&export.directory, &TEST_BUILD)
+            .expect("evidence"),
     )
     .expect("evidence value");
     assert_eq!(published["evidence"]["build"]["code_revision"], revision);

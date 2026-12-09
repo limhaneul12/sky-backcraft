@@ -1092,9 +1092,11 @@ impl JobService {
         let report = tokio::task::spawn_blocking(move || {
             let package = crate::reporting::export::read_export_package(&directory)?;
             if replay {
-                crate::replay::replay_package_with_cancel(&package, &|| {
-                    replay_cancellation.is_cancelled()
-                })
+                crate::replay::replay_package_with_cancel(
+                    &package,
+                    &crate::identity::BUILD_IDENTITY,
+                    &|| replay_cancellation.is_cancelled(),
+                )
             } else {
                 Ok(package.validation)
             }

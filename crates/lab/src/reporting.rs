@@ -32,6 +32,25 @@ use crate::contracts::{
     ReasonCode, Side, SignalRecord, SignedAmount,
 };
 
+/// Identity of the running binary, as its build embedded it.
+///
+/// The binary crate constructs this from its compile-time build environment
+/// and passes it to the operations that publish it (reproduction evidence) or
+/// compare a package against it (export replay). Reporting never reads the
+/// build environment itself, so the value is the same wherever reporting is
+/// compiled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuildIdentity {
+    /// Source revision the binary was built from.
+    pub git_revision: &'static str,
+    /// SHA-256 over the binary's source files.
+    pub source_sha256: &'static str,
+    /// SHA-256 of the binary's lockfile.
+    pub lockfile_sha256: &'static str,
+    /// Toolchain that compiled the binary.
+    pub toolchain: &'static str,
+}
+
 /// Convert the immutable signed per-base-unit fill diagnostic to signed KRW.
 ///
 /// The raw field is already embedded in `fill.price`; this helper is presentation-only and must

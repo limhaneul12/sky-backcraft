@@ -209,6 +209,7 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
             print_json(
                 &spot_lab::reporting::export::reproduction::reproduction_package(
                     std::path::Path::new(&path),
+                    &spot_lab::identity::BUILD_IDENTITY,
                 )?,
             )
         }
@@ -219,7 +220,7 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
             })?;
             let package = spot_lab::reporting::read_export_package(std::path::Path::new(&path))?;
             let report = if args[0] == "replay-export" {
-                spot_lab::replay::replay_package(&package)?
+                spot_lab::replay::replay_package(&package, &spot_lab::identity::BUILD_IDENTITY)?
             } else {
                 package.validation
             };
