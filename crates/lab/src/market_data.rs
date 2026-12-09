@@ -4,13 +4,9 @@
 //! byte-exact with its hash and fetch timestamp. Completed means
 //! `close_time <= fetched_at`; a still-forming candle is never reported.
 
-use crate::contracts::ContentHash;
 use crate::contracts::{
-    CandleInterval, CandleRecord, LabError, MarketDataOrigin, MarketId, ProbeCount, ProbeReport,
-    UtcTimestamp,
+    CandleInterval, CandleRecord, LabError, MarketDataOrigin, MarketId, ProbeCount, UtcTimestamp,
 };
-use crate::storage::RawObjectInput;
-use crate::storage::owner::DatabaseHandle;
 use serde::Deserialize;
 use std::sync::Arc;
 use std::time::Duration;
@@ -35,6 +31,13 @@ pub(crate) struct CandleResponse {
     pub remaining_req: Option<String>,
     pub body: Vec<u8>,
     pub origin: MarketDataOrigin,
+}
+
+/// One probe response together with the reserved in-flight probe slot.
+pub(crate) struct ProbePage<'a> {
+    pub(crate) response: CandleResponse,
+    pub(crate) fetched_at: UtcTimestamp,
+    _slot: tokio::sync::MutexGuard<'a, Instant>,
 }
 
 pub(crate) struct FetchFailure {
@@ -127,24 +130,19 @@ impl UpbitClient {
         })
     }
 
-    /// One real network probe. Requests one extra candle so that the newest,
-    /// possibly still-forming candle can be dropped while still returning
-    /// `completed_count` completed candles.
+    /// Request one probe page of `completed_count + 1` candles. The returned page
+    /// holds the single in-flight probe slot until it is dropped, so the caller
+    /// keeps it for the whole probe.
     ///
     /// # Errors
-    ///
-    /// [`LabError::NetworkUnavailable`] on transport or HTTP-level failures,
-    /// [`LabError::ContractParse`] when the wire payload violates the candle
-    /// contract, [`LabError::DataGap`] when fewer than `completed_count`
-    /// completed candles exist in the response, and [`LabError::Internal`]
-    /// when the raw response cannot be persisted.
-    pub async fn fetch_completed_candles(
+    /// Rejects a concurrent or too-early probe without sending, and reports
+    /// transport failures.
+    pub(crate) async fn request_probe_page(
         &self,
         market: &MarketId,
         interval: CandleInterval,
         completed_count: ProbeCount,
-        database: Option<&DatabaseHandle>,
-    ) -> Result<ProbeReport, LabError> {
+    ) -> Result<ProbePage<'_>, LabError> {
         // No queued probes: clones (including MCP sessions) share one in-flight
         // slot and a monotonic request clock. Dropping the future releases it.
         let mut next_probe = self.next_probe.try_lock().map_err(|_| {
@@ -172,81 +170,21 @@ impl UpbitClient {
             )
             .await
             .map_err(|failure| failure.error)?;
-        let source_url = response.source_url.clone();
-        let http_status = response.http_status;
-        let remaining_req = response.remaining_req.clone();
-        let origin = response.origin;
-        let raw_sha256 = ContentHash::of_bytes(&response.body).to_string();
-        let (raw, raw_file) = if let Some(database) = database {
-            let published = database
-                .call("publish_probe_raw", move |store| {
-                    let result = store.publish_raw(RawObjectInput {
-                        source_url: response.source_url,
-                        fetched_at: response.fetched_at,
-                        persisted_at: UtcTimestamp::now(),
-                        http_status: response.http_status,
-                        remaining_req: response.remaining_req,
-                        origin: response.origin,
-                        body: response.body,
-                    })?;
-                    store.catalog_raw(&result.object)?;
-                    Ok(result)
-                })
-                .await?;
-            (
-                published.body,
-                Some(format!("{}/body.json.gz", published.object.relative_path)),
-            )
-        } else {
-            (response.body, None)
-        };
-        if !(200..300).contains(&http_status) {
-            return Err(http_error(http_status, &raw_sha256, raw_file.as_deref()));
-        }
-        let mut candles = parse_candle_bytes(&raw, market, interval, fetched_at)?;
-        let requested = usize::try_from(completed_count.get())
-            .map_err(|_| LabError::InvalidConfig("completed_count out of range".to_owned()))?;
-        candles.retain(|record| record.completed);
-        candles.truncate(requested);
-        if candles.len() < requested {
-            return Err(LabError::DataGap(format!(
-                "requested {} completed candles, wire contained only {} at fetched_at={fetched_at} (Upbit omits candles with no trades); raw_sha256={raw_sha256}",
-                completed_count.get(),
-                candles.len()
-            )));
-        }
-        validate_continuity(&candles, interval)?;
-
-        Ok(ProbeReport {
-            market: market.code().clone(),
-            interval,
-            requested_completed_count: completed_count.get(),
+        Ok(ProbePage {
+            response,
             fetched_at,
-            source_url,
-            http_status,
-            raw_sha256,
-            raw_file,
-            remaining_req,
-            origin,
-            candles,
+            _slot: next_probe,
         })
     }
 
-    /// Fetch completed candles for an active `RUNNING` paper session and return
-    /// the published raw object and ascending `CandleObservation`s.
-    pub(crate) async fn poll_paper_observations(
+    /// Request one paced paper-session poll page of `completed_count + 1`
+    /// candles and return it with its completion cutoff.
+    pub(crate) async fn request_paper_poll_page(
         &self,
         market: &MarketId,
         interval: CandleInterval,
         completed_count: ProbeCount,
-        database: &DatabaseHandle,
-    ) -> Result<
-        (
-            crate::contracts::RawObjectRef,
-            Vec<crate::contracts::CandleObservation>,
-        ),
-        LabError,
-    > {
+    ) -> Result<(CandleResponse, UtcTimestamp), LabError> {
         let scheduled_probe = {
             let mut next_probe = self.next_probe.lock().await;
             let scheduled = Instant::now().max(*next_probe);
@@ -271,67 +209,21 @@ impl UpbitClient {
             *next_probe = (*next_probe).max(next_probe_after_response);
         }
         let response = response.map_err(|failure| failure.error)?;
-        let http_status = response.http_status;
-        let raw_sha256 = ContentHash::of_bytes(&response.body).to_string();
-        let published = database
-            .call("publish_paper_poll_raw", move |store| {
-                let result = store.publish_raw(RawObjectInput {
-                    source_url: response.source_url,
-                    fetched_at: response.fetched_at,
-                    persisted_at: UtcTimestamp::now(),
-                    http_status: response.http_status,
-                    remaining_req: response.remaining_req,
-                    origin: response.origin,
-                    body: response.body,
-                })?;
-                store.catalog_raw(&result.object)?;
-                Ok(result)
-            })
-            .await?;
-        let raw_file = format!("{}/body.json.gz", published.object.relative_path);
-        if !(200..300).contains(&http_status) {
-            return Err(http_error(http_status, &raw_sha256, Some(&raw_file)));
-        }
-        let mut candles = parse_candle_bytes(&published.body, market, interval, fetched_at)?;
-        let requested = usize::try_from(completed_count.get())
-            .map_err(|_| LabError::InvalidConfig("completed_count out of range".to_owned()))?;
-        candles.retain(|record| record.completed);
-        candles.truncate(requested);
-        candles.reverse();
-        let mut observations = Vec::with_capacity(candles.len());
-        for candle in candles {
-            let digest = crate::contracts::observation_digest(&candle)?;
-            observations.push(crate::contracts::CandleObservation {
-                id: crate::contracts::ObservationId::from_seed(digest.as_str()),
-                candle,
-                content_digest: digest,
-                raw_object_ids: vec![published.object.id.clone()],
-                constituent_ids: Vec::new(),
-            });
-        }
-        Ok((published.object, observations))
+        Ok((response, fetched_at))
     }
 
-    /// Fetch and preserve one complete 200-row public recovery page. Unlike the
-    /// legacy bootstrap projection, this retains every completed row from the raw
-    /// page so absence validation cannot overlook an inner provider candle.
+    /// Request one paced, cancellable 200-row public recovery page and return it
+    /// with its completion cutoff.
     ///
     /// # Errors
-    /// Propagates cancellation, network/HTTP, raw-storage, parse and persistence errors.
-    pub(crate) async fn poll_paper_observation_page(
+    /// Propagates cancellation and network errors.
+    pub(crate) async fn request_recovery_page(
         &self,
         market: &MarketId,
         interval: CandleInterval,
         to: Option<UtcTimestamp>,
         cancellation: Option<&CancellationToken>,
-        database: &DatabaseHandle,
-    ) -> Result<
-        (
-            crate::contracts::RawObjectRef,
-            Vec<crate::contracts::CandleObservation>,
-        ),
-        LabError,
-    > {
+    ) -> Result<(CandleResponse, UtcTimestamp), LabError> {
         let scheduled_probe = {
             let mut next_probe = self.next_probe.lock().await;
             let scheduled = Instant::now().max(*next_probe);
@@ -380,43 +272,7 @@ impl UpbitClient {
             *next_probe = (*next_probe).max(next_probe_after_response);
         }
         let response = response.map_err(|failure| failure.error)?;
-        let raw_sha256 = ContentHash::of_bytes(&response.body);
-        let status = response.http_status;
-        let published = database
-            .call("publish_public_feed_recovery_raw", move |store| {
-                let published = store.publish_raw(RawObjectInput {
-                    source_url: response.source_url,
-                    fetched_at: response.fetched_at,
-                    persisted_at: UtcTimestamp::now(),
-                    http_status: response.http_status,
-                    remaining_req: response.remaining_req,
-                    origin: response.origin,
-                    body: response.body,
-                })?;
-                store.catalog_raw(&published.object)?;
-                Ok(published)
-            })
-            .await?;
-        if !(200..300).contains(&status) {
-            return Err(http_error(
-                status,
-                raw_sha256.as_str(),
-                Some(&format!("{}/body.json.gz", published.object.relative_path)),
-            ));
-        }
-        let candles = decode_candles(&published.body, market, interval, fetched_at)?;
-        let mut observations = Vec::with_capacity(candles.len());
-        for candle in candles.into_iter().filter(|candle| candle.completed).rev() {
-            let content_digest = crate::contracts::observation_digest(&candle)?;
-            observations.push(crate::contracts::CandleObservation {
-                id: crate::contracts::ObservationId::from_seed(content_digest.as_str()),
-                candle,
-                content_digest,
-                raw_object_ids: vec![published.object.id.clone()],
-                constituent_ids: Vec::new(),
-            });
-        }
-        Ok((published.object, observations))
+        Ok((response, fetched_at))
     }
 
     /// Bounded collection request. Waiting only occurs in the single job runner;
@@ -554,7 +410,7 @@ impl UpbitClient {
     }
 }
 
-fn http_error(status: u16, hash: &str, raw_file: Option<&str>) -> LabError {
+pub(crate) fn http_error(status: u16, hash: &str, raw_file: Option<&str>) -> LabError {
     let detail = format!(
         "upbit HTTP {status}; raw_sha256={hash}; raw_file={}",
         raw_file.unwrap_or("disabled")
@@ -587,7 +443,10 @@ async fn read_body(mut response: reqwest::Response) -> Result<Vec<u8>, LabError>
     Ok(bytes)
 }
 
-fn validate_continuity(candles: &[CandleRecord], interval: CandleInterval) -> Result<(), LabError> {
+pub(crate) fn validate_continuity(
+    candles: &[CandleRecord],
+    interval: CandleInterval,
+) -> Result<(), LabError> {
     for pair in candles.windows(2) {
         let distance = pair[0].open_time_utc.0 - pair[1].open_time_utc.0;
         if distance != interval.duration() {
@@ -607,7 +466,7 @@ fn validate_continuity(candles: &[CandleRecord], interval: CandleInterval) -> Re
 ///
 /// [`LabError::ContractParse`] on malformed JSON, mismatched market codes or
 /// out-of-contract numeric literals.
-fn parse_candle_bytes(
+pub(crate) fn parse_candle_bytes(
     raw: &[u8],
     market: &MarketId,
     interval: CandleInterval,

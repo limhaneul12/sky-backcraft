@@ -1,5 +1,5 @@
 use super::*;
-use crate::contracts::CandleInterval;
+use crate::contracts::{CandleInterval, ContentHash};
 
 /// `SYNTHETIC_TEST_ONLY` fixture in `Upbit` wire shape; newest candle
 /// first, still forming at `04:30Z` (its close is `05:00Z`).
@@ -112,14 +112,14 @@ fn rejected_response_preserves_raw_bytes() -> Result<(), Box<dyn std::error::Err
             let mut client = UpbitClient::new()?;
             client.base_url = format!("http://{address}");
             client.http = reqwest::Client::builder().no_proxy().build()?;
-            let result = client
-                .fetch_completed_candles(
-                    &MarketId::parse_upbit("KRW-BTC")?,
-                    CandleInterval::H1,
-                    ProbeCount::default(),
-                    Some(&database),
-                )
-                .await;
+            let result = crate::ingest::fetch_completed_candles(
+                &client,
+                &MarketId::parse_upbit("KRW-BTC")?,
+                CandleInterval::H1,
+                ProbeCount::default(),
+                Some(&database),
+            )
+            .await;
             let _ = stop.send(());
             server.await??;
             if expected == "OK" {
@@ -132,15 +132,14 @@ fn rejected_response_preserves_raw_bytes() -> Result<(), Box<dyn std::error::Err
             }
             // sec=0 (not deprecated min) prevents the next probe on any clone.
             assert!(matches!(
-                client
-                    .clone()
-                    .fetch_completed_candles(
-                        &MarketId::parse_upbit("KRW-BTC")?,
-                        CandleInterval::H1,
-                        ProbeCount::default(),
-                        None
-                    )
-                    .await,
+                crate::ingest::fetch_completed_candles(
+                    &client.clone(),
+                    &MarketId::parse_upbit("KRW-BTC")?,
+                    CandleInterval::H1,
+                    ProbeCount::default(),
+                    None
+                )
+                .await,
                 Err(LabError::RateLimited(_))
             ));
             let directory = root
@@ -200,17 +199,27 @@ async fn shared_probe_admission_rejects_without_queueing() -> Result<(), LabErro
     let market = MarketId::parse_upbit("KRW-BTC")?;
     let mut in_flight = client.next_probe.lock().await;
     assert!(matches!(
-        clone
-            .fetch_completed_candles(&market, CandleInterval::H1, ProbeCount::default(), None)
-            .await,
+        crate::ingest::fetch_completed_candles(
+            &clone,
+            &market,
+            CandleInterval::H1,
+            ProbeCount::default(),
+            None
+        )
+        .await,
         Err(LabError::CapacityExceeded(_))
     ));
     *in_flight = Instant::now() + Duration::from_secs(60);
     drop(in_flight);
     assert!(matches!(
-        clone
-            .fetch_completed_candles(&market, CandleInterval::H1, ProbeCount::default(), None)
-            .await,
+        crate::ingest::fetch_completed_candles(
+            &clone,
+            &market,
+            CandleInterval::H1,
+            ProbeCount::default(),
+            None
+        )
+        .await,
         Err(LabError::RateLimited(_))
     ));
     Ok(())

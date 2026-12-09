@@ -530,16 +530,15 @@ impl PublicMarketFeed {
             self.with_cache(|cache| cache.seed_accepted_observation(&subscription, observation))?;
         }
         if websocket_type_for_interval(interval).is_none() {
-            let (rest_raw, page_observations) = match self
-                .client
-                .poll_paper_observation_page(
-                    market,
-                    interval,
-                    requested_to,
-                    cancellation,
-                    &self.database,
-                )
-                .await
+            let (rest_raw, page_observations) = match crate::ingest::poll_paper_observation_page(
+                &self.client,
+                market,
+                interval,
+                requested_to,
+                cancellation,
+                &self.database,
+            )
+            .await
             {
                 Ok(result) => result,
                 Err(error) => {
@@ -657,16 +656,15 @@ impl PublicMarketFeed {
             return Ok((raw, cached_rows));
         }
 
-        let (rest_raw, page_observations) = match self
-            .client
-            .poll_paper_observation_page(
-                market,
-                interval,
-                requested_to,
-                cancellation,
-                &self.database,
-            )
-            .await
+        let (rest_raw, page_observations) = match crate::ingest::poll_paper_observation_page(
+            &self.client,
+            market,
+            interval,
+            requested_to,
+            cancellation,
+            &self.database,
+        )
+        .await
         {
             Ok(result) => result,
             Err(error) => {

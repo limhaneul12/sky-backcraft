@@ -3996,11 +3996,14 @@ impl JobService {
             feed.ensure_ready(market, interval)?;
             return Ok(observations);
         }
-        let (_, observations) = self
-            .inner
-            .upbit
-            .poll_paper_observations(market, interval, count, &self.inner.database)
-            .await?;
+        let (_, observations) = crate::ingest::poll_paper_observations(
+            &self.inner.upbit,
+            market,
+            interval,
+            count,
+            &self.inner.database,
+        )
+        .await?;
         Ok(observations)
     }
 

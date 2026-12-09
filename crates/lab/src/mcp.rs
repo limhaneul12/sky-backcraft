@@ -2071,10 +2071,14 @@ impl LabMcpService {
             CandleInterval::parse_code(&params.interval).map_err(|error| invalid_params(&error))?;
         let database =
             (params.save_raw && !self.exposure.public_no_auth()).then_some(&self.database);
-        match self
-            .upbit
-            .fetch_completed_candles(&market, interval, params.count, database)
-            .await
+        match crate::ingest::fetch_completed_candles(
+            &self.upbit,
+            &market,
+            interval,
+            params.count,
+            database,
+        )
+        .await
         {
             Ok(report) => text_result(&report),
             Err(error) => tool_error(&error),

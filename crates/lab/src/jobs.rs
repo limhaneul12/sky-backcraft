@@ -986,7 +986,7 @@ impl JobService {
         check_cancel(cancellation)?;
         match &job.payload {
             JobPayload::Collect { request } => {
-                let dataset = crate::collection::prepare_collection(
+                let dataset = crate::ingest::prepare_collection(
                     &self.inner.upbit,
                     &self.inner.database,
                     request.clone(),

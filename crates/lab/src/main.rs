@@ -83,7 +83,7 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
             let result = runtime()?.block_on(async {
                 let cancellation = tokio_util::sync::CancellationToken::new();
                 let snapshot =
-                    spot_lab::collection::collect(&client, &owner.handle(), request, &cancellation)
+                    spot_lab::ingest::collect(&client, &owner.handle(), request, &cancellation)
                         .await?;
                 println!(
                     "{}",
@@ -1753,9 +1753,14 @@ async fn run_probe(
     client: UpbitClient,
     database: Option<DatabaseHandle>,
 ) -> Result<(), LabError> {
-    let report = client
-        .fetch_completed_candles(&market, interval, completed_count, database.as_ref())
-        .await?;
+    let report = spot_lab::ingest::fetch_completed_candles(
+        &client,
+        &market,
+        interval,
+        completed_count,
+        database.as_ref(),
+    )
+    .await?;
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }

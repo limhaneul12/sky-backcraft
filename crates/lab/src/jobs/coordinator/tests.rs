@@ -656,9 +656,14 @@ async fn coordinator_bootstraps_cold_mtf_feed_keys_when_durable_candles_are_alre
     let rest_client = UpbitClient::synthetic_local(&rest_fixture.base_url)?;
     let market = MarketId::parse_upbit("KRW-BTC")?;
     let preexisting_count = ProbeCount::try_from(199_u32)?;
-    let (raw, observations) = rest_client
-        .poll_paper_observations(&market, CandleInterval::H1, preexisting_count, &database)
-        .await?;
+    let (raw, observations) = crate::ingest::poll_paper_observations(
+        &rest_client,
+        &market,
+        CandleInterval::H1,
+        preexisting_count,
+        &database,
+    )
+    .await?;
     database
         .call("seed_preexisting_h1_candles", move |store| {
             store.reconcile_running_paper_sessions(&[(raw, observations)], UtcTimestamp::now())
@@ -1046,7 +1051,7 @@ async fn real_runtime_completes_walk_forward_and_reuses_content_stable_plans()
     let database = owner.handle();
     let server = start_fixture(false).await?;
     let client = UpbitClient::synthetic_local(&server.base_url)?;
-    let dataset = crate::collection::collect(
+    let dataset = crate::ingest::collect(
         &client,
         &database,
         collection_request("runtime-dataset"),
@@ -1130,7 +1135,7 @@ async fn all_unavailable_fold_freezes_no_winner_and_runtime_keeps_processing()
     let database = owner.handle();
     let server = start_fixture(false).await?;
     let client = UpbitClient::synthetic_local(&server.base_url)?;
-    let dataset = crate::collection::collect(
+    let dataset = crate::ingest::collect(
         &client,
         &database,
         collection_request("blocked-dataset"),
@@ -1202,7 +1207,7 @@ async fn saturated_queue_defers_suite_without_mutating_case_or_stopping_runtime(
     let database = owner.handle();
     let fixture = start_fixture(false).await?;
     let fixture_client = UpbitClient::synthetic_local(&fixture.base_url)?;
-    let dataset = crate::collection::collect(
+    let dataset = crate::ingest::collect(
         &fixture_client,
         &database,
         collection_request("queue-fixture-dataset"),
@@ -1580,7 +1585,7 @@ async fn real_runtime_runs_shared_capital_portfolio_and_publishes_ledger()
         completed_only: true,
     };
     let dataset =
-        crate::collection::collect(&client, &database, request, &CancellationToken::new()).await?;
+        crate::ingest::collect(&client, &database, request, &CancellationToken::new()).await?;
     assert_eq!(dataset.manifest.status, DatasetStatus::Ready);
     let runtime = JobRuntime::start(
         database.clone(),

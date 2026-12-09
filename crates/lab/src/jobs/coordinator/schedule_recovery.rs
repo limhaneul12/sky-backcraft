@@ -115,11 +115,14 @@ impl JobService {
             Err(error) => return ProbeOutcome::Failed(super::super::failure_record(&error)),
         };
         for (index, market) in record.request.markets.iter().enumerate() {
-            let result = self
-                .inner
-                .upbit
-                .fetch_completed_candles(market, record.request.interval, count, None)
-                .await;
+            let result = crate::ingest::fetch_completed_candles(
+                &self.inner.upbit,
+                market,
+                record.request.interval,
+                count,
+                None,
+            )
+            .await;
             let outcome = probe_result(result, target, market.code().as_str());
             if !matches!(&outcome, ProbeOutcome::Ready) {
                 return outcome;

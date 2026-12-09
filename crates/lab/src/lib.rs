@@ -7,6 +7,7 @@ pub mod control_services;
 pub use backcraft_contracts as contracts;
 pub mod engine;
 pub mod evidence;
+pub mod ingest;
 pub mod jobs;
 mod market;
 pub mod market_data;

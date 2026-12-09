@@ -90,7 +90,7 @@ impl JobService {
                                 "paper feed-gap recovery fetch cancelled".into(),
                             ));
                         }
-                        result = self.inner.upbit.poll_paper_observations(
+                        result = crate::ingest::poll_paper_observations(&self.inner.upbit,
                             &requirement.market,
                             requirement.interval,
                             count,
@@ -486,16 +486,14 @@ impl JobService {
         let mut probes = std::collections::BTreeMap::new();
         for market in &record.request.markets {
             let outcome =
-                match self
-                    .inner
-                    .upbit
-                    .fetch_completed_candles(
-                        market,
-                        record.request.interval,
-                        ProbeCount::try_from(1)?,
-                        None,
-                    )
-                    .await
+                match crate::ingest::fetch_completed_candles(
+                    &self.inner.upbit,
+                    market,
+                    record.request.interval,
+                    ProbeCount::try_from(1)?,
+                    None,
+                )
+                .await
                 {
                     Ok(report) => SourceProbeResult {
                         attempted: true,
@@ -955,11 +953,15 @@ impl JobService {
                     }
                 }
             } else {
-                self.inner
-                    .upbit
-                    .poll_paper_observations(&req.market, req.interval, count, &self.inner.database)
-                    .await
-                    .ok()
+                crate::ingest::poll_paper_observations(
+                    &self.inner.upbit,
+                    &req.market,
+                    req.interval,
+                    count,
+                    &self.inner.database,
+                )
+                .await
+                .ok()
             };
             if let Some(batch) = batch {
                 batches.push(batch);
