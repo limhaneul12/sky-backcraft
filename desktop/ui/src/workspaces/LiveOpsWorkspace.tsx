@@ -29,7 +29,8 @@ import {
   derivePositionManagement,
 } from '@/lib/liveops/positionManagement';
 import { adaptGateModel } from '@/lib/liveops/readiness';
-import { adaptRoster } from '@/lib/liveops/roster';
+import { adaptRoster, markSendUnverified } from '@/lib/liveops/roster';
+import { bundleSendReading, deriveSendBadge, sendValueOf, shellSendReading } from '@/lib/liveops/sendState';
 import { adaptResolvedConditions } from '@/lib/liveops/trace';
 import { useWorkbench, type EvidenceDecisionData } from '@/state/workbench';
 import {
@@ -40,6 +41,7 @@ import {
 import { EvidenceLine } from '@/components/ui/EvidenceLine';
 import { deriveQueryStatus, QueryState } from '@/components/ui/QueryState';
 import { useNow } from '@/components/ui/RelativeTime';
+import { useControlSnapshot } from '@/components/GlobalAuthorityBanner';
 import {
   ACK_CONFIRMATION,
   AckNotSentError,
@@ -193,10 +195,23 @@ export function LiveOpsWorkspace() {
   ]);
 
   const effectiveKstDate = kstDateOverride ?? bundle?.server_kst_date ?? '';
-  const liveSendEnabled = bundle ? bundle.live_send_enabled : null;
-  const emergencyLatched = bundle ? bundle.emergency_latched : false;
+  // The bundle's plain `live_send_enabled` is false when no control service answered, so it is
+  // never read here. The badge reconciles the bundle's control projections with the shell's own
+  // control read (the top chip) and shows both when they disagree.
+  const shellControl = useControlSnapshot(nowMs);
+  const sendBadge = deriveSendBadge({
+    latched: bundle?.emergency_latched === true || shellControl.emergencyLatched,
+    bundle: bundleSendReading(bundle, controlFreshness, bundleQuery.dataUpdatedAt > 0 ? bundleQuery.dataUpdatedAt : null),
+    shell: shellSendReading(shellControl),
+    nowMs,
+  });
+  const liveSendEnabled = sendValueOf(sendBadge);
+  const sendUnsettled = sendBadge.kind === 'unknown' || sendBadge.kind === 'disagree';
 
-  const rosterRows = useMemo(() => adaptRoster(bundle?.roster), [bundle?.roster]);
+  const rosterRows = useMemo(() => {
+    const rows = adaptRoster(bundle?.roster);
+    return sendUnsettled ? rows.map(markSendUnverified) : rows;
+  }, [bundle?.roster, sendUnsettled]);
   const activeSession = bundle?.active_session ?? null;
 
   const activeRosterRow = useMemo(() => {
@@ -216,10 +231,13 @@ export function LiveOpsWorkspace() {
             session: activeSession,
             nowMs,
             ...controlInputsFromBundle(bundle, activeSession),
+            // The reconciled switch value: unknown while the reads are missing or disagree.
+            liveSendEnabled,
+            emergencyLatched: bundle.emergency_latched || shellControl.emergencyLatched,
             viewStale: controlFreshness.isStale || controlFreshness.kind === 'FAILED',
           })
         : null,
-    [activeSession, bundle, controlFreshness.isStale, controlFreshness.kind, nowMs],
+    [activeSession, bundle, controlFreshness.isStale, controlFreshness.kind, liveSendEnabled, nowMs, shellControl.emergencyLatched],
   );
 
   // Reset decision selection when switching to a different active session
@@ -846,16 +864,25 @@ export function LiveOpsWorkspace() {
           <div className="flex items-center gap-2 min-w-0">
             <ShieldCheck className="w-4 h-4 text-[var(--primary)] shrink-0" />
             <h1 className="text-section font-semibold truncate">실투자 (Upbit 실계좌 LIVE)</h1>
+            <span data-testid="send-badge" data-kind={sendBadge.kind} className="inline-flex">
             <StatusBadge
-              tone={emergencyLatched ? 'err' : liveSendEnabled ? 'warn' : 'muted'}
+              tone={sendBadge.tone}
+              glyph={sendBadge.kind === 'unknown' || sendBadge.kind === 'disagree' ? 'unknown' : undefined}
               mono={false}
             >
-              {emergencyLatched
-                ? '긴급 정지 발동'
-                : liveSendEnabled
-                  ? 'LIVE · 실주문 전송 ON'
-                  : 'LIVE · 실주문 전송 OFF'}
+              {sendBadge.kind === 'unknown' || sendBadge.kind === 'disagree'
+                ? `LIVE · ${sendBadge.label}`
+                : sendBadge.label}
             </StatusBadge>
+            </span>
+            {sendBadge.detail ? (
+              <span data-testid="send-badge-detail" className={`min-w-0 truncate text-caption ${
+                  sendBadge.kind === 'disagree' ? 'text-[var(--warn)] font-semibold' : 'text-[var(--muted-foreground)]'
+                }`}
+              >
+                {sendBadge.detail}
+              </span>
+            ) : null}
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             {activeSession && activeTab !== 'account' ? (

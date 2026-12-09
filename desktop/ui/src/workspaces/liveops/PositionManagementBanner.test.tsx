@@ -50,6 +50,15 @@ describe('PositionManagementBanner', () => {
     expect(items[1]).toHaveTextContent('켜기만으로는');
   });
 
+  it('does not read as managed when the switch and admission state have no read', () => {
+    renderBanner(heldSession(), { liveSendEnabled: null, orderAdmissionBlocked: null });
+    expect(screen.getByTestId('position-management')).toHaveAttribute('data-status', 'at-risk');
+    const text = screen.getByRole('status').textContent ?? '';
+    expect(text).toContain('전송 스위치 상태를 확인하지 못했습니다');
+    expect(text).toContain('주문 승인 상태를 확인하지 못했습니다');
+    expect(text).not.toContain('꺼져 있습니다');
+  });
+
   it('shows the raw code of an admission block it cannot interpret', () => {
     renderBanner(withAccount(heldSession(), { admissionBlockReasons: ['SOME_FUTURE_BLOCK'] }));
     expect(screen.getByRole('alert')).toHaveTextContent('SOME_FUTURE_BLOCK');

@@ -53,6 +53,12 @@ export function EmergencyStopModal() {
     () => (Array.isArray(sessionItems) ? liveHeldPositions(sessionItems) : null),
     [sessionItems],
   );
+  // "None" needs the whole list. A list the server says is cut short, or does not say is whole, can
+  // only report the positions it contains.
+  const listTotal = sessionsQuery.data?.total_count;
+  const listReturned = sessionsQuery.data?.returned_count;
+  const listComplete =
+    typeof listTotal === 'number' && typeof listReturned === 'number' && listTotal <= listReturned;
   const positionsUnreadable = sessionsQuery.isError || (sessionsQuery.data !== undefined && !Array.isArray(sessionItems));
 
   const handleEmergencyStop = async () => {
@@ -149,8 +155,13 @@ export function EmergencyStopModal() {
                   : '세션 목록을 읽는 중입니다…'}
               </p>
             ) : positions.length === 0 ? (
-              <p className="text-caption text-[var(--muted-foreground)]">세션 목록에서 확인된 보유 포지션이 없습니다.</p>
+              <p data-testid="estop-positions-none" className="text-caption text-[var(--muted-foreground)]">
+                {listComplete
+                  ? '세션 목록에서 확인된 보유 포지션이 없습니다.'
+                  : '읽은 세션 목록에는 보유 포지션이 없지만, 목록이 전부인지 확인되지 않았습니다. 보유 포지션은 업비트에서 직접 확인하세요.'}
+              </p>
             ) : (
+              <>
               <ul className="text-caption num space-y-0.5">
                 {positions.slice(0, MAX_LISTED_POSITIONS).map((row) => (
                   <li key={row.key} className="flex justify-between gap-3">
@@ -168,6 +179,12 @@ export function EmergencyStopModal() {
                   <li className="text-[var(--muted-foreground)]">외 {positions.length - MAX_LISTED_POSITIONS}개</li>
                 ) : null}
               </ul>
+              {listComplete ? null : (
+                <p data-testid="estop-positions-incomplete" className="text-caption text-[var(--warn)]">
+                  세션 목록이 전부인지 확인되지 않았습니다. 여기에 없는 보유 포지션이 있을 수 있습니다.
+                </p>
+              )}
+              </>
             )}
           </div>
 

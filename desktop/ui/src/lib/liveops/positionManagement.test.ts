@@ -71,6 +71,33 @@ describe('derivePositionManagement', () => {
     expect(codes(result)).toEqual(['SEND_SWITCH_OFF']);
   });
 
+  it('is not managed when the switch or admission state has no read: unknown is a risk, not a pass', () => {
+    const noSwitch = derive(heldSession(), { liveSendEnabled: null });
+    expect(noSwitch.status).toBe('at-risk');
+    expect(codes(noSwitch)).toEqual(['SEND_SWITCH_UNKNOWN']);
+    const noAdmission = derive(heldSession(), { orderAdmissionBlocked: null });
+    expect(noAdmission.status).toBe('at-risk');
+    expect(codes(noAdmission)).toEqual(['ADMISSION_UNKNOWN']);
+    const neither = derive(heldSession(), { liveSendEnabled: null, orderAdmissionBlocked: null });
+    expect(codes(neither)).toEqual(['SEND_SWITCH_UNKNOWN', 'ADMISSION_UNKNOWN']);
+  });
+
+  it('keeps off and paused as unmanaged, which is stronger than unknown', () => {
+    expect(derive(heldSession(), { liveSendEnabled: false }).status).toBe('unmanaged');
+    expect(derive(heldSession(), { orderAdmissionBlocked: true }).status).toBe('unmanaged');
+  });
+
+  it('says nothing about the switch for a flat position, and names only the policy when it is off', () => {
+    const flat = derive(heldSession({}, { baseTotal: '0' }), { liveSendEnabled: null });
+    expect(flat.status).toBe('flat');
+    expect(codes(flat)).toEqual([]);
+    const policyOff = derive(withAccount(heldSession(), { admissionBlockReasons: ['LIVE_TRADING_DISABLED'] }), {
+      liveSendEnabled: null,
+      orderAdmissionBlocked: null,
+    });
+    expect(codes(policyOff)).toEqual(['LIVE_POLICY_OFF']);
+  });
+
   it('is unmanaged when account-wide order admission is paused', () => {
     const result = derive(heldSession(), { orderAdmissionBlocked: true });
     expect(result.status).toBe('unmanaged');

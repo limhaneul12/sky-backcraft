@@ -52,6 +52,7 @@ export function labelOfSessionState(state: AutomationSessionState | string): str
 
 /**
  * Product invariant: LIVE must never appear alone — always paired with send gate state.
+ * `null`/`undefined` means the switch has no current read and is worded as unknown, never as OFF.
  */
 export function labelOfSessionMode(
   mode: AutomationSessionMode,
@@ -63,7 +64,11 @@ export function labelOfSessionMode(
   if (liveSendEnabled === true) {
     return 'LIVE · 전송 ON';
   }
-  return 'LIVE · 전송 OFF';
+  if (liveSendEnabled === false) {
+    return 'LIVE · 전송 OFF';
+  }
+  // No current read: the switch is unknown, which is not the same as off.
+  return 'LIVE · 전송 미확인';
 }
 
 export function labelOfOrderState(state: AutomationOrderState | string): string {

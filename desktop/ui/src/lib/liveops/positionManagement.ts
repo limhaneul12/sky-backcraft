@@ -50,7 +50,9 @@ export type ManagementReasonCode =
   | 'SESSION_STATE_UNRECOGNISED'
   | 'LIVE_POLICY_OFF'
   | 'SEND_SWITCH_OFF'
+  | 'SEND_SWITCH_UNKNOWN'
   | 'ADMISSION_PAUSED'
+  | 'ADMISSION_UNKNOWN'
   | 'EMERGENCY_LATCHED'
   | 'LIVE_GRANT_INACTIVE'
   | 'EXIT_ORDERS_BLOCKED'
@@ -319,7 +321,11 @@ export function derivePositionManagement(input: ManagementInputs): PositionManag
   if (live) {
     if (policyOff) reasons.add('LIVE_POLICY_OFF', 'unmanaged');
     else if (input.liveSendEnabled === false) reasons.add('SEND_SWITCH_OFF', 'unmanaged');
+    // A switch or admission state that has no current read is neither off nor on. It cannot make
+    // a held position "managed", so it is named as a risk instead of being left out.
+    else if (input.liveSendEnabled == null) reasons.add('SEND_SWITCH_UNKNOWN', 'at-risk');
     if (input.orderAdmissionBlocked === true) reasons.add('ADMISSION_PAUSED', 'unmanaged');
+    else if (!policyOff && input.orderAdmissionBlocked == null) reasons.add('ADMISSION_UNKNOWN', 'at-risk');
     if (risk && risk.risk.live_grant_active === false) reasons.add('LIVE_GRANT_INACTIVE', 'unmanaged');
   }
 
@@ -718,6 +724,14 @@ const REASON_COPY: Record<ManagementReasonCode, ReasonEntry> = {
       'none',
       '전송 스위치는 상단의 실주문 전송 칩에서 바꿉니다. 켜기만으로는 세션이나 계좌 주문 승인이 재개되지 않으므로 두 상태도 함께 확인하세요',
     ),
+  }),
+  SEND_SWITCH_UNKNOWN: () => ({
+    sentence: '전송 스위치 상태를 확인하지 못했습니다 (읽지 못했거나 두 읽기가 서로 다릅니다)',
+    remedy: remedy('refresh', '켜져 있는지 꺼져 있는지 모르는 상태입니다. 상단의 실주문 전송 칩과 이 화면의 값이 같아질 때까지 보호되고 있다고 보지 마세요'),
+  }),
+  ADMISSION_UNKNOWN: () => ({
+    sentence: '계좌 전체의 주문 승인 상태를 확인하지 못했습니다',
+    remedy: remedy('refresh', '거래 제어 상태를 읽을 때까지 주문이 나가는지 알 수 없습니다'),
   }),
   ADMISSION_PAUSED: () => ({
     sentence: '계좌 전체의 주문 승인이 정지되어 있습니다',

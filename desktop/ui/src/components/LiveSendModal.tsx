@@ -113,8 +113,14 @@ export function LiveSendModal() {
             <div className="flex items-center justify-between">
               <span className="font-semibold">현재 전송 게이트 상태</span>
               <div className="flex items-center gap-1.5">
-                <StatusBadge tone={status?.live_trading_enabled ? 'err' : 'muted'}>
-                  {status?.live_trading_enabled ? 'LIVE ORDER SENDING: ON' : 'LIVE ORDER SENDING: OFF'}
+                <StatusBadge tone={status ? (status.live_trading_enabled ? 'err' : 'muted') : 'unknown'}>
+                  {status
+                    ? status.live_trading_enabled
+                      ? `LIVE ORDER SENDING: ON${statusQuery.isError ? ' (마지막 확인값 · 갱신 실패)' : ''}`
+                      : `LIVE ORDER SENDING: OFF${statusQuery.isError ? ' (마지막 확인값 · 갱신 실패)' : ''}`
+                    : statusQuery.isError
+                      ? 'LIVE ORDER SENDING: 조회 실패'
+                      : 'LIVE ORDER SENDING: 확인 중'}
                 </StatusBadge>
                 <button
                   type="button"
@@ -179,7 +185,11 @@ export function LiveSendModal() {
             </div>
           ) : null}
 
-          {!status?.live_trading_enabled ? (
+          {!status ? (
+            <p data-testid="send-switch-unread" className="text-caption text-[var(--muted-foreground)] pt-1">
+              전송 스위치 상태를 읽기 전에는 켜거나 끌 수 없습니다. 지금 상태를 알 수 없으며 꺼져 있다는 뜻이 아닙니다.
+            </p>
+          ) : !status.live_trading_enabled ? (
             <div className="space-y-2 pt-1">
               <label className="block text-caption text-[var(--muted-foreground)]">
                 활성화하려면 정확히{' '}

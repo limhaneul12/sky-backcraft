@@ -92,3 +92,24 @@ export function rosterDensity(count: number): RosterDensityConfig {
   }
   return { density: 'compact', lines: 1, rowHeightPx: 32 };
 }
+
+const BACKEND_SEND_OFF = 'LIVE · 전송 OFF';
+const SEND_UNVERIFIED = 'LIVE · 전송 미확인';
+
+/**
+ * The roster's mode label is worded by the server from a plain boolean that is `false` when no
+ * control service answered. When this screen has no current, undisputed read of the switch, a
+ * LIVE row that says OFF is replaced by the unverified wording; ON and MOCK rows are untouched.
+ */
+export function markSendUnverified(row: RosterRowModel): RosterRowModel {
+  const view = row.statusView;
+  if (!view.modeLabel.includes(BACKEND_SEND_OFF) && !view.combinedLabel.includes(BACKEND_SEND_OFF)) return row;
+  return {
+    ...row,
+    statusView: {
+      ...view,
+      modeLabel: view.modeLabel.split(BACKEND_SEND_OFF).join(SEND_UNVERIFIED),
+      combinedLabel: view.combinedLabel.split(BACKEND_SEND_OFF).join(SEND_UNVERIFIED),
+    },
+  };
+}
