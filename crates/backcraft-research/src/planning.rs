@@ -492,6 +492,19 @@ fn data_reasons(
     }
 
     // Check cross-interval and cross-market indicator sources
+    source_stream_reasons(spec, datasets, source_requirements, &mut reasons)?;
+
+    Ok(reasons)
+}
+
+/// Blocked reasons for the cross-interval and cross-market indicator
+/// source streams over their causal windows.
+fn source_stream_reasons(
+    spec: &ExperimentSpec,
+    datasets: &[DatasetSnapshot],
+    source_requirements: &[(MarketId, CandleInterval, usize)],
+    reasons: &mut Vec<String>,
+) -> Result<(), LabError> {
     for (source_market, source_interval, source_warmup) in source_requirements {
         let source_needed = backcraft_engine::policy_engine::source_causal_range(
             spec.range,
@@ -499,7 +512,7 @@ fn data_reasons(
             *source_interval,
             *source_warmup,
         )?;
-        check_prepared_stream(
+        let source_rows = check_prepared_stream(
             datasets,
             source_market,
             *source_interval,
@@ -507,11 +520,34 @@ fn data_reasons(
                 source_needed,
                 spec.range.start(),
             ),
-            &mut reasons,
+            reasons,
         );
+        // Like decision bars, source bars are fed to their indicator without
+        // provider coverage, so a hole a no-trade span covers still stops the
+        // run. Every prepared source bar closes by the last decision and is fed.
+        if let Some((close, open)) = source_rows
+            .as_deref()
+            .and_then(backcraft_engine::policy_engine::first_stream_gap)
+        {
+            push_reason(
+                reasons,
+                format!(
+                    "BLOCKED_DATA[DATA_GAP]: market={source_market} interval={source_interval:?} window=[{}..{}) - indicator source stream is not continuous: {}; an indicator reading this source needs contiguous source bars through its {source_warmup}-bar warm-up, so choose a range whose source window excludes this span",
+                    source_needed.start(),
+                    source_needed.end(),
+                    backcraft_engine::policy_engine::describe_missing_bars(
+                        datasets,
+                        &source_market.code(),
+                        *source_interval,
+                        close,
+                        open,
+                    ),
+                ),
+            );
+        }
     }
 
-    Ok(reasons)
+    Ok(())
 }
 
 /// Prepare one stream as the engine will, recording a blocked reason on
@@ -602,6 +638,7 @@ mod tests {
 
     mod decision_warmup_gap;
     mod latency_warning;
+    mod source_stream_gap;
 
     fn sample_spec(capital_mode: Option<CapitalMode>) -> ExperimentSpec {
         let now = UtcTimestamp::now();
