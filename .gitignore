@@ -53,3 +53,5 @@ __pycache__/
 /desktop/ui/node_modules/
 /desktop/ui/dist/
 /desktop/src-tauri/target/
+.claude/
+.codex/
