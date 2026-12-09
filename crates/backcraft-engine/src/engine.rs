@@ -870,7 +870,7 @@ pub struct EngineState {
     pub(crate) strategy: StrategyBinding,
     pub account: Account,
     pub seq: u64,
-    pub record_count: usize,
+    record_count: usize,
     pub signals: Vec<SignalRecord>,
     pub orders: Vec<OrderRecord>,
     pub order_events: Vec<OrderRecord>,
@@ -878,10 +878,72 @@ pub struct EngineState {
     pub episodes: Vec<EpisodeRecord>,
     pub(crate) active_episode: Option<ActiveEpisode>,
     pub marks: Vec<AccountMark>,
-    pub last_target: Weight,
+    last_target: Weight,
+}
+
+/// Every record an [`EngineState`] produced since its last drain.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct EngineRecords {
+    pub signals: Vec<SignalRecord>,
+    pub orders: Vec<OrderRecord>,
+    pub order_events: Vec<OrderRecord>,
+    pub fills: Vec<FillRecord>,
+    pub marks: Vec<AccountMark>,
+    pub episodes: Vec<EpisodeRecord>,
 }
 
 impl EngineState {
+    /// Records produced since the last drain, counted against the run limit.
+    #[must_use]
+    pub fn record_count(&self) -> usize {
+        self.record_count
+    }
+
+    /// Target weight of the most recent decision.
+    #[must_use]
+    pub fn last_target(&self) -> Weight {
+        self.last_target
+    }
+
+    /// Remember the target weight a decision aimed for.
+    pub fn record_decision_target(&mut self, target: Weight) {
+        self.last_target = target;
+    }
+
+    /// Take back the mark recorded last and restart the record count, so a
+    /// caller can keep that mark outside the drained records (the paper
+    /// session's initial mark).
+    pub fn take_unrecorded_mark(&mut self) -> Option<AccountMark> {
+        let mark = self.marks.pop();
+        self.record_count = 0;
+        mark
+    }
+
+    /// Drop the open-order projections, hand over the order events not yet
+    /// drained and restart the record count (paper lifecycle cancellation).
+    pub fn take_lifecycle_cancellations(&mut self) -> Vec<OrderRecord> {
+        self.orders.clear();
+        let cancelled = std::mem::take(&mut self.order_events);
+        self.record_count = 0;
+        cancelled
+    }
+
+    /// Hand over every record produced since the last drain and restart the
+    /// record count.
+    pub fn drain_records(&mut self) -> EngineRecords {
+        let records = EngineRecords {
+            signals: std::mem::take(&mut self.signals),
+            orders: std::mem::take(&mut self.orders),
+            order_events: std::mem::take(&mut self.order_events),
+            fills: std::mem::take(&mut self.fills),
+            marks: std::mem::take(&mut self.marks),
+            episodes: std::mem::take(&mut self.episodes),
+        };
+        self.record_count = 0;
+        records
+    }
+
     /// Start an empty engine state for one admitted model.
     ///
     /// # Errors

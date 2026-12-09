@@ -1111,7 +1111,7 @@ impl PaperMarketCheckpoint {
                     MarkKind::ExecutionClose,
                     bar.candle.close,
                     bar.id.clone(),
-                    self.engine_state.last_target,
+                    self.engine_state.last_target(),
                     bar.candle.close_time_utc,
                 )?;
                 self.mark_benchmark(bar.candle.close)?;
@@ -1370,7 +1370,7 @@ impl PaperMarketCheckpoint {
                     MarkKind::ExecutionClose,
                     prev.candle.close,
                     prev.id.clone(),
-                    self.engine_state.last_target,
+                    self.engine_state.last_target(),
                     now,
                 )?;
                 self.mark_benchmark(prev.candle.close)?;
@@ -1490,7 +1490,7 @@ impl PaperMarketCheckpoint {
                             self.engine_state.signals[signal_index].outcome =
                                 SignalOutcome::OrderUnfilled;
                         }
-                        self.engine_state.last_target = target;
+                        self.engine_state.record_decision_target(target);
                         self.engine_state.process_pending_at(
                             &mut self.pending,
                             bar,
@@ -1511,11 +1511,10 @@ impl PaperMarketCheckpoint {
                 Weight::new(Decimal::ZERO)?,
                 bar.candle.open_time_utc,
             )?;
-            if let Some(mark) = self.engine_state.marks.pop() {
+            if let Some(mark) = self.engine_state.take_unrecorded_mark() {
                 self.initial_mark = Some(mark.clone());
                 self.latest_mark = Some(mark);
             }
-            self.engine_state.record_count = 0;
         }
 
         // Determine whether `bar` itself is still a pre-evaluation warmup bar or an eligible decision bar.
@@ -1579,10 +1578,7 @@ impl PaperMarketCheckpoint {
             self.engine_state
                 .cancel_pending(&pending, at, ReasonCode::Cancelled)?;
         }
-        self.engine_state.orders.clear();
-        let cancelled = std::mem::take(&mut self.engine_state.order_events);
-        self.engine_state.record_count = 0;
-        Ok(cancelled)
+        Ok(self.engine_state.take_lifecycle_cancellations())
     }
 
     /// Update the market freshness status relative to `now_utc`.
@@ -2103,13 +2099,15 @@ impl PaperMarketCheckpoint {
         content_digest: ContentHash,
         source_event_at: UtcTimestamp,
     ) -> PendingPaperEvent {
-        let signals = std::mem::take(&mut self.engine_state.signals);
-        let orders = std::mem::take(&mut self.engine_state.orders);
-        let order_events = std::mem::take(&mut self.engine_state.order_events);
-        let fills = std::mem::take(&mut self.engine_state.fills);
-        let account_marks = std::mem::take(&mut self.engine_state.marks);
-        let episodes = std::mem::take(&mut self.engine_state.episodes);
-        self.engine_state.record_count = 0;
+        let backcraft_engine::engine::EngineRecords {
+            signals,
+            orders,
+            order_events,
+            fills,
+            marks: account_marks,
+            episodes,
+            ..
+        } = self.engine_state.drain_records();
 
         self.signal_count = self
             .signal_count
