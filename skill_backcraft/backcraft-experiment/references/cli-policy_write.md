@@ -50,6 +50,10 @@ in your own environment use the values in your responses.
   `cost_return_bps`, `net_unrealized_return_bps`, `round_trip_cost_bps`, `bar_range_bps`,
   `close_location`, `seconds_since_last_fill`, `utc_hour`, `utc_minute`, etc.
   Price (`close`) is not a basic operand, so declare it as an indicator like `{"id":"px","expr":"close"}`.
+  The episode fill-event operands (`episode_fill_count`, `last_fill_price`, `seconds_since_last_fill`,
+  `move_since_last_fill_bps`) read `0` while flat; for a cooldown use a `GLOBAL` state counter (Example 5).
+- Window indicators read close only. `sma(volume, N)` is rejected; for a volume filter keep an average of `volume` in
+  state (Example 5).
 - `target`: `"hold"` (keep the current actual weight) or a 0~1 weight expression (`"1"`, `"0"`, `"0.5"`). The first
   rule from the top that is true is selected. Put exit rules before entry rules.
 - `states[].scope`: `GLOBAL` (default, kept for the whole run) or `EPISODE` (reset to `initial` in cash state and on a new
@@ -199,6 +203,54 @@ If asked to create as well, send it with only `action` changed to `"sweep"` and 
 `plan.candidates[]` (parameters, digest), `plan.duplicates_suppressed`, `revisions[].reference`.
 The 4 candidates were each created with a new `policy_id`. The `revisions[].reference` list becomes, as is,
 the `policy_selections` of a `research_suite` template.
+
+## Example 5. Re-entry cooldown and a volume filter with GLOBAL state
+
+The episode fill-event operands (`episode_fill_count`, `last_fill_price`, `seconds_since_last_fill`,
+`move_since_last_fill_bps`) describe the **open position only**. While flat they read `0`, never "time since the last
+exit". So `is_cash and seconds_since_last_fill >= 2700` is never true, and `seconds_since_last_fill == 0 or ...`
+is always true while flat: neither implements a cooldown. Count bars in a `GLOBAL` state instead. Rules read the state
+value from the previous bar, and states only start updating once every indicator is warm.
+
+```json
+{"action":"compile_preview","decision_interval":"m1","spec":{
+ "name":"cooldown demo","description":"re-entry only 16 bars after the last exit fill",
+ "indicators":[{"id":"px","expr":"close"}],
+ "states":[{"id":"bars_flat","initial":1000,"scope":"GLOBAL","next":"if(in_position, 0, min(bars_flat + 1, 1000))"}],
+ "rules":[
+  {"id":"time_exit","role":"EXIT","when":"in_position and held_bars >= 3","target":"0"},
+  {"id":"entry","role":"ENTRY","when":"is_cash and bars_flat >= 15 and px > 0","target":"1"}],
+ "fallback":"hold"}}
+```
+
+Response: `"static_warnings":[]`, `"required_warmup":[{"source_interval":"m1","warmup_bars":1}]`. In an actual KRW-BTC M1
+backtest (2026-11-26 20:30-22:30 UTC) the buy fills were at 20:30, 20:51, 21:11, 21:30, 21:49, 22:08 and 22:27:
+each re-entry came 16 bars after the last exit fill. The counter counts bars, not minutes; a minute with no trades
+has no bar.
+
+`sma`, `ema`, `rsi`, `z_score`, `roc` and the other window indicators read **close only** (`prior_high`/`prior_low`
+read high/low); `sma(volume, 20)` is rejected with `indicator 'v20' (sma) only supports 'close' series, got 'volume'`.
+The supported way to filter on volume is the raw `volume` (or `quote_turnover`) indicator with an average kept in
+state. This EMA of prior bars (alpha `0.1`, about 19 bars) plus a bar counter that withholds the filter until the
+average has settled:
+
+```json
+{"action":"compile_preview","decision_interval":"m1","spec":{
+ "name":"volume spike demo","description":"enter when bar volume exceeds twice its state-held EMA of prior bars",
+ "indicators":[{"id":"vol","expr":"volume"}],
+ "states":[
+  {"id":"vol_ema","initial":0,"scope":"GLOBAL","next":"if(vol_ema == 0, vol, vol_ema + (vol - vol_ema) * 0.1)"},
+  {"id":"seen","initial":0,"scope":"GLOBAL","next":"min(seen + 1, 1000)"}],
+ "rules":[
+  {"id":"time_exit","role":"EXIT","when":"in_position and held_bars >= 3","target":"0"},
+  {"id":"entry","role":"ENTRY","when":"is_cash and seen >= 30 and vol > 2 * vol_ema","target":"1"}],
+ "fallback":"hold"}}
+```
+
+Response: `"static_warnings":[]`, `"required_warmup":[{"source_interval":"m1","warmup_bars":1}]`. The state does not
+start before the evaluated range, so the first entry in the same backtest came at 21:01, 30 bars after the range
+start. Because the rule reads the previous bar's `vol_ema`, the current bar is compared with an average of earlier
+bars only.
 
 ## Common errors
 

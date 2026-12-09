@@ -673,6 +673,70 @@ fn verifier_requires_complete_ordered_source_and_derived_dataset_closure() {
 }
 
 #[test]
+fn ready_grid_accounts_recorded_no_trade_spans_and_still_rejects_truncation() {
+    let complete = fixture().datasets.remove(0);
+    let market = complete.manifest.request.markets[0].clone();
+    assert_eq!(super::verify::ready_grid_finding(&complete), None);
+    let no_trade = |start: &str, end: &str, count: u64| QualityIssue {
+        kind: QualityKind::ZeroVolume,
+        severity: QualitySeverity::Warning,
+        market: market.clone(),
+        start: ts(start),
+        end: ts(end),
+        count,
+        raw_object_ids: Vec::new(),
+        detail: "Upbit omits no-trade intervals".into(),
+    };
+    let without = |index: usize, issues: Vec<QualityIssue>| {
+        let mut snapshot = complete.clone();
+        snapshot.observations.remove(index);
+        snapshot.manifest.quality_issues = issues;
+        snapshot
+    };
+
+    // An interior hour the dataset records as a no-trade span is accounted for.
+    let recorded = without(
+        2,
+        vec![no_trade("2024-01-01T01:00:00Z", "2024-01-01T02:00:00Z", 1)],
+    );
+    assert_eq!(super::verify::ready_grid_finding(&recorded), None);
+
+    let mismatch = Some(format!(
+        "READY dataset {} grid count mismatch",
+        complete.manifest.id
+    ));
+    // Truncation without a record is still corruption.
+    assert_eq!(
+        super::verify::ready_grid_finding(&without(2, Vec::new())),
+        mismatch
+    );
+    // A span must be interior: a leading hole is an unknown source gap.
+    assert_eq!(
+        super::verify::ready_grid_finding(&without(
+            0,
+            vec![no_trade("2023-12-31T23:00:00Z", "2024-01-01T00:00:00Z", 1)],
+        )),
+        mismatch
+    );
+    // A row-level zero-volume record cannot account for a different missing row.
+    assert_eq!(
+        super::verify::ready_grid_finding(&without(
+            2,
+            vec![no_trade("2024-01-01T02:00:00Z", "2024-01-01T03:00:00Z", 1)],
+        )),
+        mismatch
+    );
+    // The recorded count must equal the span it claims.
+    assert_eq!(
+        super::verify::ready_grid_finding(&without(
+            2,
+            vec![no_trade("2024-01-01T01:00:00Z", "2024-01-01T02:00:00Z", 2)],
+        )),
+        mismatch
+    );
+}
+
+#[test]
 #[allow(
     clippy::too_many_lines,
     reason = "one export boundary test covers atomicity, qualification, hashes and corruption"

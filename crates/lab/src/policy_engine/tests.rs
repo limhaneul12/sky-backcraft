@@ -2641,6 +2641,47 @@ fn first_eligible_execution_open_and_order_signal_expiry_resolve_latency_collisi
 }
 
 #[test]
+fn episode_fill_event_operands_read_zero_while_flat_even_after_a_fill() {
+    // Documented contract: the four episode fill-event operands describe the
+    // open episode only. While flat they read 0, not "time since the last
+    // exit", so a cash-state cooldown needs an explicit GLOBAL state counter.
+    let program = RulesProgram {
+        indicators: vec![close_indicator()],
+        states: vec![PolicyState {
+            id: "secs".into(),
+            initial: -1.0,
+            scope: PolicyStateScope::Global,
+            next: NumericExpr::SecondsSinceLastFill,
+        }],
+        rules: Vec::new(),
+        fallback: PolicyTarget::Hold,
+        signal_expiry: PolicySignalExpiry::EndOfRange,
+        condition_roles: Vec::new(),
+    };
+    let mut evaluator =
+        RulesEvaluator::new(&definition(program), market(), CandleInterval::H1).expect("compile");
+    let bar = observation(3, 1_000);
+    let mut flat_after_exit = cash();
+    flat_after_exit.execution = Some(crate::strategy::ExecutionContextSnapshot {
+        episode_fill_count: 1,
+        episode_buy_fill_count: 0,
+        episode_sell_fill_count: 1,
+        last_fill_price: Some(PriceKrw::new(Decimal::from(1_000)).expect("px")),
+        last_fill_qty: Some(AssetQuantity::new(Decimal::ONE).expect("qty")),
+        last_fill_at: Some(observation(1, 1_000).candle.open_time_utc),
+        last_fill_side: Some(crate::contracts::Side::Sell),
+        has_pending_order: false,
+        pending_remaining_notional_krw: QuoteAmount::new(Decimal::ZERO).expect("zero"),
+        pending_partially_filled: false,
+    });
+    let evaluation = evaluator
+        .observe(&bar, flat_after_exit, None)
+        .expect("flat bar")
+        .expect("ready");
+    assert!(state_value(&evaluation, "secs").abs() < 1e-9);
+}
+
+#[test]
 fn completed_bar_microstructure_and_execution_context_operands_evaluate_accurately() {
     let program = RulesProgram {
         indicators: vec![close_indicator()],

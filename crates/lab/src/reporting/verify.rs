@@ -624,41 +624,8 @@ impl<'a> Verifier<'a> {
     }
 
     fn verify_ready_grid(&mut self, snapshot: &crate::contracts::DatasetSnapshot) {
-        let manifest = &snapshot.manifest;
-        let expected = manifest
-            .coverage
-            .bars(manifest.request.data_resolution)
-            .ok()
-            .and_then(|bars| bars.checked_mul(manifest.request.markets.len()));
-        if expected != Some(snapshot.observations.len()) {
-            self.finding(format!("READY dataset {} grid count mismatch", manifest.id));
-            return;
-        }
-        let members: BTreeSet<_> = snapshot
-            .observations
-            .iter()
-            .map(|row| (row.candle.market.as_str(), row.candle.open_time_utc))
-            .collect();
-        for market in &manifest.request.markets {
-            let code = market.code();
-            let mut cursor = manifest.coverage.start();
-            while cursor < manifest.coverage.end() {
-                if !members.contains(&(code.as_str(), cursor)) {
-                    self.finding(format!(
-                        "READY dataset {} has a UTC grid gap for {} at {}",
-                        manifest.id, code, cursor
-                    ));
-                    break;
-                }
-                let Some(next) = cursor
-                    .0
-                    .checked_add_signed(manifest.request.data_resolution.duration())
-                else {
-                    self.finding(format!("dataset {} grid timestamp overflow", manifest.id));
-                    break;
-                };
-                cursor = crate::contracts::UtcTimestamp(next);
-            }
+        if let Some(finding) = ready_grid_finding(snapshot) {
+            self.finding(finding);
         }
     }
 
@@ -2275,6 +2242,111 @@ impl<'a> Verifier<'a> {
             findings: self.findings,
         }
     }
+}
+
+/// Check that a READY dataset accounts for its complete UTC grid.
+///
+/// Every grid point is either an observation or lies inside a recorded
+/// no-trade span: a `ZERO_VOLUME` warning that is bounded on both sides by
+/// observed bars, contains no observation, and counts exactly the points it
+/// covers. Collection records such spans because Upbit emits no candle for a
+/// period without trades. Any other missing point is truncation or corruption.
+pub(super) fn ready_grid_finding(snapshot: &crate::contracts::DatasetSnapshot) -> Option<String> {
+    let manifest = &snapshot.manifest;
+    let resolution = manifest.request.data_resolution;
+    let members: BTreeSet<_> = snapshot
+        .observations
+        .iter()
+        .map(|row| (row.candle.market.as_str(), row.candle.open_time_utc))
+        .collect();
+    let codes: Vec<String> = manifest
+        .request
+        .markets
+        .iter()
+        .map(crate::contracts::MarketId::code)
+        .collect();
+    let recorded = recorded_no_trade_points(manifest, &codes, &members);
+    let expected = manifest
+        .coverage
+        .bars(resolution)
+        .ok()
+        .and_then(|bars| bars.checked_mul(manifest.request.markets.len()));
+    if members.len() != snapshot.observations.len()
+        || expected != snapshot.observations.len().checked_add(recorded.len())
+    {
+        return Some(format!("READY dataset {} grid count mismatch", manifest.id));
+    }
+    for market in &manifest.request.markets {
+        let code = market.code();
+        let mut cursor = manifest.coverage.start();
+        while cursor < manifest.coverage.end() {
+            if !members.contains(&(code.as_str(), cursor))
+                && !recorded.contains(&(code.as_str(), cursor))
+            {
+                return Some(format!(
+                    "READY dataset {} has a UTC grid gap for {} at {}",
+                    manifest.id, code, cursor
+                ));
+            }
+            let Some(next) = cursor
+                .0
+                .checked_add_signed(manifest.request.data_resolution.duration())
+            else {
+                return Some(format!("dataset {} grid timestamp overflow", manifest.id));
+            };
+            cursor = crate::contracts::UtcTimestamp(next);
+        }
+    }
+    None
+}
+
+/// Grid points inside well-formed recorded no-trade spans (see
+/// [`ready_grid_finding`]). A malformed span accounts for nothing.
+fn recorded_no_trade_points<'a>(
+    manifest: &crate::contracts::DatasetManifest,
+    codes: &'a [String],
+    members: &BTreeSet<(&str, crate::contracts::UtcTimestamp)>,
+) -> BTreeSet<(&'a str, crate::contracts::UtcTimestamp)> {
+    use crate::contracts::{QualityKind, QualitySeverity, UtcTimestamp};
+    let step = manifest.request.data_resolution.duration();
+    let mut points = BTreeSet::new();
+    for issue in &manifest.quality_issues {
+        let issue_code = issue.market.code();
+        let Some(code) = codes.iter().find(|code| **code == issue_code) else {
+            continue;
+        };
+        let code = code.as_str();
+        let Some(before) = issue.start.0.checked_sub_signed(step).map(UtcTimestamp) else {
+            continue;
+        };
+        if issue.kind != QualityKind::ZeroVolume
+            || issue.severity != QualitySeverity::Warning
+            || issue.start <= manifest.coverage.start()
+            || issue.end >= manifest.coverage.end()
+            || !members.contains(&(code, before))
+            || !members.contains(&(code, issue.end))
+        {
+            continue;
+        }
+        let mut span = Vec::new();
+        let mut cursor = issue.start;
+        while cursor < issue.end {
+            if members.contains(&(code, cursor)) {
+                span.clear();
+                break;
+            }
+            span.push((code, cursor));
+            let Some(next) = cursor.0.checked_add_signed(step) else {
+                span.clear();
+                break;
+            };
+            cursor = UtcTimestamp(next);
+        }
+        if cursor == issue.end && u64::try_from(span.len()).is_ok_and(|len| len == issue.count) {
+            points.extend(span);
+        }
+    }
+    points
 }
 
 fn checked_sum(values: impl IntoIterator<Item = Decimal>) -> Option<Decimal> {

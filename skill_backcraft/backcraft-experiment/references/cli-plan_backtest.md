@@ -138,9 +138,44 @@ Even with insufficient data, `plan_backtest` stores the plan with exit code 0 an
 - Range extends past the dataset end: `"BLOCKED_DATA[DATA_GAP]: market=KRW-ETH interval=H1 window=[2026-11-29T17:00:00Z..2026-12-12T00:00:00Z) - H1 source window for KRW-ETH is incomplete, duplicated or misaligned"`
 - Only data coarser than the decision interval: `"BLOCKED_DATA[DATA_GAP]: ... interval=M1 ... - no native M1 or divisible finer observations for KRW-ETH"`
 - Insufficient external-market warmup: `"BLOCKED_DATA[INSUFFICIENT_WARMUP]: market=KRW-BTC interval=H4 ... - source window starts after the declared warmup boundary"`
+- A no-trade minute inside the execution window (range plus one prior execution bar): `"BLOCKED_DATA[DATA_GAP]: market=KRW-BTC interval=M1 window=[2026-11-26T18:59:00Z..2026-11-26T20:00:00Z) - execution stream is not continuous: KRW-BTC has no M1 bar over [2026-11-26T19:25:00Z..2026-11-26T19:26:00Z) (1 missing; dataset dataset-f85ca570… records ZERO_VOLUME over [2026-11-26T19:25:00Z..2026-11-26T19:26:00Z)); the backtest neither decides nor fills across a missing execution bar, so choose a range whose execution window (range plus one prior execution bar) excludes this span"`
+- Decision or execution interval with no stored bars (e.g. `decision_interval:"m5"` over an M1-only dataset): `"BLOCKED_DATA[INTERVAL_NOT_STORED]: market=KRW-BTC interval=M5 - no dataset in dataset_ids stores M5 bars for KRW-BTC, and decision bars must be stored observations; collect M5 data (or derive a stored M5 dataset) and add it to dataset_ids. Indicator sources (interval=...) may still be resampled"`
 
 Read `admissions[].reasons` and collect more data or re-agree the range with the user. Do not drop blocked models
 arbitrarily. Do not interpolate prices or silently shorten the period.
+
+### Upbit no-trade minutes
+
+Upbit emits no candle for a period without trades (quiet night minutes, and multi-hour exchange maintenance).
+Collection keeps such a dataset `READY` and records each interior hole as a `ZERO_VOLUME`/`WARNING` quality issue
+(`dataset_query` shows them). These rules follow:
+
+- A recorded hole in the indicator warmup or anywhere outside the execution window does not block the plan.
+  Indicators see only the real bars; nothing is filled in. Runs that name such a dataset verify normally.
+- A recorded hole inside the execution window blocks the model at plan time (`BLOCKED_DATA[DATA_GAP]`, above),
+  whether it is one quiet minute or a five-hour maintenance span. The reason names the dataset and the first missing
+  span. Move the range so the window and its one prior execution bar avoid it, or split the study into windows on
+  either side of it (each run restarts from cash). Do not interpolate, and say which spans you avoided.
+- Sessions behave differently at the same minute. A paper session steps across a minute that the provider confirms
+  had no trades and takes the decision for the bar before the hole when the next bar arrives. An automation
+  (live or mock venue) session does not step across: a decision candle whose open is not the previous close puts the
+  session into recovery (`MISSING_FINALIZED_CANDLE_GAP`) until it is reconciled. A backtest over gap-free windows
+  exercises neither path; tell the user when an M1 strategy will run through quiet hours.
+
+Actual run with the dataset above (three recorded quiet minutes at 19:25, 19:35 and 20:15): the window
+`2026-11-26T20:30:00Z..22:30:00Z` planned `ELIGIBLE` and `run_backtests` ended
+`{"state":"COMPLETED","output":{"kind":"RUN","completed_models":2,"blocked_models":0,...}}`.
+
+Decision and execution bars are persisted by observation id, so `decision_interval` and `execution_resolution` must
+each have a stored dataset in `dataset_ids` (`BLOCKED_DATA[INTERVAL_NOT_STORED]`, above). Only indicator sources
+(`interval=` in the DSL) are resampled at run time. These two plan-time blocks cover independent-model plans only. A
+`SHARED_PORTFOLIO` plan is still admitted across a hole or a missing interval and fails later, inside the
+portfolio run; check the window against the dataset's recorded holes yourself before planning one.
+
+A plan stored before these blocks existed keeps its stored `ELIGIBLE` admission. Planning the same spec again
+returns `CONFLICT: plan or request identity already has different content` (the plan id is derived from the
+spec, so a new `request_id` does not help), and running the stored plan fails at run time. Change the range or
+the datasets instead.
 
 ## Common errors
 

@@ -270,6 +270,7 @@ fn run_model_inner(
     };
     let context = EngineRunContext {
         plan,
+        datasets,
         decision_bars,
         execution_bars,
         participation_cap,
@@ -289,6 +290,8 @@ fn run_model_inner(
 
 struct EngineRunContext<'a> {
     plan: &'a ResolvedPlan,
+    /// Frozen inputs, read only to name the dataset that records a gap.
+    datasets: &'a [DatasetSnapshot],
     decision_bars: Vec<&'a CandleObservation>,
     execution_bars: Vec<&'a CandleObservation>,
     participation_cap: Weight,
@@ -342,10 +345,24 @@ fn advance_execution_segment(
             return Ok(());
         }
         let liquidity_source = context.execution_bars[execution_index - 1];
-        if liquidity_source.candle.close_time_utc != now {
+        if liquidity_source.candle.close_time_utc > now {
             return Err(LabError::DataGap(
                 "execution bar is not aligned with its prior liquidity source".into(),
             ));
+        }
+        if liquidity_source.candle.close_time_utc < now {
+            // Never fill or decide across a missing execution bar; plan
+            // admission blocks such windows before any compute.
+            return Err(LabError::DataGap(format!(
+                "execution bar is not aligned with its prior liquidity source: {}",
+                crate::policy_engine::describe_missing_bars(
+                    context.datasets,
+                    &execution_bar.candle.market,
+                    plan.spec.execution_resolution,
+                    liquidity_source.candle.close_time_utc,
+                    now,
+                )
+            )));
         }
         if continuation
             .pending

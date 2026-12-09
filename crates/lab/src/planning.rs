@@ -521,13 +521,55 @@ fn data_reasons(
     );
 
     // Check execution resolution bars
-    check_prepared_stream(
+    let execution_rows = check_prepared_stream(
         datasets,
         market,
         spec.execution_resolution,
         execution_needed,
         &mut reasons,
     );
+
+    if spec.capital_mode != Some(crate::contracts::CapitalMode::SharedPortfolio) {
+        // Per-model ledgers persist decision and execution bars by stored
+        // observation id; a bar resampled at run time has no stored row.
+        for (role, interval) in [
+            ("decision", spec.decision_interval),
+            ("execution", spec.execution_resolution),
+        ] {
+            if !has_stored_stream(datasets, market, interval) {
+                push_reason(
+                    &mut reasons,
+                    format!(
+                        "BLOCKED_DATA[INTERVAL_NOT_STORED]: market={market} interval={interval:?} - no dataset in dataset_ids stores {interval:?} bars for {market}, and {role} bars must be stored observations; collect {interval:?} data (or derive a stored {interval:?} dataset) and add it to dataset_ids. Indicator sources (interval=...) may still be resampled"
+                    ),
+                );
+            }
+        }
+        // The engine never fills or decides across a missing execution bar
+        // (and never fabricates one), so a hole inside the execution window
+        // makes the window unrunnable. Report it now, not after compute.
+        if let Some((close, open)) = execution_rows
+            .as_deref()
+            .and_then(crate::policy_engine::first_stream_gap)
+        {
+            push_reason(
+                &mut reasons,
+                format!(
+                    "BLOCKED_DATA[DATA_GAP]: market={market} interval={:?} window=[{}..{}) - execution stream is not continuous: {}; the backtest neither decides nor fills across a missing execution bar, so choose a range whose execution window (range plus one prior execution bar) excludes this span",
+                    spec.execution_resolution,
+                    execution_needed.start(),
+                    execution_needed.end(),
+                    crate::policy_engine::describe_missing_bars(
+                        datasets,
+                        &market.code(),
+                        spec.execution_resolution,
+                        close,
+                        open,
+                    ),
+                ),
+            );
+        }
+    }
 
     // Check cross-interval and cross-market indicator sources
     for (source_market, source_interval, source_warmup) in source_requirements {
@@ -549,32 +591,55 @@ fn data_reasons(
     Ok(reasons)
 }
 
+/// Prepare one stream as the engine will, recording a blocked reason on
+/// failure. Returns the prepared rows when the stream is usable.
 fn check_prepared_stream(
     datasets: &[DatasetSnapshot],
     market: &MarketId,
     interval: CandleInterval,
     window: impl Into<crate::policy_engine::SourceWindow>,
     reasons: &mut Vec<String>,
-) {
+) -> Option<Vec<crate::contracts::CandleObservation>> {
     let window = window.into();
     let range = window.range();
-    if let Err(error) =
-        crate::policy_engine::prepare_interval_bars(datasets, market, interval, window)
-    {
-        let (category, detail) = match error {
-            LabError::InsufficientWarmup(detail) => ("INSUFFICIENT_WARMUP", detail),
-            LabError::DataGap(detail) => ("DATA_GAP", detail),
-            other => ("ERROR", other.to_string()),
-        };
-        let reason = format!(
-            "BLOCKED_DATA[{category}]: market={market} interval={interval:?} window=[{}..{}) - {detail}",
-            range.start(),
-            range.end(),
-        );
-        if !reasons.contains(&reason) {
-            reasons.push(reason);
+    match crate::policy_engine::prepare_interval_bars(datasets, market, interval, window) {
+        Ok(rows) => Some(rows),
+        Err(error) => {
+            let (category, detail) = match error {
+                LabError::InsufficientWarmup(detail) => ("INSUFFICIENT_WARMUP", detail),
+                LabError::DataGap(detail) => ("DATA_GAP", detail),
+                other => ("ERROR", other.to_string()),
+            };
+            push_reason(
+                reasons,
+                format!(
+                    "BLOCKED_DATA[{category}]: market={market} interval={interval:?} window=[{}..{}) - {detail}",
+                    range.start(),
+                    range.end(),
+                ),
+            );
+            None
         }
     }
+}
+
+fn push_reason(reasons: &mut Vec<String>, reason: String) {
+    if !reasons.contains(&reason) {
+        reasons.push(reason);
+    }
+}
+
+/// Whether a frozen dataset stores native `interval` bars for `market`,
+/// using the same selection rule as [`crate::policy_engine::prepare_interval_bars`].
+fn has_stored_stream(
+    datasets: &[DatasetSnapshot],
+    market: &MarketId,
+    interval: CandleInterval,
+) -> bool {
+    datasets.iter().any(|dataset| {
+        dataset.manifest.request.data_resolution == interval
+            && dataset.manifest.request.markets.contains(market)
+    })
 }
 
 fn has_coverage(

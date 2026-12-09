@@ -1034,6 +1034,54 @@ fn validate_interval_bars(
     Ok(())
 }
 
+/// Describe the missing bars `[start, end)` of one interval stream for a
+/// `DATA_GAP` message: the span, its bar count, and the frozen dataset whose
+/// quality issues record it (for Upbit no-trade minutes, `ZERO_VOLUME`).
+pub(crate) fn describe_missing_bars(
+    datasets: &[DatasetSnapshot],
+    market: &str,
+    interval: CandleInterval,
+    start: UtcTimestamp,
+    end: UtcTimestamp,
+) -> String {
+    let step = interval.duration().num_seconds();
+    let missing = (end.0 - start.0)
+        .num_seconds()
+        .checked_div(step)
+        .unwrap_or(0);
+    let recorded = datasets
+        .iter()
+        .filter(|dataset| dataset.manifest.request.data_resolution == interval)
+        .find_map(|dataset| {
+            dataset
+                .manifest
+                .quality_issues
+                .iter()
+                .find(|issue| {
+                    issue.market.code() == market && issue.start <= start && issue.end >= end
+                })
+                .map(|issue| (&dataset.manifest.id, issue))
+        });
+    match recorded {
+        Some((dataset, issue)) => format!(
+            "{market} has no {interval:?} bar over [{start}..{end}) ({missing} missing; dataset {dataset} records {} over [{}..{}))",
+            issue.kind.as_str(),
+            issue.start,
+            issue.end,
+        ),
+        None => format!(
+            "{market} has no {interval:?} bar over [{start}..{end}) ({missing} missing; no frozen dataset records this span)"
+        ),
+    }
+}
+
+/// First hole in a prepared interval stream, as `(last close, next open)`.
+pub(crate) fn first_stream_gap(rows: &[CandleObservation]) -> Option<(UtcTimestamp, UtcTimestamp)> {
+    rows.windows(2)
+        .map(|pair| (pair[0].candle.close_time_utc, pair[1].candle.open_time_utc))
+        .find(|(close, open)| close < open)
+}
+
 #[allow(
     clippy::large_types_passed_by_value,
     reason = "PositionView is stack-only Copy to avoid per-bar heap allocations"

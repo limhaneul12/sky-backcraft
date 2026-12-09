@@ -1755,6 +1755,33 @@ fn run_mtf_layout(
         }
     }
 
+    let plan = mtf_plan(&datasets, reverse_declarations, CandleInterval::M1)?;
+    assert_eq!(plan.admissions.len(), 1);
+    assert_eq!(plan.admissions[0].status, AdmissionStatus::Eligible);
+    let run_id = RunId::from_seed(if native_sources {
+        "run-mtf-native"
+    } else {
+        "run-mtf-derived"
+    });
+    let ledger = run_model(
+        &plan,
+        &datasets,
+        None,
+        &run_id,
+        &plan.admissions[0],
+        100,
+        &|| false,
+    )?;
+    Ok((plan, datasets, ledger))
+}
+
+/// Resolve the multi-timeframe fixture policy over `datasets` for the
+/// 2025-01-03 02:00-03:00 window with M1 execution.
+fn mtf_plan(
+    datasets: &[DatasetSnapshot],
+    reverse_declarations: bool,
+    decision_interval: CandleInterval,
+) -> Result<ResolvedPlan, Box<dyn std::error::Error>> {
     let definition = mtf_definition(reverse_declarations);
     let reference = PolicyRevisionRef {
         policy_id: crate::contracts::PolicyId::new("policy-mtf-closure")?,
@@ -1786,26 +1813,152 @@ fn run_mtf_layout(
     spec.policy_selections = vec![reference];
     spec.causal_execution = Some(CausalExecutionPolicy::DeclaredPolicyWarmup);
     spec.capital_mode = Some(crate::contracts::CapitalMode::IndependentModels);
-    spec.decision_interval = CandleInterval::M1;
+    spec.decision_interval = decision_interval;
     spec.execution_resolution = CandleInterval::M1;
-    let plan = crate::planning::resolve_with_policies(&spec, &datasets, None, &[frozen])?;
-    assert_eq!(plan.admissions.len(), 1);
-    assert_eq!(plan.admissions[0].status, AdmissionStatus::Eligible);
-    let run_id = RunId::from_seed(if native_sources {
-        "run-mtf-native"
-    } else {
-        "run-mtf-derived"
-    });
+    Ok(crate::planning::resolve_with_policies(
+        &spec,
+        datasets,
+        None,
+        &[frozen],
+    )?)
+}
+
+/// The M1 fixture dataset without the bars opening in `[start, end)`, which
+/// collection records as one interior Upbit no-trade span.
+fn mtf_m1_with_no_trade_span(start: &str, end: &str) -> DatasetSnapshot {
+    let (start, end) = (time(start), time(end));
+    let rows: Vec<_> = mtf_m1_observations()
+        .into_iter()
+        .filter(|row| row.candle.open_time_utc < start || row.candle.open_time_utc >= end)
+        .collect();
+    let missing = (end.0 - start.0).num_minutes();
+    let mut dataset = mtf_dataset("dataset-mtf-m1-quiet", rows);
+    dataset.manifest.quality_issues = vec![crate::contracts::QualityIssue {
+        kind: crate::contracts::QualityKind::ZeroVolume,
+        severity: crate::contracts::QualitySeverity::Warning,
+        market: MarketId::parse_upbit("KRW-BTC").expect("market"),
+        start,
+        end,
+        count: u64::try_from(missing).expect("span count"),
+        raw_object_ids: Vec::new(),
+        detail: "Upbit omits no-trade intervals".into(),
+    }];
+    dataset
+}
+
+#[test]
+fn recorded_no_trade_minute_inside_the_window_blocks_admission_with_its_span() {
+    let datasets = vec![mtf_m1_with_no_trade_span(
+        "2025-01-03T02:30:00Z",
+        "2025-01-03T02:31:00Z",
+    )];
+    let plan = mtf_plan(&datasets, false, CandleInterval::M1).expect("plan resolves");
+    let admission = &plan.admissions[0];
+    assert_eq!(admission.status, AdmissionStatus::BlockedData);
+    let reason = admission.reasons.join("; ");
+    assert!(reason.contains("BLOCKED_DATA[DATA_GAP]"), "{reason}");
+    assert!(reason.contains("dataset-mtf-m1-quiet"), "{reason}");
+    assert!(reason.contains("ZERO_VOLUME"), "{reason}");
+    let span = format!(
+        "[{}..{})",
+        time("2025-01-03T02:30:00Z"),
+        time("2025-01-03T02:31:00Z")
+    );
+    assert!(reason.contains(&span), "{reason}");
+
+    // The engine names the same dataset and span if it is ever reached.
+    let mut forced = plan.clone();
+    forced.admissions[0].status = AdmissionStatus::Eligible;
+    forced.admissions[0].reasons.clear();
+    let error = run_model(
+        &forced,
+        &datasets,
+        None,
+        &RunId::from_seed("run-mtf-quiet"),
+        &forced.admissions[0],
+        100,
+        &|| false,
+    )
+    .expect_err("a missing execution bar fails closed");
+    let LabError::DataGap(detail) = error else {
+        panic!("expected DATA_GAP, got {error:?}");
+    };
+    assert!(detail.contains("dataset-mtf-m1-quiet"), "{detail}");
+    assert!(detail.contains(&span), "{detail}");
+}
+
+#[test]
+fn recorded_no_trade_minute_in_warmup_only_keeps_the_window_runnable() {
+    let datasets = vec![mtf_m1_with_no_trade_span(
+        "2025-01-02T12:00:00Z",
+        "2025-01-02T12:05:00Z",
+    )];
+    let plan = mtf_plan(&datasets, false, CandleInterval::M1).expect("plan resolves");
+    assert_eq!(
+        plan.admissions[0].status,
+        AdmissionStatus::Eligible,
+        "{:?}",
+        plan.admissions[0].reasons
+    );
+    run_model(
+        &plan,
+        &datasets,
+        None,
+        &RunId::from_seed("run-mtf-quiet-warmup"),
+        &plan.admissions[0],
+        100,
+        &|| false,
+    )
+    .expect("a gap outside the execution window does not stop the run");
+}
+
+#[test]
+fn decision_interval_without_stored_bars_is_blocked_at_admission() {
+    // Decision and execution bars are persisted by observation id, so a
+    // runtime-resampled M5 decision bar cannot be stored (job-c127ffab failed
+    // with a FOREIGN KEY error on signal_source_bars).
+    let datasets = vec![mtf_dataset("dataset-mtf-m1", mtf_m1_observations())];
+    let plan = mtf_plan(&datasets, false, CandleInterval::M5).expect("plan resolves");
+    let admission = &plan.admissions[0];
+    assert_eq!(admission.status, AdmissionStatus::BlockedData);
+    let reason = admission.reasons.join("; ");
+    assert!(
+        reason.contains("BLOCKED_DATA[INTERVAL_NOT_STORED]"),
+        "{reason}"
+    );
+    assert!(reason.contains("decision"), "{reason}");
     let ledger = run_model(
         &plan,
         &datasets,
         None,
-        &run_id,
-        &plan.admissions[0],
+        &RunId::from_seed("run-mtf-m5-on-m1"),
+        admission,
         100,
         &|| false,
-    )?;
-    Ok((plan, datasets, ledger))
+    )
+    .expect("a blocked admission yields a blocked ledger");
+    assert_eq!(ledger.status, ModelStatus::BlockedData);
+    assert!(ledger.signals.is_empty() && ledger.fills.is_empty());
+
+    // Stored M5 bars next to the M1 execution data keep the same policy eligible.
+    let m1 = mtf_m1_observations();
+    let mut native = crate::collection::resample(&m1, CandleInterval::M5).expect("resample");
+    for (index, observation) in native.iter_mut().enumerate() {
+        observation.id = crate::contracts::ObservationId::from_seed(&format!("native-m5-{index}"));
+        observation.content_digest = ContentHash::of_value(&observation.candle).expect("digest");
+        observation.constituent_ids.clear();
+    }
+    let datasets = vec![
+        mtf_dataset("dataset-mtf-m1", m1),
+        mtf_dataset("dataset-mtf-m5", native),
+    ];
+    let plan = mtf_plan(&datasets, false, CandleInterval::M5).expect("plan resolves");
+    assert_eq!(
+        plan.admissions[0].status,
+        AdmissionStatus::Eligible,
+        "{:?}",
+        plan.admissions[0].reasons
+    );
 }
 
 #[test]
