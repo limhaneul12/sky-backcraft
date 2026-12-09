@@ -4,9 +4,9 @@
 
 use super::{LiveOpsTempRoot, post_live_ops};
 use crate::contracts::{
-    AutomationRiskPolicy, AutomationSessionMode, AutomationSessionWrite, CandleInterval,
-    ContentHash, FrozenPolicyRevision, MarketId, PolicyRevisionRef, PolicyWrite, RequestId,
-    UtcTimestamp,
+    AutomationRiskPolicy, AutomationSessionMode, AutomationSessionState, AutomationSessionWrite,
+    CandleInterval, ContentHash, FrozenPolicyRevision, MarketId, PolicyRevisionRef, PolicyWrite,
+    RequestId, UtcTimestamp,
 };
 use crate::storage::Store;
 use crate::storage::owner::DatabaseOwner;
@@ -70,6 +70,21 @@ fn start_session(
     mode: AutomationSessionMode,
     offset_seconds: i64,
 ) -> Result<(), crate::contracts::LabError> {
+    let stop = mode == AutomationSessionMode::Mock;
+    start_session_then(store, policy, label, market, mode, offset_seconds, stop)
+}
+
+/// Start one session of `mode` at `start() + offset_seconds`, and stop it
+/// right away when `stop` is set.
+fn start_session_then(
+    store: &mut Store,
+    policy: &(PolicyRevisionRef, FrozenPolicyRevision),
+    label: &str,
+    market: &str,
+    mode: AutomationSessionMode,
+    offset_seconds: i64,
+    stop: bool,
+) -> Result<(), crate::contracts::LabError> {
     let at = UtcTimestamp(start().0 + chrono::Duration::seconds(offset_seconds));
     let account = match mode {
         AutomationSessionMode::Live => {
@@ -90,7 +105,7 @@ fn start_session(
         Some(account),
         at,
     )?;
-    if mode == AutomationSessionMode::Mock {
+    if stop {
         store.automation_write(
             &AutomationSessionWrite::Stop {
                 request_id: RequestId::new(format!("roster-scan-stop-{label}"))?,
@@ -204,6 +219,49 @@ async fn live_sessions_over_the_bound_are_cut_newest_first_and_flagged() {
         .map(|view| view.session_id.clone())
         .collect::<HashSet<_>>();
     assert_eq!(ids.len(), whole.len());
+
+    owner.shutdown().expect("shutdown owner");
+}
+
+#[tokio::test]
+async fn a_running_live_session_behind_newer_stopped_ones_stays_within_the_bound() {
+    let root = LiveOpsTempRoot::new("roster-terminal-last");
+    let owner = DatabaseOwner::open(root.0.clone()).expect("open db");
+    let policy = seed_policy(&owner).await;
+    let (cut, truncated) = owner
+        .handle()
+        .call("seed_and_read_roster_terminal_last", move |store| {
+            start_session(
+                store,
+                &policy,
+                "live-running",
+                "KRW-BTC",
+                AutomationSessionMode::Live,
+                0,
+            )?;
+            // More stopped LIVE sessions than the bound, all newer.
+            for index in 1..=3 {
+                start_session_then(
+                    store,
+                    &policy,
+                    &format!("live-stopped-{index}"),
+                    "KRW-ETH",
+                    AutomationSessionMode::Live,
+                    index,
+                    true,
+                )?;
+            }
+            store.automation_live_session_views(2, start(), LiveExecutionPolicy::Disabled)
+        })
+        .await
+        .expect("seed and read");
+
+    assert!(truncated);
+    assert_eq!(cut.len(), 2);
+    assert_eq!(cut[0].market.code(), "KRW-BTC");
+    assert_ne!(cut[0].state, AutomationSessionState::Stopped);
+    assert_eq!(cut[1].state, AutomationSessionState::Stopped);
+    assert_eq!(cut[1].market.code(), "KRW-ETH");
 
     owner.shutdown().expect("shutdown owner");
 }

@@ -1331,11 +1331,13 @@ impl Store {
         )
     }
 
-    /// LIVE sessions only, newest first, at most `limit` of them, with the
-    /// flag true when more LIVE sessions exist. The ids are selected by
-    /// `automation_sessions.mode` and the views built in one read
-    /// transaction, so the roster is one snapshot and no MOCK session costs
-    /// a view build.
+    /// LIVE sessions only, at most `limit` of them, with the flag true when
+    /// more LIVE sessions exist. Sessions that are not terminal come first
+    /// (see [`is_terminal_session_state`]), then newest first, so newer
+    /// stopped sessions never push a running one past the bound. The ids are
+    /// selected by `automation_sessions.mode` and the views built in one read
+    /// transaction, so the roster is one snapshot and no MOCK session costs a
+    /// view build.
     pub(crate) fn automation_live_session_views(
         &self,
         limit: usize,
@@ -1351,11 +1353,14 @@ impl Store {
             let mut statement = snapshot
                 .prepare(
                     "SELECT session_id FROM automation_sessions WHERE mode='LIVE' \
-                     ORDER BY created_at_utc DESC, session_id ASC LIMIT ?1",
+                     ORDER BY state IN (SELECT value FROM json_each(?2)), \
+                     created_at_utc DESC, session_id ASC LIMIT ?1",
                 )
                 .map_err(sql_error)?;
             statement
-                .query_map([fetch], |row| row.get::<_, String>(0))
+                .query_map(params![fetch, terminal_state_names_json()?], |row| {
+                    row.get::<_, String>(0)
+                })
                 .map_err(sql_error)?
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(sql_error)?
@@ -5720,6 +5725,36 @@ fn parse_mode(value: &str) -> Result<AutomationSessionMode, LabError> {
     }
 }
 
+/// Whether a session has ended: no action applies to it any more, so it is
+/// the only state that cannot be stopped.
+const fn is_terminal_session_state(state: AutomationSessionState) -> bool {
+    match state {
+        AutomationSessionState::Stopped => true,
+        AutomationSessionState::Running
+        | AutomationSessionState::Paused
+        | AutomationSessionState::NeedsReconciliation
+        | AutomationSessionState::BlockedApproval
+        | AutomationSessionState::Faulted => false,
+    }
+}
+
+/// Stored names of the terminal session states, as a JSON array for SQL.
+fn terminal_state_names_json() -> Result<String, LabError> {
+    let names = [
+        AutomationSessionState::Running,
+        AutomationSessionState::Paused,
+        AutomationSessionState::Stopped,
+        AutomationSessionState::NeedsReconciliation,
+        AutomationSessionState::BlockedApproval,
+        AutomationSessionState::Faulted,
+    ]
+    .into_iter()
+    .filter(|state| is_terminal_session_state(*state))
+    .map(state_name)
+    .collect::<Vec<_>>();
+    serde_json::to_string(&names).map_err(json_error)
+}
+
 fn state_name(state: AutomationSessionState) -> &'static str {
     match state {
         AutomationSessionState::Running => "RUNNING",
@@ -7441,7 +7476,7 @@ fn load_account_risk_projection(
                 || live_execution_policy.is_enabled()
                     && live_grant_active
                     && !effective_loss.admission_blocked),
-        can_stop: session_state != AutomationSessionState::Stopped,
+        can_stop: !is_terminal_session_state(session_state),
         can_cancel_order: mode == AutomationSessionMode::Mock && owned_cancelable_order_count > 0,
         can_submit_orders: session_state == AutomationSessionState::Running
             && !emergency_latched
@@ -8922,6 +8957,8 @@ mod decision_preparation;
 mod exit_risk;
 #[cfg(test)]
 mod exit_risk_tests;
+#[cfg(test)]
+mod terminal_state_tests;
 
 #[cfg(test)]
 mod tests;
