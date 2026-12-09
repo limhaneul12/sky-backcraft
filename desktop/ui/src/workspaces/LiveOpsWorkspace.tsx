@@ -758,15 +758,6 @@ export function LiveOpsWorkspace() {
                   onReconcile={() => void handleReconcileOrder()}
                   reconciling={reconciling}
                   reconcileNotice={reconcileNotice}
-                  reconciliation={
-                    debrief
-                      ? {
-                          kstDate: effectiveKstDate,
-                          balanceReconciled: debrief.balance_reconciled,
-                          deltaKrw: debrief.balance_reconciliation_delta_krw,
-                        }
-                      : null
-                  }
                 />
               </div>
             </section>
@@ -797,7 +788,7 @@ export function LiveOpsWorkspace() {
                     value: `${activeSession.policy_ref.policy_id}@${activeSession.policy_ref.revision_id}`,
                     mono: true,
                   },
-                  { label: '마지막 확정 봉', at: activeSession.last_finalized_candle_at },
+                  { label: '마지막 확정 봉', at: activeSession.last_finalized_candle_at, age: true },
                   { label: '잔고 관측', at: activeSession.last_balance_observed_at },
                 ]}
                 observedAt={bundle?.live_order_control?.observed_at_utc ?? bundle?.trading_control?.observed_at_utc ?? null}
@@ -817,7 +808,7 @@ export function LiveOpsWorkspace() {
             ) : null}
 
             {positionManagement ? (
-              <PositionManagementBanner management={positionManagement} nowMs={nowMs} />
+              <PositionManagementBanner management={positionManagement} />
             ) : null}
 
             {positionManagement ? (
@@ -834,10 +825,9 @@ export function LiveOpsWorkspace() {
               balanceMasked={balanceMasked}
             />
 
-            <div
-              className="shrink-0 overflow-hidden"
-              style={{ height: 'clamp(150px, 20vh, 200px)' }}
-            >
+            {/* Sized to its content, capped so a long rule list scrolls inside it; the blotter below
+                takes whatever height is left. */}
+            <div className="shrink-0 min-h-0 overflow-hidden" style={{ maxHeight: 'clamp(150px, 30vh, 280px)' }}>
               <DecisionDetail
                 detail={decisionDetail}
                 rows={conditionRows}
@@ -914,6 +904,7 @@ export function LiveOpsWorkspace() {
                         }
                       : null
                   }
+                  accountFlow={activeSession.account_risk?.external_account_flow ?? null}
                 />
               ) : null}
             </BlotterTabs>

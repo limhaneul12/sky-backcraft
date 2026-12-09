@@ -59,7 +59,7 @@ export function PositionProtectionCard({
     <section
       aria-label="보유 포지션 보호 현황"
       data-testid="position-protection"
-      className="shrink-0 border-b border-[var(--border)] py-1.5"
+      className="shrink-0 mx-3 my-2 rounded-md border border-[var(--border)] bg-[var(--card)] py-1.5"
     >
       <dl className="flex flex-wrap gap-y-1.5">
         <Figure

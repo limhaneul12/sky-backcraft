@@ -155,10 +155,29 @@ describe('EvidenceLine', () => {
   });
 
   it('renders a clock the projection did not supply as missing, and omits one nobody asked for', () => {
-    render(<EvidenceLine observedAt={null} />);
+    render(<EvidenceLine observedAt={null} fields={[{ label: '세션', value: null }]} />);
     const line = screen.getByTestId('evidence-line');
-    expect(within(line).getByTitle('미수신')).toHaveTextContent('관측 —');
+    // An id field with no value says so; a clock with no value is left out, not printed as a dash.
+    expect(within(line).getByTitle('미수신')).toHaveTextContent('세션 —');
+    expect(line).not.toHaveTextContent('관측');
     expect(line).not.toHaveTextContent('수신 ');
+  });
+
+  it('appends the age of a clock when asked, and keeps field order', () => {
+    const at = new Date(Date.now() - 90_000).toISOString();
+    render(
+      <EvidenceLine
+        fields={[
+          { label: '세션', value: 's1' },
+          { label: '마지막 확정 봉', at, age: true },
+          { label: '잔고 관측', at: null },
+        ]}
+        receivedAt={at}
+      />,
+    );
+    const line = screen.getByTestId('evidence-line');
+    expect(line.textContent).toMatch(/^세션 s1 ?· ?마지막 확정 봉 \d\d-\d\d \d\d:\d\d:\d\d \(1분 전\) ?· ?수신 /);
+    expect(line).not.toHaveTextContent('잔고 관측');
   });
 
   it('marks a last-known value as stale with a shape and a label', () => {

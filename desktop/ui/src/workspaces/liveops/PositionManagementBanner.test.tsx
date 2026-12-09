@@ -16,7 +16,7 @@ function managementFor(session: AutomationSessionView, over: Partial<ManagementI
 }
 
 function renderBanner(session: AutomationSessionView, over: Partial<ManagementInputs> = {}, nowMs = NOW_MS) {
-  return render(<PositionManagementBanner management={managementFor(session, over, nowMs)} nowMs={nowMs} />);
+  return render(<PositionManagementBanner management={managementFor(session, over, nowMs)} />);
 }
 
 describe('PositionManagementBanner', () => {
@@ -25,7 +25,7 @@ describe('PositionManagementBanner', () => {
       heldSession({ state: 'NEEDS_RECONCILIATION', recovery_reason: 'MISSING_FINALIZED_CANDLE_GAP' }),
     );
     const alert = screen.getByRole('alert');
-    expect(alert).toHaveTextContent('포지션이 관리되지 않고 있습니다 · 손절이 평가되지 않습니다');
+    expect(alert).toHaveTextContent('포지션 보유 중 · 대조 필요 상태에서는 손절이 작동하지 않습니다');
     const text = alert.textContent ?? '';
     expect(text.indexOf('직접 청산할지 판단하세요')).toBeGreaterThan(-1);
     expect(text.indexOf('직접 청산할지 판단하세요')).toBeLessThan(text.indexOf('복구:'));
@@ -66,16 +66,16 @@ describe('PositionManagementBanner', () => {
     const status = screen.getByRole('status');
     expect(status).toHaveTextContent('손절 평가를 보장하지 못합니다');
     expect(status).toHaveTextContent('마지막 확정 봉이 허용 2분보다 오래되었습니다');
-    expect(status).not.toHaveTextContent('6분 전');
-    expect(screen.getByTestId('position-management-clock')).toHaveTextContent('6분 전');
+    // The clock and its age live in the evidence line, not here.
+    expect(screen.queryByTestId('position-management-clock')).toBeNull();
   });
 
   it('announces the move from status to alert: severity changes mount a new live region', () => {
     const atRisk = managementFor(heldSession({ last_finalized_candle_at: null }));
     const unmanaged = managementFor(heldSession({ state: 'PAUSED' }));
-    const { rerender } = render(<PositionManagementBanner management={atRisk} nowMs={NOW_MS} />);
+    const { rerender } = render(<PositionManagementBanner management={atRisk} />);
     const statusNode = screen.getByRole('status');
-    rerender(<PositionManagementBanner management={unmanaged} nowMs={NOW_MS} />);
+    rerender(<PositionManagementBanner management={unmanaged} />);
     const alertNode = screen.getByRole('alert');
     expect(alertNode).not.toBe(statusNode);
     expect(statusNode.isConnected).toBe(false);
@@ -90,7 +90,7 @@ describe('PositionManagementBanner', () => {
     expect(screen.queryByRole('status')).toBeNull();
     expect(banner).toHaveTextContent('포지션 보유 · 세션이 확정 봉마다 판단하고 있습니다');
     expect(screen.queryByTestId('position-management-stop-loss')).toBeNull();
-    expect(within(banner).getByTestId('position-management-clock')).toHaveTextContent('12-08 09:00:00 · 1분 전');
+    expect(banner).not.toHaveTextContent(/\d{2}:\d{2}:\d{2}/);
   });
 
   it('keeps a held position with no hard stop visible beside the managed status', () => {
@@ -130,7 +130,8 @@ describe('PositionManagementBanner', () => {
     const banner = screen.getByTestId('position-management');
     expect(banner).toHaveAttribute('data-status', 'flat');
     expect(banner).toHaveTextContent('보유 포지션 없음');
-    expect(banner).toHaveTextContent('세션 복구 중:');
+    // The cause is the ladder's to state; the position line states the position only.
+    expect(banner).not.toHaveTextContent('세션 복구 중');
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.queryByTestId('position-management-stop-loss')).toBeNull();
   });
@@ -146,5 +147,32 @@ describe('PositionManagementBanner', () => {
   it('never offers a way to dismiss a warning', () => {
     renderBanner(heldSession({ state: 'STOPPED' }));
     expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  describe('a held position while the session is not evaluated', () => {
+    it.each([
+      ['PAUSED', '포지션 보유 중 · 일시정지 상태에서는 손절이 작동하지 않습니다 · 재개하거나 포지션을 정리하세요'],
+      [
+        'NEEDS_RECONCILIATION',
+        '포지션 보유 중 · 대조 필요 상태에서는 손절이 작동하지 않습니다 · 대조를 끝내 재개하거나 포지션을 정리하세요',
+      ],
+    ])('says in the attention register, with the action, that stop-loss does not run (%s)', (state, sentence) => {
+      renderBanner(heldSession({ state: state as never }));
+      const line = screen.getByTestId('position-unevaluated');
+      expect(line).toHaveTextContent(sentence);
+      const banner = screen.getByTestId('position-management');
+      expect(banner.className).toContain('--warn-tint');
+      expect(banner.className).not.toContain('--error');
+    });
+
+    it('stays silent for a running session and for a flat one', () => {
+      renderBanner(heldSession());
+      expect(screen.queryByTestId('position-unevaluated')).toBeNull();
+    });
+
+    it('does not claim a position it does not know about', () => {
+      renderBanner(heldSession({ state: 'PAUSED' }, { baseTotal: '0' }));
+      expect(screen.queryByTestId('position-unevaluated')).toBeNull();
+    });
   });
 });

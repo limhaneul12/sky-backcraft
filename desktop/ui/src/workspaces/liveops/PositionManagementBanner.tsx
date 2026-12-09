@@ -1,6 +1,4 @@
 import { StatusGlyph, type StatusGlyphKind } from '@/components/ui/StatusGlyph';
-import { formatAge } from '@/components/ui/RelativeTime';
-import { formatClock } from '@/lib/decimal';
 import {
   PROTECT_NOW,
   STOP_LOSS_LINE,
@@ -23,6 +21,24 @@ const GLYPH: Record<ManagementStatus, StatusGlyphKind> = {
   managed: 'ok',
   flat: 'off',
 };
+
+/**
+ * A held position while the session is paused or needs reconciliation: such a session is not
+ * evaluated, so nothing watches the stop-loss until it is resumed (confirmed backend fact).
+ * Said once, in the attention register, with the action.
+ */
+const UNEVALUATED_STATE_WORD: Record<string, string> = {
+  PAUSED: '일시정지',
+  NEEDS_RECONCILIATION: '대조 필요',
+};
+
+export function unevaluatedHeldCopy(management: PositionManagement): string | null {
+  const word = UNEVALUATED_STATE_WORD[management.sessionState];
+  if (!word || management.position !== 'held') return null;
+  const action =
+    management.sessionState === 'PAUSED' ? '재개하거나 포지션을 정리하세요' : '대조를 끝내 재개하거나 포지션을 정리하세요';
+  return `포지션 보유 중 · ${word} 상태에서는 손절이 작동하지 않습니다 · ${action}`;
+}
 
 /** Existing warn/danger tones only; the tint follows the theme tokens. */
 const SURFACE: Record<ManagementStatus, string> = {
@@ -52,26 +68,19 @@ const HEADLINE_TONE: Record<ManagementStatus, string> = {
  * status to alert is a new node and is announced. Its text is stable between
  * ticks; the ticking age sits beside it.
  */
-export function PositionManagementBanner({
-  management,
-  nowMs,
-}: {
-  management: PositionManagement;
-  nowMs: number;
-}) {
+export function PositionManagementBanner({ management }: { management: PositionManagement }) {
   const { status } = management;
   const warning = status === 'unmanaged' || status === 'at-risk';
   const held = management.position !== 'none';
   const stopLossLine = held ? STOP_LOSS_LINE[management.stopLoss] : null;
   const rawCode = management.recoveryReason ? `복구 사유 코드: ${management.recoveryReason}` : undefined;
 
-  // Recomputed from the clock tick; the derivation stays pure.
-  const candleMs = management.lastFinalizedCandleAt ? Date.parse(management.lastFinalizedCandleAt) : NaN;
-  const ageSeconds = Number.isNaN(candleMs) ? null : Math.max(0, Math.floor((nowMs - candleMs) / 1000));
-  const candleClock =
-    ageSeconds === null
-      ? '확정 봉 기록 없음'
-      : `마지막 확정 봉 ${formatClock(management.lastFinalizedCandleAt)} · ${formatAge(ageSeconds)}`;
+  const unevaluated = unevaluatedHeldCopy(management);
+  // Entry-block causes belong to the cause ladder; a flat position line states the position only.
+  const notes =
+    status === 'flat'
+      ? management.notes.filter((note) => note.code !== 'SESSION_RECOVERY' && note.code !== 'ENTRIES_BLOCKED_BY_LOSS_LIMIT')
+      : management.notes;
 
   const liveProps =
     status === 'unmanaged' ? { role: 'alert' } : status === 'at-risk' ? { role: 'status' } : {};
@@ -81,12 +90,20 @@ export function PositionManagementBanner({
       aria-label="포지션 관리 상태"
       data-testid="position-management"
       data-status={status}
-      className={`shrink-0 min-h-14 px-3 py-[3px] flex items-start justify-between gap-3 border-b border-[var(--border)] ${SURFACE[status]}`}
+      className={`shrink-0 min-h-11 px-3 py-[3px] flex items-start justify-between gap-3 border-b border-[var(--border)] ${
+        unevaluated ? 'bg-[var(--warn-tint)] shadow-[inset_3px_0_0_0_var(--warn)]' : SURFACE[status]
+      }`}
     >
       <div key={status} {...liveProps} className="min-w-0 flex-1 flex flex-col justify-center self-center">
-        <p className={`text-body font-semibold ${HEADLINE_TONE[status]}`}>
-          <StatusGlyph kind={GLYPH[status]} label={HEADLINE[status]} className="items-start [&>span:last-child]:whitespace-normal" />
-        </p>
+        {unevaluated ? (
+          <p data-testid="position-unevaluated" className="text-body font-semibold text-[var(--foreground)]">
+            <StatusGlyph kind="warn" label={unevaluated} className="items-start [&>span:last-child]:whitespace-normal" />
+          </p>
+        ) : (
+          <p className={`text-body font-semibold ${HEADLINE_TONE[status]}`}>
+            <StatusGlyph kind={GLYPH[status]} label={HEADLINE[status]} className="items-start [&>span:last-child]:whitespace-normal" />
+          </p>
+        )}
         {warning ? (
           <>
             <p className="text-caption font-semibold" title={rawCode}>
@@ -114,20 +131,12 @@ export function PositionManagementBanner({
             <StatusGlyph kind="warn" label={stopLossLine} className="items-start [&>span:last-child]:whitespace-normal" />
           </p>
         ) : null}
-        {management.notes.map((note) => (
+        {notes.map((note) => (
           <p key={`${note.code}|${note.detail ?? ''}`} className="text-caption text-[var(--muted-foreground)]" title={rawCode}>
             {copyForNote(note, management)}
           </p>
         ))}
       </div>
-      {status === 'flat' ? null : (
-        <span
-          className="shrink-0 pt-0.5 text-caption num text-[var(--meta)] whitespace-nowrap"
-          data-testid="position-management-clock"
-        >
-          {candleClock}
-        </span>
-      )}
     </section>
   );
 }

@@ -1,4 +1,4 @@
-import type { EntryBlockCategory, ExternalAccountFlowView } from '@/lib/contracts';
+import type { EntryBlockCategory, AutomationExternalAccountFlowProjection } from '@/lib/contracts';
 import { formatKrw } from '@/lib/decimal';
 import { knownBlockCodeLabel, labelOfBlockReason } from './labels';
 import { describeRecoveryReason, recoveryRestore } from './positionManagement';
@@ -52,7 +52,17 @@ const exact = (...codes: string[]) => {
   return (code: string) => set.has(code);
 };
 
-/** Lower rank is read first: what must be fixed, ahead of what merely follows from it. */
+/**
+ * Lower rank is read first, root cause before consequence:
+ * emergency stop, then the send switch / trading control / grant, then the account-flow
+ * mismatch, restart read-back, order and balance reconciliation, feed stale or gap, risk
+ * limits, and last the session and policy state that merely follows from the rest.
+ */
+const READBACK_RECOVERY_HEADS: ReadonlySet<string> = new Set([
+  'PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK',
+  'ORDER_READBACK_REQUIRED',
+]);
+
 const RULES: readonly Rule[] = [
   {
     key: 'emergency',
@@ -62,37 +72,49 @@ const RULES: readonly Rule[] = [
     action: () => '긴급 정지가 풀리기 전에는 신규 진입이 막힙니다',
   },
   {
-    key: 'account_flow',
+    key: 'send_off',
     rank: 1,
+    match: exact('LIVE_TRADING_DISABLED', 'TRANSMISSION_BLOCKED'),
+    label: () => '실주문 전송이 꺼져 있습니다',
+    action: () => '상단 칩의 실주문 전송이 켜지기 전에는 주문이 나가지 않습니다',
+  },
+  {
+    key: 'paused',
+    rank: 1,
+    match: exact('TRADING_CONTROL_PAUSED', 'ORDER_ADMISSION_BLOCKED'),
+    action: () => '설정에서 계좌 주문 승인을 다시 허용하면 풀립니다',
+  },
+  {
+    key: 'grant',
+    rank: 1,
+    match: exact('LIVE_GRANT_INACTIVE', 'EFFECT_AUTHORIZATION_BLOCKED'),
+    action: () => '거래 승인(로그인)을 다시 진행해 권한을 받으면 풀립니다',
+  },
+  {
+    key: 'account_flow',
+    rank: 2,
     match: (code) => ACCOUNT_FLOW_CODES.has(code) || ACCOUNT_FLOW_CODES.has(recoveryHeadOf(code) ?? ''),
     label: () => '계좌 잔고가 장부와 다릅니다',
     action: () => '입금/출금을 인정하거나 잔고가 다시 맞으면 일시정지로 돌아옵니다',
   },
   {
-    key: 'recovery',
-    rank: 2,
-    match: (code) => recoveryHeadOf(code) !== null,
+    key: 'recovery:readback',
+    rank: 3,
+    match: (code) => READBACK_RECOVERY_HEADS.has(recoveryHeadOf(code) ?? ''),
     label: (code) => describeRecoveryReason(recoveryHeadOf(code) ?? code),
     action: (code) => recoveryRestore(recoveryHeadOf(code)),
   },
   {
     key: 'order_reconciliation',
-    rank: 3,
+    rank: 4,
     match: exact('RECONCILIATION_REQUIRED', 'UNRESOLVED_VENUE_ORDER_READBACK_REQUIRED'),
     action: () => '미확정 주문의 대조가 끝나면 풀립니다 · 실계좌 조회·대조 탭에서 확인하세요',
   },
   {
     key: 'account_recovery',
-    rank: 3,
+    rank: 4,
     match: exact('PRIVATE_ACCOUNT_RECOVERY_REQUIRED'),
     action: () => '계좌 연결이 복구되면 풀립니다',
-  },
-  {
-    key: 'data',
-    rank: 4,
-    match: (code) =>
-      code.startsWith('FINALIZED_FEED_NOT_FRESH') || code === 'DATA_NOT_READY' || code === 'DATA_BLOCKED_OR_STALE',
-    action: () => '시세 연결과 확정 봉이 갱신되면 풀립니다',
   },
   {
     key: 'balance_stale',
@@ -101,8 +123,23 @@ const RULES: readonly Rule[] = [
     action: () => '잔고 관측이 갱신되면 풀립니다',
   },
   {
-    key: 'loss_basis',
+    key: 'data',
     rank: 5,
+    match: (code) =>
+      code.startsWith('FINALIZED_FEED_NOT_FRESH') || code === 'DATA_NOT_READY' || code === 'DATA_BLOCKED_OR_STALE',
+    action: () => '시세 연결과 확정 봉이 갱신되면 풀립니다',
+  },
+  {
+    // Candle gaps and absence-proof failures: the feed's own problem, ranked with it.
+    key: 'recovery',
+    rank: 5,
+    match: (code) => recoveryHeadOf(code) !== null,
+    label: (code) => describeRecoveryReason(recoveryHeadOf(code) ?? code),
+    action: (code) => recoveryRestore(recoveryHeadOf(code)),
+  },
+  {
+    key: 'loss_basis',
+    rank: 6,
     match: exact('LOSS_REFERENCE_UNAVAILABLE'),
   },
   // Each limit is its own condition, so each keeps its own row.
@@ -113,32 +150,15 @@ const RULES: readonly Rule[] = [
     'ASSET_EXPOSURE_UNKNOWN',
     'OPEN_ORDER_LIMIT_REACHED',
     'INTERVAL_ORDER_LIMIT_REACHED',
-  ].map((code): Rule => ({ key: code, rank: 5, match: exact(code) })),
-  {
-    key: 'send_off',
-    rank: 6,
-    match: exact('LIVE_TRADING_DISABLED', 'TRANSMISSION_BLOCKED'),
-    label: () => '실주문 전송이 꺼져 있습니다',
-    action: () => '상단 칩의 실주문 전송이 켜지기 전에는 주문이 나가지 않습니다',
-  },
-  {
-    key: 'grant',
-    rank: 6,
-    match: exact('LIVE_GRANT_INACTIVE', 'EFFECT_AUTHORIZATION_BLOCKED'),
-  },
+  ].map((code): Rule => ({ key: code, rank: 6, match: exact(code) })),
   {
     key: 'not_running',
     rank: 7,
     match: exact('SESSION_NOT_RUNNING', 'EXECUTION_NOT_RUNNING'),
   },
   {
-    key: 'paused',
-    rank: 8,
-    match: exact('TRADING_CONTROL_PAUSED', 'ORDER_ADMISSION_BLOCKED'),
-  },
-  {
     key: 'condition',
-    rank: 9,
+    rank: 8,
     match: exact('MARKET_CONDITION_UNMET', 'ENTRY_EVIDENCE_UNAVAILABLE', 'NO_RECORDED_ENTRY_REQUEST'),
   },
 ];
@@ -195,20 +215,28 @@ export function deriveCauseLadder(
 }
 
 /**
- * The optional projection field behind the account-flow cause. Absent or null means the
- * backend did not say, not that the balance matches (backend request B4).
+ * Three labelled facts about the unexplained balance difference, from the optional
+ * `external_account_flow.unexplained` block. `null` when the backend did not send it.
+ * A missing delta is "—", never zero; `blockedReasons` stay raw codes (the backend does not
+ * yet send Korean text for them).
  */
-export function describeAccountFlowDelta(
-  flow: ExternalAccountFlowView | null | undefined,
+export interface AccountFlowFacts {
+  delta: string;
+  currencies: string;
+  acknowledgeable: boolean;
+  blockedReasons: string[];
+}
+
+export function describeAccountFlowFacts(
+  flow: AutomationExternalAccountFlowProjection | null | undefined,
   masked: boolean,
-): string | null {
+): AccountFlowFacts | null {
   const unexplained = flow?.unexplained;
   if (!unexplained) return null;
-  const parts: string[] = [];
-  parts.push(`차이 ${formatKrw(unexplained.delta_krw, { signed: true, masked })}`);
-  if (unexplained.differing_currencies.length > 0) {
-    parts.push(`다른 통화 ${unexplained.differing_currencies.join(', ')}`);
-  }
-  parts.push(unexplained.acknowledgeable ? '입출금으로 인정 가능' : '입출금으로 인정할 수 없음');
-  return parts.join(' · ');
+  return {
+    delta: formatKrw(unexplained.delta_krw, { signed: true, masked }),
+    currencies: unexplained.differing_currencies.length > 0 ? unexplained.differing_currencies.join(', ') : '—',
+    acknowledgeable: unexplained.acknowledgeable,
+    blockedReasons: unexplained.blocked_reasons,
+  };
 }

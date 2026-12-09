@@ -1,5 +1,6 @@
 import { Fragment } from 'react';
 import { formatClock, formatUtcDetail } from '@/lib/decimal';
+import { formatAge, useNow } from './RelativeTime';
 import { StatusGlyph } from './StatusGlyph';
 
 export interface EvidenceField {
@@ -8,6 +9,8 @@ export interface EvidenceField {
   value?: string | null;
   /** An instant: shown in KST with UTC on hover. `null` means the projection did not supply it. */
   at?: string | null;
+  /** Append the age of `at` ("1분 전") after the clock. */
+  age?: boolean;
   /** Full value for hover when `value` is shortened. */
   title?: string;
   /** Render the value in the tabular mono face (ids, revisions, digests). */
@@ -34,18 +37,25 @@ export function EvidenceLine({
   stale?: boolean;
   className?: string;
 }) {
+  const now = useNow();
   const items: EvidenceField[] = [...fields];
   if (observedAt !== undefined) items.push({ label: '관측', at: observedAt, mono: true });
   if (receivedAt !== undefined) items.push({ label: '수신', at: receivedAt, mono: true });
-  const shown = items.map((item): EvidenceField => {
-    if (item.at === undefined) return item;
-    return {
-      ...item,
-      value: item.at ? formatClock(item.at) : null,
-      title: item.at ? formatUtcDetail(item.at) : undefined,
-      mono: true,
-    };
-  });
+  // A clock the projection did not supply is left out rather than printed as a dash; the
+  // order of the rest is kept. (An id field with no value still shows "—".)
+  const shown = items
+    .filter((item) => item.at !== null)
+    .map((item): EvidenceField => {
+      if (item.at === undefined || item.at === null) return item;
+      const ms = Date.parse(item.at);
+      const age = item.age && !Number.isNaN(ms) ? formatAge(Math.max(0, Math.floor((now - ms) / 1000))) : null;
+      return {
+        ...item,
+        value: age ? `${formatClock(item.at)} (${age})` : formatClock(item.at),
+        title: formatUtcDetail(item.at),
+        mono: true,
+      };
+    });
   return (
     <div
       data-testid="evidence-line"

@@ -63,10 +63,10 @@ export function DecisionsTab({
       <table className={BLOTTER_TABLE}>
         <thead className={BLOTTER_HEAD}>
           <tr className="h-7">
-            <th className="px-3 font-medium">확정 봉</th>
-            <th className="px-2 font-medium">결론</th>
-            <th className="px-2 font-medium">결정 사유</th>
-            <th className="px-2 font-medium">주문</th>
+            <th className="px-3 font-medium whitespace-nowrap">확정 봉 (KST)</th>
+            <th className="px-2 font-medium whitespace-nowrap">결론</th>
+            <th className="px-2 font-medium whitespace-nowrap">결정 사유</th>
+            <th className="px-2 font-medium whitespace-nowrap">주문</th>
             <th className="px-3 font-medium whitespace-nowrap">직전 봉 대비</th>
           </tr>
         </thead>

@@ -1,4 +1,4 @@
-import type { DecimalString, UpbitAccountBalancesResponse, UpbitOrderRecord, UpbitOrdersPage } from '@/lib/contracts';
+import type { DecimalString, AutomationExternalAccountFlowProjection, UpbitAccountBalancesResponse, UpbitOrderRecord, UpbitOrdersPage } from '@/lib/contracts';
 import { formatClock, formatPrice } from '@/lib/decimal';
 import { useWorkbench } from '@/state/workbench';
 import { labelOfOrderSide, labelOfOrderState, labelOfUpbitReadMode } from '@/lib/liveops/labels';
@@ -68,14 +68,11 @@ export interface BalanceReconciliationView {
   deltaKrw: DecimalString | null;
 }
 
-function ReconciliationLine({ view }: { view: BalanceReconciliationView }) {
+function ReconciliationStatus({ view }: { view: BalanceReconciliationView }) {
   const { balanceMasked } = useWorkbench();
   const { balanceReconciled, deltaKrw, kstDate } = view;
   return (
-    <p
-      data-testid="balance-reconciliation"
-      className="px-3 py-1.5 border-b border-[var(--border)] flex flex-wrap items-center gap-x-3"
-    >
+    <p className="px-3 py-1.5 flex flex-wrap items-center gap-x-3">
       <span className="text-[var(--meta)]">잔고 대조 · {kstDate} 복기 기준</span>
       {balanceReconciled === true ? (
         <StatusGlyph kind="ok" label="장부와 일치" />
@@ -92,9 +89,46 @@ function ReconciliationLine({ view }: { view: BalanceReconciliationView }) {
   );
 }
 
+function ReconciliationLine({
+  view,
+  accountFlow,
+}: {
+  view: BalanceReconciliationView | null;
+  accountFlow: AutomationExternalAccountFlowProjection | null;
+}) {
+  const { balanceMasked } = useWorkbench();
+  return (
+    <div data-testid="balance-reconciliation" className="border-b border-[var(--border)]">
+    {view ? <ReconciliationStatus view={view} /> : null}
+    {accountFlow ? (
+      <dl data-testid="acknowledged-flow" className="px-3 pb-1.5 flex flex-wrap gap-x-5 gap-y-0.5 text-caption">
+        <div className="flex gap-1.5">
+          <dt className="text-[var(--meta)]">인정한 입금</dt>
+          <dd className="num">{formatPrice(accountFlow.acknowledged_deposits_krw, { masked: balanceMasked })}</dd>
+        </div>
+        <div className="flex gap-1.5">
+          <dt className="text-[var(--meta)]">인정한 출금</dt>
+          <dd className="num">{formatPrice(accountFlow.acknowledged_withdrawals_krw, { masked: balanceMasked })}</dd>
+        </div>
+        <div className="flex gap-1.5">
+          <dt className="text-[var(--meta)]">순입출금</dt>
+          <dd className="num">{formatPrice(accountFlow.acknowledged_flow_krw, { masked: balanceMasked })}</dd>
+        </div>
+        <div className="flex gap-1.5">
+          <dt className="text-[var(--meta)]">인정 횟수</dt>
+          <dd className="num">{accountFlow.acknowledgement_count}건</dd>
+        </div>
+      </dl>
+    ) : null}
+    </div>
+  );
+}
+
 export interface AccountReconcileTabProps {
   /** From the daily debrief of the review date; omitted when no debrief was read. */
   reconciliation?: BalanceReconciliationView | null;
+  /** Acknowledged deposits and withdrawals; absent when the projection has none. */
+  accountFlow?: AutomationExternalAccountFlowProjection | null;
   /** Nothing is read until the operator presses [지금 조회]. */
   onQuery: () => void;
   querying: boolean;
@@ -125,6 +159,7 @@ export function AccountReconcileTab({
   reconciling,
   reconcileNotice = null,
   reconciliation = null,
+  accountFlow = null,
 }: AccountReconcileTabProps) {
   return (
     <div className="text-body">
@@ -172,7 +207,7 @@ export function AccountReconcileTab({
           업비트 계좌 조회에 실패했습니다. 주문이나 잔고는 바뀌지 않았고, 아래 값이 있다면 이전 조회분입니다. 연결을 확인한 뒤 [지금 조회]를 다시 누르세요.
         </p>
       ) : null}
-      {reconciliation ? <ReconciliationLine view={reconciliation} /> : null}
+      {reconciliation || accountFlow ? <ReconciliationLine view={reconciliation} accountFlow={accountFlow} /> : null}
       {reconcileNotice ? <p role="status" className="px-3 py-1">{reconcileNotice}</p> : null}
 
       {balances ? (

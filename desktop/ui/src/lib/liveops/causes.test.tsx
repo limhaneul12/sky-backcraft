@@ -2,19 +2,43 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import type { GateModelDto } from '@/lib/contracts';
 import { ReadinessGate } from '@/workspaces/liveops/ReadinessGate';
-import { deriveCauseLadder, describeAccountFlowDelta } from './causes';
+import type { AutomationExternalAccountFlowProjection } from '@/lib/contracts';
+import { deriveCauseLadder, describeAccountFlowFacts } from './causes';
 import { adaptGateModel } from './readiness';
 
 const FLOW_TEXT = '계좌 잔고가 장부와 다릅니다';
 const FLOW_ACTION = '입금/출금을 인정하거나 잔고가 다시 맞으면 일시정지로 돌아옵니다';
 
 describe('deriveCauseLadder', () => {
-  it('puts the deposit fence first and folds its two codes into one row', () => {
+  it('ranks emergency stop, send switch and control, then account flow, readback, reconciliation, feed, limits, session state', () => {
+    const ladder = deriveCauseLadder([
+      'SESSION_NOT_RUNNING',
+      'LOSS_LIMIT_REACHED',
+      'FINALIZED_FEED_NOT_FRESH:90s',
+      'RECONCILIATION_REQUIRED',
+      'RECOVERY:PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK',
+      'LIVE_ACCOUNT_FLOW_UNRECONCILED',
+      'TRADING_CONTROL_PAUSED',
+      'LIVE_TRADING_DISABLED',
+      'EMERGENCY_STOP_LATCHED',
+    ]);
+    expect([ladder?.root, ...(ladder?.rest ?? [])].map((cause) => cause?.key)).toEqual([
+      'emergency',
+      'paused',
+      'send_off',
+      'account_flow',
+      'recovery:readback',
+      'order_reconciliation',
+      'data',
+      'LOSS_LIMIT_REACHED',
+      'not_running',
+    ]);
+  });
+
+  it('puts the deposit fence first when nothing outranks it, and folds its two codes into one row', () => {
     const ladder = deriveCauseLadder([
       'SESSION_NOT_RUNNING',
       'RECOVERY:LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION',
-      'ORDER_ADMISSION_BLOCKED',
-      'LIVE_TRADING_DISABLED',
       'LIVE_ACCOUNT_FLOW_UNRECONCILED',
     ]);
     expect(ladder?.root.label).toBe(FLOW_TEXT);
@@ -23,11 +47,13 @@ describe('deriveCauseLadder', () => {
       'RECOVERY:LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION',
       'LIVE_ACCOUNT_FLOW_UNRECONCILED',
     ]);
-    expect(ladder?.rest.map((cause) => cause.label)).toEqual([
-      '실주문 전송이 꺼져 있습니다',
-      '세션 미실행',
-      '거래 제어 일시정지',
-    ]);
+    expect(ladder?.rest.map((cause) => cause.label)).toEqual(['세션 미실행']);
+  });
+
+  it('ranks the send switch above the account-flow fence, as the operator order says', () => {
+    const ladder = deriveCauseLadder(['LIVE_ACCOUNT_FLOW_UNRECONCILED', 'LIVE_TRADING_DISABLED']);
+    expect(ladder?.root.label).toBe('실주문 전송이 꺼져 있습니다');
+    expect(ladder?.rest[0]?.label).toBe(FLOW_TEXT);
   });
 
   it('shows an unknown code as itself, never as a generic other reason', () => {
@@ -57,21 +83,42 @@ describe('deriveCauseLadder', () => {
   });
 });
 
-describe('describeAccountFlowDelta', () => {
+const flow = (overrides: Partial<NonNullable<AutomationExternalAccountFlowProjection['unexplained']>> | null = {}): AutomationExternalAccountFlowProjection => ({
+  acknowledged_flow_krw: '300000',
+  acknowledged_deposits_krw: '500000',
+  acknowledged_withdrawals_krw: '200000',
+  acknowledgement_count: 3,
+  adjusted_reference_equity_krw: null,
+  ...(overrides === null
+    ? {}
+    : {
+        unexplained: {
+          snapshot_sequence: 7,
+          observed_at_utc: '2026-12-09T15:00:00Z',
+          differing_currencies: ['KRW'],
+          delta_krw: '-182400',
+          acknowledgeable: true,
+          blocked_reasons: [],
+          ...overrides,
+        },
+      }),
+});
+
+describe('describeAccountFlowFacts', () => {
   it('says nothing when the projection has no unexplained block', () => {
-    expect(describeAccountFlowDelta(undefined, false)).toBeNull();
-    expect(describeAccountFlowDelta({ unexplained: null }, false)).toBeNull();
+    expect(describeAccountFlowFacts(undefined, false)).toBeNull();
+    expect(describeAccountFlowFacts(flow(null), false)).toBeNull();
   });
 
-  it('prints the delta exactly, masks it under privacy, and shows a missing delta as missing', () => {
-    const flow = {
-      unexplained: { delta_krw: '-182400', differing_currencies: ['KRW'], acknowledgeable: true, blocked_reasons: [] },
-    };
-    expect(describeAccountFlowDelta(flow, false)).toBe('차이 −₩182,400 · 다른 통화 KRW · 입출금으로 인정 가능');
-    expect(describeAccountFlowDelta(flow, true)).toContain('차이 ••••••');
-    expect(
-      describeAccountFlowDelta({ unexplained: { ...flow.unexplained, delta_krw: null } }, false),
-    ).toContain('차이 —');
+  it('gives the delta exactly, masks it under privacy, and shows a missing delta as missing', () => {
+    expect(describeAccountFlowFacts(flow(), false)).toEqual({
+      delta: '−₩182,400',
+      currencies: 'KRW',
+      acknowledgeable: true,
+      blockedReasons: [],
+    });
+    expect(describeAccountFlowFacts(flow(), true)?.delta).toBe('••••••');
+    expect(describeAccountFlowFacts(flow({ delta_krw: null }), false)?.delta).toBe('—');
   });
 });
 
@@ -96,7 +143,7 @@ describe('ReadinessGate cause ladder', () => {
   it('names the root cause and one next step, keeps the rest behind a button, never says 기타 사유', () => {
     const model = adaptGateModel(
       gateDto({
-        raw_reasons: ['SESSION_NOT_RUNNING', 'LIVE_ACCOUNT_FLOW_UNRECONCILED', 'LIVE_TRADING_DISABLED', 'NEW_CODE'],
+        raw_reasons: ['SESSION_NOT_RUNNING', 'LIVE_ACCOUNT_FLOW_UNRECONCILED', 'LOSS_LIMIT_REACHED', 'NEW_CODE'],
       }),
     );
     render(<ReadinessGate model={model} />);
@@ -113,14 +160,30 @@ describe('ReadinessGate cause ladder', () => {
     expect(within(all).getByText('SESSION_NOT_RUNNING')).toBeInTheDocument();
   });
 
-  it('adds the optional account-flow delta only under the account-flow cause', () => {
+  it('shows the unexplained difference as three labelled facts under the account-flow cause', () => {
     const model = adaptGateModel(gateDto({ raw_reasons: ['LIVE_ACCOUNT_FLOW_UNRECONCILED'] }));
-    const flow = {
-      unexplained: { delta_krw: '-182400', differing_currencies: [], acknowledgeable: false, blocked_reasons: ['NO_EVIDENCE'] },
-    };
-    render(<ReadinessGate model={model} accountFlow={flow} balanceMasked={false} />);
-    expect(screen.getByText(/차이 −₩182,400/)).toBeInTheDocument();
-    expect(screen.getByText('NO_EVIDENCE')).toBeInTheDocument();
+    render(<ReadinessGate model={model} accountFlow={flow()} balanceMasked={false} />);
+    const facts = screen.getByTestId('account-flow-facts');
+    expect(within(facts).getByText('차이 금액').nextSibling).toHaveTextContent('−₩182,400');
+    expect(within(facts).getByText('차이가 난 통화').nextSibling).toHaveTextContent('KRW');
+    expect(within(facts).getByText('인정 가능 여부').nextSibling).toHaveTextContent('인정 가능');
+    expect(within(facts).queryByText('인정할 수 없는 이유')).not.toBeInTheDocument();
+  });
+
+  it('when not acknowledgeable, lists the blocked reasons', () => {
+    const model = adaptGateModel(gateDto({ raw_reasons: ['LIVE_ACCOUNT_FLOW_UNRECONCILED'] }));
+    render(<ReadinessGate model={model} accountFlow={flow({ acknowledgeable: false, blocked_reasons: ['NO_EVIDENCE'] })} />);
+    const facts = screen.getByTestId('account-flow-facts');
+    expect(within(facts).getByText('인정 불가')).toBeInTheDocument();
+    expect(within(facts).getByText('인정할 수 없는 이유').nextSibling).toHaveTextContent('NO_EVIDENCE');
+  });
+
+  it('keeps the facts reachable when a higher-ranked cause is the root', () => {
+    const model = adaptGateModel(gateDto({ raw_reasons: ['LIVE_TRADING_DISABLED', 'LIVE_ACCOUNT_FLOW_UNRECONCILED'] }));
+    render(<ReadinessGate model={model} accountFlow={flow()} balanceMasked={false} />);
+    expect(screen.queryByTestId('account-flow-facts')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '외 1건' }));
+    expect(screen.getByTestId('account-flow-facts')).toBeInTheDocument();
   });
 
   it('prints the backend sentence unchanged when no raw codes arrive', () => {

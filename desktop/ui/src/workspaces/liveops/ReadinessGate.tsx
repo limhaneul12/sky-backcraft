@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import type { ExternalAccountFlowView } from '@/lib/contracts';
-import { deriveCauseLadder, describeAccountFlowDelta, type Cause } from '@/lib/liveops/causes';
+import type { AutomationExternalAccountFlowProjection } from '@/lib/contracts';
+import { deriveCauseLadder, describeAccountFlowFacts, type Cause } from '@/lib/liveops/causes';
 import type { GateCellModel, GateModel } from '@/lib/liveops/readiness';
 import { StatusGlyph } from '@/components/ui/StatusGlyph';
 
@@ -16,6 +16,42 @@ function cellLines(cell: GateCellModel): { value: string; detail: string } {
 function verdictOf(text: string): string {
   const cut = text.search(/ · 사유 \d+건/);
   return cut > 0 ? text.slice(0, cut) : text;
+}
+
+/** The unexplained balance difference as three labelled facts. */
+function AccountFlowFactList({
+  flow,
+  masked,
+}: {
+  flow: AutomationExternalAccountFlowProjection | null | undefined;
+  masked: boolean;
+}) {
+  const facts = describeAccountFlowFacts(flow, masked);
+  if (!facts) return null;
+  return (
+    <dl data-testid="account-flow-facts" className="flex flex-wrap gap-x-5 gap-y-0.5 text-caption">
+      <div className="flex gap-1.5">
+        <dt className="text-[var(--meta)]">차이 금액</dt>
+        <dd className="num">{facts.delta}</dd>
+      </div>
+      <div className="flex gap-1.5">
+        <dt className="text-[var(--meta)]">차이가 난 통화</dt>
+        <dd className="num">{facts.currencies}</dd>
+      </div>
+      <div className="flex gap-1.5">
+        <dt className="text-[var(--meta)]">인정 가능 여부</dt>
+        <dd>{facts.acknowledgeable ? '인정 가능' : '인정 불가'}</dd>
+      </div>
+      {!facts.acknowledgeable && facts.blockedReasons.length > 0 ? (
+        <div className="flex gap-1.5 basis-full">
+          <dt className="text-[var(--meta)]">인정할 수 없는 이유</dt>
+          <dd className="num select-all" title="원본 코드">
+            {facts.blockedReasons.join(' · ')}
+          </dd>
+        </div>
+      ) : null}
+    </dl>
+  );
 }
 
 function CauseCodes({ cause }: { cause: Cause }) {
@@ -37,7 +73,7 @@ function GateHeadline({
   balanceMasked,
 }: {
   model: GateModel;
-  accountFlow: ExternalAccountFlowView | null | undefined;
+  accountFlow: AutomationExternalAccountFlowProjection | null | undefined;
   balanceMasked: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -56,9 +92,6 @@ function GateHeadline({
     );
   }
   const { root, rest } = ladder;
-  const flowDelta = root.key === 'account_flow' ? describeAccountFlowDelta(accountFlow, balanceMasked) : null;
-  const flowBlockers =
-    root.key === 'account_flow' ? (accountFlow?.unexplained?.blocked_reasons ?? []) : [];
   return (
     <div data-testid="cause-ladder" className="border-b border-[var(--border)]">
       <div className="min-h-8 px-3 flex items-center justify-between gap-3">
@@ -80,15 +113,10 @@ function GateHeadline({
           </button>
         ) : null}
       </div>
-      {root.action || flowDelta || flowBlockers.length > 0 ? (
+      {root.action || root.key === 'account_flow' ? (
         <div className="px-3 pb-1.5 -mt-0.5 space-y-0.5 text-caption text-[var(--muted-foreground)]">
           {root.action ? <p>{root.action}</p> : null}
-          {flowDelta ? <p className="num">{flowDelta}</p> : null}
-          {flowBlockers.length > 0 ? (
-            <p>
-              인정 불가 사유 <code className="num select-all">{flowBlockers.join(' · ')}</code>
-            </p>
-          ) : null}
+          {root.key === 'account_flow' ? <AccountFlowFactList flow={accountFlow} masked={balanceMasked} /> : null}
         </div>
       ) : null}
       {open ? (
@@ -100,6 +128,11 @@ function GateHeadline({
               {cause.known || index === 0 ? null : (
                 <span className="text-[var(--warn)]">이 앱이 알지 못하는 코드</span>
               )}
+              {cause.key === 'account_flow' && index > 0 ? (
+                <span className="basis-full">
+                  <AccountFlowFactList flow={accountFlow} masked={balanceMasked} />
+                </span>
+              ) : null}
             </li>
           ))}
         </ul>
@@ -114,13 +147,13 @@ export function ReadinessGate({
   balanceMasked = true,
 }: {
   model: GateModel;
-  accountFlow?: ExternalAccountFlowView | null;
+  accountFlow?: AutomationExternalAccountFlowProjection | null;
   balanceMasked?: boolean;
 }) {
   return (
     <section aria-label="신규 진입 준비도" className="shrink-0 border-b border-[var(--border)]">
       <GateHeadline model={model} accountFlow={accountFlow} balanceMasked={balanceMasked} />
-      <dl className="h-[68px] grid grid-cols-6 divide-x divide-[var(--border)]">
+      <dl className="min-h-[68px] grid grid-cols-6 divide-x divide-[var(--border)]">
         {model.cells.map((cell) => {
           const { value, detail } = cellLines(cell);
           // State words may take two lines in a narrow column; amounts never wrap.
@@ -130,7 +163,7 @@ export function ReadinessGate({
             <span className="block whitespace-normal leading-tight line-clamp-2">{value}</span>
           );
           return (
-            <div key={cell.id} className="min-w-0 px-2 flex flex-col justify-center gap-0.5">
+            <div key={cell.id} className="min-w-0 px-2 py-1.5 flex flex-col justify-center gap-0.5">
               <dt className="text-caption text-[var(--meta)] truncate">{cell.title}</dt>
               <dd className="text-body font-semibold num whitespace-nowrap overflow-hidden" title={value}>
                 {cell.glyph ? <StatusGlyph kind={cell.glyph} label={text} /> : text}

@@ -118,7 +118,10 @@ describe('DecisionsTab', () => {
     } as unknown as DecisionAnalysisDecisionRow;
     shell(<DecisionsTab rows={[row]} selectedIntentId={null} onSelect={vi.fn()} />);
     expect(screen.getByText('12-10 00:00:00')).toBeInTheDocument();
-    expect(screen.getByRole('columnheader', { name: '직전 봉 대비' }).className).toContain('whitespace-nowrap');
+    expect(screen.getByRole('columnheader', { name: '확정 봉 (KST)' })).toBeInTheDocument();
+    for (const header of screen.getAllByRole('columnheader')) {
+      expect(header.className, `header "${header.textContent}" must not wrap`).toContain('whitespace-nowrap');
+    }
   });
 });
 
@@ -207,6 +210,28 @@ describe('AccountReconcileTab reconciliation line', () => {
     const line = screen.getByTestId('balance-reconciliation');
     expect(line).toHaveTextContent('장부와 다름');
     expect(line).toHaveTextContent('••••••');
+  });
+
+  it('shows acknowledged deposits and withdrawals as two separate figures', () => {
+    shell(
+      <AccountReconcileTab
+        {...props}
+        reconciliation={null}
+        accountFlow={{
+          acknowledged_flow_krw: '300000',
+          acknowledged_deposits_krw: '500000',
+          acknowledged_withdrawals_krw: '200000',
+          acknowledgement_count: 3,
+          adjusted_reference_equity_krw: null,
+        }}
+      />,
+      { unmasked: true },
+    );
+    const flow = screen.getByTestId('acknowledged-flow');
+    expect(within(flow).getByText('인정한 입금').nextSibling).toHaveTextContent('₩500,000');
+    expect(within(flow).getByText('인정한 출금').nextSibling).toHaveTextContent('₩200,000');
+    expect(within(flow).getByText('순입출금').nextSibling).toHaveTextContent('₩300,000');
+    expect(within(flow).getByText('인정 횟수').nextSibling).toHaveTextContent('3건');
   });
 
   it('omits the line when no debrief was read', () => {

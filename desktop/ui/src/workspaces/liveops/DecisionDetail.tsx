@@ -75,7 +75,7 @@ export function DecisionDetail({
 }: DecisionDetailProps) {
   if (!detail) {
     return (
-      <section aria-label="판단 상세" className="h-full overflow-auto border-b border-[var(--border)]">
+      <section aria-label="판단 상세" className="max-h-full overflow-auto border-b border-[var(--border)]">
         <p className="p-3 text-body text-[var(--muted-foreground)]">
           {failed
             ? '판단 상세를 불러오지 못했습니다. 저장된 기록은 그대로입니다. 판단 탭에서 다시 선택하세요.'
@@ -97,7 +97,7 @@ export function DecisionDetail({
     <section
       aria-label="판단 상세"
       aria-busy={loading}
-      className="h-full flex flex-col min-h-0 border-b border-[var(--border)]"
+      className="flex flex-col min-h-0 max-h-[inherit] border-b border-[var(--border)]"
     >
       <p className="shrink-0 px-3 pt-1 text-body truncate" title={reasons.join(' ')}>
         <strong>{conclusionText(explanation)}</strong>
@@ -125,9 +125,9 @@ export function DecisionDetail({
           <p className={NOTE}>위 문장은 저장된 사유이며 조건별 수치는 없습니다</p>
         </div>
       ) : (
-        <div className="flex-1 min-h-0 overflow-auto scroll-thin mt-1">
+        <div className="min-h-0 overflow-auto scroll-thin mt-1 pb-1">
           <table className="w-full border-collapse text-body text-left">
-            <thead className="sticky top-0 bg-[var(--content)] text-caption text-[var(--meta)]">
+            <thead className="sticky top-0 bg-[var(--content)] text-caption text-[var(--meta)] whitespace-nowrap">
               <tr className="h-7 border-b border-[var(--border)]">
                 <th className="px-3 font-medium w-20">역할</th>
                 <th className="px-2 font-medium">정책 조건</th>
