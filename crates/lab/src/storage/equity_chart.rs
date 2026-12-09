@@ -14,6 +14,12 @@ const MAX_POINTS: u32 = 4_096;
 const MAX_SERIALIZED_PROJECTION_BYTES: usize = 352 * 1024;
 
 /// Exact authoritative marks selected for chart rendering.
+///
+/// At most `max_points` marks are returned. When `sampled`, the first and last
+/// marks are kept and every other mark is a bucket's highest-equity or
+/// deepest-drawdown mark, so the selection is not spread evenly in time.
+/// Time-share figures such as exposure or time in market computed from these
+/// records are biased; read them from the full `equity` ledger section.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EquityChartProjection {
@@ -23,6 +29,11 @@ pub struct EquityChartProjection {
     pub records: Vec<AccountMark>,
     pub sample_count: u64,
     pub sampled: bool,
+    /// True when the response byte budget, not `max_points`, bounded the
+    /// selection, so fewer than `min(total_count, max_points)` marks are
+    /// returned. Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub byte_budget_limited: bool,
 }
 
 impl Store {
@@ -163,6 +174,7 @@ impl Store {
             sampled: sample_count < total_count,
             sample_count,
             records,
+            byte_budget_limited: false,
         };
         let mut encoded = serde_json::to_vec(&projection).map_err(json_error)?;
         while encoded.len() > MAX_SERIALIZED_PROJECTION_BYTES
@@ -176,6 +188,7 @@ impl Store {
             projection.sample_count = u64::try_from(projection.records.len())
                 .map_err(|_| LabError::ResourceLimit("equity sample count exceeds u64".into()))?;
             projection.sampled = projection.sample_count < projection.total_count;
+            projection.byte_budget_limited = true;
             encoded = serde_json::to_vec(&projection).map_err(json_error)?;
         }
         if encoded.len() > MAX_SERIALIZED_PROJECTION_BYTES {
@@ -488,6 +501,8 @@ mod tests {
     use std::fs;
     use std::str::FromStr;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    mod byte_budget;
 
     static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 

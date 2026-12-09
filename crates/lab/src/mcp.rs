@@ -230,6 +230,9 @@ pub enum ResultQueryParams {
     EquityChart {
         run_id: RunId,
         model_id: crate::contracts::ModelId,
+        /// Upper bound on returned marks, 4..=4096; first and last are always
+        /// kept. A smaller count is returned with `byte_budget_limited` when
+        /// the marks would exceed the response byte budget.
         max_points: u32,
     },
     DiagnosticDigest {
