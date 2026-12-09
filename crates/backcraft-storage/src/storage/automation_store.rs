@@ -1310,22 +1310,20 @@ impl Store {
         now: UtcTimestamp,
     ) -> Result<(), LabError> {
         let tx = self.connection.transaction().map_err(sql_error)?;
-        let (state, sequence, prior_reason): (String, i64, Option<String>) = tx.query_row(
-            "SELECT state,sequence,recovery_reason FROM automation_sessions WHERE session_id=?1",
-            [session_id.as_str()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        ).map_err(sql_error)?;
+        let sequence: i64 = tx
+            .query_row(
+                "SELECT sequence FROM automation_sessions WHERE session_id=?1",
+                [session_id.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(sql_error)?;
         if from_sql_u64(sequence)? != expected_sequence {
             return Err(LabError::Conflict(
                 "automation source-gap sequence changed".into(),
             ));
         }
-        if state == "RUNNING"
-            || (state == "NEEDS_RECONCILIATION"
-                && prior_reason.as_deref()
-                    == Some("PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK"))
-        {
-            set_automation_recovery(&tx, session_id, reason, now)?;
-        }
+        // Which sessions a source gap may fence is decided by the write itself.
+        set_automation_recovery(&tx, session_id, reason, now)?;
         tx.commit().map_err(sql_error)
     }
 
@@ -6089,12 +6087,15 @@ fn insert_event(
     Ok(())
 }
 
-/// Fence a session for `reason`. A different cause already holding the session
-/// is kept after the new one (`"NEW: after OLD"`) until the session is
-/// resolved. Release and restart replay match the whole reason exactly, and
-/// none of them names a cause passed here, so a combined reason is released
-/// exactly when the new cause alone would have been; leading with the new
-/// cause keeps the `RECOVERY:HEAD` an operator sees the same.
+/// Fence a RUNNING session, or one in restart replay, for `reason`; any other
+/// session is left as it is. The restart cause is kept after the new one
+/// (`"NEW: after OLD"`) until the session is resolved. Release and restart
+/// replay match the whole reason exactly, and none of them names a cause
+/// passed here, so a combined reason is released exactly when the new cause
+/// alone would have been; leading with the new cause keeps the
+/// `RECOVERY:HEAD` an operator sees the same. A session held for another
+/// reason (an account flow, an order readback) keeps it: combining onto it
+/// would leave a reason no release path matches.
 fn set_automation_recovery(
     transaction: &Transaction<'_>,
     session_id: &backcraft_contracts::AutomationSessionId,
@@ -6104,10 +6105,11 @@ fn set_automation_recovery(
     let changed = transaction
         .execute(
             "UPDATE automation_sessions SET state='NEEDS_RECONCILIATION',\
-             recovery_reason=CASE WHEN state='NEEDS_RECONCILIATION' AND recovery_reason IS NOT NULL \
-               AND recovery_reason<>?1 THEN ?1 || ': after ' || recovery_reason ELSE ?1 END,\
+             recovery_reason=CASE WHEN state='NEEDS_RECONCILIATION' \
+               THEN ?1 || ': after ' || recovery_reason ELSE ?1 END,\
              updated_at_utc=?2 \
-             WHERE session_id=?3 AND state IN ('RUNNING','NEEDS_RECONCILIATION')",
+             WHERE session_id=?3 AND (state='RUNNING' OR (state='NEEDS_RECONCILIATION' \
+               AND recovery_reason='PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK'))",
             params![reason, now.to_rfc3339(), session_id.as_str()],
         )
         .map_err(sql_error)?;

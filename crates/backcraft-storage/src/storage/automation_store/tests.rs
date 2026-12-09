@@ -290,6 +290,60 @@ fn a_source_gap_during_restart_replay_keeps_the_restart_cause() -> Result<(), La
 }
 
 #[test]
+fn a_recovery_cause_never_combines_onto_a_session_held_for_another_reason() -> Result<(), LabError>
+{
+    const ACCOUNT_FLOW: &str = "LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION";
+    let root = std::env::temp_dir().join(format!(
+        "sky-backcraft-recovery-held-{}-{}",
+        std::process::id(),
+        TEST_ROOT_SEQUENCE.fetch_add(1, Ordering::Relaxed),
+    ));
+    fs::create_dir(&root).map_err(|error| LabError::Internal(error.to_string()))?;
+    let result = (|| {
+        let mut store = Store::open(&root)?;
+        let now = UtcTimestamp::parse_rfc3339("2025-01-02T02:01:00Z")?;
+        let id = seed_running_automation_session(
+            &mut store,
+            "recovery-held-session",
+            "KRW-BTC",
+            "mock:upbit-default",
+            &baseline_test_risk_policy()?,
+            now,
+        )?;
+        store
+            .connection
+            .execute(
+                "UPDATE automation_sessions SET state='NEEDS_RECONCILIATION',recovery_reason=?1 \
+                 WHERE session_id=?2",
+                params![ACCOUNT_FLOW, id.as_str()],
+            )
+            .map_err(sql_error)?;
+        let events = |store: &Store| -> Result<i64, LabError> {
+            store
+                .connection
+                .query_row(
+                    "SELECT COUNT(*) FROM automation_session_events WHERE session_id=?1",
+                    [id.as_str()],
+                    |row| row.get(0),
+                )
+                .map_err(sql_error)
+        };
+        let events_before = events(&store)?;
+        // A direct call, as a future caller without its own state check makes.
+        let transaction = store.connection.transaction().map_err(sql_error)?;
+        set_automation_recovery(&transaction, &id, "MISSING_FINALIZED_CANDLE_GAP", now)?;
+        transaction.commit().map_err(sql_error)?;
+        let view = store.automation_get_session(&id, now)?;
+        assert_eq!(view.state, AutomationSessionState::NeedsReconciliation);
+        assert_eq!(view.recovery_reason.as_deref(), Some(ACCOUNT_FLOW));
+        assert_eq!(events(&store)?, events_before);
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&root);
+    result
+}
+
+#[test]
 fn daily_loss_boundary_blocks_at_and_above_the_cap() -> Result<(), LabError> {
     let limit = QuoteAmount::new(Decimal::from(100))?;
     assert!(daily_loss_is_below_limit(
