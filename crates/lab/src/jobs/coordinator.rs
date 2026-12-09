@@ -785,7 +785,7 @@ impl JobService {
             "research-plan:{}",
             crate::contracts::ContentHash::of_value(&spec)?
         ));
-        let (plan, causal_digest) = crate::planning::prepare_with_causal_digest(
+        let (plan, causal_digest) = crate::plan_preparation::prepare_with_causal_digest(
             &self.inner.database,
             PlanRequest {
                 request_id: plan_request_id,

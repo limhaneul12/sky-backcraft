@@ -14,6 +14,7 @@ pub mod mcp;
 pub mod oauth;
 pub mod observability;
 pub mod paper;
+pub mod plan_preparation;
 pub mod planning;
 pub mod policy_compiler;
 mod policy_engine;

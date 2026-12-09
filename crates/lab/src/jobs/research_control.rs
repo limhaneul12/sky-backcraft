@@ -196,7 +196,7 @@ impl JobService {
     ) -> Result<Value, LabError> {
         let _geometry = crate::research::expand_geometry(&request)?;
         let _verified_inputs =
-            crate::planning::load_inputs(&self.inner.database, &request.template).await?;
+            crate::plan_preparation::load_inputs(&self.inner.database, &request.template).await?;
         let refs = request.template.policy_selections.clone();
         let policies = self
             .inner

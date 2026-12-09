@@ -1138,7 +1138,8 @@ impl JobService {
             crate::portfolio::validate_split(&stored.resolved, split_at)?;
         }
         let (datasets, _evidence) =
-            crate::planning::load_inputs(&self.inner.database, &stored.resolved.spec).await?;
+            crate::plan_preparation::load_inputs(&self.inner.database, &stored.resolved.spec)
+                .await?;
         let run_id = RunId::from_seed(attempt.id.as_str());
         let plan = stored.resolved.clone();
         let spec = request.portfolio.clone();
@@ -1239,7 +1240,8 @@ impl JobService {
             crate::engine::validate_split(&stored.resolved, split_at)?;
         }
         let (datasets, evidence) =
-            crate::planning::load_inputs(&self.inner.database, &stored.resolved.spec).await?;
+            crate::plan_preparation::load_inputs(&self.inner.database, &stored.resolved.spec)
+                .await?;
         let run_id = RunId::from_seed(attempt.id.as_str());
         let manifest = manifest(
             job,

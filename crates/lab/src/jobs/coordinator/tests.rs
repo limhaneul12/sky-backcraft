@@ -1657,7 +1657,7 @@ async fn real_runtime_runs_shared_capital_portfolio_and_publishes_ledger()
         },
         seed: 5,
     };
-    let plan = crate::planning::prepare(
+    let plan = crate::plan_preparation::prepare(
         &database,
         crate::contracts::PlanRequest {
             request_id: RequestIdType::new("portfolio-runtime-plan")?,

@@ -2511,7 +2511,7 @@ impl LabMcpService {
             .spec
             .validate()
             .map_err(|error| invalid_params(&error))?;
-        let result = crate::planning::prepare(&self.database, request)
+        let result = crate::plan_preparation::prepare(&self.database, request)
             .await
             .and_then(|plan| {
                 let size = crate::contracts::plan_size(&plan)?;

@@ -3,13 +3,11 @@
 use crate::contracts::{
     AdmissionStatus, BacktestPreflightResponse, CandleInterval, ContentHash, DatasetId,
     DatasetSnapshot, EvidenceSnapshot, ExperimentSpec, FrozenPolicyRevision, LabError, LimitItem,
-    LimitReport, MAX_DATASET_ROWS, MarketId, ModelAdmission, ModelId, PlanId, PlanRequest,
-    PolicyRevisionRef, ResolvedPlan, RuleProvenance, StrategyKind, StrategySpec, UtcTimestamp,
-    Weight, active_limits, experiment_config_digest, model_event_count, request_size,
+    LimitReport, MAX_DATASET_ROWS, MarketId, ModelAdmission, ModelId, PlanId, PolicyRevisionRef,
+    ResolvedPlan, RuleProvenance, StrategyKind, StrategySpec, UtcTimestamp, Weight, active_limits,
+    experiment_config_digest, model_event_count, request_size,
 };
 use crate::evidence::EvidenceEvaluator;
-use crate::storage::owner::DatabaseHandle;
-use crate::storage::{dataset_digests, dataset_id};
 use serde::Serialize;
 use std::collections::BTreeSet;
 
@@ -18,90 +16,6 @@ struct InputProjection<'a> {
     config_digest: &'a ContentHash,
     dataset_digests: &'a [(DatasetId, ContentHash)],
     evidence_digest: &'a Option<ContentHash>,
-}
-
-/// Read and verify frozen input objects before exposing an executable plan.
-/// # Errors
-/// Rejects missing/corrupt snapshots or invalid configuration without altering inputs.
-pub async fn prepare(
-    database: &DatabaseHandle,
-    request: PlanRequest,
-) -> Result<ResolvedPlan, LabError> {
-    Ok(prepare_with_causal_digest(database, request).await?.0)
-}
-
-/// Freeze the plan and its actual causal-use witness from one verified input load.
-/// # Errors
-/// Preserves ordinary planning errors and rejects invalid causal input contracts.
-pub(crate) async fn prepare_with_causal_digest(
-    database: &DatabaseHandle,
-    request: PlanRequest,
-) -> Result<(ResolvedPlan, ContentHash), LabError> {
-    request.spec.validate()?;
-    let (datasets, evidence) = load_inputs(database, &request.spec).await?;
-    let references = request.spec.policy_selections.clone();
-    let policies = database
-        .call("load_policy_selections", move |store| {
-            references
-                .iter()
-                .map(|reference| {
-                    store
-                        .load_policy_revision(reference)?
-                        .map(|revision| revision.snapshot)
-                        .ok_or_else(|| LabError::InvalidConfig("unknown policy revision".into()))
-                })
-                .collect::<Result<Vec<_>, LabError>>()
-        })
-        .await?;
-    let plan = resolve_with_policies(&request.spec, &datasets, evidence.as_ref(), &policies)?;
-    let causal_digest = crate::research::causal_input_digest(&plan, &datasets, evidence.as_ref())?;
-    let saved = plan.clone();
-    database
-        .call("save_plan", move |store| store.save_plan(&request, &saved))
-        .await?;
-    Ok((plan, causal_digest))
-}
-
-/// Load immutable datasets and evidence, verifying bytes and economic identities.
-/// # Errors
-/// Returns invalid-input, corrupt-data or persistence errors.
-pub async fn load_inputs(
-    database: &DatabaseHandle,
-    spec: &ExperimentSpec,
-) -> Result<(Vec<DatasetSnapshot>, Option<EvidenceSnapshot>), LabError> {
-    let ids = spec.dataset_ids.clone();
-    let evidence_id = spec.evidence_snapshot_id.clone();
-    database
-        .call("load_frozen_inputs", move |store| {
-            let mut datasets = Vec::with_capacity(ids.len());
-            for id in ids {
-                let dataset = store
-                    .load_dataset(&id)?
-                    .ok_or_else(|| LabError::InvalidConfig(format!("unknown dataset {id}")))?;
-                let digests = dataset_digests(&dataset)?;
-                if dataset.manifest.semantic_digest != digests.semantic
-                    || dataset.manifest.provenance_digest != digests.provenance
-                    || dataset.manifest.id != dataset_id(&digests)
-                {
-                    return Err(LabError::InputHashMismatch(format!(
-                        "dataset {id} identity mismatch"
-                    )));
-                }
-                for raw in &dataset.manifest.raw_objects {
-                    let _verified = store.raw_objects().read_verified(raw)?;
-                }
-                datasets.push(dataset);
-            }
-            let evidence = evidence_id
-                .map(|id| {
-                    store.load_evidence_snapshot(&id)?.ok_or_else(|| {
-                        LabError::InvalidConfig(format!("unknown evidence snapshot {id}"))
-                    })
-                })
-                .transpose()?;
-            Ok((datasets, evidence))
-        })
-        .await
 }
 
 /// Resolve exact frozen policy bodies and inputs without accessing mutable registry heads.

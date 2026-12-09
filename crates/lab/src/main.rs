@@ -728,7 +728,8 @@ async fn create_offline_suite(
     request: spot_lab::contracts::ResearchSuiteRequest,
     database: &DatabaseHandle,
 ) -> Result<serde_json::Value, LabError> {
-    let _verified_inputs = spot_lab::planning::load_inputs(database, &request.template).await?;
+    let _verified_inputs =
+        spot_lab::plan_preparation::load_inputs(database, &request.template).await?;
     let references = request.template.policy_selections.clone();
     let policies = database
         .call("suite_cli_frozen_policies", move |store| {
@@ -984,7 +985,7 @@ async fn run_local_request(
     use spot_lab::contracts::{AttemptState, JobControl};
     match request {
         LocalRequest::Plan(request) => {
-            print_json(&spot_lab::planning::prepare(&database, *request).await?)
+            print_json(&spot_lab::plan_preparation::prepare(&database, *request).await?)
         }
         LocalRequest::Evidence(import) => {
             let snapshot = spot_lab::evidence::build_snapshot(import)?;
