@@ -36,7 +36,10 @@ If only result analysis was requested, do not start a new backtest or policy cha
 Read only the needed sections among `signals`, `orders`, `order_events`, `fills`, `episodes`, `equity`,
 and continue with the returned cursor as-is. Do not infer the total count from one page or truncated output.
 For a display summary curve use `result_query({action:"equity_chart", run_id, model_id, max_points:256})`
-(`max_points` 2–1000; above the 352 KiB serialization cap it auto-downsamples, preserving extremes).
+(`max_points` 4–4096 is an upper bound; first and last marks are always kept. The response is capped at 352 KiB,
+so in practice about 350 marks fit: above that the server downsamples further, preserving extremes, and sets
+`byte_budget_limited: true`. A sampled chart is not spread evenly in time, so never derive exposure or time in
+market from it; page the `equity` ledger section instead.)
 If the full ledger is needed, receive the export file instead of rebuilding it from pages.
 
 ## Shared portfolio and regime results
