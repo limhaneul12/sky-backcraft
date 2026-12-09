@@ -1,6 +1,6 @@
 //! Bounded, sequence-fenced saved inputs for PAPER shadow evaluation.
 
-use super::{load_completed_bars_after, load_completed_bars_up_to, sql_error};
+use super::{load_completed_bars_after, sql_error};
 use crate::contracts::{
     CandleInterval, CandleObservation, LabError, ObservationId, PaperEventKind, PaperSessionMode,
     PaperSessionStartRequest, PaperSessionState, PaperShadowRequest, PaperVerificationStatus,
@@ -16,7 +16,6 @@ use rusqlite::OptionalExtension;
 use std::collections::{BTreeMap, BTreeSet};
 
 const REVIEW_PAGE_LIMIT: u32 = 100;
-const PRE_START_WARMUP_MULTIPLIER: usize = 4;
 
 impl Store {
     /// Load a verified, sequence-fenced PAPER context before candidate source requirements exist.
@@ -151,12 +150,42 @@ impl Store {
             context.session.decision_interval,
             context.request.cutoff,
         )?;
-        let source_bars = self.load_shadow_source_bars(&plan, &decision_bars)?;
+        let mut decision_availability = BTreeMap::new();
+        let mut raw_availability = BTreeMap::new();
+        for bar in &decision_bars {
+            if let Some(available_at) = observation_available_at(
+                &self.connection,
+                bar,
+                &mut raw_availability,
+                0,
+                &mut BTreeSet::new(),
+            )? {
+                decision_availability.insert(bar.id.clone(), available_at);
+            }
+        }
+        let reconcile_read_bounds = crate::paper::shadow::reconcile_read_bounds(
+            &context.baseline_events,
+            &decision_availability,
+        );
+        // A session running the candidate had to be warm when the session's first deciding
+        // reconcile read its rows, so a row persisted after that read (a revision or a late
+        // backfill) could not have warmed it.
+        let warmup_available_by =
+            reconcile_read_bounds
+                .values()
+                .next()
+                .copied()
+                .ok_or_else(|| {
+                    LabError::DataGap("paper shadow has no processed decision event".into())
+                })?;
+        let source_bars =
+            self.load_shadow_source_bars(&plan, &decision_bars, warmup_available_by)?;
         let mut context = plan.context;
         context.decision_bars = decision_bars;
         Ok(PaperShadowInput {
             plan: PaperShadowReadPlan { context, ..plan },
             source_bars,
+            reconcile_read_bounds,
         })
     }
 
@@ -182,26 +211,58 @@ impl Store {
         Ok(())
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one bounded read keeps each causal interval and availability witness in the same SQLite owner turn"
-    )]
     fn load_shadow_source_bars(
         &self,
         plan: &PaperShadowReadPlan,
         decision_bars: &[CandleObservation],
+        warmup_available_by: crate::contracts::UtcTimestamp,
+    ) -> Result<BTreeMap<CandleInterval, Vec<PaperShadowSourceObservation>>, LabError> {
+        self.load_shadow_source_bars_within(
+            plan,
+            decision_bars,
+            warmup_available_by,
+            MAX_PAPER_SESSION_VERIFICATION_OBSERVATIONS,
+        )
+    }
+
+    /// [`Self::load_shadow_source_bars`] under an explicit observation bound.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one bounded read keeps each causal interval and availability witness in the same SQLite owner turn"
+    )]
+    fn load_shadow_source_bars_within(
+        &self,
+        plan: &PaperShadowReadPlan,
+        decision_bars: &[CandleObservation],
+        warmup_available_by: crate::contracts::UtcTimestamp,
+        observation_bound: usize,
     ) -> Result<BTreeMap<CandleInterval, Vec<PaperShadowSourceObservation>>, LabError> {
         let context = &plan.context;
+        let started_at = context.session.started_at;
+        // The rows a session running the candidate loads before start, sized by the session's
+        // own functions: decision rows, and for each source stream the larger of those and the
+        // stream's seed window ending at the first warm-up decision close.
+        let checkpoint = &plan.candidate_checkpoint;
+        let decision_rows = super::pre_start_decision_rows(checkpoint);
         let mut warmup_by_interval = BTreeMap::<CandleInterval, usize>::new();
-        warmup_by_interval.insert(
-            context.configuration.decision_interval,
-            plan.decision_warmup_bars.saturating_sub(1),
-        );
-        for (interval, bars) in &plan.source_requirements {
+        warmup_by_interval.insert(context.configuration.decision_interval, decision_rows);
+        for stream in checkpoint.source_streams() {
+            let rows = match super::pre_start_source_requirement(
+                checkpoint,
+                &stream.market,
+                stream.interval,
+                stream.required_bars,
+                started_at,
+            )? {
+                super::PreStartSourceRows::Load(rows) => decision_rows.max(rows),
+                super::PreStartSourceRows::AboveBound(reason) => {
+                    return Err(LabError::ResourceLimit(reason));
+                }
+            };
             warmup_by_interval
-                .entry(*interval)
-                .and_modify(|current| *current = (*current).max(*bars))
-                .or_insert(*bars);
+                .entry(stream.interval)
+                .and_modify(|current| *current = (*current).max(rows))
+                .or_insert(rows);
         }
         let required_warmup = warmup_by_interval
             .values()
@@ -214,7 +275,7 @@ impl Store {
             .len()
             .checked_add(required_warmup)
             .ok_or_else(|| LabError::ResourceLimit("paper shadow input count overflow".into()))?;
-        if required_total > MAX_PAPER_SESSION_VERIFICATION_OBSERVATIONS {
+        if required_total > observation_bound {
             return Err(LabError::ResourceLimit(
                 "paper shadow required decision and warmup observations exceed the verification bound"
                     .into(),
@@ -227,58 +288,18 @@ impl Store {
             .map(|bar| bar.id.clone())
             .collect::<BTreeSet<_>>();
         let mut raw_availability = BTreeMap::<RawObjectId, crate::contracts::UtcTimestamp>::new();
-        for (interval, warmup_bars) in warmup_by_interval {
-            let warmup_limit = warmup_bars
-                .saturating_mul(PRE_START_WARMUP_MULTIPLIER)
-                .max(warmup_bars);
-            let remaining = MAX_PAPER_SESSION_VERIFICATION_OBSERVATIONS
-                .saturating_sub(unique_observations.len());
-            let warmup_limit = warmup_limit.min(remaining);
-            let raw_pre_start = if warmup_limit == 0 {
-                Vec::new()
-            } else {
-                load_completed_bars_up_to(
-                    &self.connection,
-                    &context.request.market,
-                    interval,
-                    None,
-                    context.session.started_at,
-                    warmup_limit,
-                )?
-            };
-            let mut rows = Vec::new();
-            for observation in raw_pre_start {
-                let available_at = observation_available_at(
-                    &self.connection,
-                    &observation,
-                    &mut raw_availability,
-                    0,
-                    &mut BTreeSet::new(),
-                )?
-                .ok_or_else(|| {
-                    LabError::BlockedEvidence(format!(
-                        "pre-start shadow source {} has no persisted availability witness",
-                        observation.id
-                    ))
-                })?;
-                if available_at <= context.session.started_at {
-                    rows.push(PaperShadowSourceObservation {
-                        observation,
-                        available_at,
-                    });
-                }
-            }
-            rows.sort_by(|left, right| {
-                left.observation
-                    .candle
-                    .close_time_utc
-                    .cmp(&right.observation.candle.close_time_utc)
-                    .then_with(|| left.observation.id.cmp(&right.observation.id))
-            });
-            let excess = rows.len().saturating_sub(warmup_bars);
-            if excess > 0 {
-                rows.drain(..excess);
-            }
+        // Every interval's required warm-up first, in full: the bound check above reserved it,
+        // so post-start rows below can only fail the request, never shorten a warm-up.
+        for (interval, warmup_bars) in &warmup_by_interval {
+            let rows = load_pre_start_rows_available_by(
+                &self.connection,
+                &mut raw_availability,
+                &context.request.market,
+                *interval,
+                started_at,
+                warmup_available_by,
+                *warmup_bars,
+            )?;
             for source in &rows {
                 if !unique_observations.insert(source.observation.id.clone()) {
                     return Err(LabError::DataCorrupt(
@@ -286,10 +307,12 @@ impl Store {
                     ));
                 }
             }
-
+            source_bars.insert(*interval, rows);
+        }
+        for (interval, rows) in &mut source_bars {
+            let interval = *interval;
             if interval != context.configuration.decision_interval {
-                let remaining = MAX_PAPER_SESSION_VERIFICATION_OBSERVATIONS
-                    .saturating_sub(unique_observations.len());
+                let remaining = observation_bound.saturating_sub(unique_observations.len());
                 let limit = remaining.saturating_add(1);
                 let session_rows = load_completed_bars_after(
                     &self.connection,
@@ -337,7 +360,6 @@ impl Store {
                     .cmp(&right.observation.candle.close_time_utc)
                     .then_with(|| left.observation.id.cmp(&right.observation.id))
             });
-            source_bars.insert(interval, rows);
         }
 
         Ok(source_bars)
@@ -534,6 +556,87 @@ fn load_event_decision_bars(
     Ok(bars)
 }
 
+/// The latest `limit` completed rows closing at or before `started_at`, among those persisted by
+/// `available_by`, in close order: the session's pre-start load (`load_completed_bars_up_to`) as
+/// of `available_by`, a time its read provably reached. A slot is eligible by close time; of
+/// several revisions of one slot only those persisted by then take part, as for the session.
+fn load_pre_start_rows_available_by(
+    connection: &rusqlite::Connection,
+    raw_availability: &mut BTreeMap<RawObjectId, crate::contracts::UtcTimestamp>,
+    market: &crate::contracts::MarketId,
+    interval: CandleInterval,
+    started_at: crate::contracts::UtcTimestamp,
+    available_by: crate::contracts::UtcTimestamp,
+    limit: usize,
+) -> Result<Vec<PaperShadowSourceObservation>, LabError> {
+    let mut rows = Vec::new();
+    if limit == 0 {
+        return Ok(rows);
+    }
+    let interval_text = super::enum_text(&interval)?;
+    let page_size = super::usize_to_i64(limit)?;
+    let mut statement = connection
+        .prepare(
+            "SELECT observation_json FROM candle_observations \
+             WHERE market = ?1 AND interval = ?2 AND completed = 1 AND close_time_ms <= ?3 \
+             ORDER BY close_time_ms DESC, id DESC LIMIT ?4 OFFSET ?5",
+        )
+        .map_err(sql_error)?;
+    let mut scanned = 0_usize;
+    while rows.len() < limit {
+        let page = statement
+            .query_map(
+                rusqlite::params![
+                    market.code(),
+                    interval_text,
+                    super::timestamp_ms(started_at),
+                    page_size,
+                    super::usize_to_i64(scanned)?,
+                ],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(sql_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(sql_error)?;
+        let page_len = page.len();
+        for json in page {
+            let observation: CandleObservation =
+                serde_json::from_str(&json).map_err(super::json_error)?;
+            let available_at = observation_available_at(
+                connection,
+                &observation,
+                raw_availability,
+                0,
+                &mut BTreeSet::new(),
+            )?
+            .ok_or_else(|| {
+                LabError::BlockedEvidence(format!(
+                    "pre-start shadow source {} has no persisted availability witness",
+                    observation.id
+                ))
+            })?;
+            if available_at <= available_by && rows.len() < limit {
+                rows.push(PaperShadowSourceObservation {
+                    observation,
+                    available_at,
+                });
+            }
+        }
+        scanned = scanned.saturating_add(page_len);
+        if page_len < limit {
+            break;
+        }
+        if scanned > MAX_PAPER_SESSION_VERIFICATION_OBSERVATIONS {
+            return Err(LabError::ResourceLimit(
+                "paper shadow pre-start rows persisted after the warm-up bound exceed the verification bound"
+                    .into(),
+            ));
+        }
+    }
+    rows.reverse();
+    Ok(rows)
+}
+
 fn observation_available_at(
     connection: &rusqlite::Connection,
     observation: &CandleObservation,
@@ -625,3 +728,5 @@ fn load_observation(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod warmup_tests;

@@ -2,11 +2,12 @@
 
 use super::{PaperMarketCheckpoint, PaperSourceBars, PreparedPaperSourceFrame};
 use crate::contracts::{
-    CandleInterval, CandleObservation, ContentHash, FrozenPolicyRevision, LabError, PaperEventKind,
-    PaperMarketSnapshot, PaperSessionEvent, PaperSessionId, PaperSessionStartRequest,
-    PaperSessionView, PaperShadowDecisionDifference, PaperShadowDifferenceSummary,
-    PaperShadowModelSource, PaperShadowModelSummary, PaperShadowReport, PaperShadowRequest,
-    PriceCostAttributionUnit, ReasonCode, SignalRecord, SignedAmount, UtcTimestamp,
+    CandleInterval, CandleObservation, ContentHash, FrozenPolicyRevision, LabError, ObservationId,
+    PaperEventKind, PaperMarketSnapshot, PaperSessionEvent, PaperSessionId,
+    PaperSessionStartRequest, PaperSessionView, PaperShadowDecisionDifference,
+    PaperShadowDifferenceSummary, PaperShadowModelSource, PaperShadowModelSummary,
+    PaperShadowReport, PaperShadowRequest, PriceCostAttributionUnit, ReasonCode, SignalRecord,
+    SignedAmount, UtcTimestamp,
 };
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,7 +31,6 @@ pub(crate) struct PaperShadowContext {
 pub(crate) struct PaperShadowReadPlan {
     pub(crate) context: PaperShadowContext,
     pub(crate) source_requirements: Vec<(CandleInterval, usize)>,
-    pub(crate) decision_warmup_bars: usize,
     pub(crate) candidate_checkpoint: PaperMarketCheckpoint,
 }
 
@@ -45,6 +45,75 @@ pub(crate) struct PaperShadowSourceObservation {
 pub(crate) struct PaperShadowInput {
     pub(crate) plan: PaperShadowReadPlan,
     pub(crate) source_bars: BTreeMap<CandleInterval, Vec<PaperShadowSourceObservation>>,
+    /// Each saved decision event's sequence and the latest time the read that processed it
+    /// provably reached, from [`reconcile_read_bounds`].
+    pub(crate) reconcile_read_bounds: BTreeMap<u64, UtcTimestamp>,
+}
+
+/// The prefix of `LabError::InsufficientWarmup` messages for a candidate the saved PAPER
+/// session's pre-start history cannot warm; the actionable hint keys on it.
+pub(crate) const CANDIDATE_WARMUP_PREFIX: &str = "candidate policy ";
+
+impl LabError {
+    /// A shadow candidate that a session running it could not have warmed by its start.
+    pub(crate) fn paper_shadow_candidate_warmup(detail: &str) -> Self {
+        Self::InsufficientWarmup(format!("{CANDIDATE_WARMUP_PREFIX}{detail}"))
+    }
+
+    /// Whether this is [`Self::paper_shadow_candidate_warmup`].
+    pub(crate) fn is_paper_shadow_candidate_warmup(&self) -> bool {
+        matches!(self, Self::InsufficientWarmup(message) if message.starts_with(CANDIDATE_WARMUP_PREFIX))
+    }
+}
+
+/// For each saved decision event (keyed by its sequence), the latest time the read that
+/// processed it provably reached: its processed time (`now`, captured before the poll fetched)
+/// or, if later, the persistence time of its decision bar or of an earlier decision bar processed
+/// at the same `now`, all of which that read, or an earlier one, saw. No event or checkpoint row
+/// records the read itself, so rows persisted after this bound are treated as unseen.
+///
+/// Deliberately conservative: one coordinator tick passes the same `now` to several reconciles
+/// (the tick, the poll's pre-fetch and post-fetch calls), and saved events do not say where one
+/// ends and the next begins. A bound taken over the whole `now` group would let an early step see
+/// rows only a later reconcile read; the running max in event order never does. For a single
+/// reconcile that processes a catch-up batch it can only show a step fewer rows than the live read
+/// had, so the replay fails closed instead of deciding on rows the live step never saw.
+pub(crate) fn reconcile_read_bounds(
+    events: &[PaperSessionEvent],
+    decision_availability: &BTreeMap<ObservationId, UtcTimestamp>,
+) -> BTreeMap<u64, UtcTimestamp> {
+    let mut running = BTreeMap::<UtcTimestamp, UtcTimestamp>::new();
+    let mut bounds = BTreeMap::new();
+    let mut ordered = events.iter().collect::<Vec<_>>();
+    ordered.sort_by_key(|event| event.sequence);
+    for event in ordered {
+        let Some(candle) = event
+            .candle
+            .as_ref()
+            .filter(|_| event.kind == PaperEventKind::CandleProcessed)
+        else {
+            continue;
+        };
+        let processed_at = processed_at(event, candle);
+        let read = decision_availability
+            .get(&candle.observation_id)
+            .copied()
+            .map_or(processed_at, |available_at| available_at.max(processed_at));
+        let bound = running
+            .entry(processed_at)
+            .and_modify(|bound| *bound = (*bound).max(read))
+            .or_insert(read);
+        bounds.insert(event.sequence, *bound);
+    }
+    bounds
+}
+
+/// When the saved session processed this decision event; the replay steps the candidate then.
+fn processed_at(
+    event: &PaperSessionEvent,
+    candle: &crate::contracts::PaperCandleReference,
+) -> UtcTimestamp {
+    event.source_event_at.unwrap_or(candle.close_time)
 }
 
 #[derive(serde::Serialize)]
@@ -58,6 +127,7 @@ struct ShadowInputDigest<'a> {
     baseline_events: &'a [PaperSessionEvent],
     decision_bars: &'a [CandleObservation],
     source_bars: &'a BTreeMap<CandleInterval, Vec<PaperShadowSourceObservation>>,
+    reconcile_read_bounds: &'a BTreeMap<u64, UtcTimestamp>,
 }
 
 /// Resolve candidate-required source intervals before storage loads their saved input.
@@ -119,7 +189,6 @@ pub(crate) fn prepare(context: PaperShadowContext) -> Result<PaperShadowReadPlan
     Ok(PaperShadowReadPlan {
         context,
         source_requirements,
-        decision_warmup_bars,
         candidate_checkpoint,
     })
 }
@@ -137,8 +206,12 @@ pub(crate) fn prepare(context: PaperShadowContext) -> Result<PaperShadowReadPlan
 pub(crate) fn evaluate(input: PaperShadowInput) -> Result<PaperShadowReport, LabError> {
     validate_input(&input)?;
     let input_digest = input_digest(&input)?;
-    let PaperShadowInput { plan, source_bars } = input;
-    let replay = replay_candidate(plan, &source_bars)?;
+    let PaperShadowInput {
+        plan,
+        source_bars,
+        reconcile_read_bounds,
+    } = input;
+    let replay = replay_candidate(plan, &source_bars, &reconcile_read_bounds)?;
     build_report(replay, input_digest)
 }
 
@@ -155,6 +228,7 @@ struct CandidateReplay {
 fn replay_candidate(
     plan: PaperShadowReadPlan,
     source_bars: &BTreeMap<CandleInterval, Vec<PaperShadowSourceObservation>>,
+    reconcile_read_bounds: &BTreeMap<u64, UtcTimestamp>,
 ) -> Result<CandidateReplay, LabError> {
     let PaperShadowReadPlan {
         context,
@@ -172,13 +246,14 @@ fn replay_candidate(
         &source_requirements,
         true,
     );
+    // Same warm-up rule as the PAPER session: a pre-start bar counts by its close time, not by
+    // when the start-time provider fetch persisted it.
     let pre_start_decision_bars = source_bars
         .get(&context.configuration.decision_interval)
         .into_iter()
         .flatten()
         .filter(|source| {
-            source.observation.candle.close_time_utc <= context.session.started_at
-                && source.available_at <= context.session.started_at
+            super::usable_before_start(&source.observation, context.session.started_at)
         })
         .map(|source| source.observation.clone())
         .collect::<Vec<_>>();
@@ -188,6 +263,15 @@ fn replay_candidate(
         None,
         context.session.started_at,
     )?;
+    // The session's own readiness test: while it reports a gap a session running this candidate
+    // keeps waiting, so there are no candidate decisions to compare.
+    if let Some(gap) = candidate.pre_start_warmup_gap(context.session.started_at)? {
+        return Err(LabError::paper_shadow_candidate_warmup(&format!(
+            "{gap} (PAPER session start {}; {} saved pre-start decision bars), so a session running it would still be waiting for warm-up",
+            context.session.started_at,
+            pre_start_decision_bars.len(),
+        )));
+    }
 
     let decision_by_id = context
         .decision_bars
@@ -210,11 +294,15 @@ fn replay_candidate(
                     "paper shadow decision bar is missing from its saved prefix".into(),
                 )
             })?;
-        let processed_at = event.source_event_at.unwrap_or(candle.close_time);
+        let processed_at = processed_at(event, candle);
+        let read_bound = reconcile_read_bounds
+            .get(&event.sequence)
+            .copied()
+            .unwrap_or(processed_at);
         let event_source_bars = source_bars_available_by(
             source_bars,
             candle.close_time,
-            processed_at,
+            read_bound,
             context.session.started_at,
             &candidate,
             &source_requirements,
@@ -424,12 +512,16 @@ fn source_bars_available_by(
                 .into_iter()
                 .flatten()
                 .filter(|source| {
+                    if pre_start {
+                        // Warm-up history: the session's close-time rule, not persistence time.
+                        return super::usable_before_start(&source.observation, session_started_at);
+                    }
+                    // Post-start point in time: visible only once persisted by the replayed
+                    // reconcile's read bound.
                     source.observation.candle.close_time_utc <= decision_close
                         && source.available_at <= available_by
                         && after_close
                             .is_none_or(|after| source.observation.candle.close_time_utc > after)
-                        && (!pre_start
-                            || source.observation.candle.close_time_utc <= session_started_at)
                 })
                 .map(|source| source.observation.clone())
                 .collect();
@@ -495,7 +587,7 @@ fn validate_input(input: &PaperShadowInput) -> Result<(), LabError> {
 fn input_digest(input: &PaperShadowInput) -> Result<ContentHash, LabError> {
     let context = &input.plan.context;
     ContentHash::of_value(&ShadowInputDigest {
-        schema_version: "paper-shadow-input-v1",
+        schema_version: "paper-shadow-input-v2",
         request: &context.request,
         session: &context.session,
         configuration: &context.configuration,
@@ -504,6 +596,7 @@ fn input_digest(input: &PaperShadowInput) -> Result<ContentHash, LabError> {
         baseline_events: &context.baseline_events,
         decision_bars: &context.decision_bars,
         source_bars: &input.source_bars,
+        reconcile_read_bounds: &input.reconcile_read_bounds,
     })
 }
 
@@ -706,3 +799,6 @@ fn increment(value: &mut u64, label: &str) -> Result<(), LabError> {
 fn u64_len(value: usize) -> Result<u64, LabError> {
     u64::try_from(value).map_err(|_| LabError::ResourceLimit("shadow count exceeds u64".into()))
 }
+
+#[cfg(test)]
+mod tests;

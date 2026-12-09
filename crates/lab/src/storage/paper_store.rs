@@ -1895,19 +1895,12 @@ impl Store {
                 }
             }
 
-            let required_pre_start_bars = checkpoint.warmup_required_bars.saturating_sub(1);
-            if checkpoint.last_finalized_candle_at.is_none()
-                && checkpoint.warmup_completed_bars < required_pre_start_bars
-            {
-                checkpoint.refresh_freshness(now);
-                continue;
-            }
-            if checkpoint.last_finalized_candle_at.is_none()
-                && !checkpoint.pre_start_source_history_ready(session_view.started_at)?
-            {
-                tracing::debug!(market = %checkpoint.market.code(), sources = ?checkpoint.source_cursors,
-                    external_sources = ?checkpoint.external_source_cursors,
-                    "paper first decision waiting for causal source warmup");
+            if let Some(gap) = checkpoint.pre_start_warmup_gap(session_view.started_at)? {
+                if matches!(gap, crate::paper::PreStartWarmupGap::SourceHistory { .. }) {
+                    tracing::debug!(market = %checkpoint.market.code(), sources = ?checkpoint.source_cursors,
+                        external_sources = ?checkpoint.external_source_cursors,
+                        "paper first decision waiting for causal source warmup");
+                }
                 checkpoint.refresh_freshness(now);
                 continue;
             }

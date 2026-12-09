@@ -127,8 +127,14 @@ Actual response (summary): `"promotion_applied":false,"real_orders_emitted":0`,
 `baseline.source` `OBSERVED_PERSISTED_PAPER` (1 fill), `candidate.source` `INDEPENDENT_CANDIDATE_REPLAY`,
 `decision_differences[]` holds baseline and candidate results per decision time.
 
-In this run the candidate made no decisions (`candidate_decisions:0`, `paired_decisions:0`).
-In that case do not read `equity_delta` as a performance difference. Compare only when there are enough paired decisions.
+In this run the candidate made no decisions (`candidate_decisions:0`, `paired_decisions:0`). The run was recorded
+before a fix: the candidate now warms up the way a session running it would. It uses the completed bars, including
+source-interval bars, that closed at or before the session start and were stored by the time the session read its
+first decision bar, even when they were stored after the start. A candidate that session would still be waiting on
+returns an `INSUFFICIENT_WARMUP` error instead of a report (see Common errors). The cut-off for stored bars and their
+revisions comes from the baseline session's first decision, so for a candidate with a shorter warm-up than the
+baseline, revisions stored before that time are still visible to the shadow.
+When `paired_decisions` is low, do not read `equity_delta` as a performance difference. Compare only when there are enough paired decisions.
 shadow does not change the session policy and creates no orders. External `source_market` policies are rejected.
 
 ## `counterfactual`
@@ -150,6 +156,10 @@ PnL of an independent virtual account, not real fills.
 - `INVALID_CONFIG: source review limit must be in 1..=4096` (`code -32602`): `max_source_bars` out of range.
 - `INVALID_CONFIG: paper comparison observed facts are resolved from storage; pass an empty observed array`.
 - `{"code":-32602,"message":"missing field \`source_session_id\`"}`: the counterfactual candidate object is empty.
+- `INSUFFICIENT_WARMUP: candidate policy needs N contiguous completed H1 decision bars ending at the last boundary at or
+  before the PAPER session start; warmed M ...` (shadow; or `needs N completed M15 source bars ...`): the history saved before
+  the session start is too short, or has a gap, for the candidate's indicators. A session running that candidate would
+  still be waiting, so there are no decisions to compare. Choose a candidate with a shorter warm-up.
 - This tool has no actions like `list`/`get`/`events`. Those belong to `paper_session_query`.
 
 ## When you need more schema

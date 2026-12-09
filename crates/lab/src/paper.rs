@@ -78,6 +78,53 @@ impl PaperSourceCursor {
 /// Completed policy source bars keyed by their `(source market, source interval)` stream.
 pub type PaperSourceBars = BTreeMap<(MarketId, CandleInterval), Vec<CandleObservation>>;
 
+/// Whether a saved bar may warm a session that started at `started_at`: it is completed and
+/// closed at or before the start, whenever the provider fetch persisted it. Shared with the
+/// shadow replay so both warm up from the same pre-start history.
+pub(crate) fn usable_before_start(bar: &CandleObservation, started_at: UtcTimestamp) -> bool {
+    bar.candle.completed && bar.candle.close_time_utc <= started_at
+}
+
+/// Pre-start warm-up a checkpoint still lacks before it may decide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PreStartWarmupGap {
+    /// Fewer contiguous decision bars ending at the start boundary were observed than needed.
+    DecisionBars {
+        interval: CandleInterval,
+        required: u32,
+        warmed: u32,
+    },
+    /// A cross-interval source stream lacks causal pre-start history.
+    SourceHistory {
+        interval: CandleInterval,
+        required: u64,
+        warmed: u64,
+    },
+}
+
+impl std::fmt::Display for PreStartWarmupGap {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DecisionBars {
+                interval,
+                required,
+                warmed,
+            } => write!(
+                formatter,
+                "needs {required} contiguous completed {interval:?} decision bars ending at the last boundary at or before the PAPER session start; warmed {warmed}"
+            ),
+            Self::SourceHistory {
+                interval,
+                required,
+                warmed,
+            } => write!(
+                formatter,
+                "needs {required} completed {interval:?} source bars up to the PAPER session start; warmed {warmed}"
+            ),
+        }
+    }
+}
+
 /// One non-decision source stream the compiled policy requires, with its
 /// persisted cursor. `market` is the effective source market: the checkpoint
 /// market for same-market streams, the explicit `source_market` otherwise.
@@ -784,7 +831,7 @@ impl PaperMarketCheckpoint {
         }
         let eligible = decision_bars
             .iter()
-            .filter(|bar| bar.candle.completed && bar.candle.close_time_utc <= started_at)
+            .filter(|bar| usable_before_start(bar, started_at))
             .collect::<Vec<_>>();
         if eligible.is_empty() {
             return Ok(());
@@ -839,10 +886,19 @@ impl PaperMarketCheckpoint {
     ///
     /// # Errors
     /// Propagates source-boundary calculation errors.
+    #[cfg(test)]
     pub(crate) fn pre_start_source_history_ready(
         &self,
         started_at: UtcTimestamp,
     ) -> Result<bool, LabError> {
+        Ok(self.pre_start_source_gap(started_at)?.is_none())
+    }
+
+    /// The first source stream without that history, as a warm-up gap.
+    fn pre_start_source_gap(
+        &self,
+        started_at: UtcTimestamp,
+    ) -> Result<Option<PreStartWarmupGap>, LabError> {
         let decision_boundary = crate::scheduling::latest_completed_boundary(
             started_at,
             self.plan.spec.decision_interval,
@@ -852,19 +908,48 @@ impl PaperMarketCheckpoint {
                 crate::scheduling::latest_completed_boundary(decision_boundary, stream.interval)?;
             let latest_available_close =
                 crate::scheduling::latest_completed_boundary(started_at, stream.interval)?;
-            let Some(cursor) = stream.cursor else {
-                return Ok(false);
-            };
             let required_bars = u64::try_from(stream.required_bars)
                 .map_err(|_| LabError::ResourceLimit("source warmup count overflow".into()))?;
+            let gap = PreStartWarmupGap::SourceHistory {
+                interval: stream.interval,
+                required: required_bars,
+                warmed: stream.cursor.map_or(0, |cursor| cursor.completed_bars),
+            };
+            let Some(cursor) = stream.cursor else {
+                return Ok(Some(gap));
+            };
             if cursor.last_bar_close_utc.is_none_or(|last_close| {
                 last_close < earliest_causal_close || last_close > latest_available_close
             }) || cursor.completed_bars < required_bars
             {
-                return Ok(false);
+                return Ok(Some(gap));
             }
         }
-        Ok(true)
+        Ok(None)
+    }
+
+    /// Pre-start warm-up a checkpoint still lacks before its first decision, or `None` once it
+    /// may decide. A session waits while this returns a gap; the shadow replay applies the same
+    /// test to its candidate.
+    ///
+    /// # Errors
+    /// Propagates source-boundary calculation errors.
+    pub(crate) fn pre_start_warmup_gap(
+        &self,
+        started_at: UtcTimestamp,
+    ) -> Result<Option<PreStartWarmupGap>, LabError> {
+        if self.last_finalized_candle_at.is_some() {
+            return Ok(None);
+        }
+        let required = self.warmup_required_bars.saturating_sub(1);
+        if self.warmup_completed_bars < required {
+            return Ok(Some(PreStartWarmupGap::DecisionBars {
+                interval: self.plan.spec.decision_interval,
+                required,
+                warmed: self.warmup_completed_bars,
+            }));
+        }
+        self.pre_start_source_gap(started_at)
     }
 
     /// Fast-forward indicator and cross-interval state across bars that closed while the

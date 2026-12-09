@@ -59,6 +59,13 @@ const HINT_INSUFFICIENT_WARMUP: HintTemplate = HintTemplate {
     offending_field: Some("range"),
     guidance: "Collect earlier completed candles via `collect_data` before the evaluation start or shorten indicator windows",
 };
+/// Paper shadow replay: the session's saved pre-start history cannot warm the candidate.
+const HINT_SHADOW_CANDIDATE_WARMUP: HintTemplate = HintTemplate {
+    error_code: "INSUFFICIENT_WARMUP",
+    retryable: false,
+    offending_field: Some("candidate_policy_ref"),
+    guidance: "Compare a candidate whose warm-up fits the session's saved pre-start history, or run it in its own paper session",
+};
 const HINT_DATA_GAP: HintTemplate = HintTemplate {
     error_code: "DATA_GAP",
     retryable: false,
@@ -149,6 +156,9 @@ const HINT_INTERNAL: HintTemplate = HintTemplate {
 pub fn actionable_error_hint(error: &LabError) -> ActionableErrorHint {
     match error {
         LabError::InvalidConfig(m) => invalid_config_hint(m),
+        LabError::InsufficientWarmup(m) if error.is_paper_shadow_candidate_warmup() => {
+            HINT_SHADOW_CANDIDATE_WARMUP.instantiate(m)
+        }
         LabError::InsufficientWarmup(m) => HINT_INSUFFICIENT_WARMUP.instantiate(m),
         LabError::DataGap(m) => HINT_DATA_GAP.instantiate(m),
         LabError::InputHashMismatch(m) => HINT_INPUT_HASH_MISMATCH.instantiate(m),
