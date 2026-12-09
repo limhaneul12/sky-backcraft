@@ -597,7 +597,7 @@ fn export_review_wire_fixture() {
     }
 }
 
-fn opening_balances() -> Vec<crate::upbit::client::UpbitAccountBalance> {
+fn opening_balances() -> Vec<crate::contracts::venue::VenueAccountBalance> {
     serde_json::from_value(json!([{"currency":"KRW","balance":"1000","locked":"0","avg_buy_price":"0","avg_buy_price_modified":false,"unit_currency":"KRW"},
         {"currency":"BTC","balance":"0","locked":"0","avg_buy_price":"0","avg_buy_price_modified":false,"unit_currency":"KRW"}])).expect("typed stored balance witness")
 }
