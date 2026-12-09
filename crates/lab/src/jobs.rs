@@ -1,6 +1,7 @@
 //! Durable SQLite queue, one owned runner, and explicit cancellation acknowledgements.
 
 mod automation_service;
+mod collection_reason;
 mod coordinator;
 #[cfg(test)]
 mod mock_venue;
@@ -804,11 +805,20 @@ impl JobService {
                 .await;
             let ended_at = UtcTimestamp::now();
             let (terminal, publication, _reservation) = match result {
-                Ok(prepared) => (
-                    terminal_state(prepared.output, prepared.status, ended_at),
-                    prepared.publication,
-                    prepared.reservation,
-                ),
+                Ok(prepared) => {
+                    let mut terminal = terminal_state(prepared.output, prepared.status, ended_at);
+                    if let (
+                        AttemptState::Blocked { reason, .. },
+                        AttemptPublication::Dataset(dataset),
+                    ) = (&mut terminal, &prepared.publication)
+                    {
+                        *reason = collection_reason::collection_blocked_reason(
+                            &dataset.manifest.request,
+                            &dataset.manifest.quality_issues,
+                        );
+                    }
+                    (terminal, prepared.publication, prepared.reservation)
+                }
                 Err(LabError::Cancelled(message)) => (
                     AttemptState::Cancelled {
                         ended_at,

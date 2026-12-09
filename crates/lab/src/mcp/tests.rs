@@ -1,4 +1,5 @@
 use super::*;
+mod blocked_reason;
 use rmcp::{
     ServiceError, ServiceExt,
     model::{CallToolRequestParams, ErrorCode, object},

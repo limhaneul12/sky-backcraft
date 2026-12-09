@@ -880,9 +880,15 @@ fn sanitize_attempt(attempt: &mut JobAttempt) {
             };
         }
         AttemptState::Blocked { reason, .. } => {
+            // BLOCKED_INPUT is written only by the job runner from fixed text
+            // or, for a collection, from the caller's request and its
+            // dataset's public quality issues (first candle time, gap range).
             reason.message = if matches!(
                 reason.code.as_str(),
-                "RESOURCE_LIMIT" | "INVALID_CONFIG" | "ACCOUNTING_INVARIANT_FAILURE"
+                "RESOURCE_LIMIT"
+                    | "INVALID_CONFIG"
+                    | "ACCOUNTING_INVARIANT_FAILURE"
+                    | "BLOCKED_INPUT"
             ) {
                 reason.message.chars().take(512).collect()
             } else {
