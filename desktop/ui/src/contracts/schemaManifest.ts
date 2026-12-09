@@ -3,7 +3,7 @@
 
 export const SCHEMA_MANIFEST = {
   schemaCount: 110,
-  combinedSha256: "eee2a91de46faee62f244c147403cd752c11a559977257d3494bc3fd5e4df43d",
+  combinedSha256: "a8cb414d38f17eda28108fc05916e0b63114a5df8164a4b722370b131583b94f",
   requiredPresent: true,
   files: {
     "automation-operational-dashboard.json": "a7bda6c2f76580509f737f0d4b26cbc2978edd20ae9916a94cea1dc2d277f179",
@@ -11,7 +11,7 @@ export const SCHEMA_MANIFEST = {
     "automation-session-write.json": "b221f3204fcc424586ac93468a6f17bd4b2b74938ce3d22f1770c944c73315fe",
     "backtest-preflight-response.json": "73590e40fbd3be61cbe4beafa3157f3848f47ee28877b101978af7d312b75313",
     "mcp-dataset-query.json": "e3251871a86818c99ef1f87033aa7a5b1791d39ba5474601301399e3e3d3c28f",
-    "mcp-result-query.json": "4586eece67c0d83274eefdce8f76b4f0d78d1daa56e1abe0ecd7a526c3ad6ba6",
+    "mcp-result-query.json": "1690f3a5802b7cf2e082c08a465e8bd1619155f38c07f5c4281429a0743dbc25",
     "mcp-trading-control-request.json": "b9dcd18fbc91539e7104667f563dcb110c547b881e60a4dca34f786d2b0569cd",
     "mcp-trading-control-status.json": "759689df36bcaa701d1fca74b16805756bcc111be6bc548b5b6330b37f4403d8",
     "paper-review-tool-input.json": "601bbee4d3306e85e0604b24b1adf79455808c960bae54cc5ad3dcd06a15c5ab",
