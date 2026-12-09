@@ -2,8 +2,8 @@
 // Do not edit manually.
 
 export const SCHEMA_MANIFEST = {
-  schemaCount: 107,
-  combinedSha256: "eddf4e13d75a76f39274caa6128ca3182ec976bcb11f31697cf1252e6c9c9ec8",
+  schemaCount: 110,
+  combinedSha256: "a179554b95636f039d6900802ec21977f9e6bbb3a979cae6b4ad65bb71a2b844",
   requiredPresent: true,
   files: {
     "automation-operational-dashboard.json": "520a099d8c3f622f84bb290ad975f752b1ba4220810ddb2f94eb9b0cc8c86d16",
@@ -11,18 +11,18 @@ export const SCHEMA_MANIFEST = {
     "automation-session-write.json": "295285f6f3fe4efe5ee5707dd2161d4832212bb035e315ae310939bc35c1bf83",
     "backtest-preflight-response.json": "73590e40fbd3be61cbe4beafa3157f3848f47ee28877b101978af7d312b75313",
     "mcp-dataset-query.json": "e3251871a86818c99ef1f87033aa7a5b1791d39ba5474601301399e3e3d3c28f",
-    "mcp-result-query.json": "bc3bb60e65ca2a3a23a8cf6a4f10244ec99b5cfb530a4f601be393ef701d355b",
+    "mcp-result-query.json": "4586eece67c0d83274eefdce8f76b4f0d78d1daa56e1abe0ecd7a526c3ad6ba6",
     "mcp-trading-control-request.json": "b9dcd18fbc91539e7104667f563dcb110c547b881e60a4dca34f786d2b0569cd",
     "mcp-trading-control-status.json": "759689df36bcaa701d1fca74b16805756bcc111be6bc548b5b6330b37f4403d8",
     "paper-review-tool-input.json": "601bbee4d3306e85e0604b24b1adf79455808c960bae54cc5ad3dcd06a15c5ab",
-    "paper-shadow-report.json": "2f61775aa42232d2d049380bab487854fac074be89bd25ce9e6198d1a5c78ec4",
-    "policy-definition.json": "e252e596751df473a887cb288010bf3db84d63ec57f39d92dc1db69044ba04e1",
+    "paper-shadow-report.json": "c8143d2dbb6bf40b46b31bd500eaa7f19d8624d002703fe567a993916c543955",
+    "policy-definition.json": "805c30eb37dd84754bff2ad1aa992d31233773e6ab235c7c37fd1f5e2747fc6e",
     "policy-delete-write-request.json": "5d186f5068fec04131b7ae24e8b12bb862e7c6ca4e6d80bd70f9173b4d9e24a1",
     "policy-query.json": "43a3e02785f6f80d5cfcab864565eb6e44715811f010c15b9145749bb42530d1",
-    "policy-write.json": "77fedc05e3032558ae8a3c83d93338759ea5378a645a91252cd8fe3e026e8e78",
-    "research-suite-action.json": "bca289e5179c5d7d3dbef83c2916608d63710ffde78f590dcb655afe583d1cbc",
+    "policy-write.json": "e59273e9f4d074e0fe7d35b887a3450f6217fe5e85f1903100c958f962849b7a",
+    "research-suite-action.json": "0d6eb60c79e96db02cba9797f68429b6d7c93288ecf75b7e7a4d872bc55b4107",
     "run-result-summary.json": "083e55e95e71a17ea34e49d0e9d819e6391a381eb06a8781b98ffbf780798339",
-    "storage-maintenance-action.json": "dec6d99a7f73e9faba651dd013a910b1fe1e015c52ceeebb756e2801a2946871",
-    "storage-maintenance-result.json": "161c57cac5ab29f76fa01ec986d25b595cbab070c6734fa73b11ba1012b497a3",
+    "storage-maintenance-action.json": "8a7b8b681ec0728211a71c01fe582b7eb92520b030067fc1fff812d7f87ff5ff",
+    "storage-maintenance-result.json": "e6f981925ca858ee9b1167edf065d94636a6f167410aa122d9fb79a0beed20c6",
   } as Record<string, string>,
 } as const;

@@ -56,6 +56,10 @@ pub struct RuntimeStatusDto {
     pub state: String,
     pub public_url: Option<String>,
     pub desktop_port: Option<u16>,
+    /// Absolute data root the host passes to the backend as `--data-root` for the
+    /// current authentication mode. Derived from the store layout, never persisted.
+    #[serde(default)]
+    pub data_root: Option<String>,
     pub pid: Option<u32>,
     pub tunnel_running: bool,
     #[serde(default)]
@@ -113,7 +117,7 @@ struct RuntimeState {
     generation: u64,
     phase: RuntimePhase,
     config: AppConfiguration,
-    support_dir: PathBuf,
+    store: ConfigurationStore,
     public_url: Option<String>,
     desktop_port: Option<u16>,
     pid: Option<u32>,
@@ -133,10 +137,16 @@ impl RuntimeState {
             state: self.phase.as_str().to_string(),
             public_url: self.public_url.clone(),
             desktop_port: self.desktop_port,
+            data_root: Some(
+                self.store
+                    .data_directory(self.config.authentication_mode)
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
             pid: self.pid,
             tunnel_running: self.tunnel_running || external_tunnel,
             external_tunnel_detected: external_tunnel,
-            upbit_credentials_configured: has_valid_upbit_credential_file(&self.support_dir),
+            upbit_credentials_configured: has_valid_upbit_credential_file(self.store.support_dir()),
             oauth_owner_code_available: self.owner_code.is_some()
                 && matches!(self.phase, RuntimePhase::Running | RuntimePhase::Starting),
             last_error: self.last_error.clone(),
@@ -194,7 +204,7 @@ impl RuntimeManager {
         } else {
             RuntimePhase::Stopped
         };
-        let support_dir = store.support_dir().to_path_buf();
+        let state_store = store.clone();
         let log_writer =
             BoundedLogWriter::new(store.log_path().to_path_buf(), DEFAULT_MAX_LOG_BYTES);
 
@@ -205,7 +215,7 @@ impl RuntimeManager {
                 generation: 0,
                 phase: initial_phase,
                 config,
-                support_dir,
+                store: state_store,
                 public_url: None,
                 desktop_port: None,
                 pid: None,
@@ -1876,6 +1886,50 @@ mod tests {
     }
 
     #[test]
+    fn status_projects_the_data_root_passed_to_the_backend_for_the_current_mode() {
+        let dir = tempdir().expect("tempdir");
+        let store = ConfigurationStore::new(Some(dir.path().to_path_buf())).expect("store");
+        let oauth_root = store
+            .data_directory(AuthenticationMode::Oauth)
+            .to_string_lossy()
+            .into_owned();
+        let none_root = store
+            .data_directory(AuthenticationMode::None)
+            .to_string_lossy()
+            .into_owned();
+        assert_ne!(oauth_root, none_root);
+
+        store
+            .save(&AppConfiguration {
+                authentication_mode: AuthenticationMode::Oauth,
+                ..AppConfiguration::default()
+            })
+            .expect("save oauth config");
+        let manager = RuntimeManager::new(store);
+        let status = manager.status();
+        assert_eq!(status.data_root.as_deref(), Some(oauth_root.as_str()));
+        assert_eq!(
+            manager.bootstrap().runtime.data_root.as_deref(),
+            Some(oauth_root.as_str())
+        );
+        assert_eq!(
+            serde_json::to_value(&status).expect("serialize")["dataRoot"],
+            Value::String(oauth_root.clone())
+        );
+
+        manager
+            .state
+            .write()
+            .expect("state")
+            .config
+            .authentication_mode = AuthenticationMode::None;
+        assert_eq!(
+            manager.status().data_root.as_deref(),
+            Some(none_root.as_str())
+        );
+    }
+
+    #[test]
     fn runtime_status_dto_serializes_camel_case_and_defaults_new_fields() {
         let legacy_json = r#"{
             "state": "running",
@@ -1890,6 +1944,7 @@ mod tests {
             serde_json::from_str(legacy_json).expect("legacy status json");
         assert!(!parsed.external_tunnel_detected);
         assert!(!parsed.upbit_credentials_configured);
+        assert_eq!(parsed.data_root, None);
 
         let serialized = serde_json::to_value(&parsed).expect("serialize status");
         assert_eq!(

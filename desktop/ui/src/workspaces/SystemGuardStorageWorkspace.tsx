@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Archive,
+  Check,
   Clock,
   Copy,
   Database,
@@ -41,6 +42,17 @@ import {
 import { tradingControlStatusQuery } from '@/lib/liveops/queries';
 import { useWorkbench } from '@/state/workbench';
 import { ErrorBanner, StatusBadge } from '@/components/ui/Primitives';
+
+/** Keep the head flexible and the tail (the distinguishing leaf) rigid so the middle is what gets cut. */
+const DATA_ROOT_TAIL_CHARS = 28;
+
+function splitMiddleTruncation(value: string): { head: string; tail: string } {
+  if (value.length <= DATA_ROOT_TAIL_CHARS * 2) return { head: '', tail: value };
+  return {
+    head: value.slice(0, value.length - DATA_ROOT_TAIL_CHARS),
+    tail: value.slice(-DATA_ROOT_TAIL_CHARS),
+  };
+}
 
 function formatCadenceKo(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return '—';
@@ -85,6 +97,7 @@ export function SystemGuardStorageWorkspace() {
   const [pruneOutcome, setPruneOutcome] = useState<StoragePruneOutcome | null>(null);
   const [storageBusy, setStorageBusy] = useState(false);
   const [oauthBusy, setOauthBusy] = useState(false);
+  const [dataRootCopied, setDataRootCopied] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -185,6 +198,16 @@ export function SystemGuardStorageWorkspace() {
       pushToast(res.copied ? 'OAuth 오너 승인 코드를 클립보드에 복사했습니다.' : '복사할 코드가 없습니다.', res.copied ? 'ok' : 'warn');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'OAuth 코드 복사 실패');
+    }
+  };
+
+  const handleCopyDataRoot = async (path: string) => {
+    try {
+      await navigator.clipboard.writeText(path);
+      setDataRootCopied(true);
+      window.setTimeout(() => setDataRootCopied(false), 1400);
+    } catch {
+      pushToast('데이터 루트를 클립보드에 복사하지 못했습니다.', 'warn');
     }
   };
 
@@ -463,6 +486,20 @@ export function SystemGuardStorageWorkspace() {
     ? `Desktop 루프백 127.0.0.1:${desktopPort}`
     : client?.getBaseUrl() || null;
 
+  // The host reports the root it passes to the backend; absent means unknown, not empty.
+  const dataRoot =
+    typeof runtimeStatus?.dataRoot === 'string' && runtimeStatus.dataRoot.length > 0
+      ? runtimeStatus.dataRoot
+      : null;
+  const dataRootParts = dataRoot ? splitMiddleTruncation(dataRoot) : null;
+  // Mode comes from the host's saved configuration, not from the unsaved form selection.
+  const dataRootHelper =
+    bootstrap?.authMode === 'none'
+      ? '공개(no-auth) 모드에서는 CLI 통로가 열리지 않습니다'
+      : bootstrap?.authMode === 'oauth'
+        ? 'spot-lab CLI가 이 경로를 자동으로 사용합니다 (SPOT_LAB_DATA_ROOT로 바꿀 수 있음)'
+        : null;
+
   return (
     <section className="flex-1 flex flex-col min-h-0 overflow-hidden text-xs">
       {/* Header */}
@@ -535,7 +572,7 @@ export function SystemGuardStorageWorkspace() {
               </StatusBadge>
             </div>
 
-            <div className="pt-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="py-2 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-[var(--muted-foreground)] font-medium">
                 <Radio className="w-3.5 h-3.5 text-[var(--primary)] shrink-0" />
                 <span>전용 제어 채널</span>
@@ -549,6 +586,54 @@ export function SystemGuardStorageWorkspace() {
                   미연결
                 </StatusBadge>
               )}
+            </div>
+
+            <div data-testid="system-data-root-row" className="pt-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+              <div className="flex items-center gap-1.5 text-[var(--muted-foreground)] font-medium">
+                <HardDrive className="w-3.5 h-3.5 text-[var(--primary)] shrink-0" />
+                <span>데이터 루트</span>
+              </div>
+              {dataRoot && dataRootParts ? (
+                <div className="flex items-center justify-end gap-1.5 min-w-0 flex-1">
+                  <span
+                    data-testid="system-data-root-value"
+                    className="num text-[11px] text-[var(--foreground)] min-w-0 flex"
+                    title={dataRoot}
+                  >
+                    {dataRootParts.head ? (
+                      <span className="truncate min-w-0">{dataRootParts.head}</span>
+                    ) : null}
+                    <span className={dataRootParts.head ? 'shrink-0 whitespace-pre' : 'truncate min-w-0'}>
+                      {dataRootParts.tail}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyDataRoot(dataRoot)}
+                    title="데이터 루트 경로 복사"
+                    aria-label="데이터 루트 경로 복사"
+                    className="h-5 w-5 shrink-0 rounded border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] inline-flex items-center justify-center"
+                  >
+                    {dataRootCopied ? (
+                      <Check className="w-3 h-3 text-[var(--success)]" strokeWidth={1.75} />
+                    ) : (
+                      <Copy className="w-3 h-3 text-[var(--muted-foreground)]" strokeWidth={1.5} />
+                    )}
+                  </button>
+                </div>
+              ) : (
+                <StatusBadge tone="muted" mono={false}>
+                  미확인
+                </StatusBadge>
+              )}
+              {dataRoot && dataRootHelper ? (
+                <div
+                  data-testid="system-data-root-helper"
+                  className="basis-full text-[10px] text-[var(--muted-foreground)]"
+                >
+                  {dataRootHelper}
+                </div>
+              ) : null}
             </div>
           </div>
 

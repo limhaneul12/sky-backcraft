@@ -53,6 +53,8 @@ export interface RuntimeStatusDto {
   state: string;
   publicUrl?: string | null;
   desktopPort?: number | null;
+  /** Absolute `--data-root` the host passes to the backend for the current auth mode (derived, not persisted). */
+  dataRoot?: string | null;
   pid?: number | null;
   tunnelRunning: boolean;
   externalTunnelDetected?: boolean;

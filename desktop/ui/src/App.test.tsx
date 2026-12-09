@@ -2216,4 +2216,113 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
       consoleErrorSpy.mockRestore();
     }
   });
+
+  it('shows the host-reported data root with copy and mode-specific CLI helper in 서버 · 시스템', async () => {
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const nowIso = new Date().toISOString();
+    const prevTauriInternals = window.__TAURI_INTERNALS__;
+    window.__TAURI_INTERNALS__ = {};
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const idleSse = () =>
+      vi.fn<typeof fetch>(async (_input, init) => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            init?.signal?.addEventListener('abort', () => {
+              try {
+                controller.close();
+              } catch {
+                // Already closed
+              }
+            });
+          },
+        });
+        return new Response(stream, { status: 200 });
+      });
+    const bootstrapFor =
+      (authMode: 'oauth' | 'none', dataRoot: string | null): (() => Promise<DesktopBootstrapDto>) =>
+      async () => ({
+        desktopBaseUrl: 'http://127.0.0.1:49300',
+        desktopToken: 'd'.repeat(64),
+        publicPort: 8130,
+        domain: 'skybackcraft.store',
+        authMode,
+        tradingMcpEnabled: false,
+        balancePrivacyMasked: true,
+        runtime: {
+          state: 'running',
+          publicUrl: 'https://skybackcraft.store',
+          desktopPort: 49300,
+          dataRoot,
+          pid: 4243,
+          tunnelRunning: true,
+          oauthOwnerCodeAvailable: true,
+          lastError: null,
+        },
+      });
+    const fetchFn = createMockDesktopFetch({
+      trading_control: () => ({
+        exchange_read_mode: 'LIVE_READ',
+        live_trading_enabled: false,
+        state: 'STANDBY',
+        sequence: 1,
+        observed_at_utc: nowIso,
+        order_admission_blocked: false,
+        emergency_latched: false,
+      }),
+      collection_schedule: () => ({ items: [] }),
+    });
+    const renderSystem = (loader: () => Promise<DesktopBootstrapDto>) =>
+      render(
+        <App
+          queryClient={createTestQueryClient()}
+          workbenchProps={{
+            initialWorkspace: 'system',
+            bootstrapLoader: loader,
+            clientFetchFn: fetchFn,
+            sseFetchFn: idleSse(),
+          }}
+        />,
+      );
+
+    try {
+      const oauthRoot = '/Users/operator/Library/Application Support/Sky Backcraft/data/oauth-runtime-state';
+      const oauthRender = renderSystem(bootstrapFor('oauth', oauthRoot));
+      const oauthRow = await screen.findByTestId('system-data-root-row');
+      await waitFor(() =>
+        expect(within(oauthRow).getByTestId('system-data-root-value')).toHaveTextContent(oauthRoot),
+      );
+      expect(within(oauthRow).getByText('데이터 루트')).toBeInTheDocument();
+      expect(within(oauthRow).getByTestId('system-data-root-value')).toHaveAttribute('title', oauthRoot);
+      expect(within(oauthRow).getByTestId('system-data-root-helper')).toHaveTextContent(
+        'spot-lab CLI가 이 경로를 자동으로 사용합니다 (SPOT_LAB_DATA_ROOT로 바꿀 수 있음)',
+      );
+      fireEvent.click(within(oauthRow).getByRole('button', { name: '데이터 루트 경로 복사' }));
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith(oauthRoot));
+      oauthRender.unmount();
+
+      const noneRoot = '/Users/operator/Library/Application Support/Sky Backcraft/data/public-no-auth';
+      const noneRender = renderSystem(bootstrapFor('none', noneRoot));
+      const noneRow = await screen.findByTestId('system-data-root-row');
+      await waitFor(() =>
+        expect(within(noneRow).getByTestId('system-data-root-value')).toHaveTextContent(noneRoot),
+      );
+      expect(within(noneRow).getByTestId('system-data-root-helper')).toHaveTextContent(
+        '공개(no-auth) 모드에서는 CLI 통로가 열리지 않습니다',
+      );
+      noneRender.unmount();
+
+      // Unknown is not empty: a host that reports no root renders it as missing, with no copy button.
+      const missingRender = renderSystem(bootstrapFor('oauth', null));
+      const missingRow = await screen.findByTestId('system-data-root-row');
+      await waitFor(() => expect(within(missingRow).getByText('미확인')).toBeInTheDocument());
+      expect(within(missingRow).queryByRole('button', { name: '데이터 루트 경로 복사' })).toBeNull();
+      missingRender.unmount();
+
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+    } finally {
+      window.__TAURI_INTERNALS__ = prevTauriInternals;
+      consoleErrorSpy.mockRestore();
+    }
+  });
 });
