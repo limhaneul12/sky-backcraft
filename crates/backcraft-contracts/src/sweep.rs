@@ -109,7 +109,7 @@ pub struct SweepPlan {
     pub duplicates_suppressed: usize,
 }
 
-pub(crate) struct PreparedSweep {
+pub struct PreparedSweep {
     pub report: SweepPreflightReport,
     pub plan: Option<SweepPlan>,
 }
@@ -158,7 +158,10 @@ pub fn expand_parameter_sweep(
     ))
 }
 
-pub(crate) fn prepare_parameter_sweep(
+/// # Errors
+/// Rejects invalid templates, unsupported families or parameters, mistyped
+/// values, duplicate tuple keys or count overflow.
+pub fn prepare_parameter_sweep(
     family: StrategyKind,
     template: &StrategySpec,
     mode: &ParameterSweepMode,
@@ -594,7 +597,7 @@ fn apply_assignment(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contracts::{
+    use crate::{
         AssetQuantity, BasisPoints, CandleInterval, CausalExecutionPolicy, CostPolicy, DatasetId,
         EvidenceUnavailablePolicy, ExecutionPolicy, MarketId, MarketRuleSnapshot, PitPolicy,
         PriceKrw, QuoteAmount, ReportClock, RuleProvenance, RuleSnapshotId, TerminalPolicy,

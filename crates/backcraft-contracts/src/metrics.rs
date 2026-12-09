@@ -28,7 +28,8 @@ pub struct MetricValue {
 }
 
 impl MetricValue {
-    pub(crate) fn value(value: f64) -> Self {
+    #[must_use]
+    pub fn value(value: f64) -> Self {
         if value.is_finite() {
             Self {
                 value: Some(value),
@@ -39,7 +40,8 @@ impl MetricValue {
         }
     }
 
-    pub(crate) const fn null(reason: NullReason) -> Self {
+    #[must_use]
+    pub const fn null(reason: NullReason) -> Self {
         Self {
             value: None,
             null_reason: Some(reason),

@@ -324,7 +324,7 @@ impl RegimeGateRule {
 
     /// Shared timing controls for a validated adaptive rule, if enabled.
     #[must_use]
-    pub(crate) fn adaptive_controls(&self) -> Option<(u32, u32)> {
+    pub fn adaptive_controls(&self) -> Option<(u32, u32)> {
         match self.action(RegimeLabel::TrendUp) {
             RegimeGateAction::AdaptiveV1 {
                 hysteresis_bars,

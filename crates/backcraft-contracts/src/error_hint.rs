@@ -39,7 +39,8 @@ pub(crate) const CANDIDATE_WARMUP_PREFIX: &str = "candidate policy ";
 
 impl LabError {
     /// A shadow candidate that a session running it could not have warmed by its start.
-    pub(crate) fn paper_shadow_candidate_warmup(detail: &str) -> Self {
+    #[must_use]
+    pub fn paper_shadow_candidate_warmup(detail: &str) -> Self {
         Self::InsufficientWarmup(format!("{CANDIDATE_WARMUP_PREFIX}{detail}"))
     }
 
@@ -363,7 +364,7 @@ fn request_limit_hint(report: &LimitReport) -> ActionableErrorHint {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contracts::{RequestSize, active_limits};
+    use crate::{RequestSize, active_limits};
 
     #[test]
     fn request_limit_extracts_exact_bounds_and_reductions() -> Result<(), LabError> {

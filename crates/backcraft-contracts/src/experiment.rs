@@ -623,7 +623,7 @@ pub struct CostProvenance {
 
 /// Checked decimal arithmetic shared by cost provenance helpers and the
 /// execution/portfolio accounting paths (single authority, no duplicates).
-pub(crate) mod checked {
+pub mod checked {
     use rust_decimal::Decimal;
 
     use super::LabError;
@@ -1516,10 +1516,8 @@ mod tests {
             serde_json::to_string(&decoded).expect("reserialize"),
             serialized
         );
-        let digest_before =
-            crate::contracts::experiment_config_digest(&spec, &[]).expect("digest before");
-        let digest_after =
-            crate::contracts::experiment_config_digest(&decoded, &[]).expect("digest after");
+        let digest_before = crate::experiment_config_digest(&spec, &[]).expect("digest before");
+        let digest_after = crate::experiment_config_digest(&decoded, &[]).expect("digest after");
         assert_eq!(digest_before, digest_after);
     }
 

@@ -93,6 +93,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "backcraft-contracts"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "rust_decimal",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1751,6 +1764,7 @@ name = "spot-lab"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "backcraft-contracts",
  "chrono",
  "flate2",
  "futures-util",

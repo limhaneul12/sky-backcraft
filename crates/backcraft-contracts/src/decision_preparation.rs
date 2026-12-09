@@ -60,7 +60,7 @@ pub struct AdmissionDeferredFact {
 
 /// Storage resolves the immutable intent/observation links from this durable key.
 #[derive(Debug, Clone)]
-pub(crate) enum AdmissionDeferredTarget {
+pub enum AdmissionDeferredTarget {
     PendingIntent(super::AutomationIntentId),
     ReservedOrder(super::AutomationOrderIdentifier),
     ClaimedOrder(super::AutomationOrderIdentifier),

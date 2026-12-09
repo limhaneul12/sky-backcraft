@@ -329,7 +329,7 @@ impl RecordedDecisionExplanation {
 #[cfg(test)]
 mod tests {
     use super::{EntryBlockCategory, TradableReadinessBreakdown};
-    use crate::contracts::AutomationSessionState;
+    use crate::AutomationSessionState;
 
     #[test]
     fn readiness_reports_session_and_control_blocks_on_separate_axes() {

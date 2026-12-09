@@ -64,7 +64,7 @@ pub struct ProviderFeedRecoveryProgress {
 /// Non-serialized capability to excuse only gaps already verified from stored
 /// provider response witnesses. It cannot produce, interpolate, or count candles.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct VerifiedProviderCoverage {
+pub struct VerifiedProviderCoverage {
     spans: Vec<ProviderAbsenceSpan>,
     proof_ids: Vec<ContentHash>,
 }
@@ -74,7 +74,7 @@ impl VerifiedProviderCoverage {
     ///
     /// # Errors
     /// Rejects malformed span geometry, conflicting proof identities, or excess spans.
-    pub(crate) fn from_verified_spans(spans: Vec<ProviderAbsenceSpan>) -> Result<Self, LabError> {
+    pub fn from_verified_spans(spans: Vec<ProviderAbsenceSpan>) -> Result<Self, LabError> {
         if spans.len() > MAX_VERIFIED_PROVIDER_SPANS {
             return Err(LabError::ResourceLimit(
                 "verified provider coverage exceeds its span bound".into(),
@@ -116,14 +116,14 @@ impl VerifiedProviderCoverage {
 
     /// Empty capability preserves the default dense-observation contract.
     #[must_use]
-    pub(crate) fn empty() -> Self {
+    pub fn empty() -> Self {
         Self::default()
     }
 
     /// Whether ordered verified ranges cover the exact missing-open-time interval.
     /// Equal endpoints need no evidence; backward or misaligned ranges never match.
     #[must_use]
-    pub(crate) fn covers(
+    pub fn covers(
         &self,
         market: &MarketId,
         interval: CandleInterval,
@@ -162,13 +162,13 @@ impl VerifiedProviderCoverage {
 
     /// Stable, unique proof identities backing this capability.
     #[must_use]
-    pub(crate) fn proof_ids(&self) -> Vec<ContentHash> {
+    pub fn proof_ids(&self) -> Vec<ContentHash> {
         self.proof_ids.clone()
     }
 
     /// Full immutable spans retained for audit and parent projections.
     #[must_use]
-    pub(crate) fn spans(&self) -> &[ProviderAbsenceSpan] {
+    pub fn spans(&self) -> &[ProviderAbsenceSpan] {
         &self.spans
     }
 }

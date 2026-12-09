@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "xtask",
+    "crates/backcraft-contracts",
     "crates/lab",
 ]
 resolver = "3"
@@ -10,6 +11,7 @@ edition = "2024"
 
 [workspace.dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+backcraft-contracts = { path = "crates/backcraft-contracts" }
 chrono = { version = "0.4", features = ["serde"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }

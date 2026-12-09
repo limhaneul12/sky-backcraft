@@ -506,7 +506,7 @@ impl FinitePolicyNumber {
     /// Construct from an evaluator value after verifying the finite invariant.
     /// # Errors
     /// Returns `INTERNAL` when a nonfinite value crosses the capture boundary.
-    pub(crate) fn new(value: f64) -> Result<Self, LabError> {
+    pub fn new(value: f64) -> Result<Self, LabError> {
         if value.is_finite() {
             Ok(Self(value))
         } else {
@@ -594,7 +594,8 @@ pub struct PolicyConditionTrace {
 }
 
 impl PolicyConditionTrace {
-    pub(crate) fn captured_entry_quota(&self) -> Option<(u32, u32)> {
+    #[must_use]
+    pub fn captured_entry_quota(&self) -> Option<(u32, u32)> {
         if self.role != PolicyConditionRole::EntryQuota {
             return None;
         }
@@ -625,7 +626,10 @@ fn exact_entry_count(value: f64) -> Option<u32> {
 ///
 /// A trace containing an explicit `NOT_CAPTURED` condition retains partial path
 /// information, but must not be reported as a complete condition evaluation.
-pub(crate) fn condition_trace_capture_status(
+///
+/// # Errors
+/// Rejects a not-captured condition that carries a result or evidence.
+pub fn condition_trace_capture_status(
     trace: Option<&[PolicyConditionTrace]>,
 ) -> Result<super::SavedFactCaptureStatus, LabError> {
     let Some(entries) = trace else {
@@ -720,7 +724,7 @@ impl PolicyDefinition {
 
     /// Every declared cross-interval indicator source of this definition.
     #[must_use]
-    pub fn declared_source_intervals(&self) -> Vec<crate::contracts::CandleInterval> {
+    pub fn declared_source_intervals(&self) -> Vec<crate::CandleInterval> {
         match &self.program {
             PolicyProgram::Builtin { .. } => Vec::new(),
             PolicyProgram::Rules { program } => program
@@ -762,8 +766,8 @@ impl PolicyDefinition {
     #[must_use]
     pub fn source_requirements(
         &self,
-        decision_interval: crate::contracts::CandleInterval,
-    ) -> Vec<(crate::contracts::CandleInterval, usize)> {
+        decision_interval: crate::CandleInterval,
+    ) -> Vec<(crate::CandleInterval, usize)> {
         let PolicyProgram::Rules { program } = &self.program else {
             return Vec::new();
         };
@@ -793,9 +797,9 @@ impl PolicyDefinition {
     ///
     /// # Errors
     /// Rejects an invalid definition or warmup arithmetic overflow.
-    pub(crate) fn decision_warmup_bars(
+    pub fn decision_warmup_bars(
         &self,
-        decision_interval: crate::contracts::CandleInterval,
+        decision_interval: crate::CandleInterval,
     ) -> Result<usize, LabError> {
         self.validate()?;
         match &self.program {
@@ -923,7 +927,7 @@ impl RulesProgram {
 
     fn decision_warmup_bars(
         &self,
-        decision_interval: crate::contracts::CandleInterval,
+        decision_interval: crate::CandleInterval,
     ) -> Result<usize, LabError> {
         let base = self
             .indicators
@@ -999,9 +1003,9 @@ impl RulesProgram {
 
     fn source_requirements(
         &self,
-        decision_interval: crate::contracts::CandleInterval,
-    ) -> Vec<(crate::contracts::CandleInterval, usize)> {
-        let mut requirements = Vec::<(crate::contracts::CandleInterval, usize)>::new();
+        decision_interval: crate::CandleInterval,
+    ) -> Vec<(crate::CandleInterval, usize)> {
+        let mut requirements = Vec::<(crate::CandleInterval, usize)>::new();
         for indicator in &self.indicators {
             let source = indicator.source_interval.unwrap_or(decision_interval);
             if source == decision_interval {
@@ -1337,7 +1341,8 @@ impl PolicyIndicatorKind {
         }
     }
 
-    pub(crate) fn warmup_bars(&self) -> usize {
+    #[must_use]
+    pub fn warmup_bars(&self) -> usize {
         match self {
             Self::Sma { window }
             | Self::Ema { window }

@@ -7,7 +7,7 @@ use super::{
     PitPolicy, PolicyRevisionRef, PositionState, PriceKrw, QuoteAmount, ReasonCode, Side, SignalId,
     SignedAmount, UtcTimestamp, Weight,
 };
-use crate::contracts::{CandleObservation, CostPolicy, PortfolioRiskPolicy};
+use crate::{CandleObservation, CostPolicy, PortfolioRiskPolicy};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

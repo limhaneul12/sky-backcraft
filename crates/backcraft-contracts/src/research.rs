@@ -329,7 +329,7 @@ pub const PLANNED_BYTES_PER_EVENT: u64 = 400;
 /// Constant-size resource geometry for a hypothetical candidate count. The
 /// caller supplies a structurally valid suite template; no policy references
 /// are allocated for the override count.
-pub(crate) struct SuitePlanShape {
+pub struct SuitePlanShape {
     pub candidates: u64,
     pub markets: u64,
     pub folds: u64,
@@ -339,7 +339,7 @@ pub(crate) struct SuitePlanShape {
     pub estimated_model_events: u64,
     pub estimated_run_events: u64,
     pub estimated_storage_bytes: u64,
-    pub admission: crate::contracts::SuitePlanAdmission,
+    pub admission: crate::SuitePlanAdmission,
     pub suggestions: Vec<String>,
     pub notes: Vec<String>,
     pub estimates_saturated: bool,
@@ -354,11 +354,11 @@ pub(crate) struct SuitePlanShape {
     clippy::too_many_lines,
     reason = "one read-only admission pass mirrors every create-time limit formula"
 )]
-pub(crate) fn plan_suite_shape(
+pub fn plan_suite_shape(
     request: &ResearchSuiteRequest,
     candidates: u64,
 ) -> Result<SuitePlanShape, LabError> {
-    use crate::contracts::{SuitePlanAdmission, SuitePlanLimitKind, SuitePlanViolation};
+    use crate::{SuitePlanAdmission, SuitePlanLimitKind, SuitePlanViolation};
     let invalid = |message: String| {
         Ok(SuitePlanShape {
             candidates: 0,
@@ -387,8 +387,8 @@ pub(crate) fn plan_suite_shape(
     }
     if request.template.schema_version != "3.0"
         || request.template.causal_execution
-            != Some(crate::contracts::CausalExecutionPolicy::DeclaredPolicyWarmup)
-        || request.template.pit_policy != crate::contracts::PitPolicy::StrictPit
+            != Some(crate::CausalExecutionPolicy::DeclaredPolicyWarmup)
+        || request.template.pit_policy != crate::PitPolicy::StrictPit
     {
         return invalid("research suites require v3 declared-policy warmup and STRICT_PIT".into());
     }
@@ -429,8 +429,8 @@ pub(crate) fn plan_suite_shape(
         });
     }
     let folds = match request.design {
-        crate::contracts::ResearchDesign::Batch => 0_u64,
-        crate::contracts::ResearchDesign::WalkForward {
+        crate::ResearchDesign::Batch => 0_u64,
+        crate::ResearchDesign::WalkForward {
             selection_bars,
             evaluation_bars,
             step_bars,
@@ -470,11 +470,11 @@ pub(crate) fn plan_suite_shape(
         }
     };
     let (runs, cells) = match request.design {
-        crate::contracts::ResearchDesign::Batch => (
+        crate::ResearchDesign::Batch => (
             CheckedEstimate::exact(scenario_count.value),
             checked_u64_product(&[scenario_count.value, candidates, markets]),
         ),
-        crate::contracts::ResearchDesign::WalkForward { .. } => {
+        crate::ResearchDesign::WalkForward { .. } => {
             let candidate_and_winner = candidates.checked_add(1);
             (
                 checked_u64_product(&[folds, scenario_count.value, 2]),
@@ -523,12 +523,12 @@ pub(crate) fn plan_suite_shape(
     };
     let event_limit = u64::try_from(MAX_RUN_EVENTS).unwrap_or(u64::MAX);
     let event_result = match request.design {
-        crate::contracts::ResearchDesign::Batch => {
+        crate::ResearchDesign::Batch => {
             let models = checked_u64_product(&[candidates, markets, scenario_count.value]);
             checked_u64_product(&[per_model_events(request.template.range)?, models.value])
                 .with_saturation(models.saturated)
         }
-        crate::contracts::ResearchDesign::WalkForward {
+        crate::ResearchDesign::WalkForward {
             selection_bars,
             evaluation_bars,
             ..
@@ -651,7 +651,7 @@ fn checked_u64_sum(left: CheckedEstimate, right: CheckedEstimate) -> CheckedEsti
 /// # Errors
 /// Rejects range construction failures.
 fn sub_range(
-    start: crate::contracts::UtcTimestamp,
+    start: crate::UtcTimestamp,
     bars: u32,
     interval: chrono::Duration,
 ) -> Result<UtcRange, LabError> {
@@ -669,9 +669,9 @@ fn failure_message(error: &LabError) -> String {
 fn reduction_suggestions(
     request: &ResearchSuiteRequest,
     candidate_count: u64,
-    violations: &[crate::contracts::SuitePlanViolation],
+    violations: &[crate::SuitePlanViolation],
 ) -> Vec<String> {
-    use crate::contracts::SuitePlanLimitKind;
+    use crate::SuitePlanLimitKind;
     let mut suggestions = Vec::new();
     let markets = request.template.markets.len().max(1);
     let candidates = candidate_count.max(1);
@@ -729,10 +729,7 @@ fn reduction_suggestions(
                     suggestions.push(format!(
                         "split candidates into batches of at most {max_candidates}; compare batches only on identical evaluation windows"
                     ));
-                    if matches!(
-                        request.design,
-                        crate::contracts::ResearchDesign::WalkForward { .. }
-                    ) {
+                    if matches!(request.design, crate::ResearchDesign::WalkForward { .. }) {
                         suggestions.push(
                             "warning: candidate batches select winners independently; cross-batch ranking changes the research meaning"
                                 .to_string(),
@@ -755,11 +752,13 @@ fn reduction_suggestions(
     suggestions
 }
 
-pub(crate) fn add_bars(
-    start: crate::contracts::UtcTimestamp,
+/// # Errors
+/// Rejects duration or timestamp overflow.
+pub fn add_bars(
+    start: crate::UtcTimestamp,
     bars: u32,
     duration: Duration,
-) -> Result<crate::contracts::UtcTimestamp, LabError> {
+) -> Result<crate::UtcTimestamp, LabError> {
     let seconds = duration
         .num_seconds()
         .checked_mul(i64::from(bars))
@@ -767,6 +766,6 @@ pub(crate) fn add_bars(
     start
         .0
         .checked_add_signed(Duration::seconds(seconds))
-        .map(crate::contracts::UtcTimestamp)
+        .map(crate::UtcTimestamp)
         .ok_or_else(|| LabError::ResourceLimit("walk-forward timestamp overflow".into()))
 }

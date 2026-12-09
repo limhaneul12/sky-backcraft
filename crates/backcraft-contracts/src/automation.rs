@@ -676,7 +676,7 @@ pub enum AutomationSessionQuery {
     },
     ExportRead {
         session_id: AutomationSessionId,
-        file: crate::contracts::AutomationReviewFile,
+        file: crate::AutomationReviewFile,
         offset: u64,
         expected_sha256: ContentHash,
         expected_snapshot_digest: ContentHash,
@@ -1126,7 +1126,7 @@ pub fn parse_day_start_utc(day_utc: &str) -> Result<UtcTimestamp, LabError> {
 #[cfg(test)]
 mod risk_policy_boundary_tests {
     use super::{AutomationRiskPolicy, AutomationSessionMode};
-    use crate::contracts::LabError;
+    use crate::LabError;
 
     fn valid_risk() -> serde_json::Value {
         serde_json::json!({

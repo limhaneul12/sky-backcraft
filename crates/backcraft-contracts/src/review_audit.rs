@@ -345,7 +345,7 @@ impl ReviewAuditReport {
 }
 
 #[derive(Serialize)]
-pub(crate) struct ReviewAuditReportDigestProjection<'a> {
+pub struct ReviewAuditReportDigestProjection<'a> {
     pub kind: ReviewAuditKind,
     pub basis: ReviewAuditBasis,
     pub status: ReviewAuditStatus,
