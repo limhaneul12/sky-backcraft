@@ -2473,7 +2473,7 @@ fn validate_derived_closure(
         })
         .cloned()
         .collect::<Vec<_>>();
-    let expected_rows = crate::collection::resample(&source_rows, target)?;
+    let expected_rows = crate::contracts::resample(&source_rows, target)?;
     if expected_rows != derived.observations
         || derived.manifest.row_count != derived.observations.len() as u64
     {

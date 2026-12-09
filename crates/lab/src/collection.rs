@@ -5,11 +5,11 @@
 //! segments are fetched from the exchange. Gaps are recorded, never filled.
 
 use crate::contracts::{
-    AssetQuantity, CandleInterval, CandleObservation, CandleRecord, CollectRequest, CollectionPage,
-    CollectionReuse, ContentHash, DatasetId, DatasetManifest, DatasetSnapshot, DatasetStatus,
-    LabError, MAX_COLLECTION_CALLS, MAX_DATASET_ROWS, MarketDataOrigin, MarketId,
-    NORMALIZER_VERSION, ObservationId, QualityIssue, QualityKind, QualitySeverity, QuoteAmount,
-    RawObjectId, RawObjectRef, RequestId, SCHEMA_VERSION, UtcRange, UtcTimestamp,
+    CandleInterval, CandleObservation, CollectRequest, CollectionPage, CollectionReuse,
+    ContentHash, DatasetId, DatasetManifest, DatasetSnapshot, DatasetStatus, LabError,
+    MAX_COLLECTION_CALLS, MAX_DATASET_ROWS, MarketDataOrigin, MarketId, NORMALIZER_VERSION,
+    ObservationId, QualityIssue, QualityKind, QualitySeverity, RawObjectId, RawObjectRef,
+    RequestId, SCHEMA_VERSION, UtcRange, UtcTimestamp, resample,
 };
 use crate::database::DatabaseHandle;
 use crate::market_data::{CandleResponse, UpbitClient, decode_candles, parse_market_catalog};
@@ -757,110 +757,6 @@ fn issue_for(
         raw_object_ids: row.raw_object_ids.clone(),
         detail: detail.into(),
     })
-}
-
-/// Aggregate complete UTC-aligned constituents; never interpolate finer prices.
-/// # Errors
-/// Rejects coarser inputs, duplicate/gapped/incomplete constituents or arithmetic overflow.
-pub fn resample(
-    rows: &[CandleObservation],
-    target: CandleInterval,
-) -> Result<Vec<CandleObservation>, LabError> {
-    let mut groups: BTreeMap<(String, i64), Vec<&CandleObservation>> = BTreeMap::new();
-    for row in rows {
-        let source_step = row.candle.interval.duration().num_seconds();
-        let target_step = target.duration().num_seconds();
-        if source_step > target_step || target_step % source_step != 0 || !row.candle.completed {
-            return Err(LabError::InvalidConfig(
-                "resampling needs complete finer/equal divisible source bars".into(),
-            ));
-        }
-        let anchor = row
-            .candle
-            .open_time_utc
-            .0
-            .timestamp()
-            .div_euclid(target_step)
-            * target_step;
-        groups
-            .entry((row.candle.market.clone(), anchor))
-            .or_default()
-            .push(row);
-    }
-    let mut output = Vec::with_capacity(groups.len());
-    for ((_market, anchor), mut constituents) in groups {
-        constituents.sort_by_key(|row| row.candle.open_time_utc);
-        let first = constituents
-            .first()
-            .ok_or_else(|| LabError::DataGap("empty resampling group".into()))?;
-        let last = constituents
-            .last()
-            .ok_or_else(|| LabError::DataGap("empty resampling group".into()))?;
-        let source_step = first.candle.interval.duration().num_seconds();
-        let target_step = target.duration().num_seconds();
-        if constituents.is_empty()
-            || first.candle.open_time_utc.0.timestamp() < anchor
-            || last.candle.close_time_utc.0.timestamp() > anchor + target_step
-            || constituents.iter().any(|c| {
-                let offset = c.candle.open_time_utc.0.timestamp() - anchor;
-                offset < 0
-                    || offset % source_step != 0
-                    || c.candle.close_time_utc.0.timestamp()
-                        != c.candle.open_time_utc.0.timestamp() + source_step
-            })
-            || constituents.windows(2).any(|p| {
-                p[0].candle.close_time_utc > p[1].candle.open_time_utc
-                    || p[0].candle.interval != p[1].candle.interval
-            })
-        {
-            return Err(LabError::DataGap(
-                "resampling has misaligned, overlapping or mixed constituents".into(),
-            ));
-        }
-        let target_open =
-            UtcTimestamp(chrono::DateTime::from_timestamp(anchor, 0).ok_or_else(|| {
-                LabError::InvalidConfig("target candle anchor timestamp invalid".into())
-            })?);
-        let target_close = UtcTimestamp(target_open.0 + target.duration());
-        let mut volume = Decimal::ZERO;
-        let mut turnover = Decimal::ZERO;
-        let mut high = first.candle.high;
-        let mut low = first.candle.low;
-        let mut source_refs = BTreeSet::new();
-        for row in &constituents {
-            volume = volume
-                .checked_add(row.candle.volume.get())
-                .ok_or_else(|| LabError::ContractParse("resampled volume overflow".into()))?;
-            turnover = turnover
-                .checked_add(row.candle.quote_turnover.get())
-                .ok_or_else(|| LabError::ContractParse("resampled turnover overflow".into()))?;
-            high = high.max(row.candle.high);
-            low = low.min(row.candle.low);
-            source_refs.extend(row.raw_object_ids.iter().cloned());
-        }
-        let candle = CandleRecord {
-            market: first.candle.market.clone(),
-            interval: target,
-            open_time_utc: target_open,
-            close_time_utc: target_close,
-            open: first.candle.open,
-            high,
-            low,
-            close: last.candle.close,
-            volume: AssetQuantity::new(volume)?,
-            quote_turnover: QuoteAmount::new(turnover)?,
-            completed: true,
-        };
-        let digest = observation_digest(&candle)?;
-        output.push(CandleObservation {
-            id: ObservationId::from_seed(digest.as_str()),
-            candle,
-            content_digest: digest,
-            raw_object_ids: source_refs.into_iter().collect(),
-            constituent_ids: constituents.iter().map(|row| row.id.clone()).collect(),
-        });
-    }
-    Ok(output)
 }
 
 pub use crate::contracts::RESAMPLE_VERSION;

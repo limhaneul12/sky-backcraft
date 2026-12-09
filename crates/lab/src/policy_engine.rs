@@ -900,7 +900,7 @@ pub(crate) fn prepare_interval_bars(
     reject_quality_issues(datasets, market, source, range)?;
     let source_rows = collect_interval_rows(datasets, market, source, range);
     validate_interval_bars(&source_rows, market, source, window, datasets)?;
-    let derived = crate::collection::resample(&source_rows, target)?;
+    let derived = crate::contracts::resample(&source_rows, target)?;
     validate_interval_bars(&derived, market, target, window, datasets)?;
     Ok(derived)
 }

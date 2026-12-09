@@ -1553,7 +1553,7 @@ fn derived_dataset_and_lineage_commit_atomically() {
         completed_only: true,
     };
     let derived_rows =
-        crate::collection::resample(&source.observations, target).expect("resample source rows");
+        crate::contracts::resample(&source.observations, target).expect("resample source rows");
     let mut derived = DatasetSnapshot {
         manifest: DatasetManifest {
             schema_version: source.manifest.schema_version.clone(),

@@ -1743,7 +1743,7 @@ fn run_mtf_layout(
             (CandleInterval::M15, "dataset-mtf-m15"),
             (CandleInterval::H1, "dataset-mtf-h1"),
         ] {
-            let mut native = crate::collection::resample(&m1, interval)?;
+            let mut native = crate::contracts::resample(&m1, interval)?;
             for (index, observation) in native.iter_mut().enumerate() {
                 observation.id = crate::contracts::ObservationId::from_seed(&format!(
                     "native-{interval:?}-{index}"
@@ -1942,7 +1942,7 @@ fn decision_interval_without_stored_bars_is_blocked_at_admission() {
 
     // Stored M5 bars next to the M1 execution data keep the same policy eligible.
     let m1 = mtf_m1_observations();
-    let mut native = crate::collection::resample(&m1, CandleInterval::M5).expect("resample");
+    let mut native = crate::contracts::resample(&m1, CandleInterval::M5).expect("resample");
     for (index, observation) in native.iter_mut().enumerate() {
         observation.id = crate::contracts::ObservationId::from_seed(&format!("native-m5-{index}"));
         observation.content_digest = ContentHash::of_value(&observation.candle).expect("digest");
