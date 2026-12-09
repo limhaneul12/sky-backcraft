@@ -231,9 +231,12 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
     );
 
     // Open WebSocket Health Monitor Drawer via footer button -> immediately displays backend 3-bucket history
-    fireEvent.click(screen.getByTitle('WebSocket 실시간 헬스 모니터 토글'));
-    expect(screen.getByText('WebSocket 실시간 헬스 모니터')).toBeInTheDocument();
-    expect(screen.getByText('분당 이벤트 유입 추이 (최근 3/30)')).toBeInTheDocument();
+    fireEvent.click(screen.getByTitle('연결 상태 보기'));
+    const drawer = screen.getByRole('region', { name: '전역 WebSocket 실시간 헬스 모니터' });
+    expect(within(drawer).getByText('연결 상태')).toBeInTheDocument();
+    // Each feed draws its own lane from its own history: 3 market buckets, 1 account bucket.
+    expect(within(drawer).getByText('분당 이벤트 유입')).toBeInTheDocument();
+    expect(drawer.querySelectorAll('[title*="건/분"]')).toHaveLength(4);
     expect(screen.getByText('14,820')).toBeInTheDocument();
     expect(screen.getByText('Remote EOF')).toBeInTheDocument();
     expect(screen.getByText('KRW-BTC · h1')).toBeInTheDocument();

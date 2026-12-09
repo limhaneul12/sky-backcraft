@@ -163,6 +163,28 @@ export function deriveThroughputSeriesFromStatus(
     .slice(-30);
 }
 
+/**
+ * Each feed's own throughput samples, newest 30, with that feed's own `disconnected` flag.
+ * Nothing is summed or OR-ed across feeds. Returns null when neither feed reports a history.
+ */
+export function deriveThroughputBucketsByFeed(
+  status: RealtimeStatus | null | undefined,
+): { market: ThroughputBucket[]; account: ThroughputBucket[] } | null {
+  if (!status) return null;
+  const toBuckets = (samples: RealtimeThroughputSample[] | undefined): ThroughputBucket[] =>
+    [...(samples ?? [])]
+      .sort((a, b) => a.at_utc.localeCompare(b.at_utc))
+      .slice(-30)
+      .map((sample) => ({
+        atUtc: sample.at_utc,
+        eventsPerMin: sample.events_per_min,
+        disconnected: sample.disconnected,
+      }));
+  const market = toBuckets(status.market.throughput_history);
+  const account = toBuckets(status.private.throughput_history);
+  return market.length === 0 && account.length === 0 ? null : { market, account };
+}
+
 export interface ToastNotice {
   id: number;
   tone: 'info' | 'ok' | 'warn' | 'err';
@@ -240,7 +262,6 @@ export const WORKSPACE_META: Record<WorkspaceId, { label: string; authorityLabel
 
 export const RAIL_MODE_STORAGE_KEY = 'sky-backcraft.railMode';
 export const REALTIME_FALLBACK_POLL_MS = 10_000;
-const RAIL_EXPANDED_MIN_WIDTH = 1400;
 
 function readStoredRailMode(): RailMode | null {
   if (typeof window === 'undefined') return null;
@@ -300,14 +321,9 @@ export function WorkbenchProvider({
   // Strict Privacy Invariant: balance privacy masking defaults to ON.
   const [balanceMasked, setBalanceMasked] = useState<boolean>(true);
 
-  const storedRail = useMemo(() => readStoredRailMode(), []);
-  const userToggledRailRef = useRef<boolean>(storedRail !== null);
-  const [railMode, setRailMode] = useState<RailMode>(() => {
-    if (storedRail !== null) return storedRail;
-    return typeof window !== 'undefined' && window.innerWidth < RAIL_EXPANDED_MIN_WIDTH
-      ? 'collapsed'
-      : 'expanded';
-  });
+  // The rail starts expanded at every window width; only an explicit toggle changes it, and
+  // that choice is remembered.
+  const [railMode, setRailMode] = useState<RailMode>(() => readStoredRailMode() ?? 'expanded');
 
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(false);
   const [wsDrawerOpen, setWsDrawerOpen] = useState<boolean>(false);
@@ -380,25 +396,11 @@ export function WorkbenchProvider({
   }, []);
 
   const toggleRail = useCallback(() => {
-    userToggledRailRef.current = true;
     setRailMode((prev) => {
       const next: RailMode = prev === 'expanded' ? 'collapsed' : 'expanded';
       writeStoredRailMode(next);
       return next;
     });
-  }, []);
-
-  // Responsive default railMode at 1400px breakpoint ONLY before user manually toggles
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const onResize = () => {
-      if (userToggledRailRef.current) return;
-      const next: RailMode =
-        window.innerWidth >= RAIL_EXPANDED_MIN_WIDTH ? 'expanded' : 'collapsed';
-      setRailMode((prev) => (prev === next ? prev : next));
-    };
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
   }, []);
 
   const inspectEvidence = useCallback((record: EvidenceRecord, openInspector = false) => {

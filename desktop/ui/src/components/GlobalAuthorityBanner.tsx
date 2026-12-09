@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import type React from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { classifyControl, type ControlFreshnessView } from '@/lib/liveops/controlFreshness';
@@ -55,6 +56,27 @@ export function useControlSnapshot(nowMs: number = Date.now()): ControlSnapshot 
 }
 
 
+/** How long the live-sending strip stays up after sending is seen turning on. */
+export const LIVE_STRIP_WINDOW_MS = 60_000;
+
+/**
+ * The first moment this session saw live sending on. Sending that is already on when the app
+ * starts counts as a change the operator has not yet seen, so the strip shows once; it never
+ * comes back for as long as sending stays on. An unknown read keeps the earlier value.
+ */
+export function useLiveSendOnSince(liveSendEnabled: boolean | null): number | null {
+  const [onSince, setOnSince] = useState<number | null>(null);
+  useEffect(() => {
+    if (liveSendEnabled === true) setOnSince((prev) => prev ?? Date.now());
+    else if (liveSendEnabled === false) setOnSince(null);
+  }, [liveSendEnabled]);
+  return onSince;
+}
+
+export function liveStripVisible(onSinceMs: number | null, nowMs: number): boolean {
+  return onSinceMs === null || nowMs - onSinceMs < LIVE_STRIP_WINDOW_MS;
+}
+
 function Strip({
   tone,
   role,
@@ -75,15 +97,15 @@ function Strip({
     <div
       role={role}
       data-strip={tone}
-      className={`authority-strip-${tone} h-7 shrink-0 px-3 flex items-center gap-3 text-[13px] whitespace-nowrap overflow-hidden`}
+      className={`authority-strip-${tone} strip-enter h-7 shrink-0 px-3 flex items-center gap-3 text-body whitespace-nowrap overflow-hidden`}
     >
       <StatusGlyph kind={glyph} label={message} inherit={solid} className="font-semibold shrink" />
-      {detail ? <span className="min-w-0 truncate text-[11px]">{detail}</span> : null}
+      {detail ? <span className="min-w-0 truncate text-caption">{detail}</span> : null}
       {action ? (
         <button
           type="button"
           onClick={action.onClick}
-          className="ml-auto shrink-0 h-5 px-2 rounded border border-current text-[11px]"
+          className="ml-auto shrink-0 h-5 px-2 rounded border border-current text-caption"
         >
           {action.label}
         </button>
@@ -95,7 +117,9 @@ function Strip({
 /** One strip at most. Priority: auth expired > emergency stop > live sending > stale control. */
 export function GlobalAuthorityBanner() {
   const { client, authExpired, setWorkspace } = useWorkbench();
-  const control = useControlSnapshot(useNow());
+  const now = useNow();
+  const control = useControlSnapshot(now);
+  const liveOnSince = useLiveSendOnSince(control.liveSendEnabled);
 
   if (authExpired) {
     return (
@@ -128,14 +152,16 @@ export function GlobalAuthorityBanner() {
       />
     );
   }
-  if (control.liveSendEnabled === true) {
+  // Sending on is the armed state, not a fault: the rail chip carries it. The strip only
+  // announces the change for a minute.
+  if (control.liveSendEnabled === true && liveStripVisible(liveOnSince, now)) {
     return (
       <Strip
         tone="live"
         role="status"
         glyph="live"
         message="실주문 전송 켜짐 — 승인된 LIVE 세션의 신호가 업비트로 실제 주문 전송됩니다"
-        detail={<>세션 실행과 별도 스위치 · {confirmed}</>}
+        detail={<>방금 켜짐 · 이후에는 상단 칩으로만 표시됩니다 · {confirmed}</>}
       />
     );
   }
@@ -144,7 +170,7 @@ export function GlobalAuthorityBanner() {
       <Strip
         tone="stale"
         role="status"
-        glyph="unknown"
+        glyph="stale"
         message={
           <>
             제어 상태 미갱신 (마지막 확인 <RelativeTime atMs={control.confirmedAtMs} />) — 다른 곳에서 바꾼 설정이

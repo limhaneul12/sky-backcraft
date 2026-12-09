@@ -397,8 +397,8 @@ describe('W1 WorkbenchProvider lifecycle — fallback polling, 4-guard auth retr
     expect(realtimeToolCalls).toBe(1);
   });
 
-  it('respects 1400px default railMode until user toggles, after which saved preference wins over resize', async () => {
-    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1280 });
+  it('starts expanded at any width, and a saved choice wins over the window size', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1200 });
 
     function RailProbe() {
       const { railMode, toggleRail } = useWorkbench();
@@ -409,39 +409,36 @@ describe('W1 WorkbenchProvider lifecycle — fallback polling, 4-guard auth retr
       );
     }
 
-    const qc = new QueryClient();
-    render(
-      React.createElement(
-        QueryClientProvider,
-        { client: qc },
-        React.createElement(WorkbenchProvider, {
-          disableAutoBootstrap: true,
-          children: React.createElement(RailProbe),
-        }),
-      ),
-    );
+    const mount = () =>
+      render(
+        React.createElement(
+          QueryClientProvider,
+          { client: new QueryClient() },
+          React.createElement(WorkbenchProvider, {
+            disableAutoBootstrap: true,
+            children: React.createElement(RailProbe),
+          }),
+        ),
+      );
 
-    expect(screen.getByTestId('rail-btn').textContent).toBe('collapsed');
+    const first = mount();
+    expect(screen.getByTestId('rail-btn').textContent).toBe('expanded');
 
-    // Before user toggles, resizing >= 1400 expands automatically
+    // Resizing never changes the rail by itself.
     await act(async () => {
-      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1440 });
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1000 });
       window.dispatchEvent(new Event('resize'));
     });
     expect(screen.getByTestId('rail-btn').textContent).toBe('expanded');
 
-    // User manually toggles to collapsed -> persisted to localStorage
+    // An explicit toggle is persisted and restored on the next start.
     await act(async () => {
       screen.getByTestId('rail-btn').click();
     });
     expect(screen.getByTestId('rail-btn').textContent).toBe('collapsed');
     expect(window.localStorage.getItem(RAIL_MODE_STORAGE_KEY)).toBe('collapsed');
-
-    // Subsequent window resize to 1600px must NOT overwrite user's choice!
-    await act(async () => {
-      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1600 });
-      window.dispatchEvent(new Event('resize'));
-    });
+    first.unmount();
+    mount();
     expect(screen.getByTestId('rail-btn').textContent).toBe('collapsed');
   });
 

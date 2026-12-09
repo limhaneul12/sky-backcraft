@@ -8,7 +8,8 @@ import {
   Sun,
   TrendingUp,
 } from 'lucide-react';
-import { isRealtimeStatusDisconnected, WORKSPACE_META, useWorkbench } from '@/state/workbench';
+import { realtimeChip } from '@/lib/connection';
+import { WORKSPACE_META, useWorkbench } from '@/state/workbench';
 import { StatusBadge } from './ui/Primitives';
 import { RelativeTime } from './ui/RelativeTime';
 import { StatusGlyph, type StatusGlyphKind } from './ui/StatusGlyph';
@@ -66,23 +67,7 @@ export function TopAuthorityRail() {
   const chip = transmissionChip(control, authExpired, Boolean(client));
   const meta = WORKSPACE_META[workspace];
 
-  const stream: { glyph: StatusGlyphKind; label: string } = authExpired
-    ? { glyph: 'error', label: '실시간 인증 만료' }
-    : !client
-      ? { glyph: 'off', label: '실시간 미연결' }
-      : streamHealth === 'OPEN'
-        ? isRealtimeStatusDisconnected(realtimeStatus)
-          ? { glyph: 'warn', label: '업비트 연결 이상' }
-          : { glyph: 'ok', label: '실시간 수신' }
-        : streamHealth === 'STALE_STREAM'
-          ? { glyph: 'warn', label: '실시간 지연' }
-          : streamHealth === 'RECONNECTING'
-            ? { glyph: 'error', label: '실시간 끊김 · 재연결 중' }
-            : streamHealth === 'CONNECTING'
-              ? { glyph: 'unknown', label: '실시간 접속 중' }
-              : streamHealth === 'AUTH_EXPIRED'
-                ? { glyph: 'error', label: '실시간 인증 만료' }
-                : { glyph: 'off', label: '실시간 대기' };
+  const stream = realtimeChip({ hasClient: Boolean(client), authExpired, streamHealth, status: realtimeStatus });
 
   return (
     <header className="h-11 shrink-0 bg-[var(--sidebar)] border-b border-[var(--border)] px-3 flex items-center justify-between gap-2 select-none">
@@ -115,13 +100,13 @@ export function TopAuthorityRail() {
       <button
         type="button"
         onClick={() => setCommandPaletteOpen(true)}
-        className="hidden md:flex items-center justify-between gap-3 h-7 px-2.5 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] text-xs text-[var(--muted-foreground)] transition-colors w-56 min-w-0 shrink"
+        className="hidden md:flex items-center justify-between gap-3 h-7 px-2.5 rounded border border-[var(--border-strong)] bg-[var(--background)] hover:border-[var(--primary)] text-xs text-[var(--muted-foreground)] transition-colors w-56 min-w-0 shrink"
       >
         <span className="flex items-center gap-1.5 truncate">
           <Search className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
           <span>전략 · 세션 · 워크스페이스 이동</span>
         </span>
-        <kbd className="num text-[11px] px-1 rounded border border-[var(--border)] bg-[var(--card)]">
+        <kbd className="num text-caption px-1 rounded border border-[var(--border)] bg-[var(--card)]">
           ⌘K
         </kbd>
       </button>
@@ -134,7 +119,7 @@ export function TopAuthorityRail() {
           onClick={toggleTheme}
           title={theme === 'dark' ? '라이트 테마로 전환' : '다크 테마로 전환'}
           aria-label="테마 전환"
-          className="h-7 w-7 rounded border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors"
+          className="h-7 w-7 rounded border border-[var(--border-strong)] bg-[var(--card)] hover:border-[var(--primary)] flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors"
         >
           {theme === 'dark' ? (
             <Sun className="w-3.5 h-3.5" strokeWidth={1.5} />
@@ -149,10 +134,10 @@ export function TopAuthorityRail() {
           onClick={toggleBalanceMasked}
           aria-pressed={balanceMasked}
           title="잔고 및 손익 금액 마스킹 전환 (기본 ON)"
-          className="h-7 px-2 rounded border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] text-xs flex items-center gap-1.5 transition-colors"
+          className="h-7 px-2 rounded border border-[var(--border-strong)] bg-[var(--card)] hover:border-[var(--primary)] text-xs flex items-center gap-1.5 transition-colors"
         >
           {balanceMasked ? (
-            <EyeOff className="w-3.5 h-3.5 text-[var(--warning)]" strokeWidth={1.6} />
+            <EyeOff className="w-3.5 h-3.5 text-[var(--warn)]" strokeWidth={1.6} />
           ) : (
             <Eye className="w-3.5 h-3.5 text-[var(--muted-foreground)]" strokeWidth={1.6} />
           )}
@@ -165,7 +150,7 @@ export function TopAuthorityRail() {
           onClick={() => setWsDrawerOpen((prev) => !prev)}
           aria-expanded={wsDrawerOpen}
           title="실시간 수신 모니터 열기/접기"
-          className="h-7 px-2 rounded border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] text-xs flex items-center gap-1.5 whitespace-nowrap"
+          className="h-7 px-2 rounded border border-[var(--border-strong)] bg-[var(--card)] hover:border-[var(--primary)] text-xs flex items-center gap-1.5 whitespace-nowrap"
         >
           <StatusGlyph kind={stream.glyph} label={stream.label} />
           {lastStreamEventAtMs !== null ? (
@@ -195,7 +180,7 @@ export function TopAuthorityRail() {
         >
           <OctagonAlert className="w-3.5 h-3.5" strokeWidth={1.75} />
           <span>{authExpired ? '긴급 정지 · 잠김' : '긴급 정지'}</span>
-          <kbd aria-hidden="true" className="hidden xl:inline num font-normal text-[11px] text-[var(--muted-foreground)]">
+          <kbd aria-hidden="true" className="hidden xl:inline num font-normal text-caption text-[var(--muted-foreground)]">
             ⇧⌘.
           </kbd>
         </button>

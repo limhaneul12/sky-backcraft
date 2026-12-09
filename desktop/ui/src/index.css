@@ -337,16 +337,47 @@ summary:focus-visible,
   border-bottom: 3px double var(--authority-foreground);
 }
 
+/* Attention register: tint surface with a 3px bar. */
 .authority-strip-stale {
-  background: var(--card);
+  background: var(--warn-tint);
   color: var(--foreground);
-  border-bottom: 1px solid var(--warning);
+  box-shadow: inset 3px 0 0 0 var(--warn);
+  border-bottom: 1px solid var(--border);
 }
 
+/* Fault register: a solid fill, white text. */
 .authority-strip-auth {
-  background: var(--card);
-  color: var(--foreground);
-  border-bottom: 2px solid var(--error);
+  background: var(--fault-solid);
+  color: #ffffff;
+  border-bottom: 2px solid #ffffff;
+}
+
+/* A strip announces itself once, in 160ms; nothing loops. */
+.strip-enter {
+  animation: strip-in 160ms var(--motion-ease) both;
+}
+
+@keyframes strip-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Information never depends on motion: with reduced motion, state changes are instant. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* Selection never relies on a background step alone: it also draws a 3px bar. */

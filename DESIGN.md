@@ -165,9 +165,10 @@ The Tauri v2 main window opens at **1440×900** with a **1200×780** minimum siz
 ### Shell Zones
 
 1. **Top Authority & Safety Rail**:
-   - Workspace context label, `⌘K` Command Palette trigger, dark/light theme toggle, default-ON Balance Privacy Mask (`••••••`) toggle, real-time WS status indicator, global **`LIVE SEND`** modal switch (default OFF), **`E-STOP`** modal trigger, and **`⌘I`** toggle for the on-demand detail inspector.
+   - Workspace context label, `⌘K` Command Palette trigger, dark/light theme toggle, then the status chips in order of risk: default-ON Balance Privacy Mask (`••••••`) toggle, realtime connection chip, global **`LIVE SEND`** modal switch (default OFF) and **`E-STOP`** modal trigger, and the **`⌘I`** toggle for the on-demand detail inspector.
+   - A full-width strip sits under the rail only when something changes or fails: for the first 60 seconds after live sending turns on (a one-time announcement; afterwards the chip alone carries the armed state), for an emergency-stop latch, for expired authentication and for a stale control read. The normal armed state is therefore quiet and a real fault is the loudest thing on screen.
 2. **Left Activity Bar (4 Clean Tabs)**:
-   - Collapsible (`176px` expanded / `56px` icon rail) with `lucide-react` 1.5px stroke icons and live active badges:
+   - Collapsible (`176px` expanded / `56px` icon rail); expanded at every window width by default, and the user's explicit choice is remembered. Icons are `lucide-react` (1.5px stroke) and badges show live active counts:
      1. **`전략 · 백테스트`** (`strategy`)
      2. **`모의투자`** (`paper`) — badge shows active real-time paper session count
      3. **`실투자`** (`live`) — badge shows active `LIVE`-only session count (or reconciliation warning)
@@ -178,7 +179,7 @@ The Tauri v2 main window opens at **1440×900** with a **1200×780** minimum siz
 4. **On-Demand Raw Detail Inspector (`상세 원문 보기`, `⌘I`)**:
    - **Collapsed by default (`inspectorOpen = false`) at all viewport widths.** Opens only when the user presses `⌘I` or clicks an explicit inspect button to view raw JSON, immutable IDs, SHA-256 digests, or detailed condition mappings.
 5. **Bottom Telemetry Footer + Slide-Up WebSocket Health Monitor Drawer**:
-   - Persistent compact status strip summarizing Public Market WS, Private Account WS, and loopback SSE health; expands into the slide-up telemetry drawer showing `received_event_count`, `events_last_60s`, 30-bucket throughput bars, `disconnect_count`, `last_reconnect_duration_ms`, `total_downtime_ms`, `recent_reconnects` timeline, per-subscription readiness, and Private WS restart.
+   - Persistent compact status strip using the same connectivity vocabulary as the rail chip (`실시간 수신 중`, `계좌 연결됨`, control confirmation age); expands into the slide-up connection drawer showing, per feed (`시세`, `계좌`), the state in Korean, `received_event_count`, `events_last_60s`, `disconnect_count`, `last_reconnect_duration_ms`, `total_downtime_ms`, the `recent_reconnects` timeline in KST, per-subscription readiness, and the account-connection restart. Throughput is drawn as one lane per feed from that feed's own history; a bar is red only when that feed's own bucket was disconnected, so a healthy market feed is never painted as a fault by the account feed. Only when neither feed reports a history does the drawer fall back to a single merged series, labelled as merged and drawn in the attention colour.
 
 ## Space, Rows, Elevation & Shapes
 

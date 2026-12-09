@@ -97,7 +97,7 @@ export function LeftActivityBar() {
                 {badge ? (
                   <span
                     aria-hidden="true"
-                    className={`badge-muted rounded num text-[11px] leading-none ${
+                    className={`badge-muted rounded num text-caption leading-none ${
                       expanded ? 'ml-auto px-1 py-0.5' : 'absolute -top-0.5 right-0 px-0.5'
                     }`}
                   >
@@ -112,7 +112,7 @@ export function LeftActivityBar() {
 
       <div className="mt-3 space-y-2">
         {expanded ? (
-          <div className="pt-3 border-t border-[var(--border)] px-1 space-y-1.5 text-[11px] text-[var(--muted-foreground)]">
+          <div className="pt-3 border-t border-[var(--border)] px-1 space-y-1.5 text-caption text-[var(--muted-foreground)]">
             <div className="flex items-center justify-between">
               <span>실투자 (LIVE)</span>
               <span className="num">{client ? `${liveActiveCount} 활성` : '—'}</span>

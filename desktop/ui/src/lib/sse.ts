@@ -289,6 +289,10 @@ export class DesktopRealtimeSseClient {
             { once: true },
           );
         });
+        // The race below consumes this rejection while the loop is reading. When stop() lands
+        // before the loop reaches the race (a response that resolved after the abort), nothing
+        // else would, and the browser would report an unhandled AbortError.
+        abortPromise.catch(() => {});
 
         while (this.running) {
           const { done, value } = await Promise.race([reader.read(), abortPromise]);

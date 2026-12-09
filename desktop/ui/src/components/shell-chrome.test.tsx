@@ -11,8 +11,10 @@ import {
 import { WorkbenchProvider, type WorkbenchContextValue } from '@/state/workbench';
 import { EmergencyStopModal } from './EmergencyStopModal';
 import { EvidenceInspector } from './EvidenceInspector';
-import { GlobalAuthorityBanner } from './GlobalAuthorityBanner';
+import { GlobalAuthorityBanner, LIVE_STRIP_WINDOW_MS, liveStripVisible } from './GlobalAuthorityBanner';
 import { LeftActivityBar } from './LeftActivityBar';
+import { TelemetryFooterAndWsDrawer } from './TelemetryFooterAndWsDrawer';
+import type { RealtimeStatus } from '@/lib/contracts';
 import { TopAuthorityRail } from './TopAuthorityRail';
 
 const overrides = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
@@ -128,6 +130,29 @@ describe('global strip priority', () => {
     await waitFor(() => expect(strip(quiet.container)).toBeNull());
   });
 
+  it('shows the live-sending strip for the first minute only; the rail chip keeps carrying the state', async () => {
+    expect(liveStripVisible(null, 0)).toBe(true);
+    expect(liveStripVisible(1_000, 1_000 + LIVE_STRIP_WINDOW_MS - 1)).toBe(true);
+    expect(liveStripVisible(1_000, 1_000 + LIVE_STRIP_WINDOW_MS)).toBe(false);
+
+    const client = fakeClient(replying(control(true)));
+    const { container } = renderShell(
+      <>
+        <GlobalAuthorityBanner />
+        <TopAuthorityRail />
+      </>,
+      { client },
+    );
+    await waitFor(() => expect(container.querySelector('[data-strip="live"]')).not.toBeNull());
+    expect(screen.getByTestId('transmission-chip')).toHaveTextContent('실주문 전송 켜짐');
+
+    const realNow = Date.now.bind(Date);
+    vi.spyOn(Date, 'now').mockImplementation(() => realNow() + LIVE_STRIP_WINDOW_MS + 1_000);
+    await waitFor(() => expect(container.querySelector('[data-strip="live"]')).toBeNull(), { timeout: 3_000 });
+    expect(screen.getByTestId('transmission-chip')).toHaveTextContent('실주문 전송 켜짐');
+    vi.restoreAllMocks();
+  });
+
   it('raises the stale strip only when revalidation has stopped without success', async () => {
     const pending = fakeClient(never);
     const revalidating = renderShell(<GlobalAuthorityBanner />, { client: pending }, seeded(pending, control(false), 60_000));
@@ -240,5 +265,79 @@ describe('4-tab observer shell & inspector defaults', () => {
     expect(screen.getByText('2 활성')).toBeInTheDocument();
     expect(screen.getByText('실투자 (LIVE)')).toBeInTheDocument();
     expect(screen.queryByText('모의 자동화')).not.toBeInTheDocument();
+  });
+});
+
+describe('realtime health drawer', () => {
+  const feed = (
+    state: RealtimeStatus['market']['state'],
+    history: Array<[number, boolean]>,
+  ): RealtimeStatus['market'] => ({
+    state,
+    connection_count: 1,
+    subscription_count: 1,
+    last_received_at_utc: '2026-12-09T15:00:00Z',
+    last_reconciled_at_utc: '2026-12-09T15:00:00Z',
+    reconnect_count: 0,
+    dropped_messages: 0,
+    ready_for_decisions: state === 'READY',
+    throughput_history: history.map(([events, disconnected], index) => ({
+      at_utc: `2026-12-09T15:00:${String(index * 10).padStart(2, '0')}Z`,
+      events_per_min: events,
+      disconnected,
+    })),
+  });
+
+  const status = (market: RealtimeStatus['market'], priv: RealtimeStatus['private']): RealtimeStatus => ({
+    observed_at_utc: '2026-12-09T15:00:30Z',
+    market,
+    private: priv,
+  });
+
+  const barsOf = (lane: string) => {
+    const label = screen.getByText(lane, { selector: 'span.font-semibold' });
+    return Array.from(label.closest('div.space-y-1')!.querySelectorAll('[title*="건/분"]'));
+  };
+
+  it('never paints healthy market throughput as a fault because the account feed is down', () => {
+    renderShell(<TelemetryFooterAndWsDrawer />, {
+      client: null,
+      wsDrawerOpen: true,
+      realtimeStatus: status(
+        feed('READY', [[900, false], [880, false], [910, false]]),
+        feed('RECOVERING', [[0, true], [0, true], [0, true]]),
+      ),
+    });
+    const market = barsOf('시세');
+    const account = barsOf('계좌');
+    expect(market).toHaveLength(3);
+    expect(market.every((bar) => !bar.className.includes('--error'))).toBe(true);
+    expect(account).toHaveLength(3);
+    expect(account.every((bar) => bar.className.includes('--error'))).toBe(true);
+  });
+
+  it('labels the account feed recovering as a connection, not as old candles', () => {
+    renderShell(<TelemetryFooterAndWsDrawer />, {
+      client: null,
+      wsDrawerOpen: true,
+      realtimeStatus: status(feed('READY', [[900, false]]), feed('RECOVERING', [[0, true]])),
+    });
+    const drawer = screen.getByRole('region', { name: '전역 WebSocket 실시간 헬스 모니터' });
+    expect(drawer).toHaveTextContent('계좌 · 연결 복구 중');
+    expect(drawer).not.toHaveTextContent('과거 봉');
+    expect(drawer).not.toHaveTextContent('RECOVERING');
+    expect(drawer).not.toHaveTextContent('READY');
+  });
+
+  it('labels the merged fallback as merged when neither feed reports a history', () => {
+    renderShell(<TelemetryFooterAndWsDrawer />, {
+      client: null,
+      wsDrawerOpen: true,
+      realtimeStatus: status(feed('READY', []), feed('READY', [])),
+      throughputSeries: [{ atUtc: '2026-12-09T15:00:00Z', eventsPerMin: 5, disconnected: true }],
+    });
+    expect(screen.getByText('시세·계좌 합산 (연결별 구분 불가)')).toBeInTheDocument();
+    const bar = document.querySelector('[title*="건/분"]')!;
+    expect(bar.className).not.toContain('--error');
   });
 });
