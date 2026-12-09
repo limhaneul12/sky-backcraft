@@ -6,7 +6,7 @@
 //! causal for the next bar's decision, exactly as a live fill would be.
 
 use super::tests::make_service_with_mock_override;
-use crate::automation::{PersistentMockVenue, VenueAdapter, VenueFuture};
+use crate::automation::{VenueAdapter, VenueFuture};
 use crate::contracts::venue::{
     VenueAccountBalance, VenueClientError, VenueOrderChance, VenueOrderDetail,
 };
@@ -19,6 +19,7 @@ use crate::contracts::{
     QuoteAmount, RequestId, RulesProgram, UtcTimestamp, observation_digest,
 };
 use crate::jobs::JobService;
+use crate::jobs::mock_venue::PersistentMockVenue;
 use crate::market_data::UpbitClient;
 use crate::storage::RawObjectInput;
 use crate::storage::owner::{DatabaseHandle, DatabaseOwner};

@@ -3,6 +3,8 @@
 #[path = "automation/service.rs"]
 mod automation_service;
 mod coordinator;
+#[cfg(test)]
+mod mock_venue;
 mod operations_dashboard;
 mod realtime_runtime;
 mod research_control;
@@ -11,8 +13,6 @@ mod shadow;
 
 const AUTOMATION_REVIEW_WORK_CAPACITY: usize = 2;
 
-#[cfg(test)]
-use crate::automation::PersistentMockVenue;
 use crate::automation::{AutomationDueSessionCursor, VenueAdapter};
 use crate::contracts::{
     AccountMark, AdmissionStatus, ArtifactId, AttemptId, AttemptState, ContentHash,
@@ -31,6 +31,8 @@ use crate::upbit::client::UpbitPrivateClient;
 use crate::upbit::control::ExchangeReadMode;
 use crate::upbit::execution::LiveExecutionPolicy;
 use crate::upbit::risk::{RiskConfig, RiskGuard};
+#[cfg(test)]
+use mock_venue::PersistentMockVenue;
 use std::path::PathBuf;
 use std::sync::{
     Arc, Mutex,

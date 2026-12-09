@@ -25,10 +25,6 @@ use serde::Deserialize;
 use std::future::Future;
 use std::pin::Pin;
 
-#[cfg(test)]
-mod mock_venue;
-#[cfg(test)]
-pub(crate) use mock_venue::PersistentMockVenue;
 pub(crate) mod protection;
 
 pub(crate) type VenueFuture<'a, T> =

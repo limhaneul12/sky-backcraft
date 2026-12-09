@@ -378,7 +378,7 @@ fn live_service(
     venue_state: Arc<Mutex<SyntheticVenueState>>,
     risk_guard: crate::upbit::risk::RiskGuard,
 ) -> TestResult<JobService> {
-    let mock_venue = crate::automation::PersistentMockVenue::new(database.clone());
+    let mock_venue = crate::jobs::mock_venue::PersistentMockVenue::new(database.clone());
     let adapter: Arc<dyn VenueAdapter> = Arc::new(SyntheticLiveVenue::new(venue_state));
     let mut service = make_service_with_live_override(
         database,
@@ -405,7 +405,7 @@ fn live_service_with_private_client(
     private_client: UpbitPrivateClient,
 ) -> TestResult<JobService> {
     let account_identity = private_client.account_identity();
-    let mock_venue = crate::automation::PersistentMockVenue::new(database.clone());
+    let mock_venue = crate::jobs::mock_venue::PersistentMockVenue::new(database.clone());
     let adapter: Arc<dyn VenueAdapter> = Arc::new(SyntheticLiveVenue::for_account(
         venue_state,
         &account_identity,
@@ -445,7 +445,7 @@ fn live_service_with_client_adapter_and_gate(
     risk_guard: crate::upbit::risk::RiskGuard,
     gate: LiveOrderSendGate,
 ) -> JobService {
-    let mock_venue = crate::automation::PersistentMockVenue::new(database.clone());
+    let mock_venue = crate::jobs::mock_venue::PersistentMockVenue::new(database.clone());
     let mut service = make_service_with_live_override(database, upbit, mock_venue, root, adapter);
     let inner =
         Arc::get_mut(&mut service.inner).expect("test service is unique before its first clone");
@@ -2108,7 +2108,7 @@ async fn live_order_disable_rejects_pending_live_intent_and_preserves_mock_reser
     let root = TestRoot::new()?;
     let owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
     let database = owner.handle();
-    crate::automation::PersistentMockVenue::new(database.clone())
+    crate::jobs::mock_venue::PersistentMockVenue::new(database.clone())
         .initialize(UtcTimestamp::now())
         .await?;
 

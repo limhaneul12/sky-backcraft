@@ -10,8 +10,8 @@
 )]
 
 use crate::automation::{
-    AutomationOrderAdmission, AutomationOrderDispatch, PersistentMockVenue, VenueAdapter,
-    VenueFuture, VerifiedMarketRules,
+    AutomationOrderAdmission, AutomationOrderDispatch, VenueAdapter, VenueFuture,
+    VerifiedMarketRules,
 };
 use crate::contracts::venue::{
     VenueAccountBalance, VenueClientError, VenueOrderChance, VenueOrderDetail,
@@ -24,6 +24,7 @@ use crate::contracts::{
     ObservationId, PolicyDefinition, PolicyProgram, PolicyWrite, PriceKrw, QuoteAmount, RequestId,
     StrategySpec, UtcTimestamp,
 };
+use crate::jobs::mock_venue::PersistentMockVenue;
 use crate::market_data::UpbitClient;
 use crate::storage::owner::DatabaseOwner;
 use crate::upbit::client::{UpbitAccountBalance, UpbitOrderDetail};

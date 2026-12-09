@@ -348,7 +348,6 @@ fn buys_that_already_fit_and_sells_are_unchanged() -> Result<(), LabError> {
 
 mod journey {
     use super::super::tests::make_service_with_mock_override;
-    use crate::automation::PersistentMockVenue;
     use crate::contracts::{
         AutomationRiskPolicy, AutomationSessionId, AutomationSessionMode, AutomationSessionState,
         AutomationSessionView, AutomationSessionWrite, BoolExpr, CandleInterval, CandleObservation,
@@ -357,6 +356,7 @@ mod journey {
         PolicySignalExpiry, PolicyTarget, PolicyWrite, QuoteAmount, RequestId, RulesProgram,
         UtcTimestamp, observation_digest,
     };
+    use crate::jobs::mock_venue::PersistentMockVenue;
     use crate::market_data::UpbitClient;
     use crate::storage::RawObjectInput;
     use crate::storage::owner::{DatabaseHandle, DatabaseOwner};

@@ -1,6 +1,6 @@
 //! Persistent deterministic venue facts for the explicit MOCK automation mode.
 
-use super::{VenueAdapter, VenueFuture};
+use crate::automation::{VenueAdapter, VenueFuture};
 #[cfg(test)]
 use crate::contracts::AutomationSessionMode;
 use crate::contracts::venue::{

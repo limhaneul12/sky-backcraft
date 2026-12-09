@@ -1,7 +1,7 @@
 use super::{AutomationAccountPosition, plan_order};
 use crate::automation::{
-    AutomationOrderAdmission, AutomationOrderDispatch, PersistentMockVenue, VenueAdapter,
-    VenueFuture, VerifiedMarketRules,
+    AutomationOrderAdmission, AutomationOrderDispatch, VenueAdapter, VenueFuture,
+    VerifiedMarketRules,
 };
 use crate::contracts::venue::{
     VenueAccountBalance, VenueClientError, VenueOrderChance, VenueOrderDetail,
@@ -14,6 +14,7 @@ use crate::contracts::{
     PolicySignalExpiry, PolicyState, PolicyTarget, PolicyWrite, PriceKrw, QuoteAmount, RequestId,
     RulesProgram, Weight,
 };
+use crate::jobs::mock_venue::PersistentMockVenue;
 use crate::jobs::{Inner, JobService};
 use crate::market_data::UpbitClient;
 use crate::storage::owner::DatabaseOwner;
