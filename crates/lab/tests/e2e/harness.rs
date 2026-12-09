@@ -35,6 +35,13 @@ impl Drop for TestEnvironment {
 }
 
 /// Helper to create a `UtcTimestamp` from Unix epoch seconds.
+/// The binary under test: the production build `cargo xtask test` passes in
+/// `SPOT_LAB_E2E_BINARY`, else the one Cargo built for this test run (which has
+/// the dev-dependency `test-support` features unified in).
+pub fn spot_lab_binary() -> std::ffi::OsString {
+    std::env::var_os("SPOT_LAB_E2E_BINARY").unwrap_or_else(|| env!("CARGO_BIN_EXE_spot-lab").into())
+}
+
 pub fn ts(secs: i64) -> Result<UtcTimestamp, LabError> {
     let dt = DateTime::from_timestamp(secs, 0)
         .ok_or_else(|| LabError::InvalidConfig("invalid timestamp".into()))?;

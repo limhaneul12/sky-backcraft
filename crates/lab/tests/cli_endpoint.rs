@@ -11,7 +11,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-const BIN: &str = env!("CARGO_BIN_EXE_spot-lab");
+/// The binary under test: the production build `cargo xtask test` passes in
+/// `SPOT_LAB_E2E_BINARY`, else the one Cargo built for this test run (which has
+/// the dev-dependency `test-support` features unified in).
+fn bin() -> std::ffi::OsString {
+    std::env::var_os("SPOT_LAB_E2E_BINARY").unwrap_or_else(|| env!("CARGO_BIN_EXE_spot-lab").into())
+}
 const DESCRIPTOR: &str = ".cli-endpoint.json";
 const STARTUP_DEADLINE: Duration = Duration::from_secs(90);
 const PROXY_VARIABLES: [&str; 8] = [
@@ -84,7 +89,7 @@ impl Server {
             .local_addr()?
             .port();
         let log = workspace.0.join(format!("server-{port}.log"));
-        let mut command = Command::new(BIN);
+        let mut command = Command::new(bin());
         command
             .current_dir(&workspace.0)
             .arg("mcp-serve")
@@ -184,7 +189,7 @@ fn cli(root: &Path, args: &[&str], stdin: Option<&str>) -> Result<Output, Box<dy
 /// Thin-client command with proxy variables and `SPOT_LAB_DATA_ROOT` cleared and
 /// `HOME` isolated, then `env` applied; no `--data-root` is added.
 fn cli_command(args: &[&str], env: &[(&str, &str)]) -> Command {
-    let mut command = Command::new(BIN);
+    let mut command = Command::new(bin());
     command
         .args(args)
         .env_remove(DATA_ROOT_ENV)

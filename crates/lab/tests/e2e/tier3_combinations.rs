@@ -28,7 +28,7 @@ fn cli_preflight_never_creates_a_data_root() -> Result<(), Box<dyn std::error::E
     let env = TestEnvironment::new("cli-preflight")?;
     let spec = replay_spec(UtcRange::new(ts(0)?, ts(60 * 60)?)?)?;
     std::fs::write(env.root.join("spec.json"), serde_json::to_vec(&spec)?)?;
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_spot-lab"))
+    let output = std::process::Command::new(super::harness::spot_lab_binary())
         .current_dir(&env.root)
         .args(["preflight", "--request", "spec.json"])
         .output()?;
@@ -71,7 +71,7 @@ fn cli_daily_debrief_reconciles_late_fills_on_economic_day()
         env.root.join("evidence.json"),
         serde_json::to_vec(&request)?,
     )?;
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_spot-lab"))
+    let output = std::process::Command::new(super::harness::spot_lab_binary())
         .current_dir(&env.root)
         .args(["daily-debrief", "--request", "evidence.json"])
         .output()?;
@@ -126,16 +126,18 @@ fn cli_debrief_receipt_is_idempotent_across_owner_restart() -> Result<(), Box<dy
     });
     let run = |receipt: &serde_json::Value| -> Result<_, Box<dyn std::error::Error>> {
         std::fs::write(env.root.join("receipt.json"), serde_json::to_vec(receipt)?)?;
-        Ok(std::process::Command::new(env!("CARGO_BIN_EXE_spot-lab"))
-            .current_dir(&env.root)
-            .args([
-                "daily-debrief-receipt",
-                "--request",
-                "receipt.json",
-                "--data-root",
-                "data",
-            ])
-            .output()?)
+        Ok(
+            std::process::Command::new(super::harness::spot_lab_binary())
+                .current_dir(&env.root)
+                .args([
+                    "daily-debrief-receipt",
+                    "--request",
+                    "receipt.json",
+                    "--data-root",
+                    "data",
+                ])
+                .output()?,
+        )
     };
     for expected in [true, false] {
         let output = run(&receipt)?;
