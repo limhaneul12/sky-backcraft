@@ -3,7 +3,7 @@
 
 export const SCHEMA_MANIFEST = {
   schemaCount: 110,
-  combinedSha256: "a8cb414d38f17eda28108fc05916e0b63114a5df8164a4b722370b131583b94f",
+  combinedSha256: "2f55f87406a1347a64395229e0118df34c77aae15b927e0b77b289ea437caa26",
   requiredPresent: true,
   files: {
     "automation-operational-dashboard.json": "a7bda6c2f76580509f737f0d4b26cbc2978edd20ae9916a94cea1dc2d277f179",
@@ -21,7 +21,7 @@ export const SCHEMA_MANIFEST = {
     "policy-query.json": "43a3e02785f6f80d5cfcab864565eb6e44715811f010c15b9145749bb42530d1",
     "policy-write.json": "e59273e9f4d074e0fe7d35b887a3450f6217fe5e85f1903100c958f962849b7a",
     "research-suite-action.json": "0d6eb60c79e96db02cba9797f68429b6d7c93288ecf75b7e7a4d872bc55b4107",
-    "run-result-summary.json": "083e55e95e71a17ea34e49d0e9d819e6391a381eb06a8781b98ffbf780798339",
+    "run-result-summary.json": "14cca08e8c5dc4729f8135c63043d5bb1abee2b01885d8e6a8b44ec0491a0aff",
     "storage-maintenance-action.json": "8a7b8b681ec0728211a71c01fe582b7eb92520b030067fc1fff812d7f87ff5ff",
     "storage-maintenance-result.json": "47ed0b116f5872c6b043c9ba45cdeddd0d31b07edc61c1a20d4776e71661269e",
   } as Record<string, string>,
