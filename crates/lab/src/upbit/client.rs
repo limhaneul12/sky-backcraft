@@ -317,6 +317,19 @@ impl UpbitPrivateClient {
         Ok(client)
     }
 
+    /// Test-only loopback client whose final order POST shares `live_order_send_gate`,
+    /// as `new_live_with_policy_and_send_gate` does for the production host.
+    #[cfg(test)]
+    pub(crate) fn loopback_fixture_with_send_gate(
+        base_url: &str,
+        live_execution_policy: LiveExecutionPolicy,
+        live_order_send_gate: LiveOrderSendGate,
+    ) -> Result<Self, ClientError> {
+        let mut client = Self::loopback_fixture(base_url, live_execution_policy)?;
+        client.live_order_send_gate = Some(live_order_send_gate);
+        Ok(client)
+    }
+
     /// Construct an isolated loopback client with explicitly supplied test credentials.
     #[cfg(test)]
     pub(crate) fn loopback_fixture_with_credentials(
@@ -1545,6 +1558,8 @@ async fn process_response(mut res: reqwest::Response) -> Result<(u16, Vec<u8>), 
 
 #[cfg(test)]
 mod automation_adapter_tests;
+#[cfg(test)]
+pub(crate) mod test_support;
 
 #[cfg(test)]
 mod response_tests {

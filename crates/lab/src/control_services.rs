@@ -5,6 +5,8 @@
 //! code that applies a control request through the database owner.
 
 mod live_order;
+#[cfg(test)]
+mod live_order_drain_tests;
 mod trading;
 
 pub use live_order::LiveOrderControlService;
