@@ -146,8 +146,7 @@ arbitrarily. Do not interpolate prices or silently shorten the period.
 
 - `INVALID_CONFIG: unknown dataset dataset-0000…`: no such `dataset_id`. Find it again with `dataset_query` (`list`).
 - `CONFLICT: plan or request identity already has different content`: you sent a different `spec` under the same
-  `request_id`. Use a new `request_id`. This error's `minimal_fix_hint` mentions `policy_query` and
-  `expected_parent_revision_id`, but they do not apply to plans. Only a new `request_id` is needed.
+  `request_id`. Use a new `request_id`.
 - `INPUT_HASH_MISMATCH` (`run_backtests`/`portfolio_backtest`): `input_digest` differs from the plan.
   Copy the value from the `plan_backtest` response verbatim.
 - Sending a `SHARED_PORTFOLIO` plan to `run_backtests` submits successfully, but the job ends `FAILED`

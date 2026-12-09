@@ -2029,13 +2029,39 @@ fn dataset_hard_delete_removes_exclusive_files_refuses_stale_and_active_jobs() {
         store.execute_hard_delete(&expired, preview.expires_at),
         Err(LabError::Conflict(_))
     ));
+    // An extended expiry without a matching token is refused as a token mismatch.
+    let mut extended = hard_delete_request(&preview, false);
+    extended.preview.expires_at = time("2024-01-03T00:00:00Z");
+    assert!(matches!(
+        store.execute_hard_delete(&extended, time("2024-01-02T00:01:00Z")),
+        Err(LabError::Conflict(message)) if message.contains("token does not match")
+    ));
+    // Another resource cannot ride on this preview: its recomputed scope differs.
+    let mut retargeted = hard_delete_request(&preview, false);
+    retargeted.preview.resource = DeleteResource::Dataset {
+        dataset_id: dataset_b.clone(),
+    };
+    assert!(matches!(
+        store.execute_hard_delete(&retargeted, time("2024-01-02T00:01:00Z")),
+        Err(LabError::Conflict(message)) if message.contains("scope changed")
+    ));
+    assert!(store.load_dataset(&dataset_b).expect("load").is_some());
 
+    // Informational fields are not bound: altering them is accepted, and the
+    // server still deletes exactly its recomputed scope of `resource`.
+    let mut informational = hard_delete_request(&preview, false);
+    informational.preview.cascade_required = true;
+    informational.preview.cascade = Vec::new();
+    informational.preview.retained_shared = Vec::new();
+    informational.preview.reclaimable_file_bytes = None;
+    informational.preview.exclusive_file_count = 99;
+    informational.preview.db_row_estimate = 0;
+    informational.preview.irreversible = false;
     let outcome = store
-        .execute_hard_delete(
-            &hard_delete_request(&preview, false),
-            time("2024-01-02T00:01:00Z"),
-        )
+        .execute_hard_delete(&informational, time("2024-01-02T00:01:00Z"))
         .expect("delete dataset a");
+    assert_eq!(outcome.resource, resource);
+    assert!(outcome.deleted_db_rows > 0);
     assert_eq!(outcome.deleted_files, 1);
     assert!(!raw_a_path.exists());
     assert!(raw_b_path.exists());
@@ -3210,6 +3236,12 @@ fn wal_checkpoint_and_compact_reclaim_without_corruption() -> Result<(), Box<dyn
     assert_eq!(
         checkpoint.after.wal_bytes, 0,
         "TRUNCATE folds and shrinks the WAL for a sole owner"
+    );
+    // Frame counts describe the WAL left after the checkpoint, so an emptying
+    // TRUNCATE reports 0/0; the folded size is the before/after byte difference.
+    assert_eq!(
+        (checkpoint.log_frames, checkpoint.checkpointed_frames),
+        (0, 0)
     );
     // The empty checkpoint right after a TRUNCATE has no WAL frames left.
     let idempotent = store.checkpoint_wal(CheckpointMode::Passive)?;

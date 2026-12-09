@@ -2474,3 +2474,31 @@ fn compile_preview_and_actionable_error_hint_work_over_mcp()
     closed?;
     Ok(())
 }
+
+#[test]
+fn request_limit_protocol_error_carries_report_and_actionable_hint()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::contracts::{LimitItem, LimitReport, RequestSize};
+    let error = LabError::RequestLimit(Box::new(LimitReport::exceeded(
+        RequestSize {
+            evaluation_seconds: Some(40_000_000),
+            ..RequestSize::default()
+        },
+        LimitItem::CollectionEvaluationSeconds,
+        40_000_000,
+        31_622_400,
+        &["shorten range so end-start is at most 366 days"],
+    )));
+    let protocol = invalid_params(&error);
+    assert_eq!(protocol.code, ErrorCode::INVALID_PARAMS);
+    let data = protocol.data.ok_or("request limit data")?;
+    assert!(data["exceeded"].is_object(), "{data}");
+    assert_eq!(data["hint"]["error_code"], "RESOURCE_LIMIT");
+    assert_eq!(data["hint"]["offending_field"], "range");
+    assert_eq!(
+        data["hint"],
+        serde_json::to_value(error.actionable_hint())?,
+        "same hint as the tool-error path"
+    );
+    Ok(())
+}

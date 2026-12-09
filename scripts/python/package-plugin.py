@@ -253,8 +253,8 @@ for storage management ../backcraft-maintenance/SKILL.md.
 `resource_delete_preview`, `collection_schedule` are not in this connection's MCP list
 (`lab_status.cli_only_tools`). Run them in a shell on the server's computer with
 `spot-lab call <tool> --request <file | ->`; read schemas with
-`spot-lab tool-schema <tool> --action <name>`. The data root is chosen in order `--data-root`,
-`SPOT_LAB_DATA_ROOT`, `data`. Success is stdout JSON with exit code 0;
+`spot-lab tool-schema <tool> --action <name>`. The data root is `--data-root`, else a non-empty `SPOT_LAB_DATA_ROOT`, else `data` if a server runs there (`data/.cli-endpoint.json` exists), else the desktop app's root `~/Library/Application Support/Sky Backcraft/research` if its server runs, so the desktop app needs no flag or variable.
+Success is stdout JSON with exit code 0;
 a tool error is stderr JSON with exit code 1. Per-tool examples are in each skill's
 `references/cli-<tool>.md`. Without a shell, give the command and request JSON to the user or operator and
 ask them to paste the result. Do not pretend to have run it or substitute another MCP tool.

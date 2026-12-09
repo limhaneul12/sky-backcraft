@@ -12,8 +12,10 @@ Not in the public MCP list. Run it with `spot-lab call resource_hard_delete --re
 
 `{"preview": <whole preview response>, "cascade": true|false}`. No action.
 
-- Put `preview` in exactly as received. The server recomputes the token from `scope_digest`, `expires_at` and
-  `cascade_required` and compares it, so changing these values or `confirmation_token` is rejected.
+- Put `preview` in exactly as received. The server recomputes the scope of `resource` and the token from its
+  own `scope_digest` and `cascade_required` plus the sent `expires_at`, so changing `resource`, `scope_digest`,
+  `expires_at` or `confirmation_token` is rejected. The other fields (including the sent `cascade_required`)
+  are informational and not checked.
 - `cascade`: must be `true` if the preview's `cascade_required` is `true`. Send `true` only when the user
   approved that cascade scope.
 
@@ -46,15 +48,15 @@ not file shrink. If a file shrink is needed, run `storage_maintenance`'s `compac
   a `cascade_required:true` preview was sent with `cascade:false`. Show the scope to the user and resend with
   `true` only on approval.
 - `CONFLICT: delete confirmation token does not match the preview`: the preview's `confirmation_token`
-  or `expires_at` (or `scope_digest`/`cascade_required`) was changed. Use the preview as received.
+  or `expires_at` was changed. Use the preview as received.
 - `CONFLICT: delete scope changed since the preview; request a new preview`: the scope changed after the
   preview (observed: a new revision created after a policy preview). Make a new preview and get the changed scope approved again.
 - Expired preview: see the "Expiry" section below.
 - `INVALID_CONFIG: unknown schedule ID for deletion: …`: the resource is already deleted. If you resent after
   losing the response, the delete may already have completed. Check existence with the resource's read tool,
   and do not estimate the row/file counts of the lost `DeleteOutcome`.
-- The error hint's `minimal_fix_hint` is the generic `CONFLICT` wording (`policy_query`, `expected_parent_revision_id`)
-  and does not fit deletes. Judge by the message body above.
+- For these conflicts the hint's `minimal_fix_hint` says to re-read the current state of the resource named in
+  the message; the message body above tells you which case it is.
 
 ## Expiry
 
@@ -66,18 +68,18 @@ unchanged 600 s after receiving it (exit code 1):
  "hint":{"error_code":"CONFLICT","retryable":false,"minimal_fix_hint":"..."},"tool":"resource_hard_delete"}
 ```
 
-Resending with an extended `expires_at` is rejected as a token mismatch. Get a new preview for the same target,
+Resending with only `expires_at` extended is rejected as a token mismatch. Get a new preview for the same target,
 confirm the scope (`cascade`, `blockers`) matches what was approved, then execute. If the scope differs, get approval again.
 If approval and execution may be far apart, get the preview right before executing.
 
 ## When you need more schema
 
-`spot-lab tool-schema resource_hard_delete` (6,318 bytes, no action).
+`spot-lab tool-schema resource_hard_delete` (6,663 bytes; it has no tagged variants, so `--action` is refused).
 
 ## Safety rules
 
 - Irreversible. Execute only with user approval of the actual preview scope.
 - Do not widen an approved target to a new cascade scope. If the scope changes, ask again.
 - Do not resend when the response is lost. Check state with each resource's read tool.
-- As currently observed, informational preview fields (e.g. `db_row_estimate`) are not bound to the token, so
-  changing them is not rejected. The server recomputes the scope, so safety is unaffected, but do not edit the preview.
+- Informational preview fields (e.g. `db_row_estimate`, `blockers`, `cascade`) are not bound, so changing them is
+  not rejected. The server deletes only its recomputed scope, so safety is unaffected, but do not edit the preview.

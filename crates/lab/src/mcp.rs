@@ -463,9 +463,20 @@ fn parse_arguments<T: DeserializeOwned>(arguments: JsonObject) -> Result<T, McpE
         .map_err(|error| McpError::invalid_params(error.to_string(), None))
 }
 
+/// Protocol `invalid_params` error. Its data is the actionable hint; a request
+/// limit keeps its report fields at the top level and adds the same hint as
+/// `hint`, as the tool-error path does.
 fn invalid_params(error: &LabError) -> McpError {
     let details = match error {
-        LabError::RequestLimit(report) => serde_json::to_value(report).ok(),
+        LabError::RequestLimit(report) => serde_json::to_value(report).ok().map(|mut value| {
+            if let (Some(object), Ok(hint)) = (
+                value.as_object_mut(),
+                serde_json::to_value(error.actionable_hint()),
+            ) {
+                object.insert("hint".to_owned(), hint);
+            }
+            value
+        }),
         _ => serde_json::to_value(error.actionable_hint()).ok(),
     };
     McpError::invalid_params(error.to_string(), details)

@@ -16,8 +16,13 @@ pub const MAX_REGIME_HYSTERESIS_BARS: u32 = 5_000;
 pub struct RegimeClassifierSpec {
     /// Frozen identity of this rule set; changes invalidate comparability.
     pub revision: String,
+    /// Slowest SMA window. Required ordering: `sma_long >= sma_short >= sma_mid`.
     pub sma_long: usize,
+    /// Fastest SMA window despite its name. Required ordering:
+    /// `sma_long >= sma_short >= sma_mid`.
     pub sma_mid: usize,
+    /// Middle SMA window, also used for the slope. Required ordering:
+    /// `sma_long >= sma_short >= sma_mid`.
     pub sma_short: usize,
     /// Bars between SMA samples for the short-average slope.
     pub slope_lookback: usize,
@@ -413,6 +418,39 @@ impl RegimeSummary {
 #[cfg(test)]
 mod summary_tests {
     use super::*;
+
+    #[test]
+    fn classifier_window_ordering_is_enforced_and_stated_in_the_schema()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let spec = |sma_long, sma_short, sma_mid| RegimeClassifierSpec {
+            revision: "ordering".to_owned(),
+            sma_long,
+            sma_mid,
+            sma_short,
+            slope_lookback: 3,
+            vol_lookback: 20,
+            atr_lookback: 14,
+            high_vol_annualized: None,
+            low_vol_annualized: None,
+        };
+        assert!(spec(50, 20, 10).validate().is_ok());
+        assert!(
+            spec(50, 10, 20).validate().is_err(),
+            "sma_mid is the fastest"
+        );
+        assert!(spec(10, 20, 5).validate().is_err());
+        let schema = serde_json::to_value(schemars::schema_for!(RegimeClassifierSpec))?;
+        for field in ["sma_long", "sma_mid", "sma_short"] {
+            let description = schema["properties"][field]["description"]
+                .as_str()
+                .unwrap_or_default();
+            assert!(
+                description.contains("sma_long >= sma_short >= sma_mid"),
+                "{field}: {description}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn regime_summary_counts_bars_and_transitions_per_market()

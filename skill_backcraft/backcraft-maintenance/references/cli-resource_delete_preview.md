@@ -12,8 +12,9 @@ Not in the public MCP list. Run it with `spot-lab call resource_delete_preview -
 
 ## Request shape (distinguished by `kind`)
 
-It uses a `kind` tag, not an action. So `spot-lab tool-schema resource_delete_preview --action ...`
-fails with `INVALID_CONFIG: tool resource_delete_preview has no action variants`. Use it without `--action`.
+It uses a `kind` tag, not an action. `spot-lab tool-schema resource_delete_preview --action <kind>` narrows the
+schema to that kind (`--action` selects by the tool's single tag, whatever its name); an unknown value fails
+with `INVALID_CONFIG: tool resource_delete_preview has no kind …; its kinds are: policy, dataset, …`.
 
 | `kind` | ID field |
 |---|---|
@@ -80,7 +81,8 @@ Once approved, send the whole response to `resource_hard_delete` within 600 s. A
 
 ## When you need more schema
 
-`spot-lab tool-schema resource_delete_preview` (4,392 bytes, `--action` not allowed).
+`spot-lab tool-schema resource_delete_preview --action run` (778 bytes; 784 to 792 bytes for the other kinds measured);
+without `--action` 4,392 bytes.
 
 ## Safety rules
 

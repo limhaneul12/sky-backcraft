@@ -237,12 +237,29 @@ fn conflict_hint(message: &str) -> ActionableErrorHint {
         };
     }
 
-    let offending_field = if lower.contains("parent") || lower.contains("revision") {
-        Some("expected_parent_revision_id".into())
-    } else if lower.contains("request_id") || lower.contains("idempot") {
-        Some("request_id".into())
+    // Only a stale policy parent revision is answered with policy wording; every
+    // other conflict (delete, paper session, research suite, ...) gets the
+    // generic re-read instruction.
+    let stale_policy_parent = lower.contains("policy head")
+        || lower.contains("policy revision cas")
+        || lower.contains("parent revision")
+        || lower.contains("parent_revision");
+    let (offending_field, minimal_fix_hint) = if stale_policy_parent {
+        (
+            Some("expected_parent_revision_id".into()),
+            format!(
+                "Re-read the latest head revision via `policy_query(get)`, update `expected_parent_revision_id`, and retry with a new `request_id` ({message})."
+            ),
+        )
     } else {
-        None
+        let field = (lower.contains("request_id") || lower.contains("idempot"))
+            .then(|| "request_id".into());
+        (
+            field,
+            format!(
+                "Re-read the current state of the resource named in the message, then retry with a new `request_id` if the request changed ({message})."
+            ),
+        )
     };
 
     ActionableErrorHint {
@@ -251,9 +268,7 @@ fn conflict_hint(message: &str) -> ActionableErrorHint {
         offending_field,
         requested: None,
         allowed: None,
-        minimal_fix_hint: format!(
-            "Re-read the latest head revision via `policy_query(get)` (or check existing state for the conflicting `request_id`), update `expected_parent_revision_id`, and retry with a new `request_id` ({message})."
-        ),
+        minimal_fix_hint,
     }
 }
 
@@ -373,6 +388,45 @@ mod tests {
         );
         assert!(cas_hint.minimal_fix_hint.contains("policy_query(get)"));
         assert!(cas_hint.minimal_fix_hint.contains("new `request_id`"));
+        for stale in [
+            "policy head changed before revision",
+            "policy revision CAS failed",
+        ] {
+            let hint = actionable_error_hint(&LabError::Conflict(stale.into()));
+            assert_eq!(
+                hint.offending_field.as_deref(),
+                Some("expected_parent_revision_id")
+            );
+            assert!(hint.minimal_fix_hint.contains("policy_query(get)"));
+        }
+        for other in [
+            "request_id abc was already used for a different paper_session_write payload",
+            "paper session sequence conflict for s1: expected 3, current 4",
+            "research suite is not running",
+            "Evidence revision id already has different content",
+            "schedule cannot be deleted: active",
+        ] {
+            let hint = actionable_error_hint(&LabError::Conflict(other.into()));
+            assert!(!hint.minimal_fix_hint.contains("policy_query"), "{other}");
+            assert!(
+                !hint
+                    .minimal_fix_hint
+                    .contains("expected_parent_revision_id"),
+                "{other}"
+            );
+            assert!(
+                hint.minimal_fix_hint
+                    .starts_with("Re-read the current state")
+            );
+            assert_ne!(
+                hint.offending_field.as_deref(),
+                Some("expected_parent_revision_id")
+            );
+        }
+        let reused = actionable_error_hint(&LabError::Conflict(
+            "trading control request_id was already used for a different command".into(),
+        ));
+        assert_eq!(reused.offending_field.as_deref(), Some("request_id"));
 
         let unknown = LabError::OutcomeUnknown("transport closed after order submission".into());
         let unknown_hint = unknown.actionable_hint();

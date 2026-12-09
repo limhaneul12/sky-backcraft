@@ -114,8 +114,7 @@ often. Paper shadow replay rejects such policies, and review audit source-indica
 ## Common errors
 
 - `CONFLICT: paper session sequence conflict for paper-session-…: expected 999, current 0`:
-  read the current `sequence` with `get` and resend with a new `request_id` (the hint text's `policy_query`·
-  `expected_parent_revision_id` are unrelated to this tool).
+  read the current `sequence` with `get` and resend with a new `request_id`.
 - `CONFLICT: request_id skill-paper-start-m1-001 was already used for a different paper_session_write payload`
   (`offending_field: request_id`): use a new `request_id`.
 - `CONFLICT: cannot apply Resume to paper session … in state Stopped`: a stopped session cannot be resumed.

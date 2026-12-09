@@ -44,8 +44,9 @@ pub enum StorageMaintenanceAction {
     /// not amplify WAL and I/O per deleted resource.
     Compact,
     /// Execute a bounded batch of previously previewed hard deletions in one
-    /// call. Every request echoes its own exact preview; nothing is deleted
-    /// without it, and the batch aborts before the first failure.
+    /// call. Every request echoes its own preview, bound exactly as in
+    /// `resource_hard_delete`; nothing is deleted without it, and the batch
+    /// aborts before the first failure.
     HardDeleteBatch {
         requests: Vec<super::HardDeleteRequest>,
     },
@@ -93,7 +94,12 @@ pub struct WalCheckpointOutcome {
     /// was busy. No reader or writer is forcibly interrupted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub busy_reason: Option<CheckpointBusyReason>,
+    /// Frames in the WAL after the checkpoint, as `PRAGMA wal_checkpoint`
+    /// reports them. A `TRUNCATE` that empties the WAL reports 0; compare the
+    /// WAL bytes in `before` and `after` for how much was folded.
     pub log_frames: u64,
+    /// Frames of that remaining WAL already copied into the database, as
+    /// `PRAGMA wal_checkpoint` reports them; 0 after an emptying `TRUNCATE`.
     pub checkpointed_frames: u64,
     pub before: SqliteStorageUsage,
     pub after: SqliteStorageUsage,

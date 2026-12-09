@@ -25,6 +25,9 @@ const PROXY_VARIABLES: [&str; 8] = [
     "no_proxy",
 ];
 const DATA_ROOT_ENV: &str = "SPOT_LAB_DATA_ROOT";
+/// `HOME` for thin-client children, so the desktop-root fallback never reaches
+/// the real `~/Library/Application Support/Sky Backcraft/research`.
+const ISOLATED_HOME: &str = "/nonexistent/spot-lab-cli-test-home";
 /// Authoring/maintenance tools that only the desktop and CLI lanes serve.
 const CLI_ONLY_TOOLS: [&str; 11] = [
     "collection_schedule",
@@ -178,11 +181,14 @@ fn cli(root: &Path, args: &[&str], stdin: Option<&str>) -> Result<Output, Box<dy
     run_cli(command, stdin)
 }
 
-/// Thin-client command with proxy variables and `SPOT_LAB_DATA_ROOT` cleared,
-/// then `env` applied; no `--data-root` is added.
+/// Thin-client command with proxy variables and `SPOT_LAB_DATA_ROOT` cleared and
+/// `HOME` isolated, then `env` applied; no `--data-root` is added.
 fn cli_command(args: &[&str], env: &[(&str, &str)]) -> Command {
     let mut command = Command::new(BIN);
-    command.args(args).env_remove(DATA_ROOT_ENV);
+    command
+        .args(args)
+        .env_remove(DATA_ROOT_ENV)
+        .env("HOME", ISOLATED_HOME);
     for name in PROXY_VARIABLES {
         command.env_remove(name);
     }

@@ -367,7 +367,7 @@ imported receipt.
 | `mcp-selfcheck` | MCP URL plus probe options | Checks initialize, tool discovery and a bounded public probe |
 | `call <tool>` | tool arguments as JSON/TOML file or `-` (JSON on stdin), local data root, optional `--pretty` | Calls one tool on the running server that owns the data root; one-line result JSON on stdout, tool error JSON on stderr with exit 1 |
 | `tools` | local data root | Lists the tools reachable through `call`: name, read/write/destructive marker and summary |
-| `tool-schema <tool>` | tool name, local data root, optional `--action <name>` and `--pretty` | Prints that tool's one-line input JSON Schema; `--action` keeps one tagged variant and the `$defs` it uses |
+| `tool-schema <tool>` | tool name, local data root, optional `--action <name>` and `--pretty` | Prints that tool's one-line input JSON Schema; `--action` keeps the one variant whose tag (`action`, `kind`, or the tool's other single discriminator) has that value, and the `$defs` it uses |
 | `schemas` | output directory | Regenerates public DTO/MCP schemas; the current generator also emits policy/history contracts |
 
 All request files are bounded to 256 KiB. Unknown, malformed and duplicate CLI
@@ -376,9 +376,9 @@ contract requires it.
 
 `call`, `tools` and `tool-schema` are thin clients of the running `mcp-serve`: they
 read `<data-root>/.cli-endpoint.json` (a 0600 file naming a `127.0.0.1`-only listener
-and its per-process token) and never open storage. Their data root is `--data-root`,
-else a non-empty `SPOT_LAB_DATA_ROOT`, else `data`; for example
-`export SPOT_LAB_DATA_ROOT="$HOME/Library/Application Support/Sky Backcraft/research"`.
+and its per-process token) and never open storage. The data root is `--data-root`, else a non-empty `SPOT_LAB_DATA_ROOT`, else `data` if a server runs there (`data/.cli-endpoint.json` exists), else the desktop app's root `~/Library/Application Support/Sky Backcraft/research` if its server runs, so the desktop app needs no flag or variable.
+With neither descriptor present the one-line `NETWORK_UNAVAILABLE` error names both
+places tried.
 Output closed early by the reader (`| head`) ends the command normally. The commands
 above that take `--data-root` open storage directly, ignore `SPOT_LAB_DATA_ROOT`, and
 only work when no server owns that data root.

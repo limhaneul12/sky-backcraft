@@ -102,34 +102,38 @@ pub async fn call_tool(
 
 const DEFS_REF_PREFIX: &str = "#/$defs/";
 
-/// `tool-schema <tool> --action <name>`: the tool's input schema with `oneOf`
-/// narrowed to the one tagged variant whose `action` is `name`, only the `$defs`
-/// that variant can reach, and only the examples for that action. The root
-/// closure (`properties`, `additionalProperties`) is kept unchanged.
+/// `tool-schema <tool> --action <name>`: the tool's input schema with its
+/// `oneOf` (or `anyOf`) narrowed to the one variant whose discriminator is
+/// `name`, only the `$defs` that variant can reach, and only the examples for
+/// that value. The discriminator is the tool's single tag property, whatever its
+/// name (`action`, `kind`, ...): a `const` or one-value `enum` string present in
+/// every variant with a distinct value. The root closure (`properties`,
+/// `additionalProperties`) is kept unchanged.
 ///
 /// # Errors
-/// `INVALID_CONFIG` when the tool has no action variants or no such action;
+/// `INVALID_CONFIG` when the tool has no tagged variants or no such value;
 /// `INTERNAL` when the schema references a `$defs` entry it does not define.
 pub fn action_schema(
     tool: &str,
     schema: &JsonObject,
     action: &str,
 ) -> Result<serde_json::Value, LabError> {
-    let variants = schema
-        .get("oneOf")
-        .and_then(serde_json::Value::as_array)
-        .map(|variants| {
-            variants
-                .iter()
-                .filter_map(|variant| variant_action(variant).map(|name| (name, variant)))
-                .collect::<Vec<_>>()
+    let (union, variants) = ["oneOf", "anyOf"]
+        .into_iter()
+        .find_map(|union| {
+            let variants = schema.get(union)?.as_array()?;
+            Some((union, variants.as_slice()))
         })
-        .unwrap_or_default();
-    if variants.is_empty() {
+        .unwrap_or(("oneOf", &[][..]));
+    let Some(discriminator) = discriminator(variants) else {
         return Err(LabError::InvalidConfig(format!(
-            "tool {tool} has no action variants; run `spot-lab tool-schema {tool}` without --action"
+            "tool {tool} has no action variants (no oneOf/anyOf variants share one tag property); run `spot-lab tool-schema {tool}` without --action"
         )));
-    }
+    };
+    let variants = variants
+        .iter()
+        .filter_map(|variant| variant_tag(variant, discriminator).map(|name| (name, variant)))
+        .collect::<Vec<_>>();
     let Some((_, selected)) = variants.iter().find(|(name, _)| *name == action) else {
         let known = variants
             .iter()
@@ -137,17 +141,20 @@ pub fn action_schema(
             .collect::<Vec<_>>()
             .join(", ");
         return Err(LabError::InvalidConfig(format!(
-            "tool {tool} has no action {action}; its actions are: {known}"
+            "tool {tool} has no {discriminator} {action}; its {discriminator}s are: {known}"
         )));
     };
     let mut narrowed = schema.clone();
     let definitions = narrowed.remove("$defs");
-    narrowed.insert("oneOf".to_owned(), serde_json::json!([selected]));
+    narrowed.insert(union.to_owned(), serde_json::json!([selected]));
     if let Some(serde_json::Value::Array(examples)) = narrowed.remove("examples") {
         let kept = examples
             .into_iter()
             .filter(|example| {
-                example.get("action").and_then(serde_json::Value::as_str) == Some(action)
+                example
+                    .get(discriminator)
+                    .and_then(serde_json::Value::as_str)
+                    == Some(action)
             })
             .collect::<Vec<_>>();
         if !kept.is_empty() {
@@ -178,9 +185,32 @@ pub fn action_schema(
     Ok(serde_json::Value::Object(narrowed))
 }
 
-/// The `action` tag of one tagged-union variant (`const`, or a one-value `enum`).
-fn variant_action(variant: &serde_json::Value) -> Option<&str> {
-    let tag = variant.get("properties")?.get("action")?;
+/// The single property that tags every variant with a distinct string value.
+/// When several properties qualify, `action` is preferred; otherwise none is.
+fn discriminator(variants: &[serde_json::Value]) -> Option<&str> {
+    let first = variants.first()?.get("properties")?.as_object()?;
+    let candidates = first
+        .keys()
+        .map(String::as_str)
+        .filter(|property| {
+            let mut seen = std::collections::BTreeSet::new();
+            variants.iter().all(|variant| {
+                variant_tag(variant, property).is_some_and(|value| seen.insert(value))
+            })
+        })
+        .collect::<Vec<_>>();
+    match candidates.as_slice() {
+        [only] => Some(*only),
+        several => several
+            .iter()
+            .copied()
+            .find(|property| *property == "action"),
+    }
+}
+
+/// The `property` tag of one tagged-union variant (`const`, or a one-value `enum`).
+fn variant_tag<'a>(variant: &'a serde_json::Value, property: &str) -> Option<&'a str> {
+    let tag = variant.get("properties")?.get(property)?;
     tag.get("const")
         .and_then(serde_json::Value::as_str)
         .or_else(|| match tag.get("enum")?.as_array()?.as_slice() {
@@ -555,6 +585,50 @@ mod tests {
             action_schema("fixture", &dangling, "get"),
             Err(LabError::Internal(_))
         ));
+    }
+
+    #[test]
+    fn action_schema_selects_by_the_single_discriminator_whatever_its_name() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": {"kind": {}, "run_id": {}, "policy_id": {}},
+            "anyOf": [
+                {"properties": {"kind": {"const": "run"}, "run_id": {"$ref": "#/$defs/RunId"},
+                                "note": {"const": "same"}},
+                 "required": ["kind", "run_id"]},
+                {"properties": {"kind": {"enum": ["policy"]}, "policy_id": {"type": "string"},
+                                "note": {"const": "same"}},
+                 "required": ["kind", "policy_id"]}
+            ],
+            "$defs": {"RunId": {"type": "string"}},
+            "examples": [{"kind": "run", "run_id": "r"}, {"kind": "policy", "policy_id": "p"}]
+        });
+        let serde_json::Value::Object(schema) = schema else {
+            panic!("fixture is an object");
+        };
+        // `note` is constant in every variant but not distinct, so `kind` is the tag.
+        let run = action_schema("delete", &schema, "run").expect("run variant");
+        assert_eq!(run["anyOf"].as_array().map(Vec::len), Some(1));
+        assert_eq!(run["anyOf"][0]["properties"]["kind"]["const"], "run");
+        assert_eq!(
+            run["$defs"],
+            serde_json::json!({"RunId": {"type": "string"}})
+        );
+        assert_eq!(
+            run["examples"],
+            serde_json::json!([{"kind": "run", "run_id": "r"}])
+        );
+        let policy = action_schema("delete", &schema, "policy").expect("policy variant");
+        assert!(policy.get("$defs").is_none());
+
+        let unknown = action_schema("delete", &schema, "dataset").expect_err("unknown kind");
+        assert!(matches!(unknown, LabError::InvalidConfig(_)));
+        assert!(
+            unknown
+                .to_string()
+                .contains("has no kind dataset; its kinds are: run, policy"),
+            "{unknown}"
+        );
     }
 
     #[test]

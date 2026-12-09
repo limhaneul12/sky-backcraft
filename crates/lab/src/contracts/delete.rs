@@ -140,8 +140,9 @@ pub struct DeletePreview {
     /// Digest over the full computed scope (not the truncated examples).
     pub scope_digest: ContentHash,
     pub expires_at: UtcTimestamp,
-    /// Binding token over `(scope_digest, expires_at, cascade_required)`; the
-    /// echoed preview is valid only while this token still matches.
+    /// Binding token over `(scope_digest, expires_at, cascade_required)`, where
+    /// `scope_digest` and `cascade_required` are recomputed by the server at
+    /// execution; the echoed preview is valid only while this token still matches.
     pub confirmation_token: ContentHash,
     /// Always true: hard deletion cannot be undone through this API.
     pub irreversible: bool,
@@ -149,10 +150,15 @@ pub struct DeletePreview {
 
 /// Second step: execute a previously previewed scope before it expires.
 ///
-/// The caller echoes the exact `DeletePreview` it is confirming. Callers that
-/// cannot compute digests (LLM clients) can return the preview verbatim; the
-/// server recomputes the binding from the echo, so a stale, expired, or altered
-/// preview is refused exactly like an invalid token.
+/// The caller echoes the `DeletePreview` it is confirming; callers that cannot
+/// compute digests (LLM clients) return it verbatim. The server recomputes the
+/// scope of `resource` and deletes exactly that scope. Only `resource`,
+/// `scope_digest`, `expires_at` and `confirmation_token` are bound: a changed
+/// scope, an expired preview, or a changed `scope_digest`, `expires_at` or
+/// `confirmation_token` is refused. The other preview fields are informational
+/// and are not checked, so changing them is accepted but never changes what is
+/// deleted. The token is an unkeyed digest of the bound values: it catches a
+/// stale or altered confirmation, not a caller that recomputes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HardDeleteRequest {

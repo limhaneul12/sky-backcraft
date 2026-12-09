@@ -1415,10 +1415,22 @@ fn run_cli_client_command(args: &[String]) -> Result<(), LabError> {
     };
     validate_args(options, value_flags, switches, &[])?;
     let pretty = flag_flag(options, "--pretty");
-    let root = cli_data_root(
-        flag_value(options, "--data-root"),
-        std::env::var_os(CLI_DATA_ROOT_ENV),
-    );
+    let flag = flag_value(options, "--data-root");
+    let environment = std::env::var_os(CLI_DATA_ROOT_ENV).filter(|value| !value.is_empty());
+    let local = std::path::Path::new("data");
+    let desktop = desktop_data_root(std::env::var_os("HOME"));
+    if flag.is_none()
+        && environment.is_none()
+        && let Some(desktop) = shadowed_desktop_root(local, desktop.as_deref())
+    {
+        eprintln!(
+            "spot-lab: both {} and the desktop app's data root {} have a CLI endpoint; using {}. Pass --data-root or set {CLI_DATA_ROOT_ENV} to choose.",
+            local.display(),
+            desktop.display(),
+            local.display()
+        );
+    }
+    let root = cli_data_root(flag, environment, local, desktop)?;
     match (command, tool) {
         ("call", Some(tool)) => {
             let path = flag_value(options, "--request").ok_or_else(|| {
@@ -1476,15 +1488,67 @@ fn run_cli_client_command(args: &[String]) -> Result<(), LabError> {
 const CLI_DATA_ROOT_ENV: &str = "SPOT_LAB_DATA_ROOT";
 
 /// Thin-client data root: `--data-root`, else a non-empty `SPOT_LAB_DATA_ROOT`,
-/// else `data`. Only `call`, `tools` and `tool-schema` read the variable.
-fn cli_data_root(flag: Option<String>, environment: Option<std::ffi::OsString>) -> PathBuf {
-    flag.map(PathBuf::from)
-        .or_else(|| {
-            environment
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from)
-        })
-        .unwrap_or_else(|| PathBuf::from("data"))
+/// else `local` (`data`) when it holds an endpoint descriptor, else the desktop
+/// app's root when it holds one. With neither, the error names both places.
+/// Only `call`, `tools` and `tool-schema` use this; existence is checked here and
+/// the descriptor itself is still validated by `CliEndpoint::load`.
+fn cli_data_root(
+    flag: Option<String>,
+    environment: Option<std::ffi::OsString>,
+    local: &std::path::Path,
+    desktop: Option<PathBuf>,
+) -> Result<PathBuf, LabError> {
+    use spot_lab::cli_endpoint::ENDPOINT_FILE_NAME;
+    if let Some(flag) = flag {
+        return Ok(PathBuf::from(flag));
+    }
+    if let Some(environment) = environment.filter(|value| !value.is_empty()) {
+        return Ok(PathBuf::from(environment));
+    }
+    let has_endpoint =
+        |root: &std::path::Path| std::fs::symlink_metadata(root.join(ENDPOINT_FILE_NAME)).is_ok();
+    if has_endpoint(local) {
+        return Ok(local.to_path_buf());
+    }
+    match desktop {
+        Some(desktop) if has_endpoint(&desktop) => Ok(desktop),
+        Some(desktop) => {
+            let local = local.display();
+            Err(LabError::NetworkUnavailable(format!(
+                "no running spot-lab server owns data root {local} or the desktop app's data root {} (neither has {ENDPOINT_FILE_NAME}); start the desktop app or `spot-lab mcp-serve --data-root {local}`, or pass --data-root or set {CLI_DATA_ROOT_ENV} to a running server's data root",
+                desktop.display()
+            )))
+        }
+        None => Ok(local.to_path_buf()),
+    }
+}
+
+/// The desktop app's root when automatic discovery passes over it because `local`
+/// also holds an endpoint descriptor. A leftover descriptor in the working
+/// directory would otherwise hide the desktop app with no sign of why.
+fn shadowed_desktop_root<'a>(
+    local: &std::path::Path,
+    desktop: Option<&'a std::path::Path>,
+) -> Option<&'a std::path::Path> {
+    use spot_lab::cli_endpoint::ENDPOINT_FILE_NAME;
+    let has_endpoint =
+        |root: &std::path::Path| std::fs::symlink_metadata(root.join(ENDPOINT_FILE_NAME)).is_ok();
+    desktop.filter(|desktop| has_endpoint(local) && has_endpoint(desktop))
+}
+
+/// `<support dir>/research`, where the desktop app always runs its OAuth-mode
+/// server. Must stay in step with `default_support_directory()` and
+/// `ConfigurationStore::new` in `desktop/src-tauri/src/config.rs`: on macOS
+/// `dirs::data_local_dir()` is `$HOME/Library/Application Support`, the same join
+/// that file falls back to, so this derives it from `HOME` without `dirs`.
+fn desktop_data_root(home: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    home.filter(|home| !home.is_empty()).map(|home| {
+        PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("Sky Backcraft")
+            .join("research")
+    })
 }
 
 /// JSON text plus newline: compact single-line by default, indented with `--pretty`.
@@ -1547,12 +1611,17 @@ fn print_help() {
         "  tools [--data-root data]               # one line per tool: name, read|write|destructive, summary"
     );
     println!(
-        "  tool-schema <tool> [--action <name>] [--data-root data] [--pretty] # one-line input JSON Schema; --action keeps one variant"
+        "  tool-schema <tool> [--action <name>] [--data-root data] [--pretty] # one-line input JSON Schema; --action keeps the variant whose tag (action, kind, ...) has that value"
     );
     println!(
         "    call/tools/tool-schema talk to the running mcp-serve that owns the data root (via <data-root>/.cli-endpoint.json);"
     );
-    println!("    their data root is --data-root, else a non-empty SPOT_LAB_DATA_ROOT, else data");
+    println!(
+        "    their data root is --data-root, else a non-empty SPOT_LAB_DATA_ROOT, else data if a server runs there,"
+    );
+    println!(
+        "    else the desktop app's data root (~/Library/Application Support/Sky Backcraft/research) if its server runs"
+    );
     println!(
         "    commands below that take --data-root open storage directly and only work when no server owns that data root"
     );
@@ -4368,25 +4437,76 @@ mod tests {
     }
 
     #[test]
-    fn thin_client_data_root_prefers_flag_then_non_empty_environment_then_default() {
-        let flag = || Some("/flag root".to_owned());
-        let env = || {
-            Some(std::ffi::OsString::from(
-                "/Users/a/Library/Application Support/x",
-            ))
+    fn thin_client_data_root_prefers_flag_then_non_empty_environment_then_default()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temporary = TempRoot::new("cli-data-root")?;
+        let local = temporary.0.join("data");
+        let home = temporary.0.join("home");
+        let desktop = desktop_data_root(Some(home.clone().into_os_string()))
+            .ok_or("desktop root from an injected home")?;
+        assert_eq!(
+            desktop,
+            home.join("Library/Application Support/Sky Backcraft/research")
+        );
+        assert_eq!(desktop_data_root(None), None);
+        assert_eq!(desktop_data_root(Some(std::ffi::OsString::new())), None);
+        let resolve = |flag: Option<&str>, env: Option<&str>| {
+            cli_data_root(
+                flag.map(str::to_owned),
+                env.map(std::ffi::OsString::from),
+                &local,
+                Some(desktop.clone()),
+            )
         };
-        assert_eq!(cli_data_root(flag(), env()), PathBuf::from("/flag root"));
-        assert_eq!(
-            cli_data_root(None, env()),
-            PathBuf::from("/Users/a/Library/Application Support/x")
+        let publish = |root: &std::path::Path| -> std::io::Result<()> {
+            std::fs::create_dir_all(root)?;
+            std::fs::write(root.join(spot_lab::cli_endpoint::ENDPOINT_FILE_NAME), b"{}")
+        };
+
+        // 5. Neither root has a descriptor: one error names both places.
+        let error = resolve(None, Some("")).expect_err("no descriptor anywhere");
+        let message = error.to_string();
+        assert!(
+            matches!(error, LabError::NetworkUnavailable(_)),
+            "{message}"
         );
-        assert_eq!(
-            cli_data_root(None, Some(std::ffi::OsString::new())),
-            PathBuf::from("data")
+        assert!(
+            message.contains("no running spot-lab server owns data root"),
+            "{message}"
         );
-        assert_eq!(cli_data_root(None, None), PathBuf::from("data"));
+        assert!(message.contains(&local.display().to_string()), "{message}");
+        assert!(
+            message.contains(&desktop.display().to_string()),
+            "{message}"
+        );
+        // Without a home only `data` was tried; `CliEndpoint::load` reports it.
+        assert_eq!(cli_data_root(None, None, &local, None)?, local);
+
+        // 4. Only the desktop root has a descriptor.
+        publish(&desktop)?;
+        assert_eq!(resolve(None, None)?, desktop);
+        assert_eq!(shadowed_desktop_root(&local, Some(&desktop)), None);
+        // 3. A server started from this directory wins over the desktop app,
+        // and the passed-over desktop root is reported.
+        publish(&local)?;
+        assert_eq!(resolve(None, None)?, local);
+        assert_eq!(
+            shadowed_desktop_root(&local, Some(&desktop)),
+            Some(desktop.as_path())
+        );
+        // 2. A non-empty environment value wins over both descriptors.
+        assert_eq!(
+            resolve(None, Some("/env root"))?,
+            PathBuf::from("/env root")
+        );
+        // 1. The flag wins over everything.
+        assert_eq!(
+            resolve(Some("/flag root"), Some("/env root"))?,
+            PathBuf::from("/flag root")
+        );
         // Direct-open commands and mcp-serve keep their flag-or-default root.
         assert_eq!(data_root(&[]), PathBuf::from("data"));
+        Ok(())
     }
 
     #[test]
