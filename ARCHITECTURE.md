@@ -10,7 +10,8 @@ and how far the migration from the original single crate has come.
 ```
 crates/
   backcraft-contracts    request, response and domain types shared by every layer
-  backcraft-market       market-data types and feed telemetry
+  backcraft-market       public market-data client, candle decoding, collection
+                         assembly, feed telemetry
   backcraft-engine       backtest engine, policy engine and compiler, indicators,
                          evidence, regime, data quality, scheduling, the pure
                          automation core (venue port, protection, order checks)
