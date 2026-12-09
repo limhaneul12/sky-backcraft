@@ -9,6 +9,8 @@ use crate::contracts::{
 use crate::engine::run_model;
 use std::str::FromStr;
 
+mod benchmark_drawdown;
+
 fn time(value: &str) -> UtcTimestamp {
     UtcTimestamp::parse_rfc3339(value).expect("fixture time")
 }

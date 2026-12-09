@@ -2410,15 +2410,47 @@ fn reconcile(slots: &[MarketSlot], cash: &SharedCash) -> Result<(), LabError> {
     Ok(())
 }
 
+/// Entry open and the in-window close path of one held market.
+///
+/// The path starts at the first bar opening at or after the plan start and
+/// ends at the bar closing exactly at the plan end; bars outside the window
+/// never enter it.
+fn benchmark_close_path(
+    plan: &ResolvedPlan,
+    datasets: &[DatasetSnapshot],
+    market: &MarketId,
+) -> Result<(Decimal, Vec<(UtcTimestamp, Decimal)>), LabError> {
+    let bars = crate::engine::observations_for_range(
+        datasets,
+        market,
+        plan.spec.execution_resolution,
+        None,
+    )?;
+    let first_index =
+        bars.partition_point(|bar| bar.candle.open_time_utc < plan.spec.range.start());
+    let first_open = bars
+        .get(first_index)
+        .map(|bar| bar.candle.open.get())
+        .ok_or_else(|| LabError::DataGap("benchmark first open missing".into()))?;
+    let terminal_index = bars
+        .binary_search_by_key(&plan.spec.range.end(), |bar| bar.candle.close_time_utc)
+        .map_err(|_| LabError::DataGap("benchmark terminal close missing".into()))?;
+    let closes = bars
+        .get(first_index..=terminal_index)
+        .ok_or_else(|| LabError::DataGap("benchmark window has no completed bar".into()))?
+        .iter()
+        .map(|bar| (bar.candle.close_time_utc, bar.candle.close.get()))
+        .collect();
+    Ok((first_open, closes))
+}
+
 /// Same-period benchmarks for one portfolio plan: cash, per-market buy-and-hold
 /// and an equal-weight static allocation. Gross price paths, no cost model.
-#[expect(
-    clippy::too_many_lines,
-    reason = "three benchmark kinds share one bounded projection pass"
-)]
+/// Each drawdown is the largest peak-to-later-trough loss on the held close
+/// path inside the plan window, starting from the initial cash.
 ///
 /// # Errors
-/// Rejects missing boundary bars or arithmetic failures.
+/// Rejects missing boundary bars, differing market grids or arithmetic failures.
 pub fn portfolio_benchmarks(
     plan: &ResolvedPlan,
     datasets: &[DatasetSnapshot],
@@ -2433,41 +2465,17 @@ pub fn portfolio_benchmarks(
         max_drawdown: Weight::new(Decimal::ZERO)?,
     }];
     for asset in &spec.assets {
-        let bars = crate::engine::observations_for_range(
-            datasets,
-            &asset.market,
-            plan.spec.execution_resolution,
-            None,
-        )?;
-        let first_index =
-            bars.partition_point(|bar| bar.candle.open_time_utc < plan.spec.range.start());
-        let first_open = bars
-            .get(first_index)
-            .map(|bar| bar.candle.open.get())
-            .ok_or_else(|| LabError::DataGap("benchmark first open missing".into()))?;
-        let terminal_close = bars
-            .binary_search_by_key(&plan.spec.range.end(), |bar| bar.candle.close_time_utc)
-            .ok()
-            .and_then(|index| bars.get(index))
-            .map(|bar| bar.candle.close.get())
-            .ok_or_else(|| LabError::DataGap("benchmark terminal close missing".into()))?;
+        let (first_open, closes) = benchmark_close_path(plan, datasets, &asset.market)?;
         let qty = checked_div(initial, first_open, "benchmark quantity")?;
-        let terminal = checked_mul(qty, terminal_close, "benchmark terminal")?;
-        let peak = bars
+        let equities = closes
             .iter()
-            .map(|bar| checked_mul(qty, bar.candle.high.get(), "benchmark peak"))
-            .collect::<Result<Vec<_>, LabError>>()?
-            .into_iter()
-            .fold(Decimal::ZERO, Decimal::max);
-        let drawdown = if peak.is_zero() {
-            Decimal::ZERO
-        } else {
-            checked_div(
-                checked_sub(peak, terminal.min(peak), "benchmark drawdown")?,
-                peak,
-                "benchmark drawdown",
-            )?
-        };
+            .map(|(_, close)| checked_mul(qty, *close, "benchmark equity"))
+            .collect::<Result<Vec<_>, LabError>>()?;
+        let terminal = equities
+            .last()
+            .copied()
+            .ok_or_else(|| LabError::DataGap("benchmark terminal close missing".into()))?;
+        let drawdown = maximum_drawdown(std::iter::once(initial).chain(equities))?;
         results.push(BenchmarkResult {
             kind: BenchmarkKind::BuyAndHold,
             market: Some(asset.market.clone()),
@@ -2484,41 +2492,40 @@ pub fn portfolio_benchmarks(
         .map_err(|_| LabError::ResourceLimit("asset count overflow".into()))?;
     if asset_count > 0 {
         let per_asset = checked_div(initial, Decimal::from(asset_count), "static split")?;
-        let mut terminal = Decimal::ZERO;
-        let mut peak = Decimal::ZERO;
+        // One summed equity per shared close time; markets must share the grid.
+        let mut path: Option<Vec<(UtcTimestamp, Decimal)>> = None;
         for asset in &spec.assets {
-            let bars = crate::engine::observations_for_range(
-                datasets,
-                &asset.market,
-                plan.spec.execution_resolution,
-                None,
-            )?;
-            let first_index =
-                bars.partition_point(|bar| bar.candle.open_time_utc < plan.spec.range.start());
-            let first_open = bars
-                .get(first_index)
-                .map(|bar| bar.candle.open.get())
-                .ok_or_else(|| LabError::DataGap("static benchmark open missing".into()))?;
-            let close = bars
-                .binary_search_by_key(&plan.spec.range.end(), |bar| bar.candle.close_time_utc)
-                .ok()
-                .and_then(|index| bars.get(index))
-                .map(|bar| bar.candle.close.get())
-                .ok_or_else(|| LabError::DataGap("static benchmark close missing".into()))?;
+            let (first_open, closes) = benchmark_close_path(plan, datasets, &asset.market)?;
             let qty = checked_div(per_asset, first_open, "static quantity")?;
-            terminal = checked_add(terminal, checked_mul(qty, close, "static terminal")?, "sum")?;
-            peak = checked_add(
-                peak,
-                checked_mul(
-                    qty,
-                    bars.iter()
-                        .map(|bar| bar.candle.high.get())
-                        .fold(Decimal::ZERO, Decimal::max),
-                    "static peak",
-                )?,
-                "sum",
-            )?;
+            let path = path
+                .get_or_insert_with(|| closes.iter().map(|(at, _)| (*at, Decimal::ZERO)).collect());
+            if path.len() != closes.len() {
+                return Err(LabError::DataGap(
+                    "static benchmark market grids differ".into(),
+                ));
+            }
+            for ((at, equity), (close_at, close)) in path.iter_mut().zip(&closes) {
+                if at != close_at {
+                    return Err(LabError::DataGap(
+                        "static benchmark market grids differ".into(),
+                    ));
+                }
+                *equity = checked_add(
+                    *equity,
+                    checked_mul(qty, *close, "static equity")?,
+                    "static equity",
+                )?;
+            }
         }
+        let equities: Vec<Decimal> = path
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(_, equity)| equity)
+            .collect();
+        let terminal = equities
+            .last()
+            .copied()
+            .ok_or_else(|| LabError::DataGap("static benchmark close missing".into()))?;
         results.push(BenchmarkResult {
             kind: BenchmarkKind::StaticAllocation,
             market: None,
@@ -2528,15 +2535,7 @@ pub fn portfolio_benchmarks(
                 initial,
                 "static return",
             )?,
-            max_drawdown: Weight::new(if peak.is_zero() {
-                Decimal::ZERO
-            } else {
-                checked_div(
-                    checked_sub(peak, terminal.min(peak), "static drawdown")?,
-                    peak,
-                    "static drawdown",
-                )?
-            })?,
+            max_drawdown: Weight::new(maximum_drawdown(std::iter::once(initial).chain(equities))?)?,
         });
     }
     Ok(results)
