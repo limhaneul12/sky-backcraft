@@ -4,7 +4,7 @@ use crate::contracts::{
     UtcTimestamp, observation_digest,
 };
 use crate::storage::RawObjectInput;
-use backcraft_market::market_data::decode_candles;
+use backcraft_market::upbit_candles::decode_candles;
 use rust_decimal::Decimal;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};

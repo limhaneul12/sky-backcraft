@@ -8,9 +8,9 @@ use crate::contracts::{
 use crate::storage::RawObjectInput;
 use crate::storage::owner::DatabaseHandle;
 use backcraft_market::market_data::{
-    CandleResponse, UpbitClient, decode_candles, http_error, parse_candle_bytes,
-    validate_continuity,
+    CandleResponse, UpbitClient, http_error, parse_candle_bytes, validate_continuity,
 };
+use backcraft_market::upbit_candles::decode_candles;
 use tokio_util::sync::CancellationToken;
 
 /// One real network probe. Requests one extra candle so that the newest,

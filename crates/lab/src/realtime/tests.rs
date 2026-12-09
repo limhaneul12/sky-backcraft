@@ -1799,7 +1799,7 @@ fn recovery_fixture_page(
         body,
     })?;
     store.catalog_raw(&published.object)?;
-    let rows = backcraft_market::market_data::decode_candles(
+    let rows = backcraft_market::upbit_candles::decode_candles(
         &published.body,
         &market,
         CandleInterval::H1,
@@ -2467,7 +2467,7 @@ fn m1_recovery_fixture_page(
         body,
     })?;
     store.catalog_raw(&published.object)?;
-    let rows = backcraft_market::market_data::decode_candles(
+    let rows = backcraft_market::upbit_candles::decode_candles(
         &published.body,
         &market,
         CandleInterval::M1,

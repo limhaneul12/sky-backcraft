@@ -14,7 +14,7 @@ use tokio::sync::Mutex;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-pub use crate::upbit_candles::decode_candles;
+use crate::upbit_candles::decode_candles;
 
 pub const UPBIT_PUBLIC_BASE: &str = "https://api.upbit.com";
 

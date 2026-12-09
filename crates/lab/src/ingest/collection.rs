@@ -10,9 +10,8 @@ use crate::contracts::{
 use crate::storage::RawObjectInput;
 use crate::storage::owner::DatabaseHandle;
 use backcraft_market::collection::{ReuseInputs, assemble_dataset, missing_segments};
-use backcraft_market::market_data::{
-    CandleResponse, UpbitClient, decode_candles, parse_market_catalog,
-};
+use backcraft_market::market_data::{CandleResponse, UpbitClient, parse_market_catalog};
+use backcraft_market::upbit_candles::decode_candles;
 use std::collections::BTreeSet;
 use std::time::Duration;
 use tokio::time::Instant;

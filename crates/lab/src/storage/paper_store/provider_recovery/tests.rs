@@ -177,7 +177,7 @@ fn publish_page(
         })?,
     })?;
     store.catalog_raw(&published.object)?;
-    let mut observations = backcraft_market::market_data::decode_candles(
+    let mut observations = backcraft_market::upbit_candles::decode_candles(
         &published.body,
         market,
         interval,
