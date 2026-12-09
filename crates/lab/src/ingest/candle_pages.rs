@@ -216,3 +216,6 @@ pub(crate) async fn poll_paper_observation_page(
     }
     Ok((published.object, observations))
 }
+
+#[cfg(test)]
+mod tests;
