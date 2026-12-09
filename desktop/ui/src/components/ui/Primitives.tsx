@@ -3,40 +3,9 @@ import { AlertTriangle, Check, Copy, Unplug, X } from 'lucide-react';
 import { decimalSign, formatKrw, formatQty, type DecimalInput } from '@/lib/decimal';
 import { useWorkbench } from '@/state/workbench';
 
-export type BadgeTone = 'ok' | 'warn' | 'err' | 'info' | 'muted';
+import { StatusBadge } from './StatusBadge';
 
-const TONE_CLASS: Record<BadgeTone, string> = {
-  ok: 'badge-ok',
-  warn: 'badge-warn',
-  err: 'badge-err',
-  info: 'badge-info',
-  muted: 'badge-muted',
-};
-
-export function StatusBadge({
-  tone = 'muted',
-  mono = true,
-  className = '',
-  title,
-  children,
-}: {
-  tone?: BadgeTone;
-  mono?: boolean;
-  className?: string;
-  title?: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <span
-      title={title}
-      className={`${TONE_CLASS[tone]} inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] leading-tight ${
-        mono ? 'num' : ''
-      } ${className}`}
-    >
-      {children}
-    </span>
-  );
-}
+export { StatusBadge, type BadgeTone } from './StatusBadge';
 
 export function MoneyValue({
   value,

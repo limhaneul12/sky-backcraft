@@ -188,6 +188,40 @@ The Tauri v2 main window opens at **1440×900** with a **1200×780** minimum siz
 - **Selection** never relies on a background step alone: a selected row also draws a 3px `--primary` bar on its left edge (`.row-marked`).
 - **Motion** is short and optional: 120ms for hover and focus, 180ms for panel and tab changes (`--motion-fast`, `--motion-panel`). Nothing loops, pulses or blinks.
 
+## Status Language
+
+The screen is a ranked signal: three registers of loudness, so the normal state is quiet and a real fault is the only loud thing.
+
+| Register | Look | Used for |
+|---|---|---|
+| Ambient | glyph and label, no fill | normal, off, in progress, live sending on |
+| Attention | state tint and a 3px left bar | stale last-known value, blocked admission, unknown, a warning |
+| Fault | solid fill (`--fault-solid`), at most two on screen | a failed dependency; E-STOP uses its own solid |
+
+A fail-closed block is not a fault: it is the system working, so it is shown as Attention. Every state has a shape that no other state shares, drawn by `StatusGlyph` and `StatusBadge`, and a Korean label that is always present:
+
+| State | Shape | Colour | Label |
+|---|---|---|---|
+| 정상 | ● | `--ok` | 정상 |
+| 꺼짐 · 대기 | ○ | muted | 꺼짐 · 대기 |
+| 진행 중 | ◔ | `--primary` | 진행 중 |
+| 지연 (last known) | ◌ | `--warn` | 지연 · 마지막 값 N분 전 |
+| 주의 | ▲ | `--warn` | 주의 |
+| 차단됨 (safe) | ⊘ | `--warn` | 신규 진입 차단 |
+| 미확인 | ? | `--unknown` | 미확인 |
+| 장애 | ◆ | `--error` | 장애 |
+| 긴급 정지 | ■ | `--estop` | 긴급 정지 |
+| 실주문 전송 켜짐 | ▶ | `--live-solid` chip | 실주문 전송 켜짐 |
+
+## Conventions
+
+- **Time** is Korea Standard Time everywhere. `formatClock` (Intl, `Asia/Seoul`, 24-hour cycle) prints `MM-DD HH:mm:ss`; detail views add the year (`2026-12-10 00:00:00 KST`). UTC and the received clock appear on hover and in the evidence inspector. Relative age ("3초 전") is only shown beside an absolute time once it is older than a minute.
+- **Numbers**: KRW as integers with thousands separators and the unit once in the header or label; exact decimal strings for price and quantity; percentages signed with two decimals and an arrow; masked amounts as a fixed-width placeholder with the sign and percentage still visible. Unknown renders as `—` with the title "미수신"; zero renders as `0`. Numerals are right-aligned in tabular figures.
+- **Tables** use one row height each (32px dense by default), a sticky header, hairline rows without zebra, a unit in the header, and row expansion for evidence instead of a modal.
+- **Read states** go through one primitive, `QueryState`: loading shows a skeleton and "조회 중" and never the empty copy; an error shows ◆, the cause, the raw message as a secondary detail, a retry button and the next automatic retry; an error that still holds data shows the data under an Attention strip with its age; empty says what the area is, why it is empty and the next step. An error is never rendered as empty or as "clean".
+- **Provenance** travels with every result: `EvidenceLine` is one caption of run, model, policy and revision plus the observed and received clocks in KST.
+- **Confirmation tiers**: reads need none; reversible actions (pause, resume) act inline; irreversible local actions (delete a paper session, prune and compact storage, revoke every grant, delete a schedule) use `ConfirmDialog`, which states what, how many and that it cannot be undone, names its button for the outcome ("세션 3건 삭제"), focuses cancel first and cancels on Escape; market-affecting actions (live sending, E-STOP, stopping a live session) keep their server-snapshot dialogs.
+
 ## The 4 Workspaces
 
 ### 1. `전략 · 백테스트` (`strategy`)
