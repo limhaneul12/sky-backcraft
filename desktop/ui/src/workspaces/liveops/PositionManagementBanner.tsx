@@ -25,7 +25,8 @@ const GLYPH: Record<ManagementStatus, StatusGlyphKind> = {
 /**
  * A held position while the session is paused or needs reconciliation: such a session is not
  * evaluated, so nothing watches the stop-loss until it is resumed (confirmed backend fact).
- * Said once, in the attention register, with the action.
+ * This is the most dangerous state the screen can show, so it is said once in the Fault
+ * register (error tint, bar and glyph, announced as an alert), with the action.
  */
 const UNEVALUATED_STATE_WORD: Record<string, string> = {
   PAUSED: '일시정지',
@@ -83,7 +84,11 @@ export function PositionManagementBanner({ management }: { management: PositionM
       : management.notes;
 
   const liveProps =
-    status === 'unmanaged' ? { role: 'alert' } : status === 'at-risk' ? { role: 'status' } : {};
+    status === 'unmanaged' || unevaluated
+      ? { role: 'alert' }
+      : status === 'at-risk'
+        ? { role: 'status' }
+        : {};
 
   return (
     <section
@@ -91,13 +96,13 @@ export function PositionManagementBanner({ management }: { management: PositionM
       data-testid="position-management"
       data-status={status}
       className={`shrink-0 min-h-11 px-3 py-[3px] flex items-start justify-between gap-3 border-b border-[var(--border)] ${
-        unevaluated ? 'bg-[var(--warn-tint)] shadow-[inset_3px_0_0_0_var(--warn)]' : SURFACE[status]
+        unevaluated ? 'bg-[var(--err-tint)] shadow-[inset_3px_0_0_0_var(--error)]' : SURFACE[status]
       }`}
     >
-      <div key={status} {...liveProps} className="min-w-0 flex-1 flex flex-col justify-center self-center">
+      <div key={`${status}${unevaluated ? '-unevaluated' : ''}`} {...liveProps} className="min-w-0 flex-1 flex flex-col justify-center self-center">
         {unevaluated ? (
           <p data-testid="position-unevaluated" className="text-body font-semibold text-[var(--foreground)]">
-            <StatusGlyph kind="warn" label={unevaluated} className="items-start [&>span:last-child]:whitespace-normal" />
+            <StatusGlyph kind="error" label={unevaluated} className="items-start [&>span:last-child]:whitespace-normal" />
           </p>
         ) : (
           <p className={`text-body font-semibold ${HEADLINE_TONE[status]}`}>

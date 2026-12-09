@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
+import { dialogReturnFocus } from './Primitives';
 
 export interface OverflowMenuItem {
   label: string;
@@ -19,7 +20,10 @@ export function OverflowMenu({
   align = 'right',
   placement = 'down',
   className = '',
+  returnFocusFallback,
 }: {
+  /** Where focus goes after a dialog from this menu closes if the trigger itself is gone. */
+  returnFocusFallback?: () => HTMLElement | null;
   /** Accessible name of the trigger: "세션 관리". */
   label: string;
   items: readonly OverflowMenuItem[];
@@ -95,7 +99,18 @@ export function OverflowMenu({
               disabled={item.disabled}
               onClick={() => {
                 close(false);
+                // The menu unmounts as an item is chosen; a dialog it opens returns focus here.
+                const trigger = triggerRef.current;
+                dialogReturnFocus.target = trigger;
+                dialogReturnFocus.fallback = returnFocusFallback ?? null;
                 item.onSelect();
+                // Not claimed by a dialog in this commit: do not leak it to an unrelated one.
+                setTimeout(() => {
+                  if (dialogReturnFocus.target === trigger) {
+                    dialogReturnFocus.target = null;
+                    dialogReturnFocus.fallback = null;
+                  }
+                }, 0);
               }}
               className={`block w-full px-3 py-1.5 text-left text-body hover:bg-[var(--elevated)] focus-visible:bg-[var(--elevated)] disabled:opacity-40 ${
                 item.danger ? 'text-[var(--error-text)]' : ''

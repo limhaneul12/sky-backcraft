@@ -875,6 +875,9 @@ export function LiveOpsWorkspace() {
                   baseline={effectiveBaseline}
                   baselineLoading={baselineQuery.isLoading}
                   baselineFailed={baselineQuery.isError}
+                  baselineError={baselineQuery.error}
+                  baselineUpdatedAtMs={baselineQuery.dataUpdatedAt || null}
+                  onRetryBaseline={() => void baselineQuery.refetch()}
                   debrief={debrief}
                   receipt={alexReceipt}
                   regime={dashboard?.market_regime}

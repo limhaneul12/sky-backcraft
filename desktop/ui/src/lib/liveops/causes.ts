@@ -31,6 +31,8 @@ export interface CauseLadder {
 
 interface Rule {
   key: string;
+  /** Codes with different next steps must not share a row; a rule can split itself per code. */
+  keyOf?: (code: string) => string;
   rank: number;
   match: (code: string) => boolean;
   label?: (code: string) => string;
@@ -99,6 +101,7 @@ const RULES: readonly Rule[] = [
   },
   {
     key: 'recovery:readback',
+    keyOf: (code) => `recovery:readback:${recoveryHeadOf(code)}`,
     rank: 3,
     match: (code) => READBACK_RECOVERY_HEADS.has(recoveryHeadOf(code) ?? ''),
     label: (code) => describeRecoveryReason(recoveryHeadOf(code) ?? code),
@@ -131,7 +134,10 @@ const RULES: readonly Rule[] = [
   },
   {
     // Candle gaps and absence-proof failures: the feed's own problem, ranked with it.
+    // One row per recovery reason: a gap that blocks resuming must not be folded into a row
+    // that says "wait".
     key: 'recovery',
+    keyOf: (code) => `recovery:${recoveryHeadOf(code)}`,
     rank: 5,
     match: (code) => recoveryHeadOf(code) !== null,
     label: (code) => describeRecoveryReason(recoveryHeadOf(code) ?? code),
@@ -163,7 +169,12 @@ const RULES: readonly Rule[] = [
   },
 ];
 
-const UNKNOWN_RANK = 99;
+/**
+ * A code this build cannot name is read right after the emergency stop and the control and
+ * sending causes (rank 1), because nothing is known about what it blocks.
+ */
+const UNKNOWN_RANK = 1.5;
+const UNKNOWN_ACTION = '알 수 없는 차단 사유 · 서버 로그를 확인하세요';
 
 /** Flattens a typed category to `{ code, label }`; the code is what the backend actually sent. */
 function normalize(reason: EntryBlockCategory | string): { code: string; label: string | null } {
@@ -188,7 +199,7 @@ export function deriveCauseLadder(
   for (const reason of rawReasons) {
     const { code, label: typedLabel } = normalize(reason);
     const rule = RULES.find((candidate) => candidate.match(code));
-    const key = rule?.key ?? `unknown:${code}`;
+    const key = rule ? (rule.keyOf?.(code) ?? rule.key) : `unknown:${code}`;
     const existing = byKey.get(key);
     if (existing) {
       if (!existing.cause.codes.includes(code)) existing.cause.codes.push(code);
@@ -196,12 +207,13 @@ export function deriveCauseLadder(
     }
     const named = rule?.label?.(code) ?? typedLabel ?? knownBlockCodeLabel(code);
     byKey.set(key, {
-      rank: rule?.rank ?? UNKNOWN_RANK,
+      // Unnamed codes are read early; a code with a typed label but no rule goes last.
+      rank: rule?.rank ?? (named === null ? UNKNOWN_RANK : 9),
       cause: {
         key,
         codes: [code],
         label: named ?? code,
-        action: rule?.action ? rule.action(code) : named === null ? '이 앱이 알지 못하는 사유 코드입니다' : null,
+        action: rule?.action ? rule.action(code) : named === null ? UNKNOWN_ACTION : null,
         known: named !== null,
       },
     });

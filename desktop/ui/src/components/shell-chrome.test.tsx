@@ -1,7 +1,8 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '@/App';
 import type { McpDesktopClient } from '@/lib/api';
 import {
@@ -77,6 +78,11 @@ beforeEach(() => {
   overrides.current = {};
 });
 
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
 describe('transmission chip', () => {
   const chip = () => screen.getByTestId('transmission-chip');
 
@@ -89,6 +95,32 @@ describe('transmission chip', () => {
     renderShell(<TopAuthorityRail />, { client: fakeClient(failing) });
     await waitFor(() => expect(chip()).toHaveTextContent('제어 조회 실패'));
     expect(chip()).not.toHaveTextContent('꺼짐');
+  });
+
+  it('a never-read switch reads as unverified, never off, and never as on', async () => {
+    renderShell(<TopAuthorityRail />, { client: fakeClient(failing) });
+    await waitFor(() => expect(chip()).toHaveTextContent('전송 상태 미확인'));
+    expect(chip()).not.toHaveTextContent('꺼짐');
+    expect(chip()).not.toHaveTextContent('켜짐');
+  });
+
+  it('keeps the ON identity with its age when a read fails after sending was last known on', async () => {
+    const client = fakeClient(failing);
+    renderShell(<TopAuthorityRail />, { client }, seeded(client, control(true), 30_000));
+    await waitFor(() => expect(chip()).toHaveTextContent('조회 실패'));
+    expect(chip()).toHaveTextContent('실주문 전송 켜짐');
+    expect(chip()).toHaveTextContent(/마지막 확인 \d+초 전/);
+    expect(chip().className).toContain('authority-chip-live');
+  });
+
+  it('keeps last-known OFF as a last-known value, not as a confirmed OFF, when a read fails', async () => {
+    const client = fakeClient(failing);
+    renderShell(<TopAuthorityRail />, { client }, seeded(client, control(false), 30_000));
+    await waitFor(() => expect(chip()).toHaveTextContent('조회 실패'));
+    expect(chip()).toHaveTextContent('전송 상태 미확인');
+    expect(chip()).toHaveTextContent('마지막 확인 꺼짐');
+    expect(chip()).not.toHaveTextContent('켜짐');
+    expect(chip().className).not.toContain('authority-chip-live');
   });
 
   it.each([
@@ -135,6 +167,7 @@ describe('global strip priority', () => {
     expect(liveStripVisible(1_000, 1_000 + LIVE_STRIP_WINDOW_MS - 1)).toBe(true);
     expect(liveStripVisible(1_000, 1_000 + LIVE_STRIP_WINDOW_MS)).toBe(false);
 
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['Date', 'setInterval', 'clearInterval'] });
     const client = fakeClient(replying(control(true)));
     const { container } = renderShell(
       <>
@@ -146,11 +179,33 @@ describe('global strip priority', () => {
     await waitFor(() => expect(container.querySelector('[data-strip="live"]')).not.toBeNull());
     expect(screen.getByTestId('transmission-chip')).toHaveTextContent('실주문 전송 켜짐');
 
-    const realNow = Date.now.bind(Date);
-    vi.spyOn(Date, 'now').mockImplementation(() => realNow() + LIVE_STRIP_WINDOW_MS + 1_000);
-    await waitFor(() => expect(container.querySelector('[data-strip="live"]')).toBeNull(), { timeout: 3_000 });
+    // Jump the fake clock past the window and let the 1 s tick run, with no dependence on real time.
+    vi.setSystemTime(Date.now() + LIVE_STRIP_WINDOW_MS + 1_000);
+    await act(async () => {
+      vi.advanceTimersByTime(1_500);
+    });
+    expect(container.querySelector('[data-strip="live"]')).toBeNull();
     expect(screen.getByTestId('transmission-chip')).toHaveTextContent('실주문 전송 켜짐');
-    vi.restoreAllMocks();
+  });
+
+  it('raises a Fault strip saying the state is unverified and was last known ON', async () => {
+    const client = fakeClient(failing);
+    const { container } = renderShell(<GlobalAuthorityBanner />, { client }, seeded(client, control(true), 30_000));
+    await waitFor(() => expect(container.querySelector('[data-strip="fault"]')).not.toBeNull());
+    expect(screen.getByRole('alert')).toHaveTextContent('실주문 전송 상태 미확인');
+    expect(screen.getByRole('alert')).toHaveTextContent('마지막으로 확인된 상태는 켜짐');
+  });
+
+  it('does not raise the ON fault strip for a last-known OFF or a never-read switch', async () => {
+    const off = fakeClient(failing);
+    const first = renderShell(<GlobalAuthorityBanner />, { client: off }, seeded(off, control(false), 30_000));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('제어 상태 미갱신'));
+    expect(first.container.querySelector('[data-strip="fault"]')).toBeNull();
+    first.unmount();
+
+    const { container } = renderShell(<GlobalAuthorityBanner />, { client: fakeClient(failing) });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(container.querySelector('[data-strip="fault"]')).toBeNull();
   });
 
   it('raises the stale strip only when revalidation has stopped without success', async () => {
@@ -168,6 +223,8 @@ describe('global strip priority', () => {
 
 describe('emergency stop dialog and shortcuts', () => {
   it('opens with an unchecked, focused acknowledgement and a re-read of the server state', async () => {
+    // The countdown is driven by a fake clock that still advances, so the wait never depends on load.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const trading = vi.fn(replying(control(false)));
     renderShell(<EmergencyStopModal />, {
       client: fakeClient(never, trading),
@@ -178,7 +235,7 @@ describe('emergency stop dialog and shortcuts', () => {
     expect(checkbox).not.toBeChecked();
     expect(trading).toHaveBeenCalled();
     const run = screen.getByRole('button', { name: '긴급 정지 실행' });
-    await waitFor(() => expect(screen.getByText(/유효 \d+초 남음/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/유효 \d+초 남음/)).toBeInTheDocument(), { timeout: 5_000 });
     expect(run).toBeDisabled();
     fireEvent.click(checkbox);
     expect(run).toBeEnabled();

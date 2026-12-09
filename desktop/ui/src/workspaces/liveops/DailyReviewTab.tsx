@@ -18,6 +18,7 @@ import {
   labelOfRegimeStatus,
 } from '@/lib/liveops/labels';
 import { MoneyValue } from '@/components/ui/Primitives';
+import { QueryState } from '@/components/ui/QueryState';
 import { StatusGlyph } from '@/components/ui/StatusGlyph';
 
 const REGIME_LABELS: Record<string, string> = {
@@ -84,19 +85,43 @@ function BaselineCard({
   status,
   loading,
   failed,
+  error,
+  updatedAtMs,
+  onRetry,
 }: {
   mode: AutomationSessionMode;
   status: AutomationAccountDayBaselineStatus | null;
   loading: boolean;
   failed: boolean;
+  error?: unknown;
+  updatedAtMs?: number | null;
+  onRetry?: () => void;
 }) {
   if (!status) {
+    if (failed || loading) {
+      return (
+        <QueryState
+          status={failed ? 'error' : 'loading'}
+          subject="일일 손실 기준"
+          error={error}
+          onRetry={onRetry}
+          skeletonRows={2}
+        />
+      );
+    }
+    return <p className="text-[var(--muted-foreground)]">기준선 정보가 없습니다.</p>;
+  }
+  if (failed) {
     return (
-      <p className="text-[var(--muted-foreground)]">
-        {failed ? '기준선을 불러오지 못했습니다. 서버의 위험 판정은 그대로 적용됩니다. 탭을 다시 열어 조회하세요.' : loading ? '기준선 조회 중' : '기준선 정보가 없습니다.'}
-      </p>
+      <QueryState status="error" hasData subject="일일 손실 기준" error={error} lastKnownAtMs={updatedAtMs} onRetry={onRetry}>
+        <BaselineBody mode={mode} status={status} />
+      </QueryState>
     );
   }
+  return <BaselineBody mode={mode} status={status} />;
+}
+
+function BaselineBody({ mode, status }: { mode: AutomationSessionMode; status: AutomationAccountDayBaselineStatus }) {
   const baseline = status.baseline;
   const legacy = status.legacy_mock_baseline ?? null;
   if (mode === 'MOCK' && !legacy && !baseline?.sufficient_for_risk_admission) {
@@ -140,6 +165,9 @@ export function DailyReviewTab({
   baseline,
   baselineLoading = false,
   baselineFailed = false,
+  baselineError,
+  baselineUpdatedAtMs = null,
+  onRetryBaseline,
   debrief,
   receipt,
   regime,
@@ -150,6 +178,9 @@ export function DailyReviewTab({
   baseline: AutomationAccountDayBaselineStatus | null;
   baselineLoading?: boolean;
   baselineFailed?: boolean;
+  baselineError?: unknown;
+  baselineUpdatedAtMs?: number | null;
+  onRetryBaseline?: () => void;
   debrief: AutomationDailyDebrief | null;
   receipt: AlexandriaDebriefReceipt | null;
   regime?: AutomationOperationalDashboard['market_regime'];
@@ -176,7 +207,15 @@ export function DailyReviewTab({
 
       <div className="grid grid-cols-3 divide-x divide-[var(--border)]">
         <Column title="일일 손실 기준 (UTC 00:00)">
-          <BaselineCard mode={mode} status={baseline} loading={baselineLoading} failed={baselineFailed} />
+          <BaselineCard
+            mode={mode}
+            status={baseline}
+            loading={baselineLoading}
+            failed={baselineFailed}
+            error={baselineError}
+            updatedAtMs={baselineUpdatedAtMs}
+            onRetry={onRetryBaseline}
+          />
         </Column>
 
         <Column title="세션 손익">

@@ -869,6 +869,8 @@ describe('LiveOpsWorkspace — 1-trip /desktop/ui/live-ops-bundle binding & lazy
     expect(evidence).toHaveTextContent(session.session_id);
     expect(evidence).toHaveTextContent(`${session.policy_ref.policy_id}@${session.policy_ref.revision_id}`);
     expect(within(evidence).getAllByTitle(/ UTC$/).length).toBeGreaterThan(0);
+    // The three clocks this screen declares always render; a missing one reads "기록 없음", never vanishes.
+    for (const label of ['마지막 확정 봉', '잔고 관측', '수신']) expect(evidence).toHaveTextContent(label);
     expect(evidence.textContent).not.toMatch(/\d{2}:\d{2}:\d{2}Z/);
     expect(bundleRequests).toHaveLength(1);
     expect(bundleRequests[0]).toEqual({

@@ -12,6 +12,7 @@ import { formatClock, formatPercentFromRatio, makeRequestId } from '@/lib/decima
 import { useWorkbench } from '@/state/workbench';
 import {
   ErrorBanner,
+  dialogReturnFocus,
   MoneyValue,
   OfflineGuardBanner,
   QtyValue,
@@ -23,6 +24,7 @@ import { DirectionValue } from '@/components/ui/DirectionValue';
 import { EvidenceLine } from '@/components/ui/EvidenceLine';
 import { OverflowMenu, type OverflowMenuItem } from '@/components/ui/OverflowMenu';
 import { deriveQueryStatus, QueryState } from '@/components/ui/QueryState';
+import { RelativeTime } from '@/components/ui/RelativeTime';
 import { StatusGlyph } from '@/components/ui/StatusGlyph';
 
 function toBadgeTone(tone: string): BadgeTone {
@@ -90,7 +92,11 @@ export function PaperArenaWorkspace() {
   const [unknownRequestId, setUnknownRequestId] = useState<string | null>(null);
   // Tier T2: each destructive action names what it will do and to how many before it runs.
   const [confirm, setConfirm] = useState<
-    { kind: 'stop-all' } | { kind: 'prune-stopped' } | { kind: 'delete'; entry: PaperSessionOverviewDto } | null
+    { kind: 'stop-all' }
+    | { kind: 'prune-stopped' }
+    | { kind: 'delete'; entry: PaperSessionOverviewDto }
+    | { kind: 'stop-one'; entry: PaperSessionOverviewDto }
+    | null
   >(null);
 
   const overviewQuery = useQuery<PaperOverviewResponse>({
@@ -278,11 +284,13 @@ export function PaperArenaWorkspace() {
   const retryOverview = () => void overviewQuery.refetch();
 
   const closeConfirm = () => setConfirm(null);
+  const rosterMenuTrigger = () => document.querySelector<HTMLElement>('button[aria-label="세션 목록 정리"]');
   const runConfirmed = async () => {
     const pending = confirm;
     if (!pending) return;
     if (pending.kind === 'stop-all') await handleStopAllSessions();
     else if (pending.kind === 'prune-stopped') await handlePruneStoppedSessions();
+    else if (pending.kind === 'stop-one') await handleLifecycle('stop');
     else await handleDeleteSession(pending.entry);
     setConfirm(null);
   };
@@ -295,6 +303,20 @@ export function PaperArenaWorkspace() {
     }
     if (!wsBanner) {
       return { glyph: 'progress' as const, text: '시세 연결 상태 조회 중', tone: 'text-[var(--muted-foreground)]' };
+    }
+    // The overview read failed after an earlier success: the banner is the last known value, so it
+    // is labelled as such with its age and never keeps the green "수신 중" glyph.
+    if (overviewQuery.isError) {
+      return {
+        glyph: 'stale' as const,
+        text: (
+          <>
+            마지막 값 ({<RelativeTime atMs={overviewQuery.dataUpdatedAt || null} />}) · {wsBanner.headline_ko} · 새로
+            불러오지 못했습니다
+          </>
+        ),
+        tone: 'text-[var(--foreground)]',
+      };
     }
     const glyph =
       wsBanner.tone === 'ok' ? 'ok' : wsBanner.tone === 'warn' ? 'stale' : wsBanner.tone === 'err' ? 'error' : 'off';
@@ -319,6 +341,15 @@ export function PaperArenaWorkspace() {
         count: stoppedCount,
         confirmLabel: `세션 ${stoppedCount}건 삭제`,
         irreversible: '삭제한 세션과 기록은 되돌릴 수 없습니다.',
+      };
+    }
+    if (confirm.kind === 'stop-one') {
+      return {
+        title: '모의투자 세션 종료',
+        description: `${confirm.entry.strategy_name} · ${confirm.entry.session.session_id}`,
+        count: 1,
+        confirmLabel: '세션 1건 종료',
+        irreversible: '종료한 모의투자 세션은 다시 시작할 수 없습니다. 기록은 남습니다.',
       };
     }
     return {
@@ -381,7 +412,7 @@ export function PaperArenaWorkspace() {
               {' '}
               (스캔 {wsBanner.recovery_pages_scanned}/{wsBanner.recovery_page_limit} 페이지)
             </span>
-          ) : wsBanner && wsBanner.tone === 'ok' ? (
+          ) : wsBanner && wsBanner.tone === 'ok' && !overviewQuery.isError ? (
             <span className="text-[var(--muted-foreground)]">
               {' · '}마지막 수신 <span className="num">{formatAgeSecondsKo(wsBanner.last_received_at_utc)}</span>
               {' · '}최근 1분 <span className="num">{wsBanner.events_last_60s}건</span> 유입
@@ -547,7 +578,13 @@ export function PaperArenaWorkspace() {
                       <button
                         type="button"
                         disabled={controlsLocked}
-                        onClick={() => void handleLifecycle('stop')}
+                        onClick={(event) => {
+                          // Stopping is final for a paper session: it goes through the T2 dialog, and focus
+                          // returns to this button (or the roster menu once the session is stopped).
+                          dialogReturnFocus.target = event.currentTarget;
+                          dialogReturnFocus.fallback = rosterMenuTrigger;
+                          setConfirm({ kind: 'stop-one', entry: activeEntry });
+                        }}
                         className="h-7 px-2.5 rounded badge-warn inline-flex items-center gap-1 disabled:opacity-40"
                       >
                         <Square className="w-3 h-3" />
@@ -555,6 +592,7 @@ export function PaperArenaWorkspace() {
                       </button>
                     ) : null}
                     <OverflowMenu
+                      returnFocusFallback={rosterMenuTrigger}
                       label="세션 관리"
                       items={[
                         {

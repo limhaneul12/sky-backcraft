@@ -15,13 +15,16 @@ export interface EvidenceField {
   title?: string;
   /** Render the value in the tabular mono face (ids, revisions, digests). */
   mono?: boolean;
+  /** Set by the line itself for a declared clock that has no value. */
+  missing?: boolean;
 }
 
 /**
  * One caption line that carries provenance under a result region: which run, model and
  * policy revision produced it, and the observed and received clocks in the operator's zone
- * (KST). UTC is in the hover text. A clock passed as `undefined` is not shown; `null` means
- * the projection did not supply it and is shown as missing.
+ * (KST). UTC is in the hover text. A clock the screen declares (a field with `at`, or
+ * `observedAt` / `receivedAt`) always renders: when the projection has no value it reads
+ * "기록 없음". Only a clock the screen did not declare (`undefined`) is omitted.
  */
 export function EvidenceLine({
   fields = [],
@@ -41,12 +44,10 @@ export function EvidenceLine({
   const items: EvidenceField[] = [...fields];
   if (observedAt !== undefined) items.push({ label: '관측', at: observedAt, mono: true });
   if (receivedAt !== undefined) items.push({ label: '수신', at: receivedAt, mono: true });
-  // A clock the projection did not supply is left out rather than printed as a dash; the
-  // order of the rest is kept. (An id field with no value still shows "—".)
-  const shown = items
-    .filter((item) => item.at !== null)
-    .map((item): EvidenceField => {
-      if (item.at === undefined || item.at === null) return item;
+  // A declared clock with no value says so; order is kept. (An id field with no value shows "—".)
+  const shown = items.map((item): EvidenceField => {
+      if (item.at === null) return { ...item, value: '기록 없음', title: '미수신', missing: true };
+      if (item.at === undefined) return item;
       const ms = Date.parse(item.at);
       const age = item.age && !Number.isNaN(ms) ? formatAge(Math.max(0, Math.floor((now - ms) / 1000))) : null;
       return {
@@ -55,7 +56,7 @@ export function EvidenceLine({
         title: formatUtcDetail(item.at),
         mono: true,
       };
-    });
+  });
   return (
     <div
       data-testid="evidence-line"
@@ -63,7 +64,8 @@ export function EvidenceLine({
     >
       {stale ? <StatusGlyph kind="stale" label="마지막 값" className="text-[var(--warn)]" /> : null}
       {shown.map((item, index) => {
-        const missing = item.value === null || item.value === undefined || item.value === '';
+        const noRecord = item.missing === true;
+        const missing = !noRecord && (item.value === null || item.value === undefined || item.value === '');
         return (
           <Fragment key={`${item.label}-${index}`}>
             {index > 0 || stale ? (
@@ -71,7 +73,7 @@ export function EvidenceLine({
                 ·
               </span>
             ) : null}
-            <span className="min-w-0 max-w-full truncate" title={missing ? '미수신' : (item.title ?? item.value ?? undefined)}>
+            <span className="min-w-0 max-w-full truncate" title={missing || noRecord ? (item.title ?? '미수신') : (item.title ?? item.value ?? undefined)}>
               {item.label}{' '}
               <span className={`${item.mono ? 'num' : ''} ${missing ? '' : 'text-[var(--muted-foreground)]'}`}>
                 {missing ? '—' : item.value}

@@ -198,6 +198,17 @@ const FOCUSABLE_SELECTOR = [
 /** Open modals in mount order. Only the topmost one reacts to Escape and Tab. */
 const modalStack: symbol[] = [];
 
+/**
+ * Where focus should return when a dialog opened from a transient control (a menu item that
+ * unmounts as it is chosen) closes. The control sets this just before it hands off; the next
+ * dialog to open takes it once.
+ */
+export const dialogReturnFocus: {
+  target: HTMLElement | null;
+  /** Looked up on close when the target no longer exists (the action removed its own trigger). */
+  fallback: (() => HTMLElement | null) | null;
+} = { target: null, fallback: null };
+
 export function ModalShell({
   open,
   title,
@@ -227,7 +238,12 @@ export function ModalShell({
     if (!open) return;
     const token = Symbol('modal');
     modalStack.push(token);
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const handedOff = dialogReturnFocus.target;
+    const fallback = dialogReturnFocus.fallback;
+    dialogReturnFocus.target = null;
+    dialogReturnFocus.fallback = null;
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const opener = handedOff ?? active;
     (initialFocusRef?.current ?? panelRef.current)?.focus();
 
     // Capture phase so this runs before app-level Escape handlers that would
@@ -265,6 +281,7 @@ export function ModalShell({
       window.removeEventListener('keydown', onKeyDown, true);
       modalStack.splice(modalStack.indexOf(token), 1);
       if (opener?.isConnected) opener.focus();
+      else fallback?.()?.focus();
     };
     // initialFocusRef is a ref object; focus is assigned only on the open transition.
   }, [open]);

@@ -97,8 +97,10 @@ function GateHeadline({
   // The first three causes are always shown, root first, each with its one-line next step.
   // Only the remainder is collapsed, and the control says how many are left.
   const all = [ladder.root, ...ladder.rest];
-  const shown = all.slice(0, VISIBLE_CAUSES);
-  const hidden = all.slice(VISIBLE_CAUSES);
+  // A code this build cannot name is never collapsed: it is always shown, with its raw code.
+  const isShown = (cause: Cause, index: number) => index < VISIBLE_CAUSES || !cause.known;
+  const shown = all.filter(isShown);
+  const hidden = all.filter((cause, index) => !isShown(cause, index));
   const rows = open ? all : shown;
   return (
     <div data-testid="cause-ladder" className="border-b border-[var(--border)]">
@@ -128,7 +130,6 @@ function GateHeadline({
               {index === 0 ? `근본 원인 · ${cause.label}` : cause.label}
             </span>
             {cause.action ? <span className="text-[var(--muted-foreground)]">{cause.action}</span> : null}
-            {cause.known ? null : <span className="text-[var(--warn)]">이 앱이 알지 못하는 코드</span>}
             <CauseCodes cause={cause} />
             {cause.key === 'account_flow' ? (
               <span className="basis-full">

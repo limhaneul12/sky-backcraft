@@ -11,7 +11,7 @@ import {
 import { realtimeChip } from '@/lib/connection';
 import { WORKSPACE_META, useWorkbench } from '@/state/workbench';
 import { StatusBadge } from './ui/Primitives';
-import { RelativeTime } from './ui/RelativeTime';
+import { RelativeTime, formatAge, useNow } from './ui/RelativeTime';
 import { StatusGlyph, type StatusGlyphKind } from './ui/StatusGlyph';
 import { useControlSnapshot, type ControlSnapshot } from './GlobalAuthorityBanner';
 
@@ -23,15 +23,31 @@ interface ChipView {
 
 const NEUTRAL_CHIP = 'border border-[var(--border-strong)] bg-[var(--card)]';
 
-function transmissionChip(control: ControlSnapshot, authExpired: boolean, connected: boolean): ChipView {
+function transmissionChip(
+  control: ControlSnapshot,
+  authExpired: boolean,
+  connected: boolean,
+  nowMs: number,
+): ChipView {
   if (authExpired) return { glyph: 'unknown', label: '전송 상태 확인 불가', className: NEUTRAL_CHIP };
   if (!connected) return { glyph: 'unknown', label: '전송 상태 미연결', className: NEUTRAL_CHIP };
   if (control.emergencyLatched) {
     return { glyph: 'estop', label: '긴급 정지 걸림', className: 'authority-chip-estop' };
   }
-  // A failed read is reported as unknown even when an older value exists.
+  // A value that was never read stays "확인 중"/"조회 실패", never off. A value that was read and
+  // can no longer be verified keeps its identity with its age: last known ON still says ON.
+  if (control.liveSendEnabled !== null && control.sendUnverified) {
+    const age =
+      control.sendConfirmedAtMs !== null
+        ? ` · 마지막 확인 ${formatAge(Math.max(0, Math.floor((nowMs - control.sendConfirmedAtMs) / 1000)))}`
+        : '';
+    const why = control.sendFreshness.kind === 'FAILED' ? '조회 실패' : '미갱신';
+    return control.liveSendEnabled
+      ? { glyph: 'live', label: `실주문 전송 켜짐${age} · ${why}`, className: 'authority-chip-live' }
+      : { glyph: 'unknown', label: `전송 상태 미확인 · 마지막 확인 꺼짐${age.replace(' · 마지막 확인', '')} · ${why}`, className: NEUTRAL_CHIP };
+  }
   if (control.sendFreshness.kind === 'FAILED') {
-    return { glyph: 'unknown', label: '제어 조회 실패', className: NEUTRAL_CHIP };
+    return { glyph: 'unknown', label: '전송 상태 미확인 · 제어 조회 실패', className: NEUTRAL_CHIP };
   }
   if (control.liveSendEnabled === null) {
     return { glyph: 'unknown', label: '전송 상태 확인 중', className: NEUTRAL_CHIP };
@@ -64,7 +80,8 @@ export function TopAuthorityRail() {
   } = useWorkbench();
 
   const control = useControlSnapshot();
-  const chip = transmissionChip(control, authExpired, Boolean(client));
+  const now = useNow();
+  const chip = transmissionChip(control, authExpired, Boolean(client), now);
   const meta = WORKSPACE_META[workspace];
 
   const stream = realtimeChip({ hasClient: Boolean(client), authExpired, streamHealth, status: realtimeStatus });

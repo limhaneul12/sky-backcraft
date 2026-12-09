@@ -52,6 +52,30 @@ function kstParts(unixSeconds: number): Record<string, string> {
  * (type 0 to 2); those print the KST date and the rest print the KST clock, so a run of
  * "09:00" ticks across several days is never ambiguous.
  */
+/**
+ * The notice the library ships in its own header (v5.3.0), word for word, with the year it states.
+ * The licence also asks for a link to the creator; the URL is printed as selectable text so it
+ * does not depend on a link opening inside the desktop webview.
+ */
+export const TRADINGVIEW_NOTICE = 'TradingView Lightweight Charts™ Copyright (c) 2026 TradingView, Inc.';
+export const TRADINGVIEW_URL = 'https://www.tradingview.com/';
+
+export function ChartAttribution() {
+  return (
+    <p data-testid="chart-attribution" className="shrink-0 text-right text-caption text-[var(--meta)] select-text">
+      {TRADINGVIEW_NOTICE} ·{' '}
+      <a
+        href={TRADINGVIEW_URL}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="underline hover:text-[var(--foreground)] select-text"
+      >
+        {TRADINGVIEW_URL}
+      </a>
+    </p>
+  );
+}
+
 export function formatKstTick(time: unknown, tickMarkType?: number): string {
   const seconds = typeof time === 'number' ? time : NaN;
   if (!Number.isFinite(seconds)) return '';
@@ -533,19 +557,7 @@ export function ResearchMultiPaneChart({
         <div ref={ddContainerRef} className="w-full flex-1 min-h-[70px]" />
       </div>
 
-      {/* The licence requires the attribution notice and a link to TradingView on the page. */}
-      <p className="shrink-0 text-right text-caption text-[var(--meta)]">
-        차트{' '}
-        <a
-          href="https://www.tradingview.com/"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="underline hover:text-[var(--foreground)]"
-        >
-          TradingView Lightweight Charts™
-        </a>{' '}
-        · © TradingView, Inc.
-      </p>
+      <ChartAttribution />
     </div>
   );
 }

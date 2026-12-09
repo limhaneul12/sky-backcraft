@@ -336,25 +336,6 @@ export function labelOfBlockReason(reason: EntryBlockCategory | string): string 
   return '알 수 없는 사유';
 }
 
-export function isKnownBlockReason(reason: EntryBlockCategory | string): boolean {
-  if (typeof reason === 'string') {
-    return knownBlockCodeLabel(reason) !== null;
-  }
-  if ('POLICY_ENTRY_LIMIT_EXHAUSTED' in reason) {
-    return true;
-  }
-  if ('ADMISSION_BLOCKED' in reason) {
-    return knownBlockCodeLabel(reason.ADMISSION_BLOCKED.reason) !== null;
-  }
-  if ('DATA_BLOCKED_OR_STALE' in reason) {
-    return true;
-  }
-  if ('INSUFFICIENT_RISK_BUDGET' in reason) {
-    return true;
-  }
-  return false;
-}
-
 /**
  * Why a daily-debrief figure could not be computed, in the words an operator needs. The set is
  * the backend's closed enum; a code this build does not know is printed as itself.

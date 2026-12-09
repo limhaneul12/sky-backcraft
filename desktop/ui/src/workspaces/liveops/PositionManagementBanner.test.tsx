@@ -156,13 +156,15 @@ describe('PositionManagementBanner', () => {
         'NEEDS_RECONCILIATION',
         '포지션 보유 중 · 대조 필요 상태에서는 손절이 작동하지 않습니다 · 대조를 끝내 재개하거나 포지션을 정리하세요',
       ],
-    ])('says in the attention register, with the action, that stop-loss does not run (%s)', (state, sentence) => {
+    ])('says in the Fault register, as an alert with the action, that stop-loss does not run (%s)', (state, sentence) => {
       renderBanner(heldSession({ state: state as never }));
       const line = screen.getByTestId('position-unevaluated');
       expect(line).toHaveTextContent(sentence);
       const banner = screen.getByTestId('position-management');
-      expect(banner.className).toContain('--warn-tint');
-      expect(banner.className).not.toContain('--error');
+      expect(banner.className).toContain('--err-tint');
+      expect(banner.className).toContain('--error');
+      expect(banner.className).not.toContain('--warn-tint');
+      expect(within(banner).getByRole('alert')).toContainElement(line);
     });
 
     it('stays silent for a running session and for a flat one', () => {

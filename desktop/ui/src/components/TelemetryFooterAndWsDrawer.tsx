@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { QueryState } from './ui/QueryState';
 import { ChevronDown, ChevronUp, RefreshCw, Wifi } from 'lucide-react';
 import type { RealtimeFeedStatus } from '@/lib/contracts';
 import {
@@ -193,8 +194,9 @@ export function TelemetryFooterAndWsDrawer() {
   ).length;
 
   const effectiveBytes = storageQuery.data?.sqlite?.effective_db_bytes;
-  const limitBytes = storageQuery.data?.sqlite?.limit_bytes ?? 8 * 1024 * 1024 * 1024;
-  const storagePct = ratioPercent(effectiveBytes ?? null, limitBytes);
+  // No limit in the projection means no percentage, not a guessed 8 GiB.
+  const limitBytes = storageQuery.data?.sqlite?.limit_bytes;
+  const storagePct = limitBytes ? ratioPercent(effectiveBytes ?? null, limitBytes) : null;
 
   const recentReconnects = [
     ...(market?.recent_reconnects ?? []).map((item) => ({ ...item, stream: 'market' as const })),
@@ -286,6 +288,19 @@ export function TelemetryFooterAndWsDrawer() {
               </button>
             </div>
           </div>
+
+          {pollRealtimeQuery.isError ? (
+            <div className="shrink-0">
+              <QueryState
+                status="error"
+                hasData={polled !== null}
+                subject="연결 상태"
+                error={pollRealtimeQuery.error}
+                lastKnownAtMs={pollRealtimeQuery.dataUpdatedAt || null}
+                onRetry={() => void pollRealtimeQuery.refetch()}
+              />
+            </div>
+          ) : null}
 
           <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-3 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border)] overflow-auto lg:overflow-hidden">
             {/* Col 1: the two Upbit feeds */}
@@ -450,24 +465,61 @@ export function TelemetryFooterAndWsDrawer() {
           </button>
 
           <StatusGlyph kind={account.glyph} label={account.label} />
-          <span>
-            제어 확인 <RelativeTime atMs={control.confirmedAtMs} />
-          </span>
-          <span className="hidden xl:inline shrink-0 num">
-            작업 {client ? `${activeJobs}건 진행` : '—'}
+          {control.sendUnverified ? (
+            <span className="text-[var(--foreground)]" data-testid="footer-control-read">
+              <StatusGlyph
+                kind="error"
+                label={
+                  <>
+                    제어 조회 실패 · 마지막 확인 <RelativeTime atMs={control.sendConfirmedAtMs} />
+                  </>
+                }
+              />
+            </span>
+          ) : (
+            <span>
+              제어 확인 <RelativeTime atMs={control.confirmedAtMs} />
+            </span>
+          )}
+          <span className="hidden xl:inline shrink-0 num" data-testid="footer-jobs-read">
+            {!client ? (
+              '작업 —'
+            ) : jobsQuery.isError && jobsQuery.data === undefined ? (
+              <StatusGlyph kind="error" label="작업 조회 실패" />
+            ) : jobsQuery.isError ? (
+              <>
+                작업 {activeJobs}건 진행 ·{' '}
+                <StatusGlyph kind="stale" label={<>마지막 값 <RelativeTime atMs={jobsQuery.dataUpdatedAt || null} /></>} />
+              </>
+            ) : (
+              `작업 ${jobsQuery.data ? `${activeJobs}건 진행` : '—'}`
+            )}
           </span>
         </div>
 
         <div className="flex items-center gap-3 shrink-0">
           <button
             type="button"
+            data-testid="footer-storage-read"
             onClick={() => setWorkspace('system')}
             className="hover:text-[var(--foreground)] transition-colors"
           >
-            DB{' '}
-            {effectiveBytes !== undefined
-              ? `${formatBytes(effectiveBytes)} (${storagePct !== null ? `${storagePct.toFixed(1)}%` : '—'})`
-              : '—'}
+            {storageQuery.isError && effectiveBytes === undefined ? (
+              <StatusGlyph kind="error" label="DB 조회 실패" />
+            ) : (
+              <>
+                DB{' '}
+                {effectiveBytes !== undefined
+                  ? `${formatBytes(effectiveBytes)} (${storagePct !== null ? `${storagePct.toFixed(1)}%` : '—'})`
+                  : '—'}
+                {storageQuery.isError ? (
+                  <>
+                    {' · '}
+                    <StatusGlyph kind="stale" label={<>마지막 값 <RelativeTime atMs={storageQuery.dataUpdatedAt || null} /></>} />
+                  </>
+                ) : null}
+              </>
+            )}
           </button>
           <span className="hidden sm:inline">
             {bootstrap

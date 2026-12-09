@@ -1029,8 +1029,14 @@ export function StrategyBacktestWorkspace() {
                   상세 원문 보기
                 </button>
               </div>
-              {policyDefinitionQuery.isLoading ? (
-                <div className="text-[var(--muted-foreground)]">전략 상세 정의 조회 중…</div>
+              {policyDefinitionQuery.isLoading || (policyDefinitionQuery.isError && !policyDefinitionQuery.data) ? (
+                <QueryState
+                  status={policyDefinitionQuery.isError ? 'error' : 'loading'}
+                  subject="전략 상세 정의"
+                  error={policyDefinitionQuery.error}
+                  onRetry={() => void policyDefinitionQuery.refetch()}
+                  skeletonRows={2}
+                />
               ) : policyDefinitionQuery.data ? (
                 <div className="space-y-1 text-[var(--muted-foreground)]">
                   <div>
@@ -1392,7 +1398,7 @@ export function StrategyBacktestWorkspace() {
                     ))}
                   </div>
                   <span className="text-caption text-[var(--muted-foreground)] num">
-                    {ledgerRows.length}건 · 행 클릭 시 상세 원문 표시
+                    {ledgerQuery.isError && ledgerQuery.data === undefined ? '—' : `${ledgerRows.length}건`} · 행 클릭 시 상세 원문 표시
                   </span>
                 </div>
 
@@ -1440,10 +1446,30 @@ export function StrategyBacktestWorkspace() {
                 </div>
 
                 <div ref={ledgerParentRef} className="h-64 overflow-auto scroll-thin relative">
-                  {ledgerRows.length === 0 ? (
-                    <div className="p-4 text-center text-[var(--muted-foreground)]">
-                      {ledgerQuery.isLoading ? '거래 원장 조회 중…' : '이 탭에 기록된 내역이 없습니다.'}
+                  {ledgerQuery.isError && ledgerQuery.data !== undefined ? (
+                    <div className="sticky top-0 z-10">
+                      <QueryState
+                        status="error"
+                        hasData
+                        subject="거래 원장"
+                        error={ledgerQuery.error}
+                        lastKnownAtMs={ledgerQuery.dataUpdatedAt || null}
+                        onRetry={() => void ledgerQuery.refetch()}
+                      />
                     </div>
+                  ) : null}
+                  {ledgerQuery.isLoading || (ledgerQuery.isError && ledgerQuery.data === undefined) ? (
+                    <div className="p-2">
+                      <QueryState
+                        status={ledgerQuery.isError ? 'error' : 'loading'}
+                        subject="거래 원장"
+                        error={ledgerQuery.error}
+                        onRetry={() => void ledgerQuery.refetch()}
+                        skeletonRows={3}
+                      />
+                    </div>
+                  ) : ledgerRows.length === 0 ? (
+                    <div className="p-4 text-center text-[var(--muted-foreground)]">이 탭에 기록된 내역이 없습니다.</div>
                   ) : (
                     <div
                       style={{

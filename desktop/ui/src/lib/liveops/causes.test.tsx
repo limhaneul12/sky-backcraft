@@ -27,7 +27,7 @@ describe('deriveCauseLadder', () => {
       'paused',
       'send_off',
       'account_flow',
-      'recovery:readback',
+      'recovery:readback:PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK',
       'order_reconciliation',
       'data',
       'LOSS_LIMIT_REACHED',
@@ -62,6 +62,25 @@ describe('deriveCauseLadder', () => {
     expect(unknown).toMatchObject({ label: 'SOMETHING_NEW_FROM_RUST', known: false });
     expect(ladder?.root.label).toBe('실주문 전송이 꺼져 있습니다');
     expect(JSON.stringify(ladder)).not.toContain('기타 사유');
+  });
+
+  it('ranks an unknown code right after the emergency stop and the control causes, with a server-log step', () => {
+    const ladder = deriveCauseLadder(['SESSION_NOT_RUNNING', 'SOMETHING_NEW_FROM_RUST', 'LIVE_ACCOUNT_FLOW_UNRECONCILED', 'LIVE_TRADING_DISABLED']);
+    const keys = [ladder?.root, ...(ladder?.rest ?? [])].map((cause) => cause?.key);
+    expect(keys).toEqual(['send_off', 'unknown:SOMETHING_NEW_FROM_RUST', 'account_flow', 'not_running']);
+    expect(ladder?.rest[0]?.action).toBe('알 수 없는 차단 사유 · 서버 로그를 확인하세요');
+  });
+
+  it('keeps recovery codes with different next steps in separate rows', () => {
+    const ladder = deriveCauseLadder([
+      'RECOVERY:AWAITING_PROVIDER_ABSENCE_CONFIRMATION',
+      'RECOVERY:MISSING_FINALIZED_CANDLE_GAP',
+    ]);
+    const rows = [ladder?.root, ...(ladder?.rest ?? [])];
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.action).toContain('기다리세요');
+    expect(rows[1]?.action).toContain('재개할 수 없습니다');
+    expect(rows[1]?.codes).toEqual(['RECOVERY:MISSING_FINALIZED_CANDLE_GAP']);
   });
 
   it('reads typed categories by the code they carry', () => {
@@ -143,7 +162,7 @@ describe('ReadinessGate cause ladder', () => {
   it('shows the first three causes with their next step, collapses the rest behind a counted button, never says 기타 사유', () => {
     const model = adaptGateModel(
       gateDto({
-        raw_reasons: ['SESSION_NOT_RUNNING', 'LIVE_ACCOUNT_FLOW_UNRECONCILED', 'LOSS_LIMIT_REACHED', 'NEW_CODE'],
+        raw_reasons: ['SESSION_NOT_RUNNING', 'LIVE_ACCOUNT_FLOW_UNRECONCILED', 'LOSS_LIMIT_REACHED', 'DATA_NOT_READY'],
       }),
     );
     render(<ReadinessGate model={model} />);
@@ -151,16 +170,29 @@ describe('ReadinessGate cause ladder', () => {
     const list = within(gate).getByRole('list', { name: '차단 사유' });
     const items = within(list).getAllByRole('listitem');
     expect(items).toHaveLength(3);
-    expect(items[0]).toHaveTextContent(`근본 원인 · ${FLOW_TEXT}`.split(' — ')[0]!);
+    expect(items[0]).toHaveTextContent(`근본 원인 · ${FLOW_TEXT}`);
     expect(within(gate).getByText(FLOW_ACTION)).toBeInTheDocument();
     expect(gate.textContent).not.toContain('기타 사유');
-    expect(within(gate).queryByText('NEW_CODE')).not.toBeInTheDocument();
+    expect(within(gate).queryByText('SESSION_NOT_RUNNING')).not.toBeInTheDocument();
 
     fireEvent.click(within(gate).getByRole('button', { name: '외 1건' }));
     expect(within(list).getAllByRole('listitem')).toHaveLength(4);
-    expect(within(list).getByText('NEW_CODE', { selector: 'code' })).toBeInTheDocument();
-    expect(within(list).getByText('이 앱이 알지 못하는 코드')).toBeInTheDocument();
+    expect(within(list).getByText('SESSION_NOT_RUNNING', { selector: 'code' })).toBeInTheDocument();
     expect(within(gate).getByRole('button', { name: '접기' })).toBeInTheDocument();
+  });
+
+  it('never collapses an unknown code: it is shown with its raw code and the server-log step', () => {
+    const model = adaptGateModel(
+      gateDto({
+        raw_reasons: ['LIVE_TRADING_DISABLED', 'TRADING_CONTROL_PAUSED', 'LIVE_GRANT_INACTIVE', 'EMERGENCY_STOP_LATCHED', 'SOMETHING_NEW_FROM_RUST'],
+      }),
+    );
+    render(<ReadinessGate model={model} />);
+    const list = screen.getByRole('list', { name: '차단 사유' });
+    expect(within(list).getByText('SOMETHING_NEW_FROM_RUST', { selector: 'code' })).toBeInTheDocument();
+    expect(within(list).getByText('알 수 없는 차단 사유 · 서버 로그를 확인하세요')).toBeInTheDocument();
+    // Five causes: three by position plus the unknown one, so only one is collapsed.
+    expect(screen.getByRole('button', { name: '외 1건' })).toBeInTheDocument();
   });
 
   it('shows no collapse control when three or fewer causes exist', () => {

@@ -16,6 +16,13 @@ export interface ControlSnapshot {
   confirmedAtMs: number | null;
   /** Freshness of the live-order switch read, which drives the transmission chip. */
   sendFreshness: ControlFreshnessView;
+  /** When the live-order switch was last read successfully, epoch ms. */
+  sendConfirmedAtMs: number | null;
+  /**
+   * The switch has a last known value but the latest read failed or went stale. The value is then
+   * unverified: if it was on, the screen must still say on.
+   */
+  sendUnverified: boolean;
   stale: boolean;
   refetch: () => void;
 }
@@ -47,6 +54,8 @@ export function useControlSnapshot(nowMs: number = Date.now()): ControlSnapshot 
     liveSendEnabled: live.data ? live.data.live_trading_enabled : null,
     confirmedAtMs: reads.length ? Math.min(...reads) : null,
     sendFreshness,
+    sendConfirmedAtMs: live.dataUpdatedAt || null,
+    sendUnverified: live.data !== undefined && (sendFreshness.kind === 'FAILED' || sendFreshness.isStale),
     stale: tradingFreshness.isStale || sendFreshness.isStale,
     refetch: () => {
       void trading.refetch();
@@ -85,7 +94,7 @@ function Strip({
   detail,
   action,
 }: {
-  tone: 'auth' | 'estop' | 'live' | 'stale';
+  tone: 'auth' | 'estop' | 'live' | 'stale' | 'fault';
   role: 'alert' | 'status';
   glyph: StatusGlyphKind;
   message: React.ReactNode;
@@ -149,6 +158,24 @@ export function GlobalAuthorityBanner() {
         glyph="estop"
         message="긴급 정지 걸림 — 모든 세션의 신규 주문 승인을 막고 있습니다"
         detail={<>미체결 취소·보유 자산 청산 없음 · {confirmed}</>}
+      />
+    );
+  }
+  // Sending was last known ON and the read has failed or gone stale: nothing can say it is off.
+  // That is a fault, not a quiet armed state, and it stays until a read succeeds.
+  if (control.liveSendEnabled === true && control.sendUnverified) {
+    return (
+      <Strip
+        tone="fault"
+        role="alert"
+        glyph="error"
+        message={
+          <>
+            실주문 전송 상태 미확인 — 마지막으로 확인된 상태는 켜짐 (<RelativeTime atMs={control.sendConfirmedAtMs} />)
+          </>
+        }
+        detail="지금도 켜져 있을 수 있습니다 · 제어 조회가 실패했거나 갱신되지 않았습니다"
+        action={{ label: '지금 재조회', onClick: control.refetch }}
       />
     );
   }

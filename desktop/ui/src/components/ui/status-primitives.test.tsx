@@ -154,13 +154,23 @@ describe('EvidenceLine', () => {
     expect(within(line).getByText('live-0001')).toBeInTheDocument();
   });
 
-  it('renders a clock the projection did not supply as missing, and omits one nobody asked for', () => {
-    render(<EvidenceLine observedAt={null} fields={[{ label: '세션', value: null }]} />);
+  it('renders a declared clock with no value as "기록 없음", and omits one nobody declared', () => {
+    render(
+      <EvidenceLine
+        observedAt={null}
+        fields={[
+          { label: '세션', value: null },
+          { label: '마지막 확정 봉', at: null },
+        ]}
+      />,
+    );
     const line = screen.getByTestId('evidence-line');
-    // An id field with no value says so; a clock with no value is left out, not printed as a dash.
-    expect(within(line).getByTitle('미수신')).toHaveTextContent('세션 —');
-    expect(line).not.toHaveTextContent('관측');
-    expect(line).not.toHaveTextContent('수신 ');
+    // An id field with no value says so; a declared clock with no value says "기록 없음".
+    expect(line).toHaveTextContent('세션 —');
+    expect(line).toHaveTextContent('마지막 확정 봉 기록 없음');
+    expect(line).toHaveTextContent('관측 기록 없음');
+    // The received clock was never declared on this screen, so it is not invented.
+    expect(line).not.toHaveTextContent('수신');
   });
 
   it('appends the age of a clock when asked, and keeps field order', () => {
@@ -176,8 +186,7 @@ describe('EvidenceLine', () => {
       />,
     );
     const line = screen.getByTestId('evidence-line');
-    expect(line.textContent).toMatch(/^세션 s1 ?· ?마지막 확정 봉 \d\d-\d\d \d\d:\d\d:\d\d \(1분 전\) ?· ?수신 /);
-    expect(line).not.toHaveTextContent('잔고 관측');
+    expect(line.textContent).toMatch(/^세션 s1 ?· ?마지막 확정 봉 \d\d-\d\d \d\d:\d\d:\d\d \(1분 전\) ?· ?잔고 관측 기록 없음 ?· ?수신 /);
   });
 
   it('marks a last-known value as stale with a shape and a label', () => {

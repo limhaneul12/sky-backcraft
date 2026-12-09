@@ -635,6 +635,10 @@ export function SystemGuardStorageWorkspace() {
     if (client && tradingControlQuery.isLoading) {
       return { tone: 'muted', label: 'Upbit API 상태 확인 중' };
     }
+    // A failed control read says nothing about the credentials; never report it as "not connected".
+    if (client && tradingControlQuery.isError) {
+      return { tone: 'warn', label: 'Upbit API 상태를 확인하지 못했습니다 (제어 조회 실패)' };
+    }
     return { tone: 'warn', label: 'Upbit API 미연결 (.env 0600 확인)' };
   })();
 
@@ -1267,9 +1271,21 @@ export function SystemGuardStorageWorkspace() {
             </div>
           ) : null}
 
+          {backupsQuery.isError ? (
+            <QueryState
+              status="error"
+              hasData={backupsQuery.data !== undefined}
+              subject="관리 백업 목록"
+              error={backupsQuery.error}
+              lastKnownAtMs={backupsQuery.dataUpdatedAt || null}
+              onRetry={() => void backupsQuery.refetch()}
+            />
+          ) : null}
           {backupsQuery.data ? (
             <div className="text-caption text-[var(--muted-foreground)] num">
-              관리 백업 목록 조회됨 ({Array.isArray(backupsQuery.data.backups) ? backupsQuery.data.backups.length : 0}건)
+              {Array.isArray(backupsQuery.data.backups)
+                ? `관리 백업 목록 조회됨 (${backupsQuery.data.backups.length}건)`
+                : '관리 백업 목록 조회됨 (건수 미확인)'}
             </div>
           ) : null}
         </section>

@@ -346,7 +346,8 @@ summary:focus-visible,
 }
 
 /* Fault register: a solid fill, white text. */
-.authority-strip-auth {
+.authority-strip-auth,
+.authority-strip-fault {
   background: var(--fault-solid);
   color: #ffffff;
   border-bottom: 2px solid #ffffff;

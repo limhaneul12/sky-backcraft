@@ -125,5 +125,7 @@ export function accountFeedView(state: RealtimeConnectionState | undefined): Con
     return { glyph: 'warn', label: '계좌 연결 끊김 · 주문 반영 지연 가능' };
   }
   if (state === 'CONNECTING') return { glyph: 'progress', label: '계좌 접속 중' };
+  // No realtime status at all is unknown, not an idle feed.
+  if (state === undefined) return { glyph: 'unknown', label: '계좌 상태 미확인' };
   return { glyph: 'off', label: '계좌 대기' };
 }
