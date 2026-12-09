@@ -73,7 +73,7 @@ export function TopAuthorityRail() {
     <header className="h-11 shrink-0 bg-[var(--sidebar)] border-b border-[var(--border)] px-3 flex items-center justify-between gap-2 select-none">
       {/* Left Brand + Transport Truth + Breadcrumb */}
       <div className="flex items-center gap-2 min-w-0 overflow-hidden">
-        <div className="flex items-center gap-1.5 font-semibold text-sm tracking-tight text-[var(--foreground)] shrink-0">
+        <div className="flex items-center gap-1.5 font-semibold text-section tracking-tight text-[var(--foreground)] shrink-0">
           <TrendingUp className="w-4 h-4 text-[var(--primary)]" strokeWidth={1.75} />
           <span>Sky Backcraft</span>
         </div>
@@ -93,14 +93,14 @@ export function TopAuthorityRail() {
         )}
 
         <span className="text-[var(--border-strong)]">/</span>
-        <span className="text-xs font-medium text-[var(--foreground)] truncate">{meta.label}</span>
+        <span className="text-caption font-medium text-[var(--foreground)] truncate">{meta.label}</span>
       </div>
 
       {/* Center Command Palette Trigger */}
       <button
         type="button"
         onClick={() => setCommandPaletteOpen(true)}
-        className="hidden md:flex items-center justify-between gap-3 h-7 px-2.5 rounded border border-[var(--border-strong)] bg-[var(--background)] hover:border-[var(--primary)] text-xs text-[var(--muted-foreground)] transition-colors w-56 min-w-0 shrink"
+        className="hidden md:flex items-center justify-between gap-3 h-7 px-2.5 rounded border border-[var(--border-strong)] bg-[var(--background)] hover:border-[var(--primary)] text-caption text-[var(--muted-foreground)] transition-colors w-56 min-w-0 shrink"
       >
         <span className="flex items-center gap-1.5 truncate">
           <Search className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
@@ -134,7 +134,7 @@ export function TopAuthorityRail() {
           onClick={toggleBalanceMasked}
           aria-pressed={balanceMasked}
           title="잔고 및 손익 금액 마스킹 전환 (기본 ON)"
-          className="h-7 px-2 rounded border border-[var(--border-strong)] bg-[var(--card)] hover:border-[var(--primary)] text-xs flex items-center gap-1.5 transition-colors"
+          className="h-7 px-2 rounded border border-[var(--border-strong)] bg-[var(--card)] hover:border-[var(--primary)] text-caption flex items-center gap-1.5 transition-colors"
         >
           {balanceMasked ? (
             <EyeOff className="w-3.5 h-3.5 text-[var(--warn)]" strokeWidth={1.6} />
@@ -150,7 +150,7 @@ export function TopAuthorityRail() {
           onClick={() => setWsDrawerOpen((prev) => !prev)}
           aria-expanded={wsDrawerOpen}
           title="실시간 수신 모니터 열기/접기"
-          className="h-7 px-2 rounded border border-[var(--border-strong)] bg-[var(--card)] hover:border-[var(--primary)] text-xs flex items-center gap-1.5 whitespace-nowrap"
+          className="h-7 px-2 rounded border border-[var(--border-strong)] bg-[var(--card)] hover:border-[var(--primary)] text-caption flex items-center gap-1.5 whitespace-nowrap"
         >
           <StatusGlyph kind={stream.glyph} label={stream.label} />
           {lastStreamEventAtMs !== null ? (
@@ -165,7 +165,7 @@ export function TopAuthorityRail() {
           disabled={authExpired}
           onClick={() => setLiveSendModalOpen(true)}
           title="실주문 전송 스위치 (프로세스 재시작 시 항상 꺼짐)"
-          className={`h-7 px-2 rounded text-xs font-semibold whitespace-nowrap disabled:opacity-60 ${chip.className}`}
+          className={`h-7 px-2 rounded text-caption font-semibold whitespace-nowrap disabled:opacity-60 ${chip.className}`}
         >
           <StatusGlyph kind={chip.glyph} label={chip.label} inherit />
         </button>
@@ -176,7 +176,7 @@ export function TopAuthorityRail() {
           disabled={authExpired}
           onClick={() => setEstopModalOpen(true)}
           title="긴급 정지 (⇧⌘.): 신규 주문 승인만 차단 (미체결 취소·보유 자산 청산 없음)"
-          className="h-7 px-2 rounded border-2 border-[var(--authority-estop-bg)] bg-[var(--card)] text-xs font-semibold flex items-center gap-1 whitespace-nowrap disabled:opacity-60"
+          className="h-7 px-2 rounded border-2 border-[var(--authority-estop-bg)] bg-[var(--card)] text-caption font-semibold flex items-center gap-1 whitespace-nowrap disabled:opacity-60"
         >
           <OctagonAlert className="w-3.5 h-3.5" strokeWidth={1.75} />
           <span>{authExpired ? '긴급 정지 · 잠김' : '긴급 정지'}</span>

@@ -14,7 +14,6 @@ import {
   formatQty,
   formatSignedKrw,
   formatUtcDetail,
-  formatUtcShort,
   parseDecimal,
   ratioPercent,
 } from './decimal';
@@ -112,7 +111,4 @@ describe('KST clock formatting', () => {
     expect(formatUtcDetail(null)).toBe(UNAVAILABLE_PLACEHOLDER);
   });
 
-  it('keeps the legacy UTC formatter unchanged until its call sites move', () => {
-    expect(formatUtcShort('2026-12-09T15:00:00Z')).toBe('12-09 15:00:00Z');
-  });
 });

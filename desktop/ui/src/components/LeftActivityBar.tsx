@@ -88,7 +88,7 @@ export function LeftActivityBar() {
                 aria-label={badge ? `${item.label} · ${badge.title}` : expanded ? undefined : item.label}
                 title={badge ? `${item.label} · ${badge.title}` : item.label}
                 onClick={() => setWorkspace(item.id)}
-                className={`nav-btn relative w-full h-8 rounded text-xs flex items-center gap-2 text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors ${
+                className={`nav-btn relative w-full h-8 rounded text-caption flex items-center gap-2 text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors ${
                   expanded ? 'px-2' : 'justify-center'
                 }`}
               >

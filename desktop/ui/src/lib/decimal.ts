@@ -290,18 +290,6 @@ export function makeRequestId(prefix: string): string {
   return `${prefix}-${Date.now()}-${randomPart}`;
 }
 
-export function formatUtcShort(iso: string | null | undefined): string {
-  if (!iso) return UNAVAILABLE_PLACEHOLDER;
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
-  const dd = String(d.getUTCDate()).padStart(2, '0');
-  const hh = String(d.getUTCHours()).padStart(2, '0');
-  const mi = String(d.getUTCMinutes()).padStart(2, '0');
-  const ss = String(d.getUTCSeconds()).padStart(2, '0');
-  return `${mm}-${dd} ${hh}:${mi}:${ss}Z`;
-}
-
 const KST_PARTS = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Asia/Seoul',
   hourCycle: 'h23',

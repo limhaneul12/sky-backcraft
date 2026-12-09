@@ -101,7 +101,7 @@ export function CopyableChip({
       type="button"
       onClick={() => void handleCopy()}
       title={`클릭하여 복사: ${value}`}
-      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] text-[11px] num text-[var(--foreground)] transition-colors"
+      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] text-caption num text-[var(--foreground)] transition-colors"
     >
       {label ? <span className="text-[var(--muted-foreground)] font-sans">{label}</span> : null}
       <span>{display}</span>
@@ -118,9 +118,9 @@ export function OfflineGuardBanner({ workspaceTitle }: { workspaceTitle: string 
   const { setWorkspace, bootstrapError } = useWorkbench();
   return (
     <div className="p-4">
-      <div className="max-w-2xl border border-[var(--border)] bg-[var(--card)] rounded-md p-4 space-y-2.5 text-xs">
+      <div className="max-w-2xl border border-[var(--border)] bg-[var(--card)] rounded-md p-4 space-y-2.5 text-caption">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 font-semibold text-sm text-[var(--foreground)]">
+          <div className="flex items-center gap-2 font-semibold text-section text-[var(--foreground)]">
             <Unplug className="w-4 h-4 text-[var(--warning)]" strokeWidth={1.75} />
             <span>{workspaceTitle} — OFFLINE / DISCONNECTED</span>
           </div>
@@ -149,7 +149,7 @@ export function OfflineGuardBanner({ workspaceTitle }: { workspaceTitle: string 
 
 export function ErrorBanner({ message, onRetry }: { message: string; onRetry?: () => void }) {
   return (
-    <div className="p-3 rounded border border-[var(--error)]/40 bg-[var(--error)]/10 text-xs flex items-start justify-between gap-3">
+    <div className="p-3 rounded border border-[var(--error)]/40 bg-[var(--error)]/10 text-caption flex items-start justify-between gap-3">
       <div className="flex items-start gap-2 min-w-0">
         <AlertTriangle className="w-4 h-4 text-[var(--error)] shrink-0 mt-0.5" strokeWidth={1.75} />
         <span className="text-[var(--foreground)] break-all">{message}</span>
@@ -177,8 +177,8 @@ export function EmptyState({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="border border-[var(--border)] bg-[var(--card)] rounded-md p-6 text-center space-y-2 text-xs">
-      <div className="font-semibold text-sm text-[var(--foreground)]">{title}</div>
+    <div className="border border-[var(--border)] bg-[var(--card)] rounded-md p-6 text-center space-y-2 text-caption">
+      <div className="font-semibold text-section text-[var(--foreground)]">{title}</div>
       <p className="text-[var(--muted-foreground)] max-w-md mx-auto leading-relaxed">{description}</p>
       {action ? <div className="pt-1">{action}</div> : null}
     </div>
@@ -283,12 +283,12 @@ export function ModalShell({
       <div
         ref={panelRef}
         tabIndex={-1}
-        className={`w-full ${maxWidth} bg-[var(--card)] border border-[var(--border-strong)] rounded-md shadow-xl overflow-hidden text-xs`}
+        className={`w-full ${maxWidth} bg-[var(--card)] border border-[var(--border-strong)] rounded-md shadow-xl overflow-hidden text-caption`}
       >
         <div className="px-4 py-2.5 bg-[var(--content)] border-b border-[var(--border)] flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <h2 className="text-sm font-semibold text-[var(--foreground)] truncate">{title}</h2>
-            {subtitle ? <div className="text-[11px] text-[var(--muted-foreground)] truncate">{subtitle}</div> : null}
+            <h2 className="text-section font-semibold text-[var(--foreground)] truncate">{title}</h2>
+            {subtitle ? <div className="text-caption text-[var(--muted-foreground)] truncate">{subtitle}</div> : null}
           </div>
           <button
             type="button"

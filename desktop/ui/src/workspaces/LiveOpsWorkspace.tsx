@@ -660,7 +660,7 @@ export function LiveOpsWorkspace() {
 
       <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
         {/* Workspace Identity Header: Strictly LIVE Real-Investment & Upbit Account */}
-        <div className="shrink-0 h-11 px-3 bg-[var(--content)] border-b border-[var(--border)] flex items-center justify-between gap-2 text-xs">
+        <div className="shrink-0 h-11 px-3 bg-[var(--content)] border-b border-[var(--border)] flex items-center justify-between gap-2 text-caption">
           <div className="flex items-center gap-2 min-w-0">
             <ShieldCheck className="w-4 h-4 text-[var(--primary)] shrink-0" />
             <h1 className="text-section font-semibold truncate">실투자 (Upbit 실계좌 LIVE)</h1>
@@ -698,7 +698,7 @@ export function LiveOpsWorkspace() {
         </div>
 
         {unknownRequestId ? (
-          <div className="shrink-0 px-3 py-1.5 border-b border-[var(--border)] badge-warn flex items-center justify-between gap-2 text-xs">
+          <div className="shrink-0 px-3 py-1.5 border-b border-[var(--border)] badge-warn flex items-center justify-between gap-2 text-caption">
             <span>직전 요청의 서버 반영 여부를 아직 확인하지 못했습니다. 원문 식별자는 근거 패널에 기록되었습니다.</span>
             <button
               type="button"

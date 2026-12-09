@@ -5,9 +5,9 @@ import { CopyableChip, StatusBadge } from './ui/Primitives';
 import { MASKED_PLACEHOLDER } from '@/lib/decimal';
 
 const SECTION = 'space-y-1.5 pt-2 border-t border-[var(--border)]';
-const SECTION_TITLE = 'text-[11px] font-medium text-[var(--muted-foreground)]';
+const SECTION_TITLE = 'text-caption font-medium text-[var(--muted-foreground)]';
 const RAW_BLOCK =
-  'p-2 rounded bg-[var(--background)] border border-[var(--border)] num text-[11px] leading-relaxed select-text whitespace-pre-wrap break-all max-h-48 overflow-auto scroll-thin';
+  'p-2 rounded bg-[var(--background)] border border-[var(--border)] num text-caption leading-relaxed select-text whitespace-pre-wrap break-all max-h-48 overflow-auto scroll-thin';
 
 /** Raw identifiers, enum values and paths of one decision. They appear only in this panel. */
 function DecisionSections({ decision }: { decision: EvidenceDecisionData }) {
@@ -18,9 +18,9 @@ function DecisionSections({ decision }: { decision: EvidenceDecisionData }) {
       <section aria-label="표시 이름 ↔ 조건 원문" className={SECTION}>
         <h3 className={SECTION_TITLE}>표시 이름 ↔ 조건 원문</h3>
         {conditionMappings.length === 0 ? (
-          <p className="text-[11px] text-[var(--muted-foreground)]">조건 기록 없음</p>
+          <p className="text-caption text-[var(--muted-foreground)]">조건 기록 없음</p>
         ) : (
-          <dl className="space-y-1 text-[11px]">
+          <dl className="space-y-1 text-caption">
             {conditionMappings.map((row, index) => (
               <div key={`${row.astPath}-${index}`}>
                 <dt>
@@ -60,7 +60,7 @@ function DecisionSections({ decision }: { decision: EvidenceDecisionData }) {
       <section aria-label="정책 리비전" className={SECTION}>
         <h3 className={SECTION_TITLE}>정책 리비전</h3>
         {policyRevision.reference ? (
-          <dl className="space-y-1 text-[11px]">
+          <dl className="space-y-1 text-caption">
             {Object.entries(policyRevision.reference).map(([key, value]) => (
               <div key={key} className="flex items-center justify-between gap-2">
                 <dt className="text-[var(--muted-foreground)] shrink-0">{key}</dt>
@@ -71,10 +71,10 @@ function DecisionSections({ decision }: { decision: EvidenceDecisionData }) {
             ))}
           </dl>
         ) : (
-          <p className="text-[11px] text-[var(--muted-foreground)]">리비전 참조 없음</p>
+          <p className="text-caption text-[var(--muted-foreground)]">리비전 참조 없음</p>
         )}
         {policyRevision.revision ? (
-          <details className="text-[11px]">
+          <details className="text-caption">
             <summary className="cursor-pointer">정책 정의 원문</summary>
             <pre className={RAW_BLOCK}>{JSON.stringify(policyRevision.revision, null, 2)}</pre>
           </details>
@@ -83,7 +83,7 @@ function DecisionSections({ decision }: { decision: EvidenceDecisionData }) {
 
       <section aria-label="판단 식별" className={SECTION}>
         <h3 className={SECTION_TITLE}>판단 식별</h3>
-        <dl className="space-y-1 text-[11px]">
+        <dl className="space-y-1 text-caption">
           {Object.entries(identification).map(([key, value]) => (
             <div key={key} className="flex items-center justify-between gap-2">
               <dt className="text-[var(--muted-foreground)] shrink-0">{key}</dt>
@@ -120,7 +120,7 @@ export function EvidenceInspector() {
   return (
     <aside
       aria-label="상세 원문 보기"
-      className="w-72 shrink-0 bg-[var(--card)] border-l border-[var(--border)] flex flex-col overflow-hidden text-xs"
+      className="w-72 shrink-0 bg-[var(--card)] border-l border-[var(--border)] flex flex-col overflow-hidden text-caption"
     >
       <div className="shrink-0 px-3 py-2 border-b border-[var(--border)] bg-[var(--content)] flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 font-semibold text-[var(--foreground)]">
@@ -136,14 +136,14 @@ export function EvidenceInspector() {
             전략, 백테스트, 모의투자 또는 실투자 항목을 선택하면 상세 메타데이터와 원본 JSON을
             확인할 수 있습니다.
           </p>
-          <p className="text-[11px] num">단축키: ⌘I (열기/닫기)</p>
+          <p className="text-caption num">단축키: ⌘I (열기/닫기)</p>
         </div>
       ) : (
         <div className="flex-1 overflow-y-auto scroll-thin p-3 space-y-3">
           <div className="space-y-0.5">
             <div className="font-semibold text-[var(--foreground)] break-words">{evidence.title}</div>
             {evidence.subtitle ? (
-              <div className="text-[11px] text-[var(--muted-foreground)] num break-all">
+              <div className="text-caption text-[var(--muted-foreground)] num break-all">
                 {evidence.subtitle}
               </div>
             ) : null}
@@ -174,7 +174,7 @@ export function EvidenceInspector() {
                       : evidence.f08Status.status}
                 </StatusBadge>
               </summary>
-              <div className="mt-2 pt-2 border-t border-[var(--border)] text-[11px] text-[var(--muted-foreground)] leading-snug break-all">
+              <div className="mt-2 pt-2 border-t border-[var(--border)] text-caption text-[var(--muted-foreground)] leading-snug break-all">
                 {evidence.f08Status.detail ?? '원장 회계 일관성 검증 결과입니다.'}
               </div>
             </details>
@@ -182,12 +182,12 @@ export function EvidenceInspector() {
 
           {evidence.immutableIds && evidence.immutableIds.length > 0 ? (
             <div className="space-y-1.5">
-              <div className="text-[11px] font-medium text-[var(--muted-foreground)]">불변 식별자</div>
+              <div className="text-caption font-medium text-[var(--muted-foreground)]">불변 식별자</div>
               <div className="space-y-1">
                 {evidence.immutableIds.map((item) => (
                   <div
                     key={`${item.label}-${item.value}`}
-                    className="flex items-center justify-between gap-2 text-[11px]"
+                    className="flex items-center justify-between gap-2 text-caption"
                   >
                     <span className="text-[var(--muted-foreground)] shrink-0">{item.label}</span>
                     <CopyableChip value={item.value} truncateChars={20} />
@@ -199,14 +199,14 @@ export function EvidenceInspector() {
 
           {evidence.digests && evidence.digests.length > 0 ? (
             <div className="space-y-1.5 pt-2 border-t border-[var(--border)]">
-              <div className="text-[11px] font-medium text-[var(--muted-foreground)]">
+              <div className="text-caption font-medium text-[var(--muted-foreground)]">
                 SHA-256 다이제스트
               </div>
               <div className="space-y-1">
                 {evidence.digests.map((item) => (
                   <div
                     key={`${item.label}-${item.value}`}
-                    className="flex items-center justify-between gap-2 text-[11px]"
+                    className="flex items-center justify-between gap-2 text-caption"
                   >
                     <span className="text-[var(--muted-foreground)] shrink-0">{item.label}</span>
                     <CopyableChip value={item.value} truncateChars={16} />
@@ -218,8 +218,8 @@ export function EvidenceInspector() {
 
           {evidence.costBreakdown && evidence.costBreakdown.length > 0 ? (
             <div className="space-y-1 pt-2 border-t border-[var(--border)]">
-              <div className="text-[11px] font-medium text-[var(--muted-foreground)]">비용 · 회계</div>
-              <div className="p-2 rounded bg-[var(--background)] border border-[var(--border)] space-y-1 text-[11px]">
+              <div className="text-caption font-medium text-[var(--muted-foreground)]">비용 · 회계</div>
+              <div className="p-2 rounded bg-[var(--background)] border border-[var(--border)] space-y-1 text-caption">
                 {evidence.costBreakdown.map((row) => (
                   <div key={row.label} className="flex items-center justify-between gap-2">
                     <span className="text-[var(--muted-foreground)]">{row.label}</span>
@@ -234,11 +234,11 @@ export function EvidenceInspector() {
 
           <div className="pt-2 border-t border-[var(--border)] space-y-1.5">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-medium text-[var(--muted-foreground)]">원본 JSON</span>
+              <span className="text-caption font-medium text-[var(--muted-foreground)]">원본 JSON</span>
               <button
                 type="button"
                 onClick={() => void handleCopyJson()}
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] text-[11px]"
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] text-caption"
               >
                 {copiedJson ? (
                   <>
@@ -253,7 +253,7 @@ export function EvidenceInspector() {
                 )}
               </button>
             </div>
-            <pre className="p-2.5 rounded bg-[var(--background)] border border-[var(--border)] num text-[11px] leading-relaxed overflow-x-auto max-h-72 scroll-thin select-text whitespace-pre-wrap break-all">
+            <pre className="p-2.5 rounded bg-[var(--background)] border border-[var(--border)] num text-caption leading-relaxed overflow-x-auto max-h-72 scroll-thin select-text whitespace-pre-wrap break-all">
               {jsonText}
             </pre>
           </div>

@@ -206,7 +206,7 @@ export function CommandPaletteModal() {
         if (e.target === e.currentTarget) setCommandPaletteOpen(false);
       }}
     >
-      <div className="w-full max-w-lg bg-[var(--card)] border border-[var(--border-strong)] rounded-md shadow-xl overflow-hidden text-xs">
+      <div className="w-full max-w-lg bg-[var(--card)] border border-[var(--border-strong)] rounded-md shadow-xl overflow-hidden text-caption">
         <div className="px-3 py-2.5 border-b border-[var(--border)] flex items-center gap-2">
           <Search className="w-4 h-4 text-[var(--muted-foreground)] shrink-0" strokeWidth={1.6} />
           <input
@@ -230,7 +230,7 @@ export function CommandPaletteModal() {
               }
             }}
             placeholder="워크스페이스, 실투자 세션, 전략, 백테스트, 제어 명령 검색..."
-            className="flex-1 bg-transparent text-[var(--foreground)] placeholder-[var(--muted-foreground)] text-sm focus:outline-none"
+            className="flex-1 bg-transparent text-[var(--foreground)] placeholder-[var(--muted-foreground)] text-section focus:outline-none"
           />
           <kbd className="num px-1.5 py-0.5 rounded border border-[var(--border)] text-[var(--muted-foreground)]">
             ESC
@@ -257,7 +257,7 @@ export function CommandPaletteModal() {
                   <StatusBadge tone="muted">{item.group}</StatusBadge>
                   <span className="truncate">{item.label}</span>
                 </div>
-                <span className="num text-[11px] text-[var(--muted-foreground)] shrink-0">
+                <span className="num text-caption text-[var(--muted-foreground)] shrink-0">
                   {item.hint}
                 </span>
               </button>

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { RefreshCw } from 'lucide-react';
-import { formatUtcShort, makeRequestId } from '@/lib/decimal';
+import { formatClock, makeRequestId } from '@/lib/decimal';
 import { labelOfTradingControlState } from '@/lib/liveops/labels';
 import { tradingControlStatusQuery } from '@/lib/liveops/queries';
 import { useWorkbench } from '@/state/workbench';
@@ -117,7 +117,7 @@ export function EmergencyStopModal() {
                 <button
                   type="button"
                   onClick={() => void refetch()}
-                  className="h-6 px-2 rounded border border-[var(--border)] bg-[var(--card)] inline-flex items-center gap-1 text-[11px]"
+                  className="h-6 px-2 rounded border border-[var(--border)] bg-[var(--card)] inline-flex items-center gap-1 text-caption"
                 >
                   <RefreshCw className={`w-3 h-3 ${statusQuery.isFetching ? 'animate-spin' : ''}`} />
                   <span>갱신</span>
@@ -125,7 +125,7 @@ export function EmergencyStopModal() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-1.5 text-[11px] num">
+            <div className="grid grid-cols-2 gap-1.5 text-caption num">
               <div className="flex justify-between">
                 <span className="font-sans text-[var(--muted-foreground)]">제어 상태</span>
                 <span>{status ? labelOfTradingControlState(status.state) : '—'}</span>
@@ -140,12 +140,12 @@ export function EmergencyStopModal() {
               </div>
               <div className="flex justify-between">
                 <span className="font-sans text-[var(--muted-foreground)]">관측 시각</span>
-                <span>{formatUtcShort(status?.observed_at_utc)}</span>
+                <span>{formatClock(status?.observed_at_utc)}</span>
               </div>
             </div>
           </div>
 
-          <p className="text-[13px] leading-relaxed">
+          <p className="text-body leading-relaxed">
             긴급 정지의 효과는 <strong>신규 주문 승인 차단뿐</strong>입니다. 이미 제출된 미체결 주문을 취소하지
             않고, 보유 자산을 청산하지 않습니다.
           </p>
@@ -158,7 +158,7 @@ export function EmergencyStopModal() {
               onChange={(e) => setAcknowledged(e.target.checked)}
               className="mt-0.5 accent-[var(--authority-estop-bg)]"
             />
-            <span className="text-[11px] leading-snug text-[var(--foreground)]">
+            <span className="text-caption leading-snug text-[var(--foreground)]">
               긴급 정지가 신규 주문 승인만 차단하며 기존 주문 취소나 보유 자산 청산을 하지 않음을 확인했습니다.
             </span>
           </label>

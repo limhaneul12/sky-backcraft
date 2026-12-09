@@ -88,7 +88,7 @@ export function Tabs<Id extends string = string>({
             data-active={selected}
             onClick={() => onChange(item.id)}
             onKeyDown={(event) => handleKeyDown(event, item.id)}
-            className="tab-btn px-3 border-b-2 border-transparent text-[13px] whitespace-nowrap text-[var(--muted-foreground)] hover:text-[var(--foreground)] disabled:opacity-40"
+            className="tab-btn px-3 border-b-2 border-transparent text-body whitespace-nowrap text-[var(--muted-foreground)] hover:text-[var(--foreground)] disabled:opacity-40"
           >
             {item.label}
           </button>

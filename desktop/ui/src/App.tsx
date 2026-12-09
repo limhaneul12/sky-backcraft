@@ -92,7 +92,7 @@ function WorkbenchShell() {
           {toasts.map((t) => (
             <div
               key={t.id}
-              className={`px-3.5 py-2.5 rounded-md border shadow-xl text-xs pointer-events-auto flex items-start justify-between gap-3 bg-[var(--card)] ${
+              className={`px-3.5 py-2.5 rounded-md border shadow-xl text-caption pointer-events-auto flex items-start justify-between gap-3 bg-[var(--card)] ${
                 t.tone === 'ok'
                   ? 'border-[var(--success)]/70 text-[var(--foreground)]'
                   : t.tone === 'warn'

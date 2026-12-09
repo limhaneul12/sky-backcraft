@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { RefreshCw, ShieldAlert } from 'lucide-react';
-import { formatUtcShort, makeRequestId } from '@/lib/decimal';
+import { formatClock, makeRequestId } from '@/lib/decimal';
 import { useWorkbench } from '@/state/workbench';
 import { ErrorBanner, ModalShell, StatusBadge } from './ui/Primitives';
 
@@ -127,7 +127,7 @@ export function LiveSendModal() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-2 text-[11px] num">
+            <div className="grid grid-cols-2 gap-2 text-caption num">
               <div className="flex justify-between">
                 <span className="font-sans text-[var(--muted-foreground)]">게이트 가용</span>
                 <span>{status ? (status.live_order_control_available ? 'AVAILABLE' : 'DISABLED') : '—'}</span>
@@ -148,12 +148,12 @@ export function LiveSendModal() {
               </div>
               <div className="flex justify-between">
                 <span className="font-sans text-[var(--muted-foreground)]">관측 시각</span>
-                <span>{formatUtcShort(status?.observed_at_utc)}</span>
+                <span>{formatClock(status?.observed_at_utc)}</span>
               </div>
             </div>
           </div>
 
-          <div className="p-2.5 rounded border border-[var(--warning)]/40 bg-[var(--warning)]/10 text-[11px] space-y-1">
+          <div className="p-2.5 rounded border border-[var(--warning)]/40 bg-[var(--warning)]/10 text-caption space-y-1">
             <div className="flex items-center gap-1.5 font-semibold text-[var(--warning)]">
               <ShieldAlert className="w-3.5 h-3.5" strokeWidth={1.75} />
               <span>안전 계약 고지</span>
@@ -165,7 +165,7 @@ export function LiveSendModal() {
           </div>
 
           {uncertainRequestId ? (
-            <div className="p-2.5 rounded badge-warn space-y-1.5 text-[11px]">
+            <div className="p-2.5 rounded badge-warn space-y-1.5 text-caption">
               <div className="font-semibold">미확인 응답 영수증 재조회 필요</div>
               <div className="num">request_id: {uncertainRequestId}</div>
               <button
@@ -181,7 +181,7 @@ export function LiveSendModal() {
 
           {!status?.live_trading_enabled ? (
             <div className="space-y-2 pt-1">
-              <label className="block text-[11px] text-[var(--muted-foreground)]">
+              <label className="block text-caption text-[var(--muted-foreground)]">
                 활성화하려면 정확히{' '}
                 <code className="num text-[var(--error)] font-semibold">{REQUIRED_CONFIRMATION}</code>
                 를 입력하세요:
@@ -191,7 +191,7 @@ export function LiveSendModal() {
                 value={confirmationInput}
                 onChange={(e) => setConfirmationInput(e.target.value)}
                 placeholder={REQUIRED_CONFIRMATION}
-                className="control-field w-full h-8 px-2.5 num text-xs"
+                className="control-field w-full h-8 px-2.5 num text-caption"
               />
               <button
                 type="button"
