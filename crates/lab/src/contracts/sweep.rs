@@ -409,7 +409,7 @@ fn research_report(
         revision_id: PolicyRevisionId::from_seed(&format!("sweep-preflight:{placeholder_digest}")),
         definition_digest: placeholder_digest,
     }];
-    let suite = crate::research::plan_suite_shape(
+    let suite = super::plan_suite_shape(
         &ResearchSuiteRequest {
             request_id: super::RequestId::from_seed("sweep-preflight"),
             template: experiment,

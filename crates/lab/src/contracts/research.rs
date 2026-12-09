@@ -2,12 +2,14 @@
 
 use super::{
     AttemptId, BasisPoints, ContentHash, CostPolicy, ExperimentSpec, FailureRecord,
-    FrozenPolicyRevision, JobId, MarketId, MetricValue, ModelId, ModelStatus, PlanId,
-    PolicyRevisionRef, QuoteAmount, RequestId, RunId, SignedAmount, SuiteCaseId, SuiteId, UtcRange,
-    UtcTimestamp,
+    FrozenPolicyRevision, JobId, LabError, MAX_RUN_EVENTS, MarketId, MetricValue, ModelId,
+    ModelStatus, PlanId, PolicyRevisionRef, QuoteAmount, RequestId, RunId, SignedAmount,
+    SuiteCaseId, SuiteId, UtcRange, UtcTimestamp,
 };
+use chrono::Duration;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 pub const MAX_SUITE_RUNS: usize = 64;
 pub const MAX_SUITE_CELLS: usize = 256;
@@ -318,4 +320,453 @@ pub struct SuitePlanReport {
     pub admission: SuitePlanAdmission,
     pub suggestions: Vec<String>,
     pub notes: Vec<String>,
+}
+
+/// Conservative uncompressed byte estimate per planned ledger fact; sealed
+/// chunks compress well below it. Storage stays an estimate, never a cap.
+pub const PLANNED_BYTES_PER_EVENT: u64 = 400;
+
+/// Constant-size resource geometry for a hypothetical candidate count. The
+/// caller supplies a structurally valid suite template; no policy references
+/// are allocated for the override count.
+pub(crate) struct SuitePlanShape {
+    pub candidates: u64,
+    pub markets: u64,
+    pub folds: u64,
+    pub cost_scenarios: u64,
+    pub planned_runs: u64,
+    pub comparison_cells: u64,
+    pub estimated_model_events: u64,
+    pub estimated_run_events: u64,
+    pub estimated_storage_bytes: u64,
+    pub admission: crate::contracts::SuitePlanAdmission,
+    pub suggestions: Vec<String>,
+    pub notes: Vec<String>,
+    pub estimates_saturated: bool,
+}
+
+/// Reuse the suite planner formulas with a candidate cardinality override.
+///
+/// # Errors
+/// Returns validation or checked range arithmetic failures. Multiplicative
+/// cardinality overflow is represented by saturated estimates and rejection.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one read-only admission pass mirrors every create-time limit formula"
+)]
+pub(crate) fn plan_suite_shape(
+    request: &ResearchSuiteRequest,
+    candidates: u64,
+) -> Result<SuitePlanShape, LabError> {
+    use crate::contracts::{SuitePlanAdmission, SuitePlanLimitKind, SuitePlanViolation};
+    let invalid = |message: String| {
+        Ok(SuitePlanShape {
+            candidates: 0,
+            markets: 0,
+            folds: 0,
+            cost_scenarios: 0,
+            planned_runs: 0,
+            comparison_cells: 0,
+            estimated_model_events: 0,
+            estimated_run_events: 0,
+            estimated_storage_bytes: 0,
+            admission: SuitePlanAdmission::Invalid { message },
+            suggestions: Vec::new(),
+            notes: Vec::new(),
+            estimates_saturated: false,
+        })
+    };
+    if let Err(error) = request.template.validate() {
+        return invalid(failure_message(&error));
+    }
+    if request.template.costs.dynamic.is_some() {
+        return invalid(
+            "cost sweep is not supported with a dynamic cost model; sweep the fixed model or omit the sweep"
+                .into(),
+        );
+    }
+    if request.template.schema_version != "3.0"
+        || request.template.causal_execution
+            != Some(crate::contracts::CausalExecutionPolicy::DeclaredPolicyWarmup)
+        || request.template.pit_policy != crate::contracts::PitPolicy::StrictPit
+    {
+        return invalid("research suites require v3 declared-policy warmup and STRICT_PIT".into());
+    }
+    let fees = &request.cost_sweep.fee_bps;
+    let slippages = &request.cost_sweep.slippage_bps;
+    if fees.is_empty() || slippages.is_empty() {
+        return invalid("cost sweep axes must both be nonempty".into());
+    }
+    if fees
+        .iter()
+        .map(|value| value.get())
+        .collect::<BTreeSet<_>>()
+        .len()
+        != fees.len()
+        || slippages
+            .iter()
+            .map(|value| value.get())
+            .collect::<BTreeSet<_>>()
+            .len()
+            != slippages.len()
+    {
+        return invalid("cost sweep axes must not contain duplicates".into());
+    }
+    let scenario_count = checked_u64_product(&[
+        u64::try_from(fees.len())
+            .map_err(|_| LabError::ResourceLimit("fee scenario count exceeds u64".into()))?,
+        u64::try_from(slippages.len())
+            .map_err(|_| LabError::ResourceLimit("slippage scenario count exceeds u64".into()))?,
+    ]);
+    let markets = u64::try_from(request.template.markets.len())
+        .map_err(|_| LabError::ResourceLimit("market count exceeds u64".into()))?;
+    let mut violations = Vec::new();
+    if scenario_count.value > u64::try_from(MAX_SUITE_SCENARIOS).unwrap_or(u64::MAX) {
+        violations.push(SuitePlanViolation {
+            item: SuitePlanLimitKind::SuiteScenarios,
+            requested: scenario_count.value,
+            allowed: u64::try_from(MAX_SUITE_SCENARIOS).unwrap_or(u64::MAX),
+        });
+    }
+    let folds = match request.design {
+        crate::contracts::ResearchDesign::Batch => 0_u64,
+        crate::contracts::ResearchDesign::WalkForward {
+            selection_bars,
+            evaluation_bars,
+            step_bars,
+            embargo_bars,
+        } => {
+            if selection_bars == 0 || evaluation_bars == 0 || step_bars < evaluation_bars {
+                return invalid(
+                    "walk-forward requires positive selection/evaluation and step >= evaluation bars"
+                        .into(),
+                );
+            }
+            let bars = u64::try_from(
+                request
+                    .template
+                    .range
+                    .bars(request.template.decision_interval)
+                    .map_err(|error| {
+                        LabError::InvalidConfig(format!("decision bar count: {error}"))
+                    })?,
+            )
+            .map_err(|_| LabError::ResourceLimit("decision bar count overflow".into()))?;
+            let span =
+                u64::from(selection_bars) + u64::from(embargo_bars) + u64::from(evaluation_bars);
+            if bars < span {
+                return invalid("walk-forward range yields no complete fold".into());
+            }
+            let step = u64::from(step_bars);
+            let count = (bars - span) / step + 1;
+            if count > u64::try_from(MAX_SUITE_FOLDS).unwrap_or(u64::MAX) {
+                violations.push(SuitePlanViolation {
+                    item: SuitePlanLimitKind::SuiteFolds,
+                    requested: count,
+                    allowed: u64::try_from(MAX_SUITE_FOLDS).unwrap_or(u64::MAX),
+                });
+            }
+            count
+        }
+    };
+    let (runs, cells) = match request.design {
+        crate::contracts::ResearchDesign::Batch => (
+            CheckedEstimate::exact(scenario_count.value),
+            checked_u64_product(&[scenario_count.value, candidates, markets]),
+        ),
+        crate::contracts::ResearchDesign::WalkForward { .. } => {
+            let candidate_and_winner = candidates.checked_add(1);
+            (
+                checked_u64_product(&[folds, scenario_count.value, 2]),
+                candidate_and_winner.map_or(CheckedEstimate::saturated(), |count| {
+                    checked_u64_product(&[folds, scenario_count.value, markets, count])
+                }),
+            )
+        }
+    };
+    let runs_limit = u64::try_from(MAX_SUITE_RUNS).unwrap_or(u64::MAX);
+    let cells_limit = u64::try_from(MAX_SUITE_CELLS).unwrap_or(u64::MAX);
+    if runs.value > runs_limit {
+        violations.push(SuitePlanViolation {
+            item: SuitePlanLimitKind::SuiteRuns,
+            requested: runs.value,
+            allowed: runs_limit,
+        });
+    }
+    if cells.value > cells_limit {
+        violations.push(SuitePlanViolation {
+            item: SuitePlanLimitKind::SuiteCells,
+            requested: cells.value,
+            allowed: cells_limit,
+        });
+    }
+    // Event estimate mirrors estimate_suite_events without failing on excess.
+    let per_model_events = |range: UtcRange| -> Result<u64, LabError> {
+        let decision_bars = u64::try_from(
+            range
+                .bars(request.template.decision_interval)
+                .map_err(|error| LabError::InvalidConfig(format!("decision bar count: {error}")))?,
+        )
+        .map_err(|_| LabError::ResourceLimit("decision bar count overflow".into()))?;
+        let execution_bars = u64::try_from(
+            range
+                .bars(request.template.execution_resolution)
+                .map_err(|error| {
+                    LabError::InvalidConfig(format!("execution bar count: {error}"))
+                })?,
+        )
+        .map_err(|_| LabError::ResourceLimit("execution bar count overflow".into()))?;
+        decision_bars
+            .checked_mul(12)
+            .and_then(|value| value.checked_add(execution_bars))
+            .ok_or_else(|| LabError::ResourceLimit("model event estimate overflow".into()))
+    };
+    let event_limit = u64::try_from(MAX_RUN_EVENTS).unwrap_or(u64::MAX);
+    let event_result = match request.design {
+        crate::contracts::ResearchDesign::Batch => {
+            let models = checked_u64_product(&[candidates, markets, scenario_count.value]);
+            checked_u64_product(&[per_model_events(request.template.range)?, models.value])
+                .with_saturation(models.saturated)
+        }
+        crate::contracts::ResearchDesign::WalkForward {
+            selection_bars,
+            evaluation_bars,
+            ..
+        } => {
+            // Every fold repeats the same selection/evaluation shape.
+            let start = request.template.range.start();
+            let interval = request.template.decision_interval.duration();
+            let selection_models =
+                checked_u64_product(&[candidates, markets, scenario_count.value]);
+            let evaluation_models = checked_u64_product(&[markets, scenario_count.value]);
+            let selection_events = checked_u64_product(&[
+                per_model_events(sub_range(start, selection_bars, interval)?)?,
+                selection_models.value,
+            ])
+            .with_saturation(selection_models.saturated);
+            let evaluation_events = checked_u64_product(&[
+                per_model_events(sub_range(start, evaluation_bars, interval)?)?,
+                evaluation_models.value,
+            ])
+            .with_saturation(evaluation_models.saturated);
+            checked_u64_sum(selection_events, evaluation_events).and_then_product(folds)
+        }
+    };
+    if event_result.value > event_limit {
+        violations.push(SuitePlanViolation {
+            item: SuitePlanLimitKind::RunEvents,
+            requested: event_result.value,
+            allowed: event_limit,
+        });
+    }
+    let admission = if violations.is_empty() {
+        SuitePlanAdmission::Admitted
+    } else {
+        SuitePlanAdmission::Rejected {
+            violations: violations.clone(),
+        }
+    };
+    let suggestions = reduction_suggestions(request, candidates, &violations);
+    let mut notes = vec![
+        "planner is read-only; create additionally checks policy revisions exist and stay unchanged"
+            .to_string(),
+    ];
+    let storage_estimate = checked_u64_product(&[event_result.value, PLANNED_BYTES_PER_EVENT])
+        .with_saturation(event_result.saturated);
+    let estimates_saturated = scenario_count.saturated
+        || runs.saturated
+        || cells.saturated
+        || event_result.saturated
+        || storage_estimate.saturated;
+    if estimates_saturated {
+        notes.push(
+            "checked resource arithmetic overflowed; saturated estimates are u64::MAX".into(),
+        );
+    } else if event_result.value >= event_limit {
+        notes.push("event estimate saturates the aggregate bound; treat the number as an order of magnitude".into());
+    }
+    Ok(SuitePlanShape {
+        candidates,
+        markets,
+        folds,
+        cost_scenarios: scenario_count.value,
+        planned_runs: runs.value,
+        comparison_cells: cells.value,
+        estimated_model_events: per_model_events(request.template.range)?,
+        estimated_run_events: event_result.value,
+        estimated_storage_bytes: storage_estimate.value,
+        admission,
+        suggestions,
+        notes,
+        estimates_saturated,
+    })
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CheckedEstimate {
+    value: u64,
+    saturated: bool,
+}
+
+impl CheckedEstimate {
+    const fn exact(value: u64) -> Self {
+        Self {
+            value,
+            saturated: false,
+        }
+    }
+
+    const fn saturated() -> Self {
+        Self {
+            value: u64::MAX,
+            saturated: true,
+        }
+    }
+
+    const fn with_saturation(mut self, saturated: bool) -> Self {
+        self.saturated |= saturated;
+        self
+    }
+
+    fn and_then_product(self, factor: u64) -> Self {
+        checked_u64_product(&[self.value, factor]).with_saturation(self.saturated)
+    }
+}
+
+fn checked_u64_product(values: &[u64]) -> CheckedEstimate {
+    values
+        .iter()
+        .try_fold(1_u64, |product, value| product.checked_mul(*value))
+        .map_or_else(CheckedEstimate::saturated, CheckedEstimate::exact)
+}
+
+fn checked_u64_sum(left: CheckedEstimate, right: CheckedEstimate) -> CheckedEstimate {
+    left.value
+        .checked_add(right.value)
+        .map_or_else(CheckedEstimate::saturated, CheckedEstimate::exact)
+        .with_saturation(left.saturated || right.saturated)
+}
+
+/// Range covering `bars` decision bars from `start`.
+/// # Errors
+/// Rejects range construction failures.
+fn sub_range(
+    start: crate::contracts::UtcTimestamp,
+    bars: u32,
+    interval: chrono::Duration,
+) -> Result<UtcRange, LabError> {
+    let end = add_bars(start, bars, interval)?;
+    UtcRange::new(start, end)
+}
+
+fn failure_message(error: &LabError) -> String {
+    error.to_string().chars().take(300).collect()
+}
+
+/// Deterministic reduction proposals for a rejected plan; every suggestion
+/// states whether it changes the research meaning.
+#[must_use]
+fn reduction_suggestions(
+    request: &ResearchSuiteRequest,
+    candidate_count: u64,
+    violations: &[crate::contracts::SuitePlanViolation],
+) -> Vec<String> {
+    use crate::contracts::SuitePlanLimitKind;
+    let mut suggestions = Vec::new();
+    let markets = request.template.markets.len().max(1);
+    let candidates = candidate_count.max(1);
+    for violation in violations {
+        match violation.item {
+            SuitePlanLimitKind::SuiteScenarios => {
+                suggestions.push(format!(
+                    "reduce the cost sweep to fee_bps x slippage_bps <= {MAX_SUITE_SCENARIOS} scenarios"
+                ));
+                suggestions.push(
+                    "warning: splitting cost scenarios changes per-candidate selection aggregates"
+                        .to_string(),
+                );
+            }
+            SuitePlanLimitKind::SuiteFolds => {
+                suggestions
+                    .push("increase step_bars so fewer folds cover the evaluation range".into());
+                suggestions.push(
+                    "warning: changing folds changes the out-of-sample partition; keep fold windows fixed once selected"
+                        .to_string(),
+                );
+            }
+            SuitePlanLimitKind::SuiteRuns => {
+                suggestions.push(
+                    "reduce cost scenarios or increase step_bars; runs = folds x scenarios x 2"
+                        .to_string(),
+                );
+            }
+            SuitePlanLimitKind::SuiteCells => {
+                let per_market = violation
+                    .requested
+                    .checked_div(u64::try_from(markets).unwrap_or(u64::MAX))
+                    .unwrap_or(u64::MAX);
+                let max_markets = violation
+                    .allowed
+                    .checked_div(per_market.max(1))
+                    .unwrap_or(1);
+                if max_markets >= 1
+                    && markets > 1
+                    && max_markets < u64::try_from(markets).unwrap_or(u64::MAX)
+                {
+                    suggestions.push(format!(
+                        "split markets into separate suites (at most {max_markets} market(s) per suite); per-market selection semantics are preserved"
+                    ));
+                }
+                let per_candidate = violation
+                    .requested
+                    .checked_div(candidates)
+                    .unwrap_or(u64::MAX);
+                let max_candidates = violation
+                    .allowed
+                    .checked_div(per_candidate.max(1))
+                    .unwrap_or(1);
+                if max_candidates < candidates && max_candidates >= 1 {
+                    suggestions.push(format!(
+                        "split candidates into batches of at most {max_candidates}; compare batches only on identical evaluation windows"
+                    ));
+                    if matches!(
+                        request.design,
+                        crate::contracts::ResearchDesign::WalkForward { .. }
+                    ) {
+                        suggestions.push(
+                            "warning: candidate batches select winners independently; cross-batch ranking changes the research meaning"
+                                .to_string(),
+                        );
+                    }
+                }
+                suggestions.push(
+                    "reduce cost scenarios; warning: scenario splits change selection aggregates"
+                        .to_string(),
+                );
+            }
+            SuitePlanLimitKind::RunEvents => {
+                suggestions.push(format!(
+                    "shorten the evaluation range or coarsen decision/execution intervals; allowed aggregate events = {MAX_RUN_EVENTS}"
+                ));
+                suggestions.push("reduce markets, candidates or cost scenarios".into());
+            }
+        }
+    }
+    suggestions
+}
+
+pub(crate) fn add_bars(
+    start: crate::contracts::UtcTimestamp,
+    bars: u32,
+    duration: Duration,
+) -> Result<crate::contracts::UtcTimestamp, LabError> {
+    let seconds = duration
+        .num_seconds()
+        .checked_mul(i64::from(bars))
+        .ok_or_else(|| LabError::ResourceLimit("walk-forward duration overflow".into()))?;
+    start
+        .0
+        .checked_add_signed(Duration::seconds(seconds))
+        .map(crate::contracts::UtcTimestamp)
+        .ok_or_else(|| LabError::ResourceLimit("walk-forward timestamp overflow".into()))
 }

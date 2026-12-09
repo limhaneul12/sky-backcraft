@@ -1,15 +1,103 @@
 //! Bounded policy authoring and immutable execution-history JSON interfaces.
 use super::{
-    AttemptId, CandleInterval, ContentHash, JobId, JobStatus, PlanId, PolicyDefinition, PolicyId,
-    PolicyOrigin, PolicyRevisionId, PolicyRevisionRef, RequestId, RunId, StrategyKind,
+    AttemptId, CandleInterval, ContentHash, JobId, JobStatus, MarketId, PlanId,
+    PolicyConditionRole, PolicyDefinition, PolicyId, PolicyOrigin, PolicyRevisionId,
+    PolicyRevisionRef, PolicySignalExpiry, PolicyStateScope, RequestId, RunId, StrategyKind,
     StrategySpec, UtcTimestamp,
-};
-pub use crate::policy_compiler::{
-    CompactIndicatorSpec, CompactPolicySpec, CompactRuleSpec, CompactStateSpec, CompiledAstMetrics,
-    CompiledSourceWarmup, PolicyCompilePreviewReport, PolicyStaticWarning,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+/// Compact indicator specification using expression syntax such as
+/// `ema(close, 20, interval=h1)` or `rsi(14, market=KRW-BTC)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CompactIndicatorSpec {
+    pub id: String,
+    pub expr: String,
+}
+
+/// Compact state slot specification with a numeric expression for `next`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CompactStateSpec {
+    pub id: String,
+    pub initial: f64,
+    #[serde(default)]
+    pub scope: PolicyStateScope,
+    pub next: String,
+}
+
+/// Compact ordered rule specification with optional semantic condition role.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CompactRuleSpec {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<PolicyConditionRole>,
+    pub when: String,
+    pub target: String,
+}
+
+/// Compact Policy DSL specification compiled into a canonical [`PolicyDefinition`].
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CompactPolicySpec {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub indicators: Vec<CompactIndicatorSpec>,
+    #[serde(default)]
+    pub states: Vec<CompactStateSpec>,
+    pub rules: Vec<CompactRuleSpec>,
+    pub fallback: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal_expiry: Option<PolicySignalExpiry>,
+}
+
+/// Exact structural AST metrics computed over the compiled rules program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CompiledAstMetrics {
+    pub node_count: usize,
+    pub max_depth: usize,
+    pub indicator_count: usize,
+    pub state_count: usize,
+    pub rule_count: usize,
+    pub window_slots: usize,
+}
+
+/// Required completed-bar warmup for one source candle stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CompiledSourceWarmup {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_market: Option<MarketId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_interval: Option<CandleInterval>,
+    pub warmup_bars: usize,
+}
+
+/// Non-fatal static analysis finding detected on a compiled rules policy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyStaticWarning {
+    pub code: String,
+    pub path: String,
+    pub message: String,
+}
+
+/// Compiled canonical policy definition plus digest, AST metrics, warmup, and lint warnings.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyCompilePreviewReport {
+    pub definition: PolicyDefinition,
+    pub definition_digest: ContentHash,
+    pub ast_metrics: CompiledAstMetrics,
+    pub required_warmup: Vec<CompiledSourceWarmup>,
+    pub static_warnings: Vec<PolicyStaticWarning>,
+}
 
 /// Pure compile-and-lint preview request for a compact policy DSL specification.
 ///

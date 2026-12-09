@@ -33,6 +33,22 @@ impl LabError {
     }
 }
 
+/// The prefix of `LabError::InsufficientWarmup` messages for a candidate the saved PAPER
+/// session's pre-start history cannot warm; the actionable hint keys on it.
+pub(crate) const CANDIDATE_WARMUP_PREFIX: &str = "candidate policy ";
+
+impl LabError {
+    /// A shadow candidate that a session running it could not have warmed by its start.
+    pub(crate) fn paper_shadow_candidate_warmup(detail: &str) -> Self {
+        Self::InsufficientWarmup(format!("{CANDIDATE_WARMUP_PREFIX}{detail}"))
+    }
+
+    /// Whether this is [`Self::paper_shadow_candidate_warmup`].
+    pub(crate) fn is_paper_shadow_candidate_warmup(&self) -> bool {
+        matches!(self, Self::InsufficientWarmup(message) if message.starts_with(CANDIDATE_WARMUP_PREFIX))
+    }
+}
+
 struct HintTemplate {
     error_code: &'static str,
     retryable: bool,

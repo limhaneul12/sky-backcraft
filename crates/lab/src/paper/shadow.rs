@@ -50,22 +50,6 @@ pub(crate) struct PaperShadowInput {
     pub(crate) reconcile_read_bounds: BTreeMap<u64, UtcTimestamp>,
 }
 
-/// The prefix of `LabError::InsufficientWarmup` messages for a candidate the saved PAPER
-/// session's pre-start history cannot warm; the actionable hint keys on it.
-pub(crate) const CANDIDATE_WARMUP_PREFIX: &str = "candidate policy ";
-
-impl LabError {
-    /// A shadow candidate that a session running it could not have warmed by its start.
-    pub(crate) fn paper_shadow_candidate_warmup(detail: &str) -> Self {
-        Self::InsufficientWarmup(format!("{CANDIDATE_WARMUP_PREFIX}{detail}"))
-    }
-
-    /// Whether this is [`Self::paper_shadow_candidate_warmup`].
-    pub(crate) fn is_paper_shadow_candidate_warmup(&self) -> bool {
-        matches!(self, Self::InsufficientWarmup(message) if message.starts_with(CANDIDATE_WARMUP_PREFIX))
-    }
-}
-
 /// For each saved decision event (keyed by its sequence), the latest time the read that
 /// processed it provably reached: its processed time (`now`, captured before the poll fetched)
 /// or, if later, the persistence time of its decision bar or of an earlier decision bar processed
