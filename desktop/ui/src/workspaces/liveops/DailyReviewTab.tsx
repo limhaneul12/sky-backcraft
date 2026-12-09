@@ -7,13 +7,14 @@ import type {
   AutomationSessionMode,
   DecimalString,
 } from '@/lib/contracts';
-import { formatUtcShort } from '@/lib/decimal';
+import { formatClock } from '@/lib/decimal';
 import {
   labelOfAlexandriaFlag,
   labelOfBaselineSource,
   labelOfBaselineVerificationState,
   labelOfBlockReason,
   labelOfDebriefCompleteness,
+  labelOfDebriefUnavailable,
   labelOfRegimeStatus,
 } from '@/lib/liveops/labels';
 import { MoneyValue } from '@/components/ui/Primitives';
@@ -50,7 +51,7 @@ function Money({ label, value, pnl = false }: { label: string; value: DecimalStr
 function Column({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <section className="min-w-0 px-3 py-2">
-      <h3 className="text-[13px] font-semibold mb-1">{title}</h3>
+      <h3 className="text-section font-semibold mb-1">{title}</h3>
       {children}
     </section>
   );
@@ -155,8 +156,8 @@ export function DailyReviewTab({
 }) {
   const regimeLabel = regime?.observation?.label ?? regime?.observation?.regime;
   return (
-    <div className="text-[13px]">
-      <div className="h-8 px-3 flex items-center gap-3 border-b border-[var(--border)]">
+    <div className="text-body">
+      <div className="h-9 px-3 flex items-center gap-3 border-b border-[var(--border)]">
         <label className="flex items-center gap-2">
           <span className="text-[var(--muted-foreground)]">복기 일자 (KST)</span>
           <input
@@ -169,7 +170,7 @@ export function DailyReviewTab({
         <span>{labelOfDebriefCompleteness(debrief?.completeness)}</span>
         <span className="ml-auto truncate text-[var(--muted-foreground)]">
           시장 국면: {regimeLabel ? (REGIME_LABELS[regimeLabel] ?? '미분류') : '—'} · {labelOfRegimeStatus(regime?.status)}
-          {regime?.source_cutoff_utc ? ` · 기준 ${formatUtcShort(regime.source_cutoff_utc)}` : ''}
+          {regime?.source_cutoff_utc ? ` · 기준 ${formatClock(regime.source_cutoff_utc)}` : ''}
         </span>
       </div>
 
@@ -204,12 +205,31 @@ export function DailyReviewTab({
 
       <div className="px-3 py-2 border-t border-[var(--border)] space-y-1">
         {debrief?.unavailable_reasons.length ? (
-          <p className="text-[var(--warning)]">
-            산출하지 못한 항목 {debrief.unavailable_reasons.length}건 · 원문은 근거 패널에서 확인하세요
-          </p>
+          <section aria-label="산출하지 못한 항목" data-testid="debrief-unavailable">
+            <p className="font-semibold">
+              <StatusGlyph kind="warn" label={`산출하지 못한 항목 ${debrief.unavailable_reasons.length}건 · 해당 칸은 —로 표시합니다`} />
+            </p>
+            <ul className="mt-0.5 space-y-0.5">
+              {debrief.unavailable_reasons.map((code) => {
+                const { label, known } = labelOfDebriefUnavailable(code);
+                return (
+                  <li key={code} className="flex flex-wrap items-baseline gap-x-2">
+                    <span>{label}</span>
+                    {known ? (
+                      <code className="num text-caption text-[var(--meta)] select-all" title="원본 사유 코드">
+                        {code}
+                      </code>
+                    ) : (
+                      <span className="text-caption text-[var(--warn)]">이 앱이 알지 못하는 코드</span>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
         ) : null}
         {receipt ? (
-          <ul aria-label="복기 영수증 검증" className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px]">
+          <ul aria-label="복기 영수증 검증" className="flex flex-wrap gap-x-3 gap-y-0.5 text-caption">
             {RECEIPT_FLAGS.map((flag) => {
               // A null flag means the provider supplied no evidence; it is never "아니오".
               const value = receipt[flag];
@@ -221,7 +241,7 @@ export function DailyReviewTab({
             })}
           </ul>
         ) : (
-          <p className="text-[11px] text-[var(--muted-foreground)]">해당 일자의 복기 영수증이 아직 없습니다.</p>
+          <p className="text-caption text-[var(--meta)]">해당 일자의 복기 영수증이 아직 없습니다.</p>
         )}
       </div>
     </div>

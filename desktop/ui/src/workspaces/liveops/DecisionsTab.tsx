@@ -1,7 +1,8 @@
 import type { DecisionAnalysisDecisionRow } from '@/lib/contracts';
-import { formatUtcShort } from '@/lib/decimal';
+import { QueryState } from '@/components/ui/QueryState';
+import { formatClock } from '@/lib/decimal';
 import { labelOfDecisionAction, labelOfExecutionState } from '@/lib/liveops/labels';
-import { BLOTTER_HEAD, BLOTTER_ROW, BLOTTER_TABLE, BlotterEmpty } from './BlotterTabs';
+import { BLOTTER_HEAD, BLOTTER_ROW, BLOTTER_TABLE } from './BlotterTabs';
 import type { DecisionFlow } from './DecisionDetail';
 
 /** Stable selection key; survives list refreshes, unlike a row index. */
@@ -31,6 +32,7 @@ export function DecisionsTab({
   recentFlow = null,
   loading = false,
   failed = false,
+  onRetry,
 }: {
   rows: DecisionAnalysisDecisionRow[];
   selectedIntentId: string | null;
@@ -38,16 +40,20 @@ export function DecisionsTab({
   recentFlow?: DecisionFlow | null;
   loading?: boolean;
   failed?: boolean;
+  onRetry?: () => void;
 }) {
   if (rows.length === 0) {
     return (
-      <BlotterEmpty>
-        {failed
-          ? '판단 목록을 불러오지 못했습니다. 저장된 기록은 그대로입니다. 세션을 다시 선택해 조회하세요.'
-          : loading
-            ? '판단 목록 조회 중'
-            : '최근 48시간 내 저장된 판단이 없습니다.'}
-      </BlotterEmpty>
+      <QueryState
+        status={failed ? 'error' : loading ? 'loading' : 'empty'}
+        subject="판단 목록"
+        onRetry={onRetry}
+        skeletonRows={3}
+        empty={{
+          title: '최근 48시간 판단 없음',
+          description: '세션이 확정 봉마다 판단하면 이 목록에 쌓입니다. 저장된 판단이 아직 없습니다.',
+        }}
+      />
     );
   }
   // Newest first, so the row below is the previous decision.
@@ -61,7 +67,7 @@ export function DecisionsTab({
             <th className="px-2 font-medium">결론</th>
             <th className="px-2 font-medium">결정 사유</th>
             <th className="px-2 font-medium">주문</th>
-            <th className="px-3 font-medium">직전 봉 대비</th>
+            <th className="px-3 font-medium whitespace-nowrap">직전 봉 대비</th>
           </tr>
         </thead>
         <tbody>
@@ -80,7 +86,7 @@ export function DecisionsTab({
               >
                 <td className="px-3 whitespace-nowrap">
                   <button type="button" aria-pressed={selected} className="num hover:underline">
-                    {formatUtcShort(row.decision_time)}
+                    {formatClock(row.decision_time)}
                   </button>
                 </td>
                 <td className="px-2 whitespace-nowrap font-semibold">
@@ -100,7 +106,7 @@ export function DecisionsTab({
         </tbody>
       </table>
       {recentFlow ? (
-        <p className="px-3 py-1 text-[11px] num text-[var(--muted-foreground)]">
+        <p className="px-3 py-1 text-caption num text-[var(--meta)]">
           최근 48시간: 판단 {recentFlow.decisions} → 주문 {recentFlow.orders} → 체결 {recentFlow.fills}
         </p>
       ) : null}

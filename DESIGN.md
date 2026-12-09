@@ -254,6 +254,8 @@ A fail-closed block is not a fault: it is the system working, so it is shown as 
 - **Direction values** (`DirectionValue`): a gain or loss uses the direction tokens (red up, blue down) with an arrow and a sign; under privacy the amount is masked and the percent stays.
 - **Rule rows** in the decision detail show the verdict with its backend tone as a glyph (an unmet rule is never red). Structured current value and distance to trigger wait on backend request B7; the one comparison column prints the backend's own text meanwhile.
 
+- **Blotter tabs** use the shared table conventions (body 13px rows, caption headers that never wrap, KST clocks). Orders show amount, executed quantity with trade count, fee (exact, never rounded to whole won) and the order id as selectable text; the cancel rule is one body-size sentence above the table instead of an 11px footnote, and a row only says "취소 불가". An order's limit and average fill price are not in the order projection. The daily review lists every figure it could not compute by name, each with its raw code as secondary text; a code the app does not know is printed as itself and flagged. The reconciliation tab shows the debrief's balance reconciliation for the review date: a missing result reads "확인 불가", never a match, and the time of the last reconciliation waits on backend request B4.
+
 ### 4. `서버 · 시스템` (`system`)
 
 - **Runtime & Tunnel Panel**: Tauri host lifecycle (`시작`, `재시작`, `중지`), public domain, local port, auth mode, trading-MCP exposure settings, bounded backend log tail, and in-memory OAuth owner login code copy.

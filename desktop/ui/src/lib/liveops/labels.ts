@@ -355,6 +355,33 @@ export function isKnownBlockReason(reason: EntryBlockCategory | string): boolean
   return false;
 }
 
+/**
+ * Why a daily-debrief figure could not be computed, in the words an operator needs. The set is
+ * the backend's closed enum; a code this build does not know is printed as itself.
+ */
+const DEBRIEF_UNAVAILABLE_KO: Record<string, string> = {
+  MISSING_OPENING_EQUITY_OBSERVATION: 'KST 개시 시점의 계좌 자산 관측이 없습니다',
+  MISSING_CURRENT_EQUITY_OBSERVATION: '최근 계좌 자산 관측이 없습니다',
+  OPENING_EQUITY_OBSERVATION_NOT_AT_KST_BOUNDARY: '개시 자산 관측이 KST 00:00 시점이 아닙니다',
+  EQUITY_OBSERVATION_IDENTITY_MISMATCH: '관측한 자산의 계좌가 이 세션의 계좌와 다릅니다',
+  EQUITY_OBSERVATION_MODE_MISMATCH: '관측한 자산의 모드가 이 세션과 다릅니다',
+  EQUITY_OBSERVATION_AFTER_CUTOFF: '자산 관측이 집계 기준 시각보다 늦습니다',
+  EQUITY_OBSERVATION_UNVERIFIED: '자산 관측이 최신이거나 검증된 상태가 아닙니다',
+  SESSION_ATTRIBUTION_UNAVAILABLE: '세션이 낸 손익을 계좌 변동과 분리하지 못했습니다',
+  SESSION_ATTRIBUTION_HAS_INHERITED_INVENTORY: '세션 시작 전부터 보유한 수량이 있어 세션 손익을 분리하지 못했습니다',
+  SESSION_ATTRIBUTION_HAS_UNRESOLVED_ORDERS_OR_FEES: '미확정 주문이나 수수료가 있어 세션 손익을 확정하지 못했습니다',
+  SESSION_FILL_AT_KST_BOUNDARY: 'KST 일자 경계 시각에 체결이 있어 일자 귀속을 확정하지 못했습니다',
+  SESSION_BOUNDARY_MARK_MISSING: '일자 경계 시점의 시세가 없어 평가하지 못했습니다',
+  SESSION_BOUNDARY_MARK_MISMATCH: '일자 경계 시점의 시세가 경계와 맞지 않습니다',
+  ASSET_VALUATION_MISMATCH: '자산 평가 단위가 맞지 않아 합산하지 못했습니다',
+  NO_MATCHING_ALEXANDRIA_RECEIPT: '해당 일자의 복기 영수증이 없습니다',
+};
+
+export function labelOfDebriefUnavailable(code: string): { label: string; known: boolean } {
+  const label = DEBRIEF_UNAVAILABLE_KO[code];
+  return label ? { label, known: true } : { label: code, known: false };
+}
+
 export function labelOfLossBasis(basis: AutomationLossReferenceBasis | string | null | undefined): string {
   switch (basis) {
     case 'UTC_DAY_BASELINE':

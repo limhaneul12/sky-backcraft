@@ -758,6 +758,15 @@ export function LiveOpsWorkspace() {
                   onReconcile={() => void handleReconcileOrder()}
                   reconciling={reconciling}
                   reconcileNotice={reconcileNotice}
+                  reconciliation={
+                    debrief
+                      ? {
+                          kstDate: effectiveKstDate,
+                          balanceReconciled: debrief.balance_reconciled,
+                          deltaKrw: debrief.balance_reconciliation_delta_krw,
+                        }
+                      : null
+                  }
                 />
               </div>
             </section>
@@ -849,6 +858,7 @@ export function LiveOpsWorkspace() {
                   recentFlow={recentFlow}
                   loading={bundleQuery.isLoading}
                   failed={bundleQuery.isError}
+                  onRetry={retryBundle}
                 />
               ) : null}
 
@@ -863,6 +873,7 @@ export function LiveOpsWorkspace() {
                   busy={busy}
                   loading={bundleQuery.isLoading}
                   failed={bundleQuery.isError}
+                  onRetry={retryBundle}
                 />
               ) : null}
 
@@ -894,6 +905,15 @@ export function LiveOpsWorkspace() {
                   onReconcile={() => void handleReconcileOrder()}
                   reconciling={reconciling}
                   reconcileNotice={reconcileNotice}
+                  reconciliation={
+                    debrief
+                      ? {
+                          kstDate: effectiveKstDate,
+                          balanceReconciled: debrief.balance_reconciled,
+                          deltaKrw: debrief.balance_reconciliation_delta_krw,
+                        }
+                      : null
+                  }
                 />
               ) : null}
             </BlotterTabs>

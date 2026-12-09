@@ -10,12 +10,12 @@ export const BLOTTER_TABS: ReadonlyArray<{ id: BlotterTabId; label: string }> = 
   { id: 'account', label: '실계좌 조회·대조' },
 ];
 
-export const BLOTTER_TABLE = 'w-full border-collapse text-left text-[13px]';
-export const BLOTTER_HEAD = 'sticky top-0 bg-[var(--content)] text-[11px] text-[var(--muted-foreground)]';
+export const BLOTTER_TABLE = 'w-full border-collapse text-left text-body';
+export const BLOTTER_HEAD = 'sticky top-0 bg-[var(--content)] text-caption text-[var(--meta)] whitespace-nowrap';
 export const BLOTTER_ROW = 'h-8 border-b border-[var(--border)]';
 
 export function BlotterEmpty({ children }: { children: React.ReactNode }) {
-  return <p className="px-3 py-2 text-[13px] text-[var(--muted-foreground)]">{children}</p>;
+  return <p className="px-3 py-2 text-body text-[var(--muted-foreground)]">{children}</p>;
 }
 
 const ID_PREFIX = 'liveops-blotter';

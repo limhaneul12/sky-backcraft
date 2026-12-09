@@ -1,7 +1,9 @@
-import type { UpbitAccountBalancesResponse, UpbitOrderRecord, UpbitOrdersPage } from '@/lib/contracts';
-import { formatUtcShort } from '@/lib/decimal';
+import type { DecimalString, UpbitAccountBalancesResponse, UpbitOrderRecord, UpbitOrdersPage } from '@/lib/contracts';
+import { formatClock, formatPrice } from '@/lib/decimal';
+import { useWorkbench } from '@/state/workbench';
 import { labelOfOrderSide, labelOfOrderState, labelOfUpbitReadMode } from '@/lib/liveops/labels';
 import { MoneyValue, QtyValue } from '@/components/ui/Primitives';
+import { StatusGlyph } from '@/components/ui/StatusGlyph';
 import { BLOTTER_HEAD, BLOTTER_ROW, BLOTTER_TABLE, BlotterEmpty } from './BlotterTabs';
 
 function OrderRecords({
@@ -16,7 +18,7 @@ function OrderRecords({
   if (!page) return null;
   return (
     <section aria-label={title}>
-      <h3 className="px-3 pt-2 text-[13px] font-semibold">{title}</h3>
+      <h3 className="px-3 pt-2 text-section font-semibold">{title}</h3>
       {page.records.length === 0 ? (
         <BlotterEmpty>조회 결과 0건</BlotterEmpty>
       ) : (
@@ -55,7 +57,44 @@ function OrderRecords({
   );
 }
 
+/**
+ * The debrief's balance reconciliation for the review date. `balanceReconciled` null means the
+ * projection did not say, which is shown as "확인 불가" and never as a match. The time of the
+ * last reconciliation is not in the projection (backend request B4).
+ */
+export interface BalanceReconciliationView {
+  kstDate: string;
+  balanceReconciled: boolean | null;
+  deltaKrw: DecimalString | null;
+}
+
+function ReconciliationLine({ view }: { view: BalanceReconciliationView }) {
+  const { balanceMasked } = useWorkbench();
+  const { balanceReconciled, deltaKrw, kstDate } = view;
+  return (
+    <p
+      data-testid="balance-reconciliation"
+      className="px-3 py-1.5 border-b border-[var(--border)] flex flex-wrap items-center gap-x-3"
+    >
+      <span className="text-[var(--meta)]">잔고 대조 · {kstDate} 복기 기준</span>
+      {balanceReconciled === true ? (
+        <StatusGlyph kind="ok" label="장부와 일치" />
+      ) : balanceReconciled === false ? (
+        <StatusGlyph kind="error" label="장부와 다름" />
+      ) : (
+        <StatusGlyph kind="unknown" label="확인 불가" />
+      )}
+      <span className="num">
+        <span className="text-[var(--meta)]">차이 </span>
+        {formatPrice(deltaKrw, { masked: balanceMasked })}
+      </span>
+    </p>
+  );
+}
+
 export interface AccountReconcileTabProps {
+  /** From the daily debrief of the review date; omitted when no debrief was read. */
+  reconciliation?: BalanceReconciliationView | null;
   /** Nothing is read until the operator presses [지금 조회]. */
   onQuery: () => void;
   querying: boolean;
@@ -85,9 +124,10 @@ export function AccountReconcileTab({
   onReconcile,
   reconciling,
   reconcileNotice = null,
+  reconciliation = null,
 }: AccountReconcileTabProps) {
   return (
-    <div className="text-[13px]">
+    <div className="text-body">
       <div className="px-3 py-1.5 flex flex-wrap items-center gap-2 border-b border-[var(--border)]">
         <button
           type="button"
@@ -99,7 +139,7 @@ export function AccountReconcileTab({
         </button>
         <span className="text-[var(--muted-foreground)]">
           {balances
-            ? `${labelOfUpbitReadMode(balances.mode)} · ${formatUtcShort(balances.observed_at_utc)} 기준`
+            ? `${labelOfUpbitReadMode(balances.mode)} · ${formatClock(balances.observed_at_utc)} 기준 (KST)`
             : '버튼을 누를 때만 업비트 계좌를 조회합니다.'}
         </span>
         <form
@@ -132,10 +172,11 @@ export function AccountReconcileTab({
           업비트 계좌 조회에 실패했습니다. 주문이나 잔고는 바뀌지 않았고, 아래 값이 있다면 이전 조회분입니다. 연결을 확인한 뒤 [지금 조회]를 다시 누르세요.
         </p>
       ) : null}
+      {reconciliation ? <ReconciliationLine view={reconciliation} /> : null}
       {reconcileNotice ? <p role="status" className="px-3 py-1">{reconcileNotice}</p> : null}
 
       {balances ? (
-        <div className="px-3 py-1.5 bg-[var(--content)] border-b border-[var(--border)] flex flex-wrap items-center gap-4 text-[11px] text-[var(--muted-foreground)] num">
+        <div className="px-3 py-1.5 bg-[var(--content)] border-b border-[var(--border)] flex flex-wrap items-center gap-4 text-caption text-[var(--meta)] num">
           <span>
             보유 자산 <strong className="text-[var(--foreground)]">{balances.balances.length}</strong>종
           </span>
