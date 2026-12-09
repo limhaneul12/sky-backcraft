@@ -102,6 +102,10 @@ pub struct DatabaseOwner {
     _root_lock: std::fs::File,
 }
 
+/// Name of the thread that owns the SQLite connection, as process listings and
+/// panic messages show it. Fixed here rather than derived from the crate.
+pub(crate) const OWNER_THREAD_NAME: &str = "spot-lab-storage";
+
 impl DatabaseOwner {
     /// Start the sole connection owner. Call outside an async executor.
     /// # Errors
@@ -145,7 +149,7 @@ impl DatabaseOwner {
         };
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
         let thread = thread::Builder::new()
-            .name("spot-lab-storage".into())
+            .name(OWNER_THREAD_NAME.into())
             .spawn(move || {
                 let opened = match backup {
                     Some(backup) => Store::restore_locked(backup, root),
@@ -171,13 +175,18 @@ impl DatabaseOwner {
                     return store.close();
                 }
                 tracing::info!(
+                    target: crate::storage::log_target::OWNER,
                     event = "storage_started",
                     queue_capacity = COMMAND_CAPACITY,
                     priority_capacity = PRIORITY_CAPACITY,
                 );
                 run_owner_loop(&owner_queues, &mut store);
                 let result = store.close();
-                tracing::info!(event = "storage_closed", success = result.is_ok());
+                tracing::info!(
+                    target: crate::storage::log_target::OWNER,
+                    event = "storage_closed",
+                    success = result.is_ok()
+                );
                 result
             })
             .map_err(|error| LabError::Internal(format!("start storage owner: {error}")))?;
@@ -328,7 +337,11 @@ impl Drop for DatabaseOwner {
     fn drop(&mut self) {
         // Normal paths call shutdown; this owner only lives outside Tokio in the CLI.
         if self.thread.is_some() && self.close_and_join().is_err() {
-            tracing::error!(event = "storage_shutdown_failed", error_class = "INTERNAL");
+            tracing::error!(
+                target: crate::storage::log_target::OWNER,
+                event = "storage_shutdown_failed",
+                error_class = "INTERNAL"
+            );
         }
     }
 }
@@ -410,6 +423,7 @@ impl DatabaseHandle {
             let _entered = span.enter();
             let result = work(store);
             tracing::debug!(
+                target: crate::storage::log_target::OWNER,
                 event = "storage_operation",
                 operation,
                 priority = high_priority,
@@ -417,6 +431,7 @@ impl DatabaseHandle {
             );
             if reply.send(result).is_err() {
                 tracing::warn!(
+                    target: crate::storage::log_target::OWNER,
                     event = "storage_reply_dropped",
                     operation,
                     outcome = "READBACK_REQUIRED"

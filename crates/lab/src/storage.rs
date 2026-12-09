@@ -73,6 +73,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// Log targets of storage events: the module paths those events had while
+/// storage was part of the `spot-lab` crate. They are named here so the
+/// `target` field of storage's JSON log lines does not change when the code
+/// moves to another crate.
+pub(crate) mod log_target {
+    pub(crate) const STORAGE: &str = "spot_lab::storage";
+    pub(crate) const OWNER: &str = "spot_lab::storage::owner";
+    pub(crate) const LEDGER_SEAL: &str = "spot_lab::storage::ledger_seal";
+    pub(crate) const LEDGER_SEAL_PHASED: &str = "spot_lab::storage::ledger_seal::phased";
+    pub(crate) const PAPER_STORE: &str = "spot_lab::storage::paper_store";
+}
+
 const DATABASE_FILE: &str = "lab.sqlite";
 const RAW_DIR: &str = "raw";
 const BODY_FILE: &str = "body.json.gz";
@@ -3330,6 +3342,7 @@ pub fn classify_storage_pressure(
     }
     if percent >= DB_SOFT_PRESSURE_PERCENT {
         tracing::warn!(
+            target: crate::storage::log_target::STORAGE,
             event = "db_storage_pressure_soft",
             effective_bytes = effective,
             limit_bytes = limit_bytes,
@@ -3637,6 +3650,10 @@ fn io_error(context: &'static str) -> impl FnOnce(std::io::Error) -> LabError {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "storage/self_naming_tests.rs"]
+mod self_naming_tests;
 
 #[cfg(test)]
 mod hardening_tests {

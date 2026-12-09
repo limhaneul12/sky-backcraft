@@ -625,6 +625,7 @@ pub(super) fn sweep_stale_chunk_temps(chunk_root: &Path, min_age: std::time::Dur
                 Ok(()) => removed += 1,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => tracing::warn!(
+                    target: crate::storage::log_target::LEDGER_SEAL,
                     event = "stale_ledger_chunk_temp_remove_failed",
                     error = %error,
                 ),
@@ -1027,6 +1028,7 @@ impl Store {
                 Ok(true) => removed += 1,
                 Ok(false) => {}
                 Err(error) => tracing::warn!(
+                    target: crate::storage::log_target::LEDGER_SEAL,
                     event = "ledger_chunk_discard_failed",
                     run_id = %run_id,
                     relative_path = %relative_path,

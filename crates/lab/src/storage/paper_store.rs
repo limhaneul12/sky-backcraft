@@ -1901,7 +1901,8 @@ impl Store {
                     gap,
                     backcraft_paper::paper::PreStartWarmupGap::SourceHistory { .. }
                 ) {
-                    tracing::debug!(market = %checkpoint.market.code(), sources = ?checkpoint.source_cursors,
+                    tracing::debug!(target: crate::storage::log_target::PAPER_STORE,
+                        market = %checkpoint.market.code(), sources = ?checkpoint.source_cursors,
                         external_sources = ?checkpoint.external_source_cursors,
                         "paper first decision waiting for causal source warmup");
                 }
@@ -2183,6 +2184,7 @@ fn warn_above_pre_start_bound_once(
         .insert((session_id.clone(), market.clone(), interval));
     if first {
         tracing::warn!(
+            target: crate::storage::log_target::PAPER_STORE,
             session_id = session_id.as_str(),
             market = %market.code(),
             interval = ?interval,

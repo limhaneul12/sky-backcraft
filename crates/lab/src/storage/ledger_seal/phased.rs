@@ -167,12 +167,14 @@ async fn discard_published(database: &DatabaseHandle, run_id: &RunId, published:
         .await
     {
         Ok(removed) => tracing::info!(
+            target: crate::storage::log_target::LEDGER_SEAL_PHASED,
             event = "ledger_chunks_discarded",
             run_id = %run_id,
             published = files,
             removed,
         ),
         Err(error) => tracing::warn!(
+            target: crate::storage::log_target::LEDGER_SEAL_PHASED,
             event = "ledger_chunk_discard_failed",
             run_id = %run_id,
             published = files,
@@ -382,7 +384,11 @@ impl LedgerResealer {
                 return report;
             }
             Err(error) => {
-                tracing::warn!(event = "ledger_reseal_pass_failed", error = %error);
+                tracing::warn!(
+                    target: crate::storage::log_target::LEDGER_SEAL_PHASED,
+                    event = "ledger_reseal_pass_failed",
+                    error = %error
+                );
                 return report;
             }
         };
@@ -409,6 +415,7 @@ impl LedgerResealer {
                 Ok(stats) => {
                     report.sealed += 1;
                     tracing::info!(
+                        target: crate::storage::log_target::LEDGER_SEAL_PHASED,
                         event = "run_ledger_resealed",
                         run_id = %run_id,
                         chunks = stats.chunks,
@@ -423,6 +430,7 @@ impl LedgerResealer {
                 Err(error) => {
                     report.failed += 1;
                     tracing::warn!(
+                        target: crate::storage::log_target::LEDGER_SEAL_PHASED,
                         event = "run_ledger_reseal_failed",
                         run_id = %run_id,
                         error = %error,
@@ -436,6 +444,7 @@ impl LedgerResealer {
         }
         if report.attempted > 0 || report.deferred {
             tracing::info!(
+                target: crate::storage::log_target::LEDGER_SEAL_PHASED,
                 event = "ledger_reseal_pass",
                 attempted = report.attempted,
                 sealed = report.sealed,
@@ -472,7 +481,11 @@ async fn must_yield_before_run(
             true
         }
         Err(error) => {
-            tracing::warn!(event = "ledger_reseal_pass_failed", error = %error);
+            tracing::warn!(
+                target: crate::storage::log_target::LEDGER_SEAL_PHASED,
+                event = "ledger_reseal_pass_failed",
+                error = %error
+            );
             true
         }
     }
@@ -494,9 +507,19 @@ async fn sweep_stale_temps(database: &DatabaseHandle, stop: &CancellationToken) 
     .await
     {
         Ok(0) => {}
-        Ok(removed) => tracing::info!(event = "stale_ledger_chunk_temps_removed", removed),
+        Ok(removed) => {
+            tracing::info!(
+                target: crate::storage::log_target::LEDGER_SEAL_PHASED,
+                event = "stale_ledger_chunk_temps_removed",
+                removed
+            );
+        }
         Err(error) => {
-            tracing::warn!(event = "stale_ledger_chunk_temp_sweep_failed", error = %error);
+            tracing::warn!(
+                target: crate::storage::log_target::LEDGER_SEAL_PHASED,
+                event = "stale_ledger_chunk_temp_sweep_failed",
+                error = %error
+            );
         }
     }
 }
