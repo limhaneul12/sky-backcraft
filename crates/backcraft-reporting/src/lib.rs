@@ -5,6 +5,11 @@
 //! accounting verifier. Neither reads the build environment: the binary passes
 //! its [`reporting::BuildIdentity`] to the operations that publish or compare it.
 
+// A normal dependency the library does not use fails the build; test-only
+// crates belong in [dev-dependencies]. Test targets are exempt because they
+// also link every dev-dependency.
+#![cfg_attr(not(test), warn(unused_crate_dependencies))]
+
 pub mod replay;
 pub mod reporting;
 

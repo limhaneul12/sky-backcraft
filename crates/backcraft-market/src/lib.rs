@@ -5,6 +5,11 @@
 //! Nothing here persists. The runtime publishes every raw response through
 //! the database owner before it is parsed.
 
+// A normal dependency the library does not use fails the build; test-only
+// crates belong in [dev-dependencies]. Test targets are exempt because they
+// also link every dev-dependency.
+#![cfg_attr(not(test), warn(unused_crate_dependencies))]
+
 pub mod collection;
 pub mod market_data;
 pub mod telemetry;

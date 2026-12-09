@@ -4,6 +4,11 @@
 //! validating constructors. Ledger numbers are exact decimals serialized as
 //! decimal strings; indicator parameters and statistical values use finite floats.
 
+// A normal dependency the library does not use fails the build; test-only
+// crates belong in [dev-dependencies]. Test targets are exempt because they
+// also link every dev-dependency.
+#![cfg_attr(not(test), warn(unused_crate_dependencies))]
+
 use chrono::{DateTime, Duration, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};

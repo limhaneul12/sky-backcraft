@@ -14,7 +14,6 @@ test-support = []
 [dependencies]
 backcraft-contracts = { workspace = true }
 backcraft-engine = { workspace = true }
-backcraft-research = { workspace = true }
 chrono = { workspace = true }
 flate2 = { workspace = true }
 rust_decimal = { workspace = true }
@@ -26,3 +25,4 @@ sha2 = { workspace = true }
 [dev-dependencies]
 backcraft-engine = { workspace = true, features = ["test-support"] }
 backcraft-market = { workspace = true }
+backcraft-research = { workspace = true }

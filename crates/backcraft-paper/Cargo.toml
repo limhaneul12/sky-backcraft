@@ -9,14 +9,17 @@ workspace = true
 
 [features]
 # Fixtures for higher-layer tests. Enabled only through dev-dependencies.
-test-support = []
+test-support = ["dep:serde_json"]
 
 [dependencies]
 backcraft-contracts = { workspace = true }
 backcraft-engine = { workspace = true }
 backcraft-reporting = { workspace = true }
-backcraft-research = { workspace = true }
 chrono = { workspace = true }
 rust_decimal = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true, optional = true }
+
+[dev-dependencies]
+backcraft-research = { workspace = true }
 serde_json = { workspace = true }

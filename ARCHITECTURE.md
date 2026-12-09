@@ -88,7 +88,10 @@ runtime, a control service) lives with the higher one, so no crate needs a
 dev-dependency on a crate above it. Fixtures shared across layers are
 `#[cfg(test)]` `test_support` modules of the lower layer; when that layer
 becomes a crate they are exposed only through an opt-in `test-support`
-feature that production builds do not enable.
+feature that production builds do not enable. A crate that only tests or
+those fixtures use is a dev-dependency or an optional dependency of that
+feature, never a normal one: each responsibility crate's library target
+rejects unused crate dependencies, so a test-only edge fails the build.
 
 **Proof types are minted in one place.** Types that assert a verification
 happened, such as verified provider-absence coverage, may only be constructed

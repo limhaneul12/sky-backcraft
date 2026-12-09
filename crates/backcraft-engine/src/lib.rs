@@ -7,6 +7,11 @@
 //! and nothing reaches an exchange except through the `VenueAdapter` port that
 //! callers implement.
 
+// A normal dependency the library does not use fails the build; test-only
+// crates belong in [dev-dependencies]. Test targets are exempt because they
+// also link every dev-dependency.
+#![cfg_attr(not(test), warn(unused_crate_dependencies))]
+
 pub mod automation;
 pub mod engine;
 pub mod evidence;
