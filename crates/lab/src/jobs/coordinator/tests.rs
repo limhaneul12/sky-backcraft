@@ -23,6 +23,10 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+/// Hang guard for one phase of a runtime journey that waits on durable state.
+/// Each phase finishes in a few seconds alone; the guard only has to outlast a
+/// fully loaded parallel test run.
+const JOURNEY_PHASE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(120);
 
 struct TempRoot(std::path::PathBuf);
 
@@ -1035,6 +1039,29 @@ async fn wait_for_schedule_recovery_state(
     }
 }
 
+/// The schedule journeys drive `coordinate_once` with clocks ahead of the wall
+/// clock to skip backoff waits, while the worker validates every collection
+/// range against the wall clock. A lead that crosses an interval boundary
+/// would ask for a candle the wall clock still calls future, so wait until the
+/// wall clock reaches the boundary `clock` treats as complete.
+async fn wait_for_wall_clock_boundary(
+    clock: UtcTimestamp,
+    interval: CandleInterval,
+) -> Result<(), LabError> {
+    let boundary = backcraft_engine::scheduling::latest_completed_boundary(clock, interval)?;
+    while let Ok(remaining) = boundary
+        .0
+        .signed_duration_since(UtcTimestamp::now().0)
+        .to_std()
+    {
+        if remaining.is_zero() {
+            break;
+        }
+        tokio::time::sleep(remaining).await;
+    }
+    Ok(())
+}
+
 fn request_aware_wire_candles(uri: &Uri) -> Vec<u8> {
     let parsed = reqwest::Url::parse(&format!("http://fixture{uri}")).expect("fixture request URL");
     let parameters = parsed
@@ -1608,6 +1635,120 @@ async fn collection_schedule_mutations_report_distinguishable_receipts()
     Ok(())
 }
 
+/// An operator pause and resume that land between the coordinator's read of a
+/// due schedule and its admission make the admission conflict stale. The next
+/// pass decides again; the schedule is not producer-blocked. One runtime
+/// thread makes the coordinator's gate acquisition and its storage enqueue one
+/// uninterrupted step as seen from this test task.
+#[tokio::test(flavor = "current_thread")]
+async fn admission_conflict_from_a_pause_and_resume_race_does_not_block_the_schedule()
+-> Result<(), Box<dyn std::error::Error>> {
+    use futures_util::FutureExt;
+    let root = TempRoot::new("schedule-stale-conflict");
+    let owner = DatabaseOwner::open(root.0.clone())?;
+    let database = owner.handle();
+    let server = start_fixture(false).await?;
+    let client = UpbitClient::synthetic_local(&server.base_url)?;
+    // A creation clock far ahead keeps the runtime's own wall-clock pass from
+    // ever finding this schedule due; only the stale pass below admits.
+    let created_at = UtcTimestamp(
+        UtcTimestamp::now()
+            .0
+            .checked_add_signed(chrono::Duration::days(30))
+            .expect("future creation clock"),
+    );
+    let fire_clock = UtcTimestamp(
+        created_at
+            .0
+            .checked_add_signed(chrono::Duration::seconds(1))
+            .expect("fire clock"),
+    );
+    let frozen = backcraft_engine::scheduling::create_schedule(
+        crate::contracts::CollectionScheduleRequest {
+            request_id: crate::contracts::RequestId::new("schedule-stale-conflict")?,
+            markets: vec![MarketId::parse_upbit("KRW-BTC")?],
+            interval: CandleInterval::H1,
+            lookback_bars: 2,
+            cadence_seconds: 3_600,
+            freshness_policy: None,
+            retry: crate::contracts::ScheduleRetryPolicy {
+                max_retries: 1,
+                backoff_seconds: 60,
+            },
+        },
+        created_at,
+    )?;
+    let schedule_id = frozen.id.clone();
+    let stale = database
+        .call("create_stale_conflict_fixture", move |store| {
+            store.create_collection_schedule(&frozen)?;
+            store
+                .get_collection_schedule(&frozen.id)?
+                .ok_or_else(|| LabError::Internal("created schedule disappeared".into()))
+        })
+        .await?;
+    let runtime = JobRuntime::start(database.clone(), client, root.0.clone(), None).await?;
+    let service = runtime.service();
+    let id = schedule_id.clone();
+    database
+        .call("pause_stale_conflict_fixture", move |store| {
+            store.pause_collection_schedule(&id, fire_clock).map(|_| ())
+        })
+        .await?;
+
+    // Hold the single storage owner so the queued admission runs against the
+    // paused schedule and the resume runs before the coordinator reads back.
+    let (holding_tx, holding_rx) = oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let hold = tokio::spawn({
+        let database = database.clone();
+        async move {
+            database
+                .call("hold_storage_owner", move |_store| {
+                    let _ignored = holding_tx.send(());
+                    let _released = release_rx.recv();
+                    Ok(())
+                })
+                .await
+        }
+    });
+    holding_rx.await?;
+    let advance = tokio::spawn({
+        let service = service.clone();
+        async move { service.advance_schedule_checked(stale, fire_clock).await }
+    });
+    // The admission closure owns the admission gate from its enqueue until it
+    // runs, so a held gate means the admission is queued behind the hold.
+    while service.inner.admission_gate.try_lock().is_ok() {
+        tokio::task::yield_now().await;
+    }
+    let id = schedule_id.clone();
+    let resume = database.call("resume_stale_conflict_fixture", move |store| {
+        store.resume_collection_schedule(&id, fire_clock)
+    });
+    tokio::pin!(resume);
+    assert!((&mut resume).now_or_never().is_none(), "resume is queued");
+    release_tx.send(())?;
+    hold.await??;
+    assert!(!advance.await??, "a stale conflict admits nothing");
+    resume.await?;
+
+    let id = schedule_id.clone();
+    let current = database
+        .call("read_stale_conflict_fixture", move |store| {
+            store.get_collection_schedule(&id)
+        })
+        .await?
+        .expect("schedule");
+    assert_eq!(current.status, CollectionScheduleStatus::Active);
+    assert!(current.failure.is_none(), "{:?}", current.failure);
+    runtime.shutdown().await?;
+    let _stopped = server.stop.send(());
+    server.task.await??;
+    owner.shutdown()?;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[expect(
     clippy::too_many_lines,
@@ -1893,15 +2034,15 @@ async fn recoverable_schedule_probes_all_markets_backfills_and_verifies_freshnes
         .await?;
     let runtime = JobRuntime::start(database.clone(), client, root.0.clone(), None).await?;
     let service = runtime.service();
-    service
-        .coordinate_once(UtcTimestamp(
-            created_at
-                .0
-                .checked_add_signed(chrono::Duration::seconds(1))
-                .expect("initial scheduler clock"),
-        ))
-        .await?;
-    let degraded = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+    let initial_clock = UtcTimestamp(
+        created_at
+            .0
+            .checked_add_signed(chrono::Duration::seconds(1))
+            .expect("initial scheduler clock"),
+    );
+    wait_for_wall_clock_boundary(initial_clock, CandleInterval::H1).await?;
+    service.coordinate_once(initial_clock).await?;
+    let degraded = tokio::time::timeout(JOURNEY_PHASE_DEADLINE, async {
         wait_for_candle_responses(&server, 3).await;
         wait_for_schedule_recovery_state(
             &database,
@@ -1917,15 +2058,15 @@ async fn recoverable_schedule_probes_all_markets_backfills_and_verifies_freshnes
         .as_ref()
         .and_then(|fire| fire.retry_at)
         .expect("ordinary retry wait");
-    service
-        .coordinate_once(UtcTimestamp(
-            retry_at
-                .0
-                .checked_add_signed(chrono::Duration::seconds(1))
-                .expect("retry clock"),
-        ))
-        .await?;
-    let waiting = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+    let retry_clock = UtcTimestamp(
+        retry_at
+            .0
+            .checked_add_signed(chrono::Duration::seconds(1))
+            .expect("retry clock"),
+    );
+    wait_for_wall_clock_boundary(retry_clock, CandleInterval::H1).await?;
+    service.coordinate_once(retry_clock).await?;
+    let waiting = tokio::time::timeout(JOURNEY_PHASE_DEADLINE, async {
         wait_for_candle_responses(&server, 6).await;
         wait_for_schedule_recovery_state(
             &database,
@@ -1944,15 +2085,15 @@ async fn recoverable_schedule_probes_all_markets_backfills_and_verifies_freshnes
         Some("NETWORK_UNAVAILABLE")
     );
     let recovery_at = waiting.next_recovery_at.expect("durable recovery wait");
-    service
-        .coordinate_once(UtcTimestamp(
-            recovery_at
-                .0
-                .checked_add_signed(chrono::Duration::seconds(1))
-                .expect("recovery clock"),
-        ))
-        .await?;
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+    let recovery_clock = UtcTimestamp(
+        recovery_at
+            .0
+            .checked_add_signed(chrono::Duration::seconds(1))
+            .expect("recovery clock"),
+    );
+    wait_for_wall_clock_boundary(recovery_clock, CandleInterval::H1).await?;
+    service.coordinate_once(recovery_clock).await?;
+    tokio::time::timeout(JOURNEY_PHASE_DEADLINE, async {
         wait_for_candle_responses(&server, 10).await;
         wait_for_schedule_recovery_state(
             &database,

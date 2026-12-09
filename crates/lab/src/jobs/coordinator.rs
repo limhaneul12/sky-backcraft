@@ -561,10 +561,11 @@ impl JobService {
         now: UtcTimestamp,
     ) -> Result<bool, LabError> {
         let id = record.id.clone();
-        let pin = record
-            .in_flight
-            .as_ref()
-            .and_then(|fire| fire.attempt_id.clone());
+        // A conflict is a producer failure only against the record it was
+        // computed from. An operator pause/resume or another pass that moved the
+        // stored record in between makes the conflict a stale read: the next
+        // pass re-reads and decides again instead of blocking the schedule.
+        let read_digest = crate::contracts::ContentHash::of_value(&record)?;
         match self.advance_schedule(record, now).await {
             Ok(admitted) => Ok(admitted),
             Err(error) => {
@@ -590,11 +591,9 @@ impl JobService {
                 if current.status != CollectionScheduleStatus::Active {
                     return Ok(false);
                 }
-                let current_pin = current
-                    .in_flight
-                    .as_ref()
-                    .and_then(|fire| fire.attempt_id.clone());
-                if matches!(error, LabError::Conflict(_)) && current_pin != pin {
+                if matches!(error, LabError::Conflict(_))
+                    && crate::contracts::ContentHash::of_value(&current)? != read_digest
+                {
                     return Ok(false);
                 }
                 if matches!(error, LabError::OutcomeUnknown(_)) {
