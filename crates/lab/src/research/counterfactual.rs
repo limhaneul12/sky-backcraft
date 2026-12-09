@@ -16,11 +16,12 @@ use crate::contracts::{
     PaperEventKind, PortfolioAssetSpec, PortfolioSpec, PositionState, PriceKrw, QuoteAmount,
     ReasonCode, Side, SignalRecord, SignedAmount, UtcRange, UtcTimestamp, Weight,
 };
-use crate::engine::accounting::{Account, checked_div, checked_mul};
-use crate::engine::execution::{plan_market_arrival, plan_market_request};
-use crate::policy_engine::PolicyEvaluator;
 use crate::research::EvidenceEvaluator;
-use crate::strategy::PositionView;
+use backcraft_contracts::checked::{div as checked_div, mul as checked_mul};
+use backcraft_engine::engine::accounting::Account;
+use backcraft_engine::engine::execution::{plan_market_arrival, plan_market_request};
+use backcraft_engine::policy_engine::PolicyEvaluator;
+use backcraft_engine::strategy::PositionView;
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -961,7 +962,7 @@ enum EvidenceAvailability<'a> {
 }
 
 enum PolicyPrefixStage {
-    Ready(Box<crate::strategy::StrategyEvaluation>),
+    Ready(Box<backcraft_engine::strategy::StrategyEvaluation>),
     EvidenceUnavailable(&'static str),
     Insufficient(&'static str),
 }

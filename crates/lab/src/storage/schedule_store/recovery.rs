@@ -6,8 +6,10 @@ use crate::contracts::{
     FailureRecord, JobId, JobOutput, JobPayload, JobSubmission, LabError, ScheduleFailureClass,
     ScheduleId, ScheduleRecoveryState, UtcRange, UtcTimestamp,
 };
-use crate::scheduling::{classify_schedule_failure, recovery_chunk_request, recovery_gap};
 use crate::storage::{Store, enum_text, json_error, sql_error, timestamp_ms};
+use backcraft_engine::scheduling::{
+    classify_schedule_failure, recovery_chunk_request, recovery_gap,
+};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 const PROBE_LEASE_SECONDS: u32 = 60;
@@ -766,7 +768,10 @@ fn verify_freshness_tx(
         Some(gap) => gap,
         None => recovery_gap(
             schedule,
-            crate::scheduling::latest_completed_boundary(now, schedule.request.interval)?,
+            backcraft_engine::scheduling::latest_completed_boundary(
+                now,
+                schedule.request.interval,
+            )?,
         )?
         .ok_or_else(|| LabError::DataCorrupt("recovery verification has no range".into()))?,
     };
@@ -829,7 +834,10 @@ fn verify_freshness_tx(
         .transpose()?
         .or_else(|| schedule.last_success_dataset_id.clone())
         .ok_or_else(|| LabError::DataCorrupt("verified recovery has no dataset".into()))?;
-    let next = crate::scheduling::next_action_after_cadence(now, schedule.request.cadence_seconds)?;
+    let next = backcraft_engine::scheduling::next_action_after_cadence(
+        now,
+        schedule.request.cadence_seconds,
+    )?;
     transaction
         .execute(
             "UPDATE collection_schedules SET status='active',last_success_dataset_id=?1,\

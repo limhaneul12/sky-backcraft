@@ -14,6 +14,7 @@ const MAX_VERIFICATION_RECEIPT_BYTES: usize = 8_192;
 const SOURCE_CRATES: &[&str] = &[
     "crates/lab",
     "crates/backcraft-contracts",
+    "crates/backcraft-engine",
     "crates/backcraft-market",
 ];
 

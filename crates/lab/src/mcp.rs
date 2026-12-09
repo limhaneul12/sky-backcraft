@@ -306,7 +306,7 @@ struct DatasetSummary {
     raw_object_count: u64,
     /// Present when part of this snapshot reused previously stored observations.
     reuse: Option<crate::contracts::CollectionReuse>,
-    quality_issues: Vec<crate::quality::QualityIssueView>,
+    quality_issues: Vec<backcraft_engine::quality::QualityIssueView>,
     total_quality_issues: u64,
     quality_truncated_reason: Option<String>,
 }
@@ -2309,8 +2309,10 @@ impl LabMcpService {
             PolicyWrite::CompilePreview {
                 spec,
                 decision_interval,
-            } => crate::policy_compiler::compile_compact_policy(&spec, decision_interval)
-                .and_then(|report| serde_json::to_value(report).map_err(LabError::from)),
+            } => {
+                backcraft_engine::policy_compiler::compile_compact_policy(&spec, decision_interval)
+                    .and_then(|report| serde_json::to_value(report).map_err(LabError::from))
+            }
             write => {
                 self.database
                     .call("mcp_policy_write", move |store| {
@@ -3942,7 +3944,7 @@ fn dataset_summary(manifest: DatasetManifest) -> Result<DatasetSummary, LabError
         reuse: manifest.reuse,
         quality_issues: quality_issues
             .iter()
-            .map(crate::quality::classify_issue)
+            .map(backcraft_engine::quality::classify_issue)
             .collect::<Result<_, _>>()?,
         total_quality_issues,
         quality_truncated_reason,

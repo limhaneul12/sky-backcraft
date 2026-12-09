@@ -1,11 +1,8 @@
 //! Public-data research with immutable inputs and simulated execution.
 
-pub mod automation;
 pub mod cli_endpoint;
 pub mod control_services;
 pub use backcraft_contracts as contracts;
-pub mod engine;
-pub mod evidence;
 pub mod identity;
 pub mod ingest;
 pub mod jobs;
@@ -15,19 +12,13 @@ pub mod observability;
 pub mod paper;
 pub mod plan_preparation;
 pub mod planning;
-pub mod policy_compiler;
-mod policy_engine;
 pub mod portfolio;
-pub mod quality;
 pub mod realtime;
 pub mod realtime_events;
-pub mod regime;
 pub mod replay;
 pub mod reporting;
 pub mod research;
-pub mod scheduling;
 pub mod storage;
-pub mod strategy;
 pub mod transport;
 pub mod upbit;
 mod verification;

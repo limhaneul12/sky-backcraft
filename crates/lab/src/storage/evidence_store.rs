@@ -11,7 +11,7 @@ impl Store {
         &mut self,
         snapshot: &EvidenceSnapshot,
     ) -> Result<EvidenceSnapshotId, LabError> {
-        let canonical = crate::evidence::build_snapshot(EvidenceImport {
+        let canonical = backcraft_engine::evidence::build_snapshot(EvidenceImport {
             public_non_sensitive_ack: true,
             versions: snapshot.versions.clone(),
         })?;
@@ -118,7 +118,7 @@ impl Store {
             return Ok(None);
         };
         let snapshot: EvidenceSnapshot = serde_json::from_str(&json).map_err(json_error)?;
-        let canonical = crate::evidence::build_snapshot(EvidenceImport {
+        let canonical = backcraft_engine::evidence::build_snapshot(EvidenceImport {
             public_non_sensitive_ack: true,
             versions: snapshot.versions.clone(),
         })?;

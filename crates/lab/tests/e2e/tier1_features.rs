@@ -106,7 +106,7 @@ fn t1_12_checkpoint_captures_pending_order_and_then_position()
     let admission = &plan.admissions[0];
     let start = plan.spec.range.start().0.timestamp();
     let split = |offset| {
-        spot_lab::engine::run_model_split_continuous(
+        backcraft_engine::engine::run_model_split_continuous(
             &plan,
             std::slice::from_ref(&dataset),
             None,

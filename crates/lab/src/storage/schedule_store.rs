@@ -10,7 +10,7 @@ use crate::contracts::{
     MAX_ACTIVE_SCHEDULES, MAX_RESEARCH_PAGE, MarketFreshness, RequestId, ScheduleFire,
     ScheduleFireStatus, ScheduleId, UtcTimestamp,
 };
-use crate::scheduling::{
+use backcraft_engine::scheduling::{
     ScheduleFailureAction, classify_failure_record, fire_request_id, latest_completed_boundary,
     next_action_after_cadence,
 };
@@ -1175,7 +1175,7 @@ fn project_market_freshness(
         }
         None => u64::from(schedule.request.lookback_bars),
     };
-    let classification = crate::scheduling::classify_market_freshness(
+    let classification = backcraft_engine::scheduling::classify_market_freshness(
         expected_end,
         latest_completed_end,
         observed_at,

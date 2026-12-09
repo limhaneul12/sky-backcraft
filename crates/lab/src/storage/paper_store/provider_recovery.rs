@@ -13,6 +13,7 @@ use crate::contracts::{
     PaperCheckpointTransition, PaperProviderRecovery, PaperProviderRecoveryPhase,
     ProviderAbsenceSpan, VerifiedProviderCoverage,
 };
+use backcraft_engine::scheduling;
 
 const MAX_SESSION_PROVIDER_PROOFS: usize = 256;
 const SESSION_PROVIDER_PROOF_IDS_SQL: &str = "SELECT DISTINCT j.value FROM paper_session_events e, \
@@ -112,7 +113,7 @@ pub(super) fn session_coverage(
             let Some(start) = cursor else {
                 continue;
             };
-            let end = crate::scheduling::latest_completed_boundary(now, interval)?;
+            let end = scheduling::latest_completed_boundary(now, interval)?;
             if start >= end {
                 continue;
             }
@@ -315,7 +316,7 @@ pub(super) fn recover(
     if coverage.spans().is_empty() {
         return Ok(false);
     }
-    let target = crate::scheduling::latest_completed_boundary(now, session.decision_interval)?;
+    let target = scheduling::latest_completed_boundary(now, session.decision_interval)?;
     let expected_sequence = session.sequence;
     let continuing = recovery_in_progress(&transaction, &session, &checkpoints)?;
     let mut events = Vec::new();
@@ -506,7 +507,7 @@ fn recovery_rows(
         for stream in &streams {
             let (market, interval) = (&stream.market, stream.interval);
             let expected =
-                crate::scheduling::latest_completed_boundary(bar.candle.close_time_utc, interval)?;
+                scheduling::latest_completed_boundary(bar.candle.close_time_utc, interval)?;
             let through = sources
                 .get(&(market.clone(), interval))
                 .and_then(|rows| rows.last())
@@ -573,8 +574,7 @@ fn checkpoint_is_current(
     coverage: &VerifiedProviderCoverage,
     now: UtcTimestamp,
 ) -> Result<bool, LabError> {
-    let expected =
-        crate::scheduling::latest_completed_boundary(now, cp.plan.spec.decision_interval)?;
+    let expected = scheduling::latest_completed_boundary(now, cp.plan.spec.decision_interval)?;
     if cp.last_finalized_candle_at.is_none_or(|last| {
         !coverage.covers(&cp.market, cp.plan.spec.decision_interval, last, expected)
     }) {
@@ -583,7 +583,7 @@ fn checkpoint_is_current(
     // An external stream that lags keeps the session out of RUNNING exactly
     // like a same-market one; its coverage is checked on its own market.
     for stream in cp.source_streams() {
-        let expected = crate::scheduling::latest_completed_boundary(expected, stream.interval)?;
+        let expected = scheduling::latest_completed_boundary(expected, stream.interval)?;
         if stream
             .cursor
             .and_then(|cursor| cursor.last_bar_close_utc)

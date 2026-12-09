@@ -4,7 +4,7 @@ use crate::contracts::{
     AutomationMarketRegime, AutomationMarketRegimeStatus, CandleInterval, CandleObservation,
     ContentHash, LabError, MarketId, RegimeClassifierSpec, UtcTimestamp,
 };
-use crate::regime::RegimeClassifier;
+use backcraft_engine::regime::RegimeClassifier;
 
 const LONG_WINDOW: usize = 30;
 const SLOPE_WINDOW: usize = 3;

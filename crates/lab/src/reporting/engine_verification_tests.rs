@@ -12,8 +12,8 @@ use crate::contracts::{
     ModelStatus, PriceKrw, ReasonCode, ResolvedPlan, RunId, SCHEMA_VERSION, Side, StrategyKind,
     StrategySpec, UtcRange, UtcTimestamp, Weight,
 };
-use crate::engine::run_model;
-use crate::engine::test_support::{
+use backcraft_engine::engine::run_model;
+use backcraft_engine::engine::test_support::{
     amount, buy_and_hold_fixture, decimal, mtf_dataset, observation, price, qty, time,
 };
 use rust_decimal::Decimal;
@@ -549,7 +549,7 @@ fn position_view_preserves_episode_accounting_and_execution_snapshots_after_fill
     let plan = build_scalp_latency_plan(&dataset);
     let adm = &plan.admissions[0];
     let binding = crate::contracts::strategy_binding(&plan, adm).expect("binding");
-    let mut state = crate::engine::EngineState::new(
+    let mut state = backcraft_engine::engine::EngineState::new(
         RunId::from_seed("run-scalp-drain-test"),
         adm,
         binding.clone(),
@@ -557,14 +557,14 @@ fn position_view_preserves_episode_accounting_and_execution_snapshots_after_fill
         1,
     )
     .expect("engine state");
-    let mut eval_runner = crate::policy_engine::PolicyEvaluator::compile(
+    let mut eval_runner = backcraft_engine::policy_engine::PolicyEvaluator::compile(
         binding,
         &plan,
         adm.market.clone(),
         plan.spec.decision_interval,
     )
     .expect("compile evaluator");
-    let cash = crate::strategy::PositionView::cash().expect("cash");
+    let cash = backcraft_engine::strategy::PositionView::cash().expect("cash");
     eval_runner.observe(&obs[0], cash, None).expect("warmup");
     let evaluation = eval_runner
         .observe(&obs[1], cash, None)

@@ -11,7 +11,7 @@ use crate::contracts::{
     SuiteSummary, UtcRange, Weight, add_bars, plan_suite_shape, strategy_binding,
     validate_frozen_policy,
 };
-use crate::evidence::EvidenceEvaluator;
+use backcraft_engine::evidence::EvidenceEvaluator;
 use rust_decimal::Decimal;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -282,12 +282,16 @@ pub fn causal_input_digest(
     datasets: &[DatasetSnapshot],
     evidence: Option<&EvidenceSnapshot>,
 ) -> Result<ContentHash, LabError> {
-    let cache = crate::policy_engine::PreparedBarCache::prewarm_for_plan(plan, datasets, &|| false);
+    let cache = backcraft_engine::policy_engine::PreparedBarCache::prewarm_for_plan(
+        plan,
+        datasets,
+        &|| false,
+    );
     causal_input_digest_with_cache(plan, datasets, evidence, Some(&cache))
 }
 
 /// Hash only the v3 causal observation windows and PIT-eligible evidence inputs,
-/// reusing an optional pre-warmed [`crate::policy_engine::PreparedBarCache`].
+/// reusing an optional pre-warmed [`backcraft_engine::policy_engine::PreparedBarCache`].
 ///
 /// # Errors
 /// Has the same failure contract as [`causal_input_digest`].
@@ -299,7 +303,7 @@ pub fn causal_input_digest_with_cache(
     plan: &ResolvedPlan,
     datasets: &[DatasetSnapshot],
     evidence: Option<&EvidenceSnapshot>,
-    bar_cache: Option<&crate::policy_engine::PreparedBarCache>,
+    bar_cache: Option<&backcraft_engine::policy_engine::PreparedBarCache>,
 ) -> Result<ContentHash, LabError> {
     if plan.spec.schema_version != "3.0" && plan.spec.causal_execution.is_none() {
         return Ok(plan.input_digest.clone());
@@ -326,7 +330,7 @@ pub fn causal_input_digest_with_cache(
         }
         let market_code = admission.market.code();
         let binding = strategy_binding(plan, admission)?;
-        let compiled = crate::policy_engine::PolicyEvaluator::compile(
+        let compiled = backcraft_engine::policy_engine::PolicyEvaluator::compile(
             binding.clone(),
             plan,
             admission.market.clone(),
@@ -350,17 +354,17 @@ pub fn causal_input_digest_with_cache(
                     .find(|policy| policy.reference == *reference)
             })
             .is_some_and(|policy| policy.definition.requires_evidence());
-        let decision_bars = crate::policy_engine::prepare_interval_bars_cached(
+        let decision_bars = backcraft_engine::policy_engine::prepare_interval_bars_cached(
             datasets,
             &admission.market,
             plan.spec.decision_interval,
-            crate::policy_engine::SourceWindow::declared_warmup(
+            backcraft_engine::policy_engine::SourceWindow::declared_warmup(
                 decision_range,
                 plan.spec.range.start(),
             ),
             bar_cache,
         )?;
-        let execution_bars = crate::policy_engine::prepare_interval_bars_cached(
+        let execution_bars = backcraft_engine::policy_engine::prepare_interval_bars_cached(
             datasets,
             &admission.market,
             plan.spec.execution_resolution,
@@ -373,17 +377,17 @@ pub fn causal_input_digest_with_cache(
         insert_causal_observations(&mut observations, &execution_bars, |_| true)?;
         for (source_market, source_interval, source_warmup) in compiled.cross_source_requirements()
         {
-            let source_range = crate::policy_engine::source_causal_range(
+            let source_range = backcraft_engine::policy_engine::source_causal_range(
                 plan.spec.range,
                 plan.spec.decision_interval,
                 source_interval,
                 source_warmup,
             )?;
-            let source_bars = crate::policy_engine::prepare_interval_bars_cached(
+            let source_bars = backcraft_engine::policy_engine::prepare_interval_bars_cached(
                 datasets,
                 &source_market,
                 source_interval,
-                crate::policy_engine::SourceWindow::declared_warmup(
+                backcraft_engine::policy_engine::SourceWindow::declared_warmup(
                     source_range,
                     plan.spec.range.start(),
                 ),

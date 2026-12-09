@@ -4,7 +4,7 @@ use crate::contracts::{
     JobSubmission, MarketId, ScheduleFailureClass, ScheduleRecoveryState, ScheduleRetryPolicy,
     SourceProbeResult,
 };
-use crate::scheduling::{ScheduleTick, create_schedule, schedule_tick};
+use backcraft_engine::scheduling::{ScheduleTick, create_schedule, schedule_tick};
 use rusqlite::params;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};

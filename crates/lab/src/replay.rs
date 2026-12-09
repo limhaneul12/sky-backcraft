@@ -123,7 +123,7 @@ fn replay_models(
     source: &RunBundle,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<ModelLedger>, LabError> {
-    let bar_cache = crate::policy_engine::PreparedBarCache::prewarm_for_plan(
+    let bar_cache = backcraft_engine::policy_engine::PreparedBarCache::prewarm_for_plan(
         &source.plan,
         &source.datasets,
         &|| false,
@@ -132,7 +132,7 @@ fn replay_models(
     let mut next_sequence = 1_u64;
     for admission in &source.plan.admissions {
         check_cancelled(cancelled)?;
-        let model = crate::engine::run_model_with_cache(
+        let model = backcraft_engine::engine::run_model_with_cache(
             &source.plan,
             &source.datasets,
             source.evidence.as_ref(),

@@ -445,7 +445,8 @@ fn stale_pre_start_warmup_waits_for_fresh_seed_before_s1_evaluation()
 -> Result<(), Box<dyn std::error::Error>> {
     let session_id = PaperSessionId::new("paper-stale-warmup-seed")?;
     let started_at = ts("2025-01-02T12:35:30Z");
-    let boundary = crate::scheduling::latest_completed_boundary(started_at, CandleInterval::M1)?;
+    let boundary =
+        backcraft_engine::scheduling::latest_completed_boundary(started_at, CandleInterval::M1)?;
     let mut checkpoint = s1_checkpoint(&session_id, started_at)?;
     assert_eq!(checkpoint.warmup_required_bars, 100);
 
@@ -551,7 +552,8 @@ fn paper_mtf_cold_source_defers_without_partial_evaluation_or_cursor_mutation()
 -> Result<(), Box<dyn std::error::Error>> {
     let session_id = PaperSessionId::new("paper-mtf-cold-source-defer")?;
     let started_at = ts("2025-01-02T10:00:30Z");
-    let boundary = crate::scheduling::latest_completed_boundary(started_at, CandleInterval::M1)?;
+    let boundary =
+        backcraft_engine::scheduling::latest_completed_boundary(started_at, CandleInterval::M1)?;
     let mut checkpoint = mtf_checkpoint(&session_id, started_at)?;
     assert_eq!(checkpoint.warmup_required_bars, 1);
 
@@ -680,8 +682,9 @@ fn paper_m5_first_bar_waits_for_prestart_h1_h4_warmup_and_reopens_idempotently()
     assert_eq!(ready.warmup_required_bars, 1);
 
     let history = |prefix: &str, interval: CandleInterval, count: usize| {
-        let last_close = crate::scheduling::latest_completed_boundary(started_at, interval)
-            .expect("aligned source boundary");
+        let last_close =
+            backcraft_engine::scheduling::latest_completed_boundary(started_at, interval)
+                .expect("aligned source boundary");
         (0..count)
             .map(|index| {
                 let bars_back = i32::try_from(count - index - 1).expect("fixture count fits");
@@ -894,7 +897,7 @@ fn prestart_finer_source_cursor_at_decision_boundary_is_ready()
 
     let cursor = &checkpoint.source_cursors[&CandleInterval::M5];
     let latest_source_at_start =
-        crate::scheduling::latest_completed_boundary(started_at, CandleInterval::M5)?;
+        backcraft_engine::scheduling::latest_completed_boundary(started_at, CandleInterval::M5)?;
     assert_eq!(cursor.last_bar_close_utc, Some(ts("2025-01-05T03:00:00Z")));
     assert!(
         cursor
@@ -1149,7 +1152,7 @@ fn paper_mtf_wait_preserves_pending_and_replays_same_bar_after_h1_arrives()
         "100",
     );
     let target = Weight::new(dec("0.5"))?;
-    let evaluation = crate::strategy::StrategyEvaluation {
+    let evaluation = backcraft_engine::strategy::StrategyEvaluation {
         decision_trace: None,
         decision_time: signal_bar.candle.close_time_utc,
         state_before: crate::contracts::PositionState::Cash,
@@ -1342,7 +1345,8 @@ fn paper_mtf_reuses_source_then_waits_and_retries_missing_completed_boundary()
 -> Result<(), Box<dyn std::error::Error>> {
     let session_id = PaperSessionId::new("paper-mtf-source-boundary-gap")?;
     let started_at = ts("2025-01-02T10:00:30Z");
-    let boundary = crate::scheduling::latest_completed_boundary(started_at, CandleInterval::M1)?;
+    let boundary =
+        backcraft_engine::scheduling::latest_completed_boundary(started_at, CandleInterval::M1)?;
     let mut checkpoint = mtf_checkpoint(&session_id, started_at)?;
     let h1_sources = btc_sources([(
         CandleInterval::H1,
@@ -1932,7 +1936,7 @@ fn paper_external_source_market_matches_hand_computed_backtest_without_lookahead
         std::slice::from_ref(&revision),
     )?;
     assert_eq!(plan.admissions[0].status, AdmissionStatus::Eligible);
-    let ledger = crate::engine::run_model_with_cache(
+    let ledger = backcraft_engine::engine::run_model_with_cache(
         &plan,
         &datasets,
         None,

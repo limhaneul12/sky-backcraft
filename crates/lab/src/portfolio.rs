@@ -19,10 +19,10 @@ use crate::contracts::{
     RegimeObservation, RegimePositionAction, ResolvedPlan, RunId, Side, SignedAmount,
     StrategyBinding, StrategyKind, TerminalPolicy, UtcTimestamp, Weight,
 };
-use crate::engine::execution::{bps_rate, floor_to_step, market_price, tick_for};
-use crate::policy_engine::{CrossIntervalFeed, PolicyEvaluator, PreparedBarCache};
-use crate::regime::{RegimeClassifier, RegimeHysteresisState, gate_action};
-use crate::strategy::{
+use backcraft_engine::engine::execution::{bps_rate, floor_to_step, market_price, tick_for};
+use backcraft_engine::policy_engine::{CrossIntervalFeed, PolicyEvaluator, PreparedBarCache};
+use backcraft_engine::regime::{RegimeClassifier, RegimeHysteresisState, gate_action};
+use backcraft_engine::strategy::{
     ExecutionContextSnapshot, MarketContextSnapshot, PositionAccountingSnapshot, PositionView,
 };
 use rust_decimal::Decimal;
@@ -402,7 +402,7 @@ fn run_portfolio_with_split(
                 .into(),
         ));
     }
-    crate::engine::validate_frozen_datasets(plan, datasets)?;
+    backcraft_engine::engine::validate_frozen_datasets(plan, datasets)?;
     let participation_cap = match plan.spec.execution {
         crate::contracts::ExecutionPolicy::NextBarOpen { participation_cap }
         | crate::contracts::ExecutionPolicy::PassiveBuy {
@@ -589,7 +589,7 @@ impl<'a> PortfolioReplay<'a> {
             .timeline
             .get(step_index)
             .ok_or_else(|| LabError::Internal("portfolio time cursor exceeded its grid".into()))?;
-        crate::engine::check_cancelled(cancelled)?;
+        backcraft_engine::engine::check_cancelled(cancelled)?;
         let marked = mark_state(&self.slots, self.cash.total, time)?;
         self.state
             .push_mark(&marked, &self.slots, &self.cash, time)?;
@@ -905,7 +905,7 @@ impl<'a> PortfolioReplay<'a> {
                     .episode_peak_price
                     .unwrap_or(entry_ref)
                     .max(entry_ref);
-                let outcome = crate::engine::protection::evaluate_bar_oco_protection(
+                let outcome = backcraft_engine::engine::protection::evaluate_bar_oco_protection(
                     protection,
                     entry_ref,
                     prior_peak,
@@ -1170,17 +1170,17 @@ fn market_slots(
             .spec
             .range
             .with_warmup(1, plan.spec.execution_resolution)?;
-        let decision_bars = crate::policy_engine::prepare_interval_bars_cached(
+        let decision_bars = backcraft_engine::policy_engine::prepare_interval_bars_cached(
             datasets,
             &asset.market,
             plan.spec.decision_interval,
-            crate::policy_engine::SourceWindow::declared_warmup(
+            backcraft_engine::policy_engine::SourceWindow::declared_warmup(
                 decision_range,
                 plan.spec.range.start(),
             ),
             Some(&bar_cache),
         )?;
-        let execution_bars = crate::policy_engine::prepare_interval_bars_cached(
+        let execution_bars = backcraft_engine::policy_engine::prepare_interval_bars_cached(
             datasets,
             &asset.market,
             plan.spec.execution_resolution,
@@ -1206,7 +1206,7 @@ fn market_slots(
                     .spec
                     .range
                     .with_warmup(gate_warmup, plan.spec.decision_interval)?;
-                let gate_bars = crate::engine::observations_for_range(
+                let gate_bars = backcraft_engine::engine::observations_for_range(
                     datasets,
                     &asset.market,
                     plan.spec.decision_interval,
@@ -2422,7 +2422,7 @@ fn benchmark_close_path(
     market: &MarketId,
     mark_times: &[UtcTimestamp],
 ) -> Result<(Decimal, Vec<Decimal>), LabError> {
-    let bars = crate::engine::observations_for_range(
+    let bars = backcraft_engine::engine::observations_for_range(
         datasets,
         market,
         plan.spec.execution_resolution,

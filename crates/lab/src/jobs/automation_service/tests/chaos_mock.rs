@@ -9,10 +9,6 @@
     clippy::cast_sign_loss
 )]
 
-use crate::automation::{
-    AutomationOrderAdmission, AutomationOrderDispatch, VenueAdapter, VenueFuture,
-    VerifiedMarketRules,
-};
 use crate::contracts::venue::{
     VenueAccountBalance, VenueClientError, VenueOrderChance, VenueOrderDetail,
 };
@@ -28,6 +24,10 @@ use crate::jobs::mock_venue::PersistentMockVenue;
 use crate::storage::owner::DatabaseOwner;
 use crate::upbit::client::{UpbitAccountBalance, UpbitOrderDetail};
 use crate::upbit::risk::{RiskConfig, RiskGuard};
+use backcraft_engine::automation::{
+    AutomationOrderAdmission, AutomationOrderDispatch, VenueAdapter, VenueFuture,
+    VerifiedMarketRules,
+};
 use backcraft_market::market_data::UpbitClient;
 use rusqlite::params;
 use rust_decimal::Decimal;
@@ -527,7 +527,7 @@ async fn seed_test_session_with_relaxed_risk(
         })
         .await?;
 
-    let mut checkpoint = crate::automation::AutomationCheckpoint::compile(
+    let mut checkpoint = backcraft_engine::automation::AutomationCheckpoint::compile(
         &policy.snapshot,
         market.clone(),
         CandleInterval::M1,
@@ -613,7 +613,7 @@ async fn admit_and_claim_market_buy_order(
     budget_krw: Decimal,
 ) -> Result<
     (
-        crate::automation::AutomationPendingOrder,
+        backcraft_engine::automation::AutomationPendingOrder,
         AutomationOrderDispatch,
     ),
     LabError,
@@ -703,7 +703,7 @@ async fn admit_and_claim_resting_limit_buy(
     volume: Decimal,
 ) -> Result<
     (
-        crate::automation::AutomationPendingOrder,
+        backcraft_engine::automation::AutomationPendingOrder,
         AutomationOrderDispatch,
     ),
     LabError,

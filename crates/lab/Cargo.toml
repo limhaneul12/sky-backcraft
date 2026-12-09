@@ -10,6 +10,7 @@ workspace = true
 [dependencies]
 axum = { workspace = true }
 backcraft-contracts = { workspace = true }
+backcraft-engine = { workspace = true }
 backcraft-market = { workspace = true }
 chrono = { workspace = true }
 futures-util = { workspace = true }
@@ -32,6 +33,7 @@ tracing-subscriber = { workspace = true }
 toml = { workspace = true }
 
 [dev-dependencies]
+backcraft-engine = { workspace = true, features = ["test-support"] }
 backcraft-market = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 

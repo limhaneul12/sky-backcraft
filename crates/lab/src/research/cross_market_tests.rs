@@ -11,8 +11,8 @@ use crate::contracts::{
     FrozenPolicyRevision, LabError, MarketId, ObservationId, ReasonCode, UtcTimestamp, Weight,
 };
 use crate::contracts::{AssetQuantity, PriceKrw, QuoteAmount};
-use crate::policy_engine::test_support::{revision_for, time};
-use crate::policy_engine::{PolicyEvaluator, PreparedBarCache};
+use backcraft_engine::policy_engine::test_support::{revision_for, time};
+use backcraft_engine::policy_engine::{PolicyEvaluator, PreparedBarCache};
 use chrono::Duration;
 use rust_decimal::Decimal;
 
@@ -342,7 +342,7 @@ fn cross_market_backtest_enforces_strict_causality_pit_invariance_and_fail_close
     let base_causal_digest =
         crate::research::causal_input_digest(&base_plan, &base_datasets, None)?;
     let base_cache = PreparedBarCache::prewarm_for_plan(&base_plan, &base_datasets, &|| false);
-    let ledger = crate::engine::run_model_with_cache(
+    let ledger = backcraft_engine::engine::run_model_with_cache(
         &base_plan,
         &base_datasets,
         None,
@@ -426,7 +426,7 @@ fn cross_market_backtest_enforces_strict_causality_pit_invariance_and_fail_close
     );
     let future_cache =
         PreparedBarCache::prewarm_for_plan(&future_plan, &future_datasets, &|| false);
-    let future_ledger = crate::engine::run_model_with_cache(
+    let future_ledger = backcraft_engine::engine::run_model_with_cache(
         &future_plan,
         &future_datasets,
         None,

@@ -12,8 +12,8 @@ use crate::contracts::{
     CausalExecutionPolicy, ContentHash, DatasetSnapshot, LabError, MarketId, ModelStatus, PriceKrw,
     QuoteAmount, ResolvedPlan, RunId, Side, StrategyKind, UtcRange, UtcTimestamp,
 };
-use crate::engine::run_model;
-use crate::engine::test_support::{buy_and_hold_fixture, mtf_dataset, time};
+use backcraft_engine::engine::run_model;
+use backcraft_engine::engine::test_support::{buy_and_hold_fixture, mtf_dataset, time};
 use rust_decimal::Decimal;
 
 fn mtf_m1_observations() -> Vec<CandleObservation> {
@@ -380,7 +380,7 @@ fn decision_interval_without_stored_bars_is_blocked_at_admission() {
 fn h1_m15_m5_policy_runs_on_m1_for_derived_and_native_layouts() {
     let (derived_plan, derived_datasets, derived) =
         run_mtf_layout(false, false).expect("derived M1 layout runs");
-    let (_, split) = crate::engine::run_model_split_continuous(
+    let (_, split) = backcraft_engine::engine::run_model_split_continuous(
         &derived_plan,
         &derived_datasets,
         None,
@@ -411,7 +411,7 @@ fn h1_m15_m5_policy_runs_on_m1_for_derived_and_native_layouts() {
         }
     }
 
-    let h1_range = crate::policy_engine::source_causal_range(
+    let h1_range = backcraft_engine::policy_engine::source_causal_range(
         derived_plan.spec.range,
         CandleInterval::M1,
         CandleInterval::H1,
@@ -419,7 +419,7 @@ fn h1_m15_m5_policy_runs_on_m1_for_derived_and_native_layouts() {
     )
     .expect("H1 causal range");
     let market = &derived_plan.admissions[0].market;
-    let complete_h1 = crate::policy_engine::prepare_interval_bars(
+    let complete_h1 = backcraft_engine::policy_engine::prepare_interval_bars(
         &derived_datasets,
         market,
         CandleInterval::H1,
@@ -429,13 +429,18 @@ fn h1_m15_m5_policy_runs_on_m1_for_derived_and_native_layouts() {
     let mut gapped = derived_datasets.clone();
     gapped[0].observations.remove(60);
     assert!(matches!(
-        crate::policy_engine::prepare_interval_bars(&gapped, market, CandleInterval::H1, h1_range,),
+        backcraft_engine::policy_engine::prepare_interval_bars(
+            &gapped,
+            market,
+            CandleInterval::H1,
+            h1_range,
+        ),
         Err(LabError::DataGap(_))
     ));
     let mut incomplete = derived_datasets.clone();
     incomplete[0].observations[60].candle.completed = false;
     assert!(
-        crate::policy_engine::prepare_interval_bars(
+        backcraft_engine::policy_engine::prepare_interval_bars(
             &incomplete,
             market,
             CandleInterval::H1,
@@ -453,7 +458,7 @@ fn h1_m15_m5_policy_runs_on_m1_for_derived_and_native_layouts() {
         .observations
         .retain(|bar| bar.candle.open_time_utc != execution_range.start());
     assert!(matches!(
-        crate::policy_engine::prepare_interval_bars(
+        backcraft_engine::policy_engine::prepare_interval_bars(
             &missing_execution_prefix,
             market,
             CandleInterval::M1,
@@ -478,7 +483,7 @@ fn h1_m15_m5_policy_runs_on_m1_for_derived_and_native_layouts() {
             .iter()
             .map(|bar| &bar.content_digest)
             .collect::<Vec<_>>(),
-        crate::policy_engine::prepare_interval_bars(
+        backcraft_engine::policy_engine::prepare_interval_bars(
             &with_future,
             market,
             CandleInterval::H1,

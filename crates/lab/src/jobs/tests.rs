@@ -502,7 +502,8 @@ fn paper_data_gap_is_session_local_and_runtime_keeps_typed_stop_available()
     let owner = DatabaseOwner::open(root.clone())?;
     let database = owner.handle();
     let started_at = paper_test_time("2025-01-02T12:35:30Z");
-    let boundary = crate::scheduling::latest_completed_boundary(started_at, CandleInterval::M1)?;
+    let boundary =
+        backcraft_engine::scheduling::latest_completed_boundary(started_at, CandleInterval::M1)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

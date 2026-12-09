@@ -252,7 +252,7 @@ async fn loopback_adapter_uses_signed_json_and_identifier_readback_then_delete()
             budget: QuoteAmount::new(Decimal::new(100, 0)).unwrap(),
         },
     );
-    let venue: &dyn crate::automation::VenueAdapter = &client;
+    let venue: &dyn backcraft_engine::automation::VenueAdapter = &client;
     assert_eq!(
         venue
             .submit_order(

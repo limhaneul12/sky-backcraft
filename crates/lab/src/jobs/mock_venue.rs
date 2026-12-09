@@ -1,6 +1,5 @@
 //! Persistent deterministic venue facts for the explicit MOCK automation mode.
 
-use crate::automation::{VenueAdapter, VenueFuture};
 #[cfg(test)]
 use crate::contracts::AutomationSessionMode;
 use crate::contracts::venue::{
@@ -10,6 +9,7 @@ use crate::contracts::{
     AutomationOrderIdentifier, AutomationOrderRequest, LabError, MarketId, PriceKrw, UtcTimestamp,
 };
 use crate::storage::owner::DatabaseHandle;
+use backcraft_engine::automation::{VenueAdapter, VenueFuture};
 
 #[derive(Clone)]
 pub(crate) struct PersistentMockVenue {

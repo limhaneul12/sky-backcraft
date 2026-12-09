@@ -295,7 +295,7 @@ fn prevalidate_observations(
                 .checked_add_signed(interval.duration())
                 .map(UtcTimestamp);
             let boundary_valid = expected_close == Some(observation.candle.close_time_utc)
-                && crate::scheduling::latest_completed_boundary(
+                && backcraft_engine::scheduling::latest_completed_boundary(
                     observation.candle.close_time_utc,
                     interval,
                 )
@@ -738,7 +738,8 @@ fn provider_recovery_target_valid(
 ) -> bool {
     target <= processed_at
         && previous.is_none_or(|previous| target >= previous)
-        && crate::scheduling::latest_completed_boundary(target, interval).ok() == Some(target)
+        && backcraft_engine::scheduling::latest_completed_boundary(target, interval).ok()
+            == Some(target)
 }
 
 fn provider_recovery_marker_shape(
@@ -1818,7 +1819,7 @@ fn verify_mark_reference(
 fn verify_order_projections(
     replay: &Replay,
     projections: &[&OrderRecord],
-    pending: Option<&crate::engine::PendingExecution>,
+    pending: Option<&backcraft_engine::engine::PendingExecution>,
     session_state: PaperSessionState,
     findings: &mut Findings,
 ) {

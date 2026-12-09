@@ -1332,7 +1332,7 @@ impl crate::contracts::venue::AsVenueOrderDetail for UpbitOrderDetail {
     }
 }
 
-impl crate::automation::VenueAdapter for UpbitPrivateClient {
+impl backcraft_engine::automation::VenueAdapter for UpbitPrivateClient {
     fn account_identity(&self) -> String {
         match &self.mode {
             TransportMode::Live(credentials) => format!(
@@ -1350,7 +1350,10 @@ impl crate::automation::VenueAdapter for UpbitPrivateClient {
 
     fn account_balances(
         &self,
-    ) -> crate::automation::VenueFuture<'_, Vec<crate::contracts::venue::VenueAccountBalance>> {
+    ) -> backcraft_engine::automation::VenueFuture<
+        '_,
+        Vec<crate::contracts::venue::VenueAccountBalance>,
+    > {
         Box::pin(async move {
             self.get_accounts()
                 .await
@@ -1362,7 +1365,8 @@ impl crate::automation::VenueAdapter for UpbitPrivateClient {
     fn order_chance<'a>(
         &'a self,
         market: &'a crate::contracts::MarketId,
-    ) -> crate::automation::VenueFuture<'a, crate::contracts::venue::VenueOrderChance> {
+    ) -> backcraft_engine::automation::VenueFuture<'a, crate::contracts::venue::VenueOrderChance>
+    {
         Box::pin(async move {
             self.get_order_chance(&market.code())
                 .await
@@ -1376,7 +1380,8 @@ impl crate::automation::VenueAdapter for UpbitPrivateClient {
         request: &'a AutomationOrderRequest,
         _decision_mark: crate::contracts::PriceKrw,
         send_generation: Option<u64>,
-    ) -> crate::automation::VenueFuture<'a, crate::contracts::venue::VenueOrderDetail> {
+    ) -> backcraft_engine::automation::VenueFuture<'a, crate::contracts::venue::VenueOrderDetail>
+    {
         Box::pin(async move {
             self.submit_automation_order_with_generation(request, send_generation)
                 .await
@@ -1388,7 +1393,10 @@ impl crate::automation::VenueAdapter for UpbitPrivateClient {
     fn order_by_identifier<'a>(
         &'a self,
         identifier: &'a AutomationOrderIdentifier,
-    ) -> crate::automation::VenueFuture<'a, Option<crate::contracts::venue::VenueOrderDetail>> {
+    ) -> backcraft_engine::automation::VenueFuture<
+        'a,
+        Option<crate::contracts::venue::VenueOrderDetail>,
+    > {
         Box::pin(async move {
             self.automation_order_by_identifier(identifier)
                 .await
@@ -1400,7 +1408,8 @@ impl crate::automation::VenueAdapter for UpbitPrivateClient {
     fn cancel_order<'a>(
         &'a self,
         uuid: &'a str,
-    ) -> crate::automation::VenueFuture<'a, crate::contracts::venue::VenueOrderDetail> {
+    ) -> backcraft_engine::automation::VenueFuture<'a, crate::contracts::venue::VenueOrderDetail>
+    {
         Box::pin(async move {
             self.cancel_automation_order(uuid)
                 .await

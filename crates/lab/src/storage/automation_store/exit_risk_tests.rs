@@ -5,7 +5,7 @@ use super::tests::{
     insert_test_candle, seed_live_automation_session, seed_running_automation_session,
 };
 use super::*;
-use crate::automation::AutomationProofRecheck;
+use backcraft_engine::automation::AutomationProofRecheck;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 

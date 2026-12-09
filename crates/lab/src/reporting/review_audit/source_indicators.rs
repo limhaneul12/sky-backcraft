@@ -570,7 +570,7 @@ fn validate_series_cutoff_alignment(
             usable_for_indicators = false;
         }
         let expected_boundary =
-            crate::scheduling::latest_completed_boundary(context.cutoff, interval)?;
+            backcraft_engine::scheduling::latest_completed_boundary(context.cutoff, interval)?;
         match bars.last() {
             Some(last)
                 if closure.latest_observation_id == last.id
@@ -758,25 +758,25 @@ fn recompute_indicator_value(
             series,
             *window,
             *multiplier,
-            crate::strategy::indicators::BollingerOutput::Upper,
+            backcraft_engine::strategy::indicators::BollingerOutput::Upper,
         ),
         PolicyIndicatorKind::BollingerLower { window, multiplier } => bollinger(
             series,
             *window,
             *multiplier,
-            crate::strategy::indicators::BollingerOutput::Lower,
+            backcraft_engine::strategy::indicators::BollingerOutput::Lower,
         ),
         PolicyIndicatorKind::BollingerBandwidth { window, multiplier } => bollinger(
             series,
             *window,
             *multiplier,
-            crate::strategy::indicators::BollingerOutput::Bandwidth,
+            backcraft_engine::strategy::indicators::BollingerOutput::Bandwidth,
         ),
         PolicyIndicatorKind::BollingerPercentB { window, multiplier } => bollinger(
             series,
             *window,
             *multiplier,
-            crate::strategy::indicators::BollingerOutput::PercentB,
+            backcraft_engine::strategy::indicators::BollingerOutput::PercentB,
         ),
         PolicyIndicatorKind::MacdLine {
             fast_window,
@@ -786,7 +786,7 @@ fn recompute_indicator_value(
             *fast_window,
             *slow_window,
             None,
-            crate::strategy::indicators::MacdOutput::Line,
+            backcraft_engine::strategy::indicators::MacdOutput::Line,
         ),
         PolicyIndicatorKind::MacdSignal {
             fast_window,
@@ -797,7 +797,7 @@ fn recompute_indicator_value(
             *fast_window,
             *slow_window,
             Some(*signal_window),
-            crate::strategy::indicators::MacdOutput::Signal,
+            backcraft_engine::strategy::indicators::MacdOutput::Signal,
         ),
         PolicyIndicatorKind::MacdHistogram {
             fast_window,
@@ -808,7 +808,7 @@ fn recompute_indicator_value(
             *fast_window,
             *slow_window,
             Some(*signal_window),
-            crate::strategy::indicators::MacdOutput::Histogram,
+            backcraft_engine::strategy::indicators::MacdOutput::Histogram,
         ),
         PolicyIndicatorKind::ZScore { window } => z_score(series, *window),
         PolicyIndicatorKind::Roc { window } => roc(series, *window),
@@ -1009,14 +1009,15 @@ fn bollinger(
     series: &PreparedSeries<'_>,
     window: usize,
     multiplier: f64,
-    output: crate::strategy::indicators::BollingerOutput,
+    output: backcraft_engine::strategy::indicators::BollingerOutput,
 ) -> Option<f64> {
     let data = closes(series)?;
     let tail = data.get(data.len().checked_sub(window)?..)?;
     if !tail_is_contiguous(series, window) {
         return None;
     }
-    let mut state = crate::strategy::indicators::Bollinger::new(window, multiplier, output);
+    let mut state =
+        backcraft_engine::strategy::indicators::Bollinger::new(window, multiplier, output);
     let mut last = None;
     for close in tail {
         last = state.update(*close).ok()?;
@@ -1029,7 +1030,7 @@ fn macd(
     fast_window: usize,
     slow_window: usize,
     signal_window: Option<usize>,
-    output: crate::strategy::indicators::MacdOutput,
+    output: backcraft_engine::strategy::indicators::MacdOutput,
 ) -> Option<f64> {
     if series.source.seed.history_scope != SourceHistoryScope::CompleteFromSeed
         || series.source.seed.original_seed_observation_id.as_ref()
@@ -1039,8 +1040,12 @@ fn macd(
         return None;
     }
     let data = closes(series)?;
-    let mut state =
-        crate::strategy::indicators::Macd::new(fast_window, slow_window, signal_window, output);
+    let mut state = backcraft_engine::strategy::indicators::Macd::new(
+        fast_window,
+        slow_window,
+        signal_window,
+        output,
+    );
     let mut last = None;
     for close in data {
         last = state.update(close).ok()?;
@@ -1054,7 +1059,7 @@ fn z_score(series: &PreparedSeries<'_>, window: usize) -> Option<f64> {
     if !tail_is_contiguous(series, window) {
         return None;
     }
-    let mut state = crate::strategy::indicators::ZScore::new(window);
+    let mut state = backcraft_engine::strategy::indicators::ZScore::new(window);
     let mut last = None;
     for close in tail {
         last = state.update(*close).ok()?;

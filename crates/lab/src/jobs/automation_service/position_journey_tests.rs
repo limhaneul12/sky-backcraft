@@ -6,7 +6,6 @@
 //! causal for the next bar's decision, exactly as a live fill would be.
 
 use super::tests::make_service_with_mock_override;
-use crate::automation::{VenueAdapter, VenueFuture};
 use crate::contracts::venue::{
     VenueAccountBalance, VenueClientError, VenueOrderChance, VenueOrderDetail,
 };
@@ -22,6 +21,7 @@ use crate::jobs::JobService;
 use crate::jobs::mock_venue::PersistentMockVenue;
 use crate::storage::RawObjectInput;
 use crate::storage::owner::{DatabaseHandle, DatabaseOwner};
+use backcraft_engine::automation::{VenueAdapter, VenueFuture};
 use backcraft_market::market_data::UpbitClient;
 use rust_decimal::Decimal;
 use std::path::PathBuf;

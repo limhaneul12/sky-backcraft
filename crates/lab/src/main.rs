@@ -553,7 +553,7 @@ fn write_policy_cli(
             spec,
             decision_interval,
         } => Ok(serde_json::to_value(
-            spot_lab::policy_compiler::compile_compact_policy(&spec, decision_interval)?,
+            backcraft_engine::policy_compiler::compile_compact_policy(&spec, decision_interval)?,
         )?),
         write @ (PolicyWrite::Create { .. } | PolicyWrite::Revise { .. }) => {
             Ok(serde_json::to_value(store.write_policy(&write, now)?)?)
@@ -767,7 +767,8 @@ async fn run_offline_schedule(
 
     match action {
         CollectionScheduleAction::Create { request } => {
-            let record = spot_lab::scheduling::create_schedule(*request, UtcTimestamp::now())?;
+            let record =
+                backcraft_engine::scheduling::create_schedule(*request, UtcTimestamp::now())?;
             database
                 .call("create_collection_schedule_cli", move |store| {
                     Ok(serde_json::to_value(
@@ -989,7 +990,7 @@ async fn run_local_request(
             print_json(&spot_lab::plan_preparation::prepare(&database, *request).await?)
         }
         LocalRequest::Evidence(import) => {
-            let snapshot = spot_lab::evidence::build_snapshot(import)?;
+            let snapshot = backcraft_engine::evidence::build_snapshot(import)?;
             let saved = snapshot.clone();
             database
                 .call("register_evidence", move |store| {
@@ -3268,7 +3269,9 @@ fn run_schemas(args: &[String]) -> Result<(), LabError> {
         ),
         (
             "quality-issue-view",
-            schema_json(&schemars::schema_for!(spot_lab::quality::QualityIssueView))?,
+            schema_json(&schemars::schema_for!(
+                backcraft_engine::quality::QualityIssueView
+            ))?,
         ),
         (
             "policy-definition",
@@ -4210,7 +4213,7 @@ mod tests {
         };
         let first = queued("running")?;
         let second = queued("queued")?;
-        let schedule = spot_lab::scheduling::create_schedule(
+        let schedule = backcraft_engine::scheduling::create_schedule(
             CollectionScheduleRequest {
                 request_id: RequestId::new("readonly-schedule")?,
                 markets: vec![market],

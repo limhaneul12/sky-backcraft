@@ -246,10 +246,11 @@ pub struct ReviewPayload {
 /// # Errors
 /// Returns an accounting error if exact daily or aggregate deltas violate ledger invariants.
 pub fn build_review(bundle: &RunBundle) -> Result<ReviewPayload, LabError> {
-    let models =
-        crate::policy_engine::ordered_parallel_try_map(&bundle.models, &|| false, |model| {
-            model_review(bundle, model)
-        })?;
+    let models = backcraft_engine::policy_engine::ordered_parallel_try_map(
+        &bundle.models,
+        &|| false,
+        |model| model_review(bundle, model),
+    )?;
     Ok(ReviewPayload {
         schema_version: REVIEW_SCHEMA_VERSION.into(),
         run_id: bundle.manifest.run_id.clone(),
@@ -2020,8 +2021,10 @@ pub fn build_metrics_review_projection(
         ));
     }
     let execution_mode = ExperimentExecutionMode::BacktestSimulated;
-    let models =
-        crate::policy_engine::ordered_parallel_try_map(&bundle.models, &|| false, |model| {
+    let models = backcraft_engine::policy_engine::ordered_parallel_try_map(
+        &bundle.models,
+        &|| false,
+        |model| {
             let risk = compute_risk_centric_metrics(model, None)?;
             let interpretation = ResultInterpretationContext::new(
                 execution_mode,
@@ -2038,7 +2041,8 @@ pub fn build_metrics_review_projection(
                 risk,
                 kst_daily_slices: build_kst_daily_slices(model)?,
             })
-        })?;
+        },
+    )?;
     Ok(MetricsReviewProjection {
         schema_version: METRICS_REVIEW_SCHEMA_VERSION.into(),
         run_id: bundle.manifest.run_id.clone(),

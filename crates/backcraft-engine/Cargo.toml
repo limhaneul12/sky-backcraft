@@ -1,0 +1,21 @@
+[package]
+name = "backcraft-engine"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# Fixture builders for crates whose tests run the engine. Production builds
+# never enable it.
+test-support = []
+
+[dependencies]
+backcraft-contracts = { workspace = true }
+chrono = { workspace = true }
+rust_decimal = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

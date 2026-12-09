@@ -1,6 +1,5 @@
 use super::*;
 
-use crate::automation::{AutomationCheckpoint, VenueAdapter, VenueFuture};
 use crate::contracts::venue::{
     VenueAccountBalance, VenueClientError, VenueOrderChance, VenueOrderDetail,
 };
@@ -30,6 +29,7 @@ use crate::upbit::realtime::{
     PrivateOrderState, SessionTiming, private_account_realtime_channels,
     run_private_account_stream_for_test,
 };
+use backcraft_engine::automation::{AutomationCheckpoint, VenueAdapter, VenueFuture};
 use rust_decimal::Decimal;
 use std::path::PathBuf;
 use std::sync::{
@@ -733,7 +733,7 @@ async fn seed_causal_live_buy(
         constituent_ids: Vec::new(),
     };
     let mut checkpoint = AutomationCheckpoint::compile(policy, market, CandleInterval::M1)?;
-    let position = crate::strategy::PositionView::cash()?;
+    let position = backcraft_engine::strategy::PositionView::cash()?;
     let evaluation = checkpoint
         .observe(&observation, position)?
         .ok_or("one completed Close bar should evaluate the synthetic Rules policy")?;

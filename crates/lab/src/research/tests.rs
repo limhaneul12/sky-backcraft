@@ -387,12 +387,12 @@ fn causal_digest_ignores_evidence_available_at_or_after_the_range_end() {
         "1",
         None,
     );
-    let base = crate::evidence::build_snapshot(EvidenceImport {
+    let base = backcraft_engine::evidence::build_snapshot(EvidenceImport {
         public_non_sensitive_ack: true,
         versions: vec![base_version.clone()],
     })
     .expect("base evidence");
-    let with_future = crate::evidence::build_snapshot(EvidenceImport {
+    let with_future = backcraft_engine::evidence::build_snapshot(EvidenceImport {
         public_non_sensitive_ack: true,
         versions: vec![
             base_version,
@@ -406,7 +406,7 @@ fn causal_digest_ignores_evidence_available_at_or_after_the_range_end() {
         ],
     })
     .expect("future evidence");
-    let at_boundary = crate::evidence::build_snapshot(EvidenceImport {
+    let at_boundary = backcraft_engine::evidence::build_snapshot(EvidenceImport {
         public_non_sensitive_ack: true,
         versions: vec![
             evidence_version(

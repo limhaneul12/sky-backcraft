@@ -7,7 +7,7 @@ use crate::contracts::{
     ResolvedPlan, RuleProvenance, StrategyKind, StrategySpec, UtcTimestamp, Weight, active_limits,
     experiment_config_digest, model_event_count, request_size,
 };
-use crate::evidence::EvidenceEvaluator;
+use backcraft_engine::evidence::EvidenceEvaluator;
 use serde::Serialize;
 use std::collections::BTreeSet;
 
@@ -410,7 +410,7 @@ fn data_reasons(
         datasets,
         market,
         spec.decision_interval,
-        crate::policy_engine::SourceWindow::declared_warmup(needed, spec.range.start()),
+        backcraft_engine::policy_engine::SourceWindow::declared_warmup(needed, spec.range.start()),
         &mut reasons,
     );
 
@@ -444,7 +444,7 @@ fn data_reasons(
         // makes the window unrunnable. Report it now, not after compute.
         if let Some((close, open)) = execution_rows
             .as_deref()
-            .and_then(crate::policy_engine::first_stream_gap)
+            .and_then(backcraft_engine::policy_engine::first_stream_gap)
         {
             push_reason(
                 &mut reasons,
@@ -453,7 +453,7 @@ fn data_reasons(
                     spec.execution_resolution,
                     execution_needed.start(),
                     execution_needed.end(),
-                    crate::policy_engine::describe_missing_bars(
+                    backcraft_engine::policy_engine::describe_missing_bars(
                         datasets,
                         &market.code(),
                         spec.execution_resolution,
@@ -467,7 +467,7 @@ fn data_reasons(
 
     // Check cross-interval and cross-market indicator sources
     for (source_market, source_interval, source_warmup) in source_requirements {
-        let source_needed = crate::policy_engine::source_causal_range(
+        let source_needed = backcraft_engine::policy_engine::source_causal_range(
             spec.range,
             spec.decision_interval,
             *source_interval,
@@ -477,7 +477,10 @@ fn data_reasons(
             datasets,
             source_market,
             *source_interval,
-            crate::policy_engine::SourceWindow::declared_warmup(source_needed, spec.range.start()),
+            backcraft_engine::policy_engine::SourceWindow::declared_warmup(
+                source_needed,
+                spec.range.start(),
+            ),
             &mut reasons,
         );
     }
@@ -491,12 +494,13 @@ fn check_prepared_stream(
     datasets: &[DatasetSnapshot],
     market: &MarketId,
     interval: CandleInterval,
-    window: impl Into<crate::policy_engine::SourceWindow>,
+    window: impl Into<backcraft_engine::policy_engine::SourceWindow>,
     reasons: &mut Vec<String>,
 ) -> Option<Vec<crate::contracts::CandleObservation>> {
     let window = window.into();
     let range = window.range();
-    match crate::policy_engine::prepare_interval_bars(datasets, market, interval, window) {
+    match backcraft_engine::policy_engine::prepare_interval_bars(datasets, market, interval, window)
+    {
         Ok(rows) => Some(rows),
         Err(error) => {
             let (category, detail) = match error {
@@ -524,7 +528,7 @@ fn push_reason(reasons: &mut Vec<String>, reason: String) {
 }
 
 /// Whether a frozen dataset stores native `interval` bars for `market`,
-/// using the same selection rule as [`crate::policy_engine::prepare_interval_bars`].
+/// using the same selection rule as [`backcraft_engine::policy_engine::prepare_interval_bars`].
 fn has_stored_stream(
     datasets: &[DatasetSnapshot],
     market: &MarketId,

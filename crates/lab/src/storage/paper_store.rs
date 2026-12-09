@@ -1413,7 +1413,8 @@ impl Store {
         let active = self.active_running_paper_polls()?;
         let mut due = Vec::new();
         for req in active {
-            let Ok(boundary) = crate::scheduling::latest_completed_boundary(now, req.interval)
+            let Ok(boundary) =
+                backcraft_engine::scheduling::latest_completed_boundary(now, req.interval)
             else {
                 continue;
             };
@@ -2128,7 +2129,8 @@ fn pre_start_source_requirement(
     let first_feed = if warmup_bars == 0 {
         up_to
     } else {
-        let last_close = crate::scheduling::latest_completed_boundary(up_to, decision_interval)?;
+        let last_close =
+            backcraft_engine::scheduling::latest_completed_boundary(up_to, decision_interval)?;
         i32::try_from(warmup_bars - 1)
             .ok()
             .and_then(|earlier_closes| decision_interval.duration().checked_mul(earlier_closes))
@@ -2136,8 +2138,8 @@ fn pre_start_source_requirement(
             .map(UtcTimestamp)
             .ok_or_else(|| LabError::DataCorrupt("paper warmup span overflows time".into()))?
     };
-    let later_bars = (crate::scheduling::latest_completed_boundary(up_to, interval)?.0
-        - crate::scheduling::latest_completed_boundary(first_feed, interval)?.0)
+    let later_bars = (backcraft_engine::scheduling::latest_completed_boundary(up_to, interval)?.0
+        - backcraft_engine::scheduling::latest_completed_boundary(first_feed, interval)?.0)
         .num_seconds()
         / interval.duration().num_seconds();
     let later_bars = usize::try_from(later_bars)

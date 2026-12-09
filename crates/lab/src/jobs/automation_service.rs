@@ -4,13 +4,6 @@
 //! never uses paper-session execution or the simulated engine account.
 
 use super::JobService;
-use crate::automation::{
-    AutomationAccountPosition, AutomationCancelPreparation, AutomationCheckpoint,
-    AutomationCursorGap, AutomationOrderAdmission, AutomationOrderDispatch,
-    AutomationPendingCancelRequest, AutomationPendingIntent, AutomationPendingOrder,
-    AutomationProofRecheck, AutomationRuntimeRecord, VenueAdapter, VerifiedMarketRules,
-    validate_submit_ack_identity, verify_market_rules,
-};
 use crate::contracts::venue::{VenueClientError, VenueOrderChance, VenueOrderDetail};
 use crate::contracts::{
     AssetQuantity, AutomationCommandOutcome, AutomationIntentId, AutomationOrderIdentifier,
@@ -21,12 +14,19 @@ use crate::contracts::{
     LabError, PriceKrw, PrivateStreamObservation, PrivateStreamObservationKind, QuoteAmount,
     RawWebSocketTransport, RequestId, UtcTimestamp, VerifiedProviderCoverage, Weight,
 };
-use crate::strategy::StrategyEvaluation;
 use crate::upbit::client::UpbitOrderDetail;
 use crate::upbit::realtime::{
     PrivateAccountBaseline, PrivateAccountEvent, PrivateAssetObservation,
     PrivateOrderEventIdentity, PrivateOrderHistoryScope, PrivateOrderObservation,
 };
+use backcraft_engine::automation::{
+    AutomationAccountPosition, AutomationCancelPreparation, AutomationCheckpoint,
+    AutomationCursorGap, AutomationOrderAdmission, AutomationOrderDispatch,
+    AutomationPendingCancelRequest, AutomationPendingIntent, AutomationPendingOrder,
+    AutomationProofRecheck, AutomationRuntimeRecord, VenueAdapter, VerifiedMarketRules,
+    validate_submit_ack_identity, verify_market_rules,
+};
+use backcraft_engine::strategy::StrategyEvaluation;
 use rust_decimal::Decimal;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -2331,7 +2331,7 @@ impl JobService {
                     low.min(observation.candle.low)
                 });
                 let breached_protection = position.protection.filter(|protection| {
-                    crate::automation::protection::evaluate_protection_breached(
+                    backcraft_engine::automation::protection::evaluate_protection_breached(
                         protection,
                         worst_low,
                         observation.candle.close,
@@ -4485,7 +4485,8 @@ fn feed_causal_sources(
             last_fed = Some(bar.candle.close_time_utc);
         }
         if let Some(last) = last_fed {
-            let expected = crate::scheduling::latest_completed_boundary(decision_close, interval)?;
+            let expected =
+                backcraft_engine::scheduling::latest_completed_boundary(decision_close, interval)?;
             if last > expected {
                 return Err(LabError::DataCorrupt(format!(
                     "policy source {indicator_id} is ahead of the decision's completed boundary"
@@ -4501,8 +4502,8 @@ fn feed_causal_sources(
     Ok(())
 }
 
-fn cash_position() -> Result<crate::strategy::PositionView, LabError> {
-    crate::strategy::PositionView::cash()
+fn cash_position() -> Result<backcraft_engine::strategy::PositionView, LabError> {
+    backcraft_engine::strategy::PositionView::cash()
 }
 
 fn validate_account_position_freshness(
@@ -4525,11 +4526,11 @@ fn advance_position_checkpoint(
     position: &AutomationAccountPosition,
     decision_time: UtcTimestamp,
     interval: CandleInterval,
-) -> Result<crate::strategy::PositionView, LabError> {
+) -> Result<backcraft_engine::strategy::PositionView, LabError> {
     if position.actual_qty.get() == Decimal::ZERO {
         checkpoint.episode_opened_at = None;
         checkpoint.held_decision_bars = 0;
-        return Ok(crate::strategy::PositionView {
+        return Ok(backcraft_engine::strategy::PositionView {
             actual_qty: position.actual_qty,
             actual_weight: position.actual_weight,
             episode_opened_at: None,
@@ -4572,7 +4573,7 @@ fn advance_position_checkpoint(
     };
     checkpoint.episode_opened_at = Some(opened);
     checkpoint.held_decision_bars = held;
-    Ok(crate::strategy::PositionView {
+    Ok(backcraft_engine::strategy::PositionView {
         actual_qty: position.actual_qty,
         actual_weight: position.actual_weight,
         episode_opened_at: Some(opened),
@@ -4976,7 +4977,7 @@ mod breach_tests {
         let bar2_close = UtcTimestamp::parse_rfc3339("2026-01-01T00:02:00Z")?;
 
         let entry_price = PriceKrw::new(Decimal::from(100_000))?;
-        let protection = crate::automation::protection::compute_position_protection(
+        let protection = backcraft_engine::automation::protection::compute_position_protection(
             AssetQuantity::new(Decimal::ONE)?,
             Some(entry_price),
             Some(entry_price),
@@ -5016,11 +5017,13 @@ mod breach_tests {
             quote_turnover: QuoteAmount::new(Decimal::from(98_000))?,
             completed: true,
         };
-        assert!(crate::automation::protection::evaluate_protection_breached(
-            &protection,
-            candle.low,
-            candle.close,
-        ));
+        assert!(
+            backcraft_engine::automation::protection::evaluate_protection_breached(
+                &protection,
+                candle.low,
+                candle.close,
+            )
+        );
         let mut evaluation = StrategyEvaluation {
             decision_time: bar1_close,
             state_before: PositionState::Long,

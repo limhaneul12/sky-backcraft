@@ -259,7 +259,7 @@ fn frozen_policy_lineage_is_exported_and_trace_corruption_is_rejected() {
     refresh_bundle_hashes(&mut rejected);
     let admission = rejected.plan.admissions[0].clone();
     rejected.models = vec![
-        crate::engine::run_model(
+        backcraft_engine::engine::run_model(
             &rejected.plan,
             &rejected.datasets,
             rejected.evidence.as_ref(),
@@ -425,7 +425,7 @@ fn shadow_comparison_uses_the_same_cutoffs_with_independent_frozen_policies() {
         .admissions
         .iter()
         .map(|admission| {
-            let ledger = crate::engine::run_model(
+            let ledger = backcraft_engine::engine::run_model(
                 &bundle.plan,
                 &bundle.datasets,
                 None,

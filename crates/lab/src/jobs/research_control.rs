@@ -276,7 +276,8 @@ impl JobService {
         let value = match action {
             CollectionScheduleAction::Create { request } => {
                 request.validate()?;
-                let record = crate::scheduling::create_schedule(*request, UtcTimestamp::now())?;
+                let record =
+                    backcraft_engine::scheduling::create_schedule(*request, UtcTimestamp::now())?;
                 self.admitted("create_collection_schedule", move |store| {
                     Ok(serde_json::to_value(
                         store.create_collection_schedule(&record)?,
@@ -476,7 +477,7 @@ impl JobService {
                 store.reconcile_collection_schedule(&key, UtcTimestamp::now())
             })
             .await?;
-        let expected_end = crate::scheduling::latest_completed_boundary(
+        let expected_end = backcraft_engine::scheduling::latest_completed_boundary(
             UtcTimestamp::now(),
             record.request.interval,
         )?;

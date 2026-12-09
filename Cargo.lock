@@ -106,6 +106,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "backcraft-engine"
+version = "0.1.0"
+dependencies = [
+ "backcraft-contracts",
+ "chrono",
+ "rust_decimal",
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "backcraft-market"
 version = "0.1.0"
 dependencies = [
@@ -1779,6 +1791,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "backcraft-contracts",
+ "backcraft-engine",
  "backcraft-market",
  "chrono",
  "flate2",

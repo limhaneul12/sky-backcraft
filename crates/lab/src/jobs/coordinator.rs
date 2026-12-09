@@ -9,8 +9,8 @@ use crate::contracts::{
     SuiteCase, SuiteCaseStatus, SuiteId, SuitePhase, SuiteRecord, SuiteStatus, UtcTimestamp,
 };
 use crate::realtime::PublicMarketSubscription;
-use crate::scheduling::ScheduleTick;
 use crate::upbit::realtime::{PrivateAccountEvent, PrivateRealtimeConsumer};
+use backcraft_engine::scheduling::ScheduleTick;
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 
@@ -906,7 +906,7 @@ impl JobService {
                 Err(error) => return Err(error),
             }
         }
-        match crate::scheduling::schedule_tick(&record, now)? {
+        match backcraft_engine::scheduling::schedule_tick(&record, now)? {
             ScheduleTick::NotDue => Ok(false),
             ScheduleTick::NoNewBoundary { check_again_at } => {
                 let id = record.id;
@@ -1050,7 +1050,8 @@ mod backpressure_tests {
                     backoff_seconds: 60,
                 },
             };
-            let frozen_schedule = crate::scheduling::create_schedule(schedule_request, created_at)?;
+            let frozen_schedule =
+                backcraft_engine::scheduling::create_schedule(schedule_request, created_at)?;
             let schedule_id = frozen_schedule.id.clone();
 
             let zero = BasisPoints::new(Decimal::ZERO)?;

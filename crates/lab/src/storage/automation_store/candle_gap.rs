@@ -20,11 +20,11 @@ use super::{
     AutomationEventKind, Store, insert_event, json_error, next_event_sequence, parse_interval,
     sql_error,
 };
-use crate::automation::{AutomationCursorGap, AutomationProofRecheck};
 use crate::contracts::{
     AutomationRiskPolicy, AutomationSessionId, CandleInterval, CandleObservation, ContentHash,
     LabError, MarketId, ProviderAbsenceSpan, UtcTimestamp, VerifiedProviderCoverage,
 };
+use backcraft_engine::automation::{AutomationCursorGap, AutomationProofRecheck};
 use rusqlite::{Connection, OptionalExtension, params};
 
 pub(super) const MISSING_FINALIZED_CANDLE_GAP: &str = "MISSING_FINALIZED_CANDLE_GAP";

@@ -4,9 +4,9 @@ use super::tests::{
     baseline_test_risk_policy, completed_test_observation, seed_running_automation_session,
 };
 use super::*;
-use crate::automation::AutomationProofRecheck;
 use crate::contracts::{CandleInterval, MarketDataOrigin, RawObjectRef};
 use crate::storage::RawObjectInput;
+use backcraft_engine::automation::AutomationProofRecheck;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -440,14 +440,14 @@ fn runtime_recovery_mark_rejudges_evidence_in_its_own_transaction() -> Result<()
     let now = time("2026-10-14T03:00:03Z");
     assert!(matches!(
         store.automation_cursor_gap(&session_id, &post_gap, now)?,
-        crate::automation::AutomationCursorGap::RecoveryRequired
+        backcraft_engine::automation::AutomationCursorGap::RecoveryRequired
     ));
     // Confirmation lands between the runtime's pre-check and its mark: the
     // mark reports the new evidence and writes nothing.
     confirm_one_hour_absence(&mut store)?;
     assert!(matches!(
         store.automation_fail_closed_candle_gap(&session_id, &post_gap, now)?,
-        crate::automation::AutomationCursorGap::ProviderConfirmedAbsent(_)
+        backcraft_engine::automation::AutomationCursorGap::ProviderConfirmedAbsent(_)
     ));
     let view = store.automation_get_session(&session_id, now)?;
     assert_eq!(view.state, AutomationSessionState::Running);
@@ -456,7 +456,7 @@ fn runtime_recovery_mark_rejudges_evidence_in_its_own_transaction() -> Result<()
     let unexplained = completed_test_observation("2026-10-14T04:00:00Z", "2026-10-14T05:00:00Z")?;
     assert!(matches!(
         store.automation_fail_closed_candle_gap(&session_id, &unexplained, now)?,
-        crate::automation::AutomationCursorGap::RecoveryRequired
+        backcraft_engine::automation::AutomationCursorGap::RecoveryRequired
     ));
     let view = store.automation_get_session(&session_id, now)?;
     assert_eq!(view.state, AutomationSessionState::NeedsReconciliation);

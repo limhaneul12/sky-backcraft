@@ -12,7 +12,8 @@ crates/
   backcraft-contracts    request, response and domain types shared by every layer
   backcraft-market       market-data types and feed telemetry
   backcraft-engine       backtest engine, policy engine and compiler, indicators,
-                         evidence, verification, the pure automation core
+                         evidence, regime, data quality, scheduling, the pure
+                         automation core (venue port, protection, order checks)
   backcraft-research     research suites, pure planning, portfolio
   backcraft-reporting    results, reviews, exports, export replay,
                          decision analysis
@@ -72,7 +73,17 @@ feature that production builds do not enable.
 happened, such as verified provider-absence coverage, may only be constructed
 by the code that performs the verification. Where a crate boundary would force
 their constructor public, consumers get a narrowing operation instead and a
-`cargo xtask rules` check restricts the constructor's call sites.
+`cargo xtask rules` check restricts the constructor's call sites. Proof and
+validation results whose fields other crates read (for example verified market rules,
+validated order updates, strategy evaluations, engine checkpoints) are
+`#[non_exhaustive]`, so only their own crate can build them; the two that
+higher-layer tests construct directly drop that attribute only under the
+`test-support` feature.
+
+**Build-receipt verification stays with the binary.** It compares the
+embedded receipt with the source, lockfile and toolchain identities that
+`crates/lab/build.rs` emits as compile-time environment variables, which exist
+only while the binary crate compiles. It belongs to the binary, not the engine.
 
 **Wire-visible identity is explicit.** The MCP server name, the HTTP user
 agent and the version are constants owned by the binary, not values derived
@@ -106,7 +117,7 @@ behaviour. Every stage is accepted only if:
 | 3 | Merge the database owner into storage | done |
 | 4 | Move control services to the runtime; split planning and collection publish paths | done |
 | 5 | Relocate tests that would create dev-dependency cycles | done |
-| 6 | Extract market, engine, research, reporting, paper, upbit, storage, runtime, interface, one crate per step | in progress: market done |
+| 6 | Extract market, engine, research, reporting, paper, upbit, storage, runtime, interface, one crate per step | in progress: market and engine done |
 | 7 | Rename the binary crate to `backcraft-cli` / `backcraft` | planned |
 
 Until stage 6 completes, the not-yet-extracted modules remain in `crates/lab`,

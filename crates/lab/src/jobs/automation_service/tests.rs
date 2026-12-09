@@ -1,8 +1,4 @@
 use super::{AutomationAccountPosition, plan_order};
-use crate::automation::{
-    AutomationOrderAdmission, AutomationOrderDispatch, VenueAdapter, VenueFuture,
-    VerifiedMarketRules,
-};
 use crate::contracts::venue::{
     VenueAccountBalance, VenueClientError, VenueOrderChance, VenueOrderDetail,
 };
@@ -19,6 +15,10 @@ use crate::jobs::{Inner, JobService};
 use crate::storage::owner::DatabaseOwner;
 use crate::upbit::client::{UpbitAccountBalance, UpbitOrderDetail, UpbitPrivateClient};
 use crate::upbit::risk::{RiskConfig, RiskGuard};
+use backcraft_engine::automation::{
+    AutomationOrderAdmission, AutomationOrderDispatch, VenueAdapter, VenueFuture,
+    VerifiedMarketRules,
+};
 use backcraft_market::market_data::UpbitClient;
 use rust_decimal::Decimal;
 use std::sync::{
@@ -159,7 +159,7 @@ fn initialized_cross_source_must_reach_each_decisions_completed_boundary()
     };
     let first = make_source("2025-01-02T00:00:00Z")?;
     let next = make_source("2025-01-02T01:00:00Z")?;
-    let mut checkpoint = crate::automation::AutomationCheckpoint::compile(
+    let mut checkpoint = backcraft_engine::automation::AutomationCheckpoint::compile(
         &revision,
         market.clone(),
         CandleInterval::M1,
@@ -827,7 +827,7 @@ fn live_disabled_blocks_private_reads_and_effects_before_adapter_access()
                 crate::contracts::AutomationRequestReadbackState::Rejected
             );
 
-            let mut unexpected_live_record = crate::automation::AutomationRuntimeRecord {
+            let mut unexpected_live_record = backcraft_engine::automation::AutomationRuntimeRecord {
                 view: started.session,
                 frozen_policy: policy.snapshot,
                 account_identity:
@@ -958,7 +958,7 @@ pub(super) fn make_service_with_mock_override(
     upbit: UpbitClient,
     automation_mock_venue: PersistentMockVenue,
     root: std::path::PathBuf,
-    automation_mock_venue_override: Option<Arc<dyn crate::automation::VenueAdapter>>,
+    automation_mock_venue_override: Option<Arc<dyn backcraft_engine::automation::VenueAdapter>>,
 ) -> JobService {
     make_service_with_venue_overrides(
         database,
@@ -976,7 +976,7 @@ fn make_service_with_live_override(
     upbit: UpbitClient,
     automation_mock_venue: PersistentMockVenue,
     root: std::path::PathBuf,
-    automation_live_venue_override: Arc<dyn crate::automation::VenueAdapter>,
+    automation_live_venue_override: Arc<dyn backcraft_engine::automation::VenueAdapter>,
 ) -> JobService {
     make_service_with_venue_overrides(
         database,
@@ -994,8 +994,8 @@ fn make_service_with_venue_overrides(
     upbit: UpbitClient,
     automation_mock_venue: PersistentMockVenue,
     root: std::path::PathBuf,
-    automation_mock_venue_override: Option<Arc<dyn crate::automation::VenueAdapter>>,
-    automation_live_venue_override: Option<Arc<dyn crate::automation::VenueAdapter>>,
+    automation_mock_venue_override: Option<Arc<dyn backcraft_engine::automation::VenueAdapter>>,
+    automation_live_venue_override: Option<Arc<dyn backcraft_engine::automation::VenueAdapter>>,
     risk_guard: RiskGuard,
 ) -> JobService {
     let (private_restart_tx, _private_restart_rx) = mpsc::channel(1);
@@ -1245,7 +1245,7 @@ impl VenueAdapter for CycleCancelVenue {
 }
 
 fn cycle_cancel_order_detail(
-    order: &crate::automation::AutomationPendingOrder,
+    order: &backcraft_engine::automation::AutomationPendingOrder,
     now: crate::contracts::UtcTimestamp,
     state: &str,
 ) -> VenueOrderDetail {
@@ -1416,7 +1416,7 @@ async fn seed_claimed_mock_order(
     risk_guard: &RiskGuard,
 ) -> Result<
     (
-        crate::automation::AutomationPendingOrder,
+        backcraft_engine::automation::AutomationPendingOrder,
         AutomationOrderDispatch,
         crate::contracts::AutomationSessionId,
     ),
@@ -1434,7 +1434,7 @@ async fn seed_reserved_mock_order(
     risk_guard: &RiskGuard,
 ) -> Result<
     (
-        crate::automation::AutomationPendingOrder,
+        backcraft_engine::automation::AutomationPendingOrder,
         crate::contracts::AutomationSessionId,
     ),
     crate::contracts::LabError,
@@ -1528,7 +1528,7 @@ async fn seed_mock_order_fixture(
     claim_for_send: bool,
 ) -> Result<
     (
-        crate::automation::AutomationPendingOrder,
+        backcraft_engine::automation::AutomationPendingOrder,
         Option<AutomationOrderDispatch>,
         crate::contracts::AutomationSessionId,
     ),
@@ -1578,7 +1578,7 @@ async fn seed_mock_order_fixture(
             store.write_policy(&policy_write, started_at)
         })
         .await?;
-    let mut checkpoint = crate::automation::AutomationCheckpoint::compile(
+    let mut checkpoint = backcraft_engine::automation::AutomationCheckpoint::compile(
         &policy.snapshot,
         market.clone(),
         CandleInterval::M1,
@@ -2500,7 +2500,7 @@ fn fast_emergency_latch_before_claim_prevents_service_submit()
             None,
             risk_guard.clone(),
         );
-        let pending = crate::automation::AutomationPendingOrder {
+        let pending = backcraft_engine::automation::AutomationPendingOrder {
             session_id: AutomationSessionId::new("automation-emergency-test")?,
             account_identity: "mock:upbit-default".into(),
             state: AutomationOrderState::Reserved,

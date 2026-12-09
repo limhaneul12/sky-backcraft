@@ -916,10 +916,11 @@ fn h1_provider_recovery_clips_to_loaded_m5_sources_then_completes_at_h1_boundary
         )?);
     }
     assert_eq!(
-        crate::scheduling::latest_completed_boundary(wall_now, decision_interval)?,
+        backcraft_engine::scheduling::latest_completed_boundary(wall_now, decision_interval)?,
         h1_target
     );
-    let wall_m5_boundary = crate::scheduling::latest_completed_boundary(wall_now, source_interval)?;
+    let wall_m5_boundary =
+        backcraft_engine::scheduling::latest_completed_boundary(wall_now, source_interval)?;
     assert_eq!(
         wall_m5_boundary,
         UtcTimestamp(h1_target.0 + source_interval.duration())

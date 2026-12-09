@@ -1,12 +1,6 @@
 //! Durable strategy-automation lifecycle, risk reservations, and venue ledger.
 
 use super::{Store, json_error, sql_error};
-use crate::automation::{
-    AutomationCancelPreparation, AutomationDueSessionCursor, AutomationDueSessionPage,
-    AutomationOrderAdmission, AutomationOrderDispatch, AutomationPendingCancelRequest,
-    AutomationPendingIntent, AutomationPendingLifecycleRequest, AutomationPendingOrder,
-    AutomationRuntimeRecord, VerifiedMarketRules, validate_order_update,
-};
 use crate::contracts::{
     AssetQuantity, AutomationAccountDayBaselineInput, AutomationAccountDayBaselineStatus,
     AutomationAccountDayBaselineView, AutomationAction, AutomationActivationReferenceSource,
@@ -29,6 +23,12 @@ use crate::contracts::{
 use crate::upbit::client::UpbitOrderChance;
 use crate::upbit::client::{UpbitAccountBalance, UpbitOrderDetail};
 use crate::upbit::execution::LiveExecutionPolicy;
+use backcraft_engine::automation::{
+    AutomationCancelPreparation, AutomationDueSessionCursor, AutomationDueSessionPage,
+    AutomationOrderAdmission, AutomationOrderDispatch, AutomationPendingCancelRequest,
+    AutomationPendingIntent, AutomationPendingLifecycleRequest, AutomationPendingOrder,
+    AutomationRuntimeRecord, VerifiedMarketRules, validate_order_update,
+};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -92,7 +92,7 @@ struct AccountMarketEpisodeFacts {
     cumulative_realized_pnl_krw: Decimal,
     cumulative_fees_krw: Decimal,
     last_ask_fee_rate: Option<Decimal>,
-    execution: Option<crate::strategy::ExecutionContextSnapshot>,
+    execution: Option<backcraft_engine::strategy::ExecutionContextSnapshot>,
     strategy_qty: Decimal,
     user_held_qty: Decimal,
 }
@@ -117,13 +117,15 @@ impl AccountMarketEpisodeFacts {
             )?),
             _ => None,
         };
-        Ok(crate::automation::protection::compute_position_protection(
-            AssetQuantity::new(self.strategy_qty)?,
-            self.average_entry_price_krw,
-            self.strategy_reference_price_krw,
-            hard_stop_loss_bps,
-            estimated_liquidation_price,
-        ))
+        Ok(
+            backcraft_engine::automation::protection::compute_position_protection(
+                AssetQuantity::new(self.strategy_qty)?,
+                self.average_entry_price_krw,
+                self.strategy_reference_price_krw,
+                hard_stop_loss_bps,
+                estimated_liquidation_price,
+            ),
+        )
     }
 }
 
@@ -2186,7 +2188,7 @@ impl Store {
         session_id: &crate::contracts::AutomationSessionId,
         mark: crate::contracts::PriceKrw,
         now: UtcTimestamp,
-    ) -> Result<crate::automation::AutomationAccountPosition, LabError> {
+    ) -> Result<backcraft_engine::automation::AutomationAccountPosition, LabError> {
         let (account_identity, mode, market, risk_json) = self
             .connection
             .query_row(
@@ -2372,7 +2374,7 @@ impl Store {
                 .ok_or_else(|| {
                     LabError::DataCorrupt("estimated liquidation net pnl overflow".into())
                 })?;
-            Some(crate::strategy::PositionAccountingSnapshot {
+            Some(backcraft_engine::strategy::PositionAccountingSnapshot {
                 avg_entry_price_krw,
                 avg_cost_price_krw,
                 price_basis_krw: QuoteAmount::new(price_basis_krw)?,
@@ -2408,7 +2410,7 @@ impl Store {
         let protection = (actual_qty > Decimal::ZERO)
             .then(|| episode.protection(risk.hard_stop_loss_bps, Some(mark)))
             .transpose()?;
-        Ok(crate::automation::AutomationAccountPosition {
+        Ok(backcraft_engine::automation::AutomationAccountPosition {
             actual_qty: AssetQuantity::new(actual_qty)?,
             actual_weight,
             equity_krw: QuoteAmount::new(equity)?,
@@ -6723,7 +6725,7 @@ fn account_market_episode(
         .map_err(sql_error)
         .and_then(from_sql_u64)?;
     let execution = if quantity > Decimal::ZERO || pending_order_count > 0 {
-        Some(crate::strategy::ExecutionContextSnapshot {
+        Some(backcraft_engine::strategy::ExecutionContextSnapshot {
             episode_fill_count,
             episode_buy_fill_count,
             episode_sell_fill_count,

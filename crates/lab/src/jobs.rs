@@ -12,7 +12,6 @@ mod shadow;
 
 const AUTOMATION_REVIEW_WORK_CAPACITY: usize = 2;
 
-use crate::automation::{AutomationDueSessionCursor, VenueAdapter};
 use crate::contracts::{
     AccountMark, AdmissionStatus, ArtifactId, AttemptId, AttemptState, ContentHash,
     DatasetSnapshot, DatasetStatus, ENGINE_VERSION, EvidenceSnapshot, FailureRecord, FillRecord,
@@ -29,6 +28,7 @@ use crate::upbit::client::UpbitPrivateClient;
 use crate::upbit::control::ExchangeReadMode;
 use crate::upbit::execution::LiveExecutionPolicy;
 use crate::upbit::risk::{RiskConfig, RiskGuard};
+use backcraft_engine::automation::{AutomationDueSessionCursor, VenueAdapter};
 use backcraft_market::market_data::UpbitClient;
 #[cfg(test)]
 use mock_venue::PersistentMockVenue;
@@ -598,7 +598,7 @@ impl JobService {
                     ));
                 }
                 if let Some(split_at) = request.split_at_utc {
-                    crate::engine::validate_split(&plan.resolved, split_at)?;
+                    backcraft_engine::engine::validate_split(&plan.resolved, split_at)?;
                 }
             }
             JobPayload::PortfolioBacktest { request } => {
@@ -1239,7 +1239,7 @@ impl JobService {
             return Err(LabError::InputHashMismatch("frozen plan mismatch".into()));
         }
         if let Some(split_at) = request.split_at_utc {
-            crate::engine::validate_split(&stored.resolved, split_at)?;
+            backcraft_engine::engine::validate_split(&stored.resolved, split_at)?;
         }
         let (datasets, evidence) =
             crate::plan_preparation::load_inputs(&self.inner.database, &stored.resolved.spec)
@@ -1271,7 +1271,7 @@ impl JobService {
         let prewarm_token = cancellation.clone();
         let bar_cache = Arc::new(
             tokio::task::spawn_blocking(move || {
-                crate::policy_engine::PreparedBarCache::prewarm_for_plan(
+                backcraft_engine::policy_engine::PreparedBarCache::prewarm_for_plan(
                     &prewarm_plan,
                     &prewarm_data,
                     &|| prewarm_token.is_cancelled(),
@@ -1487,7 +1487,7 @@ struct BacktestComputeJob {
     plan: Arc<ResolvedPlan>,
     datasets: Arc<Vec<DatasetSnapshot>>,
     evidence: Arc<Option<EvidenceSnapshot>>,
-    bar_cache: Arc<crate::policy_engine::PreparedBarCache>,
+    bar_cache: Arc<backcraft_engine::policy_engine::PreparedBarCache>,
     run_id: RunId,
     admission: ModelAdmission,
     next_seq: u64,
@@ -1516,13 +1516,13 @@ fn spawn_backtest_model(
         let model = if let Some(split_at) =
             split_at.filter(|_| admission.status == AdmissionStatus::Eligible)
         {
-            crate::engine::run_model_split_with_cache(
+            backcraft_engine::engine::run_model_split_with_cache(
                 &plan, &datasets, evidence, &run_id, &admission, next_seq, split_at, &cancelled,
                 cache,
             )?
             .1
         } else {
-            crate::engine::run_model_with_cache(
+            backcraft_engine::engine::run_model_with_cache(
                 &plan, &datasets, evidence, &run_id, &admission, next_seq, &cancelled, cache,
             )?
         };

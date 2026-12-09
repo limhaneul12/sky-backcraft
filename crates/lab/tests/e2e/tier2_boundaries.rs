@@ -64,7 +64,7 @@ fn t2_12_continuous_rejects_range_endpoints_and_off_grid_split()
         plan.spec.range.end(),
     ] {
         assert!(matches!(
-            spot_lab::engine::run_model_split_continuous(
+            backcraft_engine::engine::run_model_split_continuous(
                 &plan,
                 std::slice::from_ref(&dataset),
                 None,

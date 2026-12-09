@@ -6,7 +6,7 @@ use crate::contracts::{
     RegimeGateSpec, RegimeLabel, RegimePositionAction, RegimeRiskBudgetAction, ReportClock,
     RequestId, RuleProvenance, RuleSnapshotId, SCHEMA_VERSION, StrategySpec, TickBand, UtcRange,
 };
-use crate::engine::run_model;
+use backcraft_engine::engine::run_model;
 use std::str::FromStr;
 
 mod benchmark_drawdown;

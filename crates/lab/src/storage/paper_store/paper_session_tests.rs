@@ -1184,8 +1184,10 @@ fn first_fresh_database_owner_batch_bootstraps_s1_before_post_start_evaluation()
         .build()?;
     let result = runtime.block_on(async {
         let started_at = ts("2025-01-02T12:35:30Z");
-        let boundary =
-            crate::scheduling::latest_completed_boundary(started_at, CandleInterval::M1)?;
+        let boundary = backcraft_engine::scheduling::latest_completed_boundary(
+            started_at,
+            CandleInterval::M1,
+        )?;
         let stale_end = UtcTimestamp(boundary.0 - chrono::Duration::minutes(35));
         let stale = constant_bars(
             "stale-owner",
@@ -2194,7 +2196,7 @@ fn p13_fixture_as_of() -> Result<UtcTimestamp, Box<dyn std::error::Error>> {
         Err(std::env::VarError::NotPresent) => UtcTimestamp::now(),
         Err(error) => return Err(error.into()),
     };
-    Ok(crate::scheduling::latest_completed_boundary(
+    Ok(backcraft_engine::scheduling::latest_completed_boundary(
         requested,
         CandleInterval::H1,
     )?)

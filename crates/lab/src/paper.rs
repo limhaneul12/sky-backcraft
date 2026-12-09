@@ -20,15 +20,15 @@ use crate::contracts::{
     TerminalPolicy, TickBand, UtcRange, UtcTimestamp, VerifiedProviderCoverage, Weight, checked,
     observation_digest,
 };
-use crate::engine::{
+use backcraft_engine::engine::{
     EngineState, PendingExecution,
     accounting::Account,
     add_millis,
     execution::{plan_market_arrival, plan_market_request},
 };
-use crate::evidence::EvidenceEvaluator;
-use crate::policy_engine::PolicyEvaluator;
-use crate::strategy::PositionView;
+use backcraft_engine::evidence::EvidenceEvaluator;
+use backcraft_engine::policy_engine::PolicyEvaluator;
+use backcraft_engine::strategy::PositionView;
 use chrono::{TimeZone, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -252,7 +252,7 @@ impl<'a> PreparedPaperSourceStream<'a> {
                         LabError::DataCorrupt("paper source boundary overflow".into())
                     })?;
                 if bar.candle.close_time_utc != expected_close
-                    || crate::scheduling::latest_completed_boundary(
+                    || backcraft_engine::scheduling::latest_completed_boundary(
                         bar.candle.close_time_utc,
                         interval,
                     )? != bar.candle.close_time_utc
@@ -847,7 +847,7 @@ impl PaperMarketCheckpoint {
             }
         }
         let contiguous = &eligible[contiguous_start..];
-        let expected_last_close = crate::scheduling::latest_completed_boundary(
+        let expected_last_close = backcraft_engine::scheduling::latest_completed_boundary(
             started_at,
             self.plan.spec.decision_interval,
         )?;
@@ -899,15 +899,19 @@ impl PaperMarketCheckpoint {
         &self,
         started_at: UtcTimestamp,
     ) -> Result<Option<PreStartWarmupGap>, LabError> {
-        let decision_boundary = crate::scheduling::latest_completed_boundary(
+        let decision_boundary = backcraft_engine::scheduling::latest_completed_boundary(
             started_at,
             self.plan.spec.decision_interval,
         )?;
         for stream in self.source_streams() {
-            let earliest_causal_close =
-                crate::scheduling::latest_completed_boundary(decision_boundary, stream.interval)?;
-            let latest_available_close =
-                crate::scheduling::latest_completed_boundary(started_at, stream.interval)?;
+            let earliest_causal_close = backcraft_engine::scheduling::latest_completed_boundary(
+                decision_boundary,
+                stream.interval,
+            )?;
+            let latest_available_close = backcraft_engine::scheduling::latest_completed_boundary(
+                started_at,
+                stream.interval,
+            )?;
             let required_bars = u64::try_from(stream.required_bars)
                 .map_err(|_| LabError::ResourceLimit("source warmup count overflow".into()))?;
             let gap = PreStartWarmupGap::SourceHistory {
@@ -1814,7 +1818,8 @@ impl PaperMarketCheckpoint {
         }
 
         for (market, interval, required_bars) in &source_frame.requirements {
-            let expected = crate::scheduling::latest_completed_boundary(decision_close, *interval)?;
+            let expected =
+                backcraft_engine::scheduling::latest_completed_boundary(decision_close, *interval)?;
             let Some(cursor) = self.source_cursor(market, *interval) else {
                 return Ok(false);
             };
@@ -1849,7 +1854,8 @@ impl PaperMarketCheckpoint {
         coverage: &VerifiedProviderCoverage,
     ) -> Result<Option<PlannedPaperSourceFeed<'a>>, LabError> {
         let (interval, required_bars) = (*interval, *required_bars);
-        let expected = crate::scheduling::latest_completed_boundary(decision_close, interval)?;
+        let expected =
+            backcraft_engine::scheduling::latest_completed_boundary(decision_close, interval)?;
         let cursor = self.source_cursor(market, interval);
         let last_close = cursor.and_then(|cursor| cursor.last_bar_close_utc);
         if let Some(cursor) = cursor
@@ -1985,7 +1991,7 @@ impl PaperMarketCheckpoint {
         if !is_buy || !matches!(self.plan.spec.execution, ExecutionPolicy::PassiveBuy { .. }) {
             return Ok(signal_expiry);
         }
-        let first_open = crate::policy_engine::first_eligible_execution_open(
+        let first_open = backcraft_engine::policy_engine::first_eligible_execution_open(
             decision_close,
             effective_at,
             self.plan.spec.execution_resolution,

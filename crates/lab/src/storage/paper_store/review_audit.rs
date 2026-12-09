@@ -822,7 +822,8 @@ fn captured_window_matches(
         || capture.captured_count != expected_count as u64
         || tail_count != capture.recent_refs.len()
         || refs[refs.len() - tail_count..] != capture.recent_refs[..]
-        || crate::policy_engine::policy_source_provenance_digest(&refs)? != capture.rolling_digest
+        || backcraft_engine::policy_engine::policy_source_provenance_digest(&refs)?
+            != capture.rolling_digest
     {
         return Ok(false);
     }
@@ -853,7 +854,8 @@ fn source_closure_from_capture(
     let Some(latest) = observations.last() else {
         return Ok(None);
     };
-    let expected_boundary = crate::scheduling::latest_completed_boundary(cutoff, interval)?;
+    let expected_boundary =
+        backcraft_engine::scheduling::latest_completed_boundary(cutoff, interval)?;
     if latest.candle.close_time_utc > cutoff || latest.candle.close_time_utc != expected_boundary {
         return Ok(None);
     }
@@ -1093,7 +1095,9 @@ mod tests {
             captured_count: u64::try_from(observations.len())
                 .map_err(|_| LabError::ResourceLimit("fixture count".into()))?,
             recent_refs: references.clone(),
-            rolling_digest: crate::policy_engine::policy_source_provenance_digest(&references)?,
+            rolling_digest: backcraft_engine::policy_engine::policy_source_provenance_digest(
+                &references,
+            )?,
         };
         let source = IndicatorSourceReference::CapturedWindow {
             first_observation_id: observations[0].id.clone(),

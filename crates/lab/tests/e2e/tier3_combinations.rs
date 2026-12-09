@@ -7,7 +7,7 @@ fn t3_02_preflight_and_execution_pipeline() -> Result<(), Box<dyn std::error::Er
         preflight.request_size.run_events,
         Some(plan.estimated_events)
     );
-    let ledger = spot_lab::engine::run_model(
+    let ledger = backcraft_engine::engine::run_model(
         &plan,
         &[dataset],
         None,

@@ -27,15 +27,17 @@ impl JobService {
         let Some(record) = self.claim_recovery_probe(&candidate, now).await else {
             return;
         };
-        let target =
-            match crate::scheduling::latest_completed_boundary(now, record.request.interval) {
-                Ok(target) => target,
-                Err(error) => {
-                    self.persist_probe_failure(&record, super::super::failure_record(&error), now)
-                        .await;
-                    return;
-                }
-            };
+        let target = match backcraft_engine::scheduling::latest_completed_boundary(
+            now,
+            record.request.interval,
+        ) {
+            Ok(target) => target,
+            Err(error) => {
+                self.persist_probe_failure(&record, super::super::failure_record(&error), now)
+                    .await;
+                return;
+            }
+        };
         if !self.wait_probe_spacing().await {
             return;
         }

@@ -214,7 +214,8 @@ fn synthetic_paper_wire_candle(open_at: UtcTimestamp, index: i64) -> serde_json:
 }
 
 fn synthetic_paper_wire_fixture(now: UtcTimestamp) -> Result<SyntheticPaperWireFixture, LabError> {
-    let latest_close = crate::scheduling::latest_completed_boundary(now, CandleInterval::M1)?;
+    let latest_close =
+        backcraft_engine::scheduling::latest_completed_boundary(now, CandleInterval::M1)?;
     let first_open = UtcTimestamp(latest_close.0 - chrono::Duration::minutes(199));
     let started_at = UtcTimestamp(first_open.0 + chrono::Duration::minutes(100));
     let missing_index = 138_i64;
@@ -240,7 +241,8 @@ fn synthetic_paper_wire_fixture(now: UtcTimestamp) -> Result<SyntheticPaperWireF
             .as_str()
             .cmp(&left["candle_date_time_utc"].as_str())
     });
-    let latest_h1_close = crate::scheduling::latest_completed_boundary(now, CandleInterval::H1)?;
+    let latest_h1_close =
+        backcraft_engine::scheduling::latest_completed_boundary(now, CandleInterval::H1)?;
     let first_h1_open = UtcTimestamp(latest_h1_close.0 - chrono::Duration::hours(6));
     let mut h1_rows = (0..6_i64)
         .map(|index| {

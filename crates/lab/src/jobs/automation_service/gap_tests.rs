@@ -4,7 +4,6 @@ use super::{
     AutomationAccountPosition, AutomationCheckpoint, advance_position_checkpoint,
     apply_protection_breach, fit_buy_to_unreserved_cash, plan_order,
 };
-use crate::automation::protection::{compute_position_protection, evaluate_protection_breached};
 use crate::contracts::{
     AssetQuantity, AutomationOrderKind, AutomationSide, CandleInterval, CandleObservation,
     CandleRecord, ContentHash, FrozenPolicyRevision, LabError, MarketId, ObservationId,
@@ -12,6 +11,9 @@ use crate::contracts::{
     PositionState, PriceKrw, ProviderAbsenceAnchor, ProviderAbsenceSnapshotRef,
     ProviderAbsenceSpan, QuoteAmount, RawObjectId, StrategyKind, StrategySpec, UtcTimestamp,
     VerifiedProviderCoverage, Weight, observation_digest,
+};
+use backcraft_engine::automation::protection::{
+    compute_position_protection, evaluate_protection_breached,
 };
 use rust_decimal::Decimal;
 

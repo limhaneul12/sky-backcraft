@@ -964,7 +964,7 @@ mod tests {
         use crate::contracts::{
             CandleInterval, CollectionScheduleRequest, MarketId, RequestId, ScheduleRetryPolicy,
         };
-        use crate::scheduling::create_schedule;
+        use backcraft_engine::scheduling::create_schedule;
 
         let root = ApiTempRoot::new("resource-delete-schedule");
         let owner = DatabaseOwner::open(root.0.clone()).expect("open owner");

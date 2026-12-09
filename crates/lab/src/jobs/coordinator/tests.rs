@@ -178,7 +178,7 @@ async fn shared_public_feed_drives_paper_and_mock_from_one_confirmed_candle()
 
     let now = UtcTimestamp::now();
     let interval = CandleInterval::M1;
-    let close = crate::scheduling::latest_completed_boundary(now, interval)?;
+    let close = backcraft_engine::scheduling::latest_completed_boundary(now, interval)?;
     let open = UtcTimestamp(close.0 - interval.duration());
     let started_at = UtcTimestamp(open.0 + chrono::Duration::seconds(5));
     let candle_json = |open_at: UtcTimestamp, price: i64| {
@@ -637,7 +637,7 @@ async fn coordinator_bootstraps_cold_mtf_feed_keys_when_durable_candles_are_alre
     // Keep the run away from a source-interval boundary so the old durable-due
     // selector cannot legitimately begin bootstrapping H1/H4 during this fixture.
     let now = UtcTimestamp::now();
-    let next_h1 = crate::scheduling::latest_completed_boundary(now, CandleInterval::H1)?
+    let next_h1 = backcraft_engine::scheduling::latest_completed_boundary(now, CandleInterval::H1)?
         .0
         .checked_add_signed(CandleInterval::H1.duration())
         .ok_or("H1 test boundary overflow")?;
@@ -782,7 +782,7 @@ async fn coordinator_bootstraps_cold_mtf_feed_keys_when_durable_candles_are_alre
         (CandleInterval::M5, "candle.5m"),
         (CandleInterval::H1, "candle.60m"),
     ] {
-        let open = crate::scheduling::latest_completed_boundary(frame_time, interval)?;
+        let open = backcraft_engine::scheduling::latest_completed_boundary(frame_time, interval)?;
         frames.push(
             serde_json::json!({
                 "type": stream_type,
@@ -1833,7 +1833,7 @@ async fn recoverable_schedule_probes_all_markets_backfills_and_verifies_freshnes
         },
     };
     let created_at = UtcTimestamp::now();
-    let frozen = crate::scheduling::create_schedule(request, created_at)?;
+    let frozen = backcraft_engine::scheduling::create_schedule(request, created_at)?;
     let schedule_id = frozen.id.clone();
     database
         .call("create_self_heal_fixture", move |store| {
