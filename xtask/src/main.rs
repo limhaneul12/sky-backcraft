@@ -334,7 +334,9 @@ fn rules() -> Result<(), String> {
     let metadata = cargo_metadata(&root, &toolchain)?;
     let packages = metadata_packages(&metadata)?;
     verify_workspace_members(packages, &policy)?;
-    source_rules::verify_bounded_channels(&root, &member_roots(packages)?)?;
+    let source_roots = member_roots(packages)?;
+    source_rules::verify_bounded_channels(&root, &source_roots)?;
+    source_rules::verify_trusted_coverage_callers(&root, &source_roots)?;
     tracked_paths::verify_tracked_paths(&root)?;
     println!("xtask rules: PASS");
     Ok(())

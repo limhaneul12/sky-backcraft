@@ -69,7 +69,7 @@ pub(super) fn named_coverage(
             }
         }
     }
-    VerifiedProviderCoverage::from_verified_spans(verified.into_values().collect())
+    VerifiedProviderCoverage::trust_storage_verified_spans(verified.into_values().collect())
 }
 
 pub(super) fn session_coverage(
@@ -135,7 +135,7 @@ pub(super) fn session_coverage(
             "paper provider proof reference limit".into(),
         ));
     }
-    VerifiedProviderCoverage::from_verified_spans(spans.into_values().collect())
+    VerifiedProviderCoverage::trust_storage_verified_spans(spans.into_values().collect())
 }
 
 pub(super) fn needs_recovery(

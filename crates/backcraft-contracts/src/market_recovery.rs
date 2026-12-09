@@ -70,11 +70,16 @@ pub struct VerifiedProviderCoverage {
 }
 
 impl VerifiedProviderCoverage {
-    /// Build bounded coverage from spans whose raw witnesses were verified by storage.
+    /// Build bounded coverage from spans whose raw witnesses storage has already
+    /// verified. This checks span geometry only; the caller asserts the
+    /// verification, which is why only the storage modules that read and check
+    /// the stored provider witnesses may call it (`cargo xtask rules` enforces
+    /// the call sites). Other code narrows existing coverage with
+    /// [`Self::restricted_to`].
     ///
     /// # Errors
     /// Rejects malformed span geometry, conflicting proof identities, or excess spans.
-    pub fn from_verified_spans(spans: Vec<ProviderAbsenceSpan>) -> Result<Self, LabError> {
+    pub fn trust_storage_verified_spans(spans: Vec<ProviderAbsenceSpan>) -> Result<Self, LabError> {
         if spans.len() > MAX_VERIFIED_PROVIDER_SPANS {
             return Err(LabError::ResourceLimit(
                 "verified provider coverage exceeds its span bound".into(),
@@ -112,6 +117,36 @@ impl VerifiedProviderCoverage {
             .into_iter()
             .collect();
         Ok(Self { spans, proof_ids })
+    }
+
+    /// Narrow this coverage to the spans backing exactly the named proofs.
+    ///
+    /// Returns `None` when a named proof is not part of this coverage. The
+    /// result keeps a subset of already-verified spans in their existing
+    /// order, so narrowing can never admit a span that storage did not verify.
+    #[must_use]
+    pub fn restricted_to(&self, proof_ids: &[ContentHash]) -> Option<Self> {
+        let requested = proof_ids.iter().collect::<BTreeSet<_>>();
+        if !requested
+            .iter()
+            .all(|proof_id| self.proof_ids.contains(proof_id))
+        {
+            return None;
+        }
+        Some(Self {
+            spans: self
+                .spans
+                .iter()
+                .filter(|span| requested.contains(&span.proof_id))
+                .cloned()
+                .collect(),
+            proof_ids: self
+                .proof_ids
+                .iter()
+                .filter(|proof_id| requested.contains(proof_id))
+                .cloned()
+                .collect(),
+        })
     }
 
     /// Empty capability preserves the default dense-observation contract.
@@ -274,9 +309,12 @@ mod tests {
             "2026-01-01T22:00:00Z",
             "h1-outage",
         );
-        let coverage =
-            VerifiedProviderCoverage::from_verified_spans(vec![h1.clone(), m5.clone(), h1.clone()])
-                .expect("admit structurally valid spans already verified by storage");
+        let coverage = VerifiedProviderCoverage::trust_storage_verified_spans(vec![
+            h1.clone(),
+            m5.clone(),
+            h1.clone(),
+        ])
+        .expect("admit structurally valid spans already verified by storage");
         let market = MarketId::parse_upbit("KRW-BTC").expect("fixture market");
 
         // The real outage geometry is 59 missing M5 opens and four missing H1 opens.
@@ -324,6 +362,86 @@ mod tests {
     }
 
     #[test]
+    fn restricted_coverage_equals_the_former_re_mint_of_the_named_spans() {
+        let spans = vec![
+            span(
+                CandleInterval::H1,
+                "2026-01-01T17:00:00Z",
+                "2026-01-01T22:00:00Z",
+                "h1-outage",
+            ),
+            span(
+                CandleInterval::M5,
+                "2026-01-01T17:00:00Z",
+                "2026-01-01T18:00:00Z",
+                "m5-early",
+            ),
+            span(
+                CandleInterval::M5,
+                "2026-01-01T18:00:00Z",
+                "2026-01-01T22:00:00Z",
+                "m5-late",
+            ),
+        ];
+        let coverage = VerifiedProviderCoverage::trust_storage_verified_spans(spans.clone())
+            .expect("admit structurally valid spans already verified by storage");
+        // What the paper verifier did before: keep the spans the event names,
+        // require every named proof to be present, and re-mint coverage from them.
+        let re_mint = |named: &[ContentHash]| {
+            let named_set = named
+                .iter()
+                .map(|proof_id| proof_id.as_str().to_owned())
+                .collect::<BTreeSet<_>>();
+            let kept = coverage
+                .spans()
+                .iter()
+                .filter(|span| named_set.contains(span.proof_id.as_str()))
+                .cloned()
+                .collect::<Vec<_>>();
+            (kept.len() == named_set.len())
+                .then(|| VerifiedProviderCoverage::trust_storage_verified_spans(kept).ok())
+                .flatten()
+        };
+        let id = |seed: &str| ContentHash::of_bytes(seed.as_bytes());
+        for named in [
+            vec![],
+            vec![id("m5-late")],
+            vec![id("m5-late"), id("h1-outage")],
+            vec![id("m5-early"), id("m5-late"), id("h1-outage")],
+            vec![id("unverified")],
+            vec![id("m5-early"), id("unverified")],
+        ] {
+            let narrowed = coverage.restricted_to(&named);
+            let expected = re_mint(&named);
+            assert_eq!(
+                narrowed
+                    .as_ref()
+                    .map(|c| (c.spans().to_vec(), c.proof_ids())),
+                expected
+                    .as_ref()
+                    .map(|c| (c.spans().to_vec(), c.proof_ids())),
+                "narrowing to {named:?}"
+            );
+        }
+        let market = MarketId::parse_upbit("KRW-BTC").expect("fixture market");
+        let late_only = coverage
+            .restricted_to(&[id("m5-late")])
+            .expect("named proof is verified");
+        assert!(late_only.covers(
+            &market,
+            CandleInterval::M5,
+            time("2026-01-01T18:05:00Z"),
+            time("2026-01-01T22:00:00Z"),
+        ));
+        assert!(!late_only.covers(
+            &market,
+            CandleInterval::M5,
+            time("2026-01-01T17:05:00Z"),
+            time("2026-01-01T22:00:00Z"),
+        ));
+    }
+
+    #[test]
     fn verified_coverage_rejects_misaligned_or_unbounded_span_metadata() {
         let mut misaligned = span(
             CandleInterval::M5,
@@ -333,7 +451,7 @@ mod tests {
         );
         misaligned.start_utc = time("2026-01-01T17:06:00Z");
         assert!(matches!(
-            VerifiedProviderCoverage::from_verified_spans(vec![misaligned]),
+            VerifiedProviderCoverage::trust_storage_verified_spans(vec![misaligned]),
             Err(LabError::DataCorrupt(_))
         ));
 
@@ -348,7 +466,7 @@ mod tests {
             })
             .collect();
         assert!(matches!(
-            VerifiedProviderCoverage::from_verified_spans(too_many),
+            VerifiedProviderCoverage::trust_storage_verified_spans(too_many),
             Err(LabError::ResourceLimit(_))
         ));
     }

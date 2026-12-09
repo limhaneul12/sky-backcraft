@@ -161,7 +161,7 @@ pub(super) fn admit_candle(
             PROVIDER_ABSENCE_EVIDENCE_FUTURE_DATED,
         ));
     }
-    let coverage = match VerifiedProviderCoverage::from_verified_spans(spans.clone()) {
+    let coverage = match VerifiedProviderCoverage::trust_storage_verified_spans(spans.clone()) {
         Ok(coverage) => coverage,
         Err(error) => return untrusted_evidence(error).map(CandleAdmission::Recover),
     };
@@ -252,7 +252,7 @@ fn wait_started_at(
 
 /// Stable proof identities recorded on the audited candle event.
 pub(super) fn proof_ids(spans: &[ProviderAbsenceSpan]) -> Result<Vec<ContentHash>, LabError> {
-    Ok(VerifiedProviderCoverage::from_verified_spans(spans.to_vec())?.proof_ids())
+    Ok(VerifiedProviderCoverage::trust_storage_verified_spans(spans.to_vec())?.proof_ids())
 }
 
 pub(super) fn awaiting_confirmation(market: &MarketId, interval: CandleInterval) -> LabError {
@@ -502,7 +502,7 @@ fn classify_session_candle(
             }
             CandleAdmission::Accept(spans) => (
                 AutomationCursorGap::ProviderConfirmedAbsent(
-                    VerifiedProviderCoverage::from_verified_spans(spans)?,
+                    VerifiedProviderCoverage::trust_storage_verified_spans(spans)?,
                 ),
                 None,
             ),

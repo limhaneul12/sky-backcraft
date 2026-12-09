@@ -1510,17 +1510,9 @@ fn provider_coverage_covers_event_gap(
     if proof_ids.len() != recovery.proof_ids.len() {
         return false;
     }
-    let spans = coverage
-        .spans()
-        .iter()
-        .filter(|span| proof_ids.contains(span.proof_id.as_str()))
-        .cloned()
-        .collect::<Vec<_>>();
-    if spans.len() != proof_ids.len() {
-        return false;
-    }
-    VerifiedProviderCoverage::from_verified_spans(spans)
-        .is_ok_and(|scoped| scoped.covers(market, interval, start, end))
+    coverage
+        .restricted_to(&recovery.proof_ids)
+        .is_some_and(|scoped| scoped.covers(market, interval, start, end))
 }
 
 fn verify_control_event_shape(
@@ -2716,8 +2708,9 @@ mod provider_recovery_coverage_tests {
     #[test]
     fn recovery_gap_requires_the_event_to_name_the_raw_verified_proof() {
         let verified = span("verified-btc-m5-gap");
-        let coverage = VerifiedProviderCoverage::from_verified_spans(vec![verified.clone()])
-            .expect("fixture metadata is bounded and aligned");
+        let coverage =
+            VerifiedProviderCoverage::trust_storage_verified_spans(vec![verified.clone()])
+                .expect("fixture metadata is bounded and aligned");
         let start = verified.start_utc;
         let end = time("2026-10-18T22:00:00Z");
         let market = MarketId::parse_upbit("KRW-BTC").expect("fixture market");

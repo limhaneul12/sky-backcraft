@@ -171,7 +171,7 @@ fn verified_coverage(
     end: UtcTimestamp,
     proof_seed: &str,
 ) -> VerifiedProviderCoverage {
-    VerifiedProviderCoverage::from_verified_spans(vec![verified_span(
+    VerifiedProviderCoverage::trust_storage_verified_spans(vec![verified_span(
         gap_market, interval, start, end, proof_seed,
     )])
     .expect("verified fixture coverage")

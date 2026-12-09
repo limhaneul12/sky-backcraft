@@ -52,7 +52,7 @@ fn m1_bar(open: &str, low: i64, close: i64) -> CandleObservation {
 fn confirmed_absence(start: &str, end: &str) -> VerifiedProviderCoverage {
     let (start, end) = (time(start), time(end));
     let fetched = time("2026-01-01T00:03:01Z");
-    VerifiedProviderCoverage::from_verified_spans(vec![ProviderAbsenceSpan {
+    VerifiedProviderCoverage::trust_storage_verified_spans(vec![ProviderAbsenceSpan {
         proof_id: ContentHash::of_bytes(b"absent-00:01"),
         market: MarketId::parse_upbit("KRW-BTC").expect("market"),
         interval: CandleInterval::M1,

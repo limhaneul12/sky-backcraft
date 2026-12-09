@@ -65,7 +65,7 @@ fn verified_h1_gap_coverage() -> VerifiedProviderCoverage {
     let end = time(22);
     let first_read = UtcTimestamp(time(23).0 + Duration::seconds(1));
     let proof_seed = "builtin-h1-gap";
-    VerifiedProviderCoverage::from_verified_spans(vec![ProviderAbsenceSpan {
+    VerifiedProviderCoverage::trust_storage_verified_spans(vec![ProviderAbsenceSpan {
         proof_id: ContentHash::of_bytes(proof_seed.as_bytes()),
         market,
         interval: CandleInterval::H1,

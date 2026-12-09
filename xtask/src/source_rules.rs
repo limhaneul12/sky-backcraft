@@ -11,40 +11,24 @@ use std::path::{Path, PathBuf};
 /// async 04 "Unbounded channels"): every production queue needs a finite capacity.
 const BOUNDED_CHANNEL_RULE: &str = "RT-BP-001, async 04";
 
+/// Constructor that asserts provider-absence spans were verified against their
+/// stored raw witnesses. It only checks span geometry, so the assertion is only
+/// sound in the code that performs that verification.
+const TRUSTED_COVERAGE_CONSTRUCTOR: &str = "trust_storage_verified_spans";
+
+/// Production source directories, relative to the workspace root, that verify
+/// stored provider witnesses and may therefore call
+/// `TRUSTED_COVERAGE_CONSTRUCTOR`. Repoint when storage becomes its own crate.
+const TRUSTED_COVERAGE_CALLERS: &[&str] = &["crates/lab/src/storage"];
+
 /// Fails when production sources of the given workspace members construct an
 /// unbounded channel. Test code (see `is_test_path` and `#[cfg(test)]`
 /// modules) is exempt.
 pub(crate) fn verify_bounded_channels(root: &Path, member_roots: &[PathBuf]) -> Result<(), String> {
-    let mut scans = Vec::new();
-    for member_root in member_roots {
-        for path in rust_sources(member_root)? {
-            let source = fs::read(&path)
-                .map_err(|error| format!("failed to read {}: {error}", path.display()))?;
-            let relative = path.strip_prefix(member_root).unwrap_or(&path);
-            let is_test_file = is_test_path(relative);
-            let scan = scan_source(&path, &source)?;
-            scans.push((path, is_test_file, scan));
-        }
-    }
-
-    let test_roots = scans
+    let violations = production_scans(member_roots)?
         .iter()
-        .flat_map(|(_, _, scan)| scan.test_module_roots.iter().cloned())
-        .collect::<Vec<_>>();
-    let violations = scans
-        .iter()
-        .filter(|(path, is_test_file, _)| {
-            !is_test_file
-                && !test_roots
-                    .iter()
-                    .any(|test_root| path.starts_with(test_root))
-        })
-        .flat_map(|(path, _, scan)| {
-            let display = path
-                .strip_prefix(root)
-                .unwrap_or(path)
-                .display()
-                .to_string();
+        .flat_map(|(path, scan)| {
+            let display = display_path(root, path);
             scan.unbounded_channels
                 .iter()
                 .map(move |(line, form)| format!("{display}:{line}: `{form}`"))
@@ -61,6 +45,86 @@ pub(crate) fn verify_bounded_channels(root: &Path, member_roots: &[PathBuf]) -> 
          treated as production by this check.",
         violations.join("\n  ")
     ))
+}
+
+/// Fails when production sources outside `TRUSTED_COVERAGE_CALLERS` name the
+/// trusted provider-coverage constructor. Test code is exempt, as above.
+pub(crate) fn verify_trusted_coverage_callers(
+    root: &Path,
+    member_roots: &[PathBuf],
+) -> Result<(), String> {
+    verify_constructor_callers(root, member_roots, TRUSTED_COVERAGE_CALLERS)
+}
+
+fn verify_constructor_callers(
+    root: &Path,
+    member_roots: &[PathBuf],
+    allowed: &[&str],
+) -> Result<(), String> {
+    let violations = production_scans(member_roots)?
+        .iter()
+        .filter(|(path, _)| {
+            let relative = path.strip_prefix(root).unwrap_or(path);
+            !allowed.iter().any(|caller| relative.starts_with(caller))
+        })
+        .flat_map(|(path, scan)| {
+            let display = display_path(root, path);
+            scan.trusted_coverage_uses
+                .iter()
+                .map(move |line| format!("{display}:{line}"))
+        })
+        .collect::<Vec<_>>();
+    if violations.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "trusted provider-coverage constructor used outside the storage code that \
+         verifies provider witnesses:\n  {}\n\
+         `VerifiedProviderCoverage::{TRUSTED_COVERAGE_CONSTRUCTOR}` may only be called \
+         from {}. Narrow coverage you were given with `restricted_to` instead; test \
+         code is exempt.",
+        violations.join("\n  "),
+        allowed.join(", ")
+    ))
+}
+
+/// Production sources of the given members with their scans: files that are
+/// neither test files by location nor owned by a top-level
+/// `#[cfg(test)] mod name;` declaration.
+fn production_scans(member_roots: &[PathBuf]) -> Result<Vec<(PathBuf, SourceScan)>, String> {
+    let mut scans = Vec::new();
+    for member_root in member_roots {
+        for path in rust_sources(member_root)? {
+            let source = fs::read(&path)
+                .map_err(|error| format!("failed to read {}: {error}", path.display()))?;
+            let relative = path.strip_prefix(member_root).unwrap_or(&path);
+            let is_test_file = is_test_path(relative);
+            let scan = scan_source(&path, &source)?;
+            scans.push((path, is_test_file, scan));
+        }
+    }
+
+    let test_roots = scans
+        .iter()
+        .flat_map(|(_, _, scan)| scan.test_module_roots.iter().cloned())
+        .collect::<Vec<_>>();
+    Ok(scans
+        .into_iter()
+        .filter(|(path, is_test_file, _)| {
+            !is_test_file
+                && !test_roots
+                    .iter()
+                    .any(|test_root| path.starts_with(test_root))
+        })
+        .map(|(path, _, scan)| (path, scan))
+        .collect())
+}
+
+fn display_path(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .display()
+        .to_string()
 }
 
 /// Test code by location: a `tests.rs` or `*_tests.rs` file, or any file below
@@ -109,6 +173,9 @@ fn rust_sources(root: &Path) -> Result<Vec<PathBuf>, String> {
 struct SourceScan {
     /// `(line, form)` of unbounded constructors outside inline `#[cfg(test)]` modules.
     unbounded_channels: Vec<(usize, &'static str)>,
+    /// Lines naming the trusted coverage constructor, other than its definition,
+    /// outside inline `#[cfg(test)]` modules.
+    trusted_coverage_uses: Vec<usize>,
     /// Files and directories owned by a top-level `#[cfg(test)] mod name;`.
     test_module_roots: Vec<PathBuf>,
 }
@@ -126,6 +193,11 @@ fn scan_source(path: &Path, source: &[u8]) -> Result<SourceScan, String> {
         .filter(|(offset, _)| !modules.inline.iter().any(|region| region.contains(offset)))
         .map(|(offset, form)| (line_of(source, offset), form))
         .collect();
+    let trusted_coverage_uses = identifier_uses(&code, TRUSTED_COVERAGE_CONSTRUCTOR)
+        .into_iter()
+        .filter(|offset| !modules.inline.iter().any(|region| region.contains(offset)))
+        .map(|offset| line_of(source, offset))
+        .collect();
     let test_module_roots = modules
         .out_of_line
         .iter()
@@ -133,6 +205,7 @@ fn scan_source(path: &Path, source: &[u8]) -> Result<SourceScan, String> {
         .collect();
     Ok(SourceScan {
         unbounded_channels,
+        trusted_coverage_uses,
         test_module_roots,
     })
 }
@@ -359,6 +432,21 @@ fn unbounded_constructors(code: &[u8]) -> Vec<(usize, &'static str)> {
         }
     }
     found
+}
+
+/// Offsets in masked code where the identifier `name` is a whole token, other
+/// than in its own `fn name` definition. Calls, paths passed as values and
+/// re-exports all count, so a check built on this fails closed.
+fn identifier_uses(code: &[u8], name: &str) -> Vec<usize> {
+    let tokens = tokenize(code);
+    tokens
+        .iter()
+        .enumerate()
+        .filter(|&(index, token)| {
+            token.text == name.as_bytes() && !(index > 0 && token_is(&tokens, index - 1, b"fn"))
+        })
+        .map(|(_, token)| token.offset)
+        .collect()
 }
 
 /// Token range of the arguments of a call starting at `index`, allowing a turbofish.

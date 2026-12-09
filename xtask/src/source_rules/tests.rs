@@ -206,3 +206,95 @@ fn verify_bounded_channels_reports_production_and_exempts_test_code() {
 
     fs::remove_dir_all(root).expect("test root should be removed");
 }
+
+fn trusted_uses(source: &str) -> Vec<usize> {
+    scan_source(Path::new("src/sample.rs"), source.as_bytes())
+        .expect("test source should lex")
+        .trusted_coverage_uses
+}
+
+#[test]
+fn finds_trusted_coverage_constructor_uses_but_not_its_definition() {
+    let source = "impl VerifiedProviderCoverage {\n    \
+                  pub fn trust_storage_verified_spans(spans: Vec<Span>) -> Self { todo() }\n}\n\
+                  fn a() { VerifiedProviderCoverage::trust_storage_verified_spans(spans); }\n\
+                  fn b() { spans.map(VerifiedProviderCoverage::trust_storage_verified_spans); }\n\
+                  fn c() {\n    Coverage::\n        trust_storage_verified_spans\n        (spans);\n}\n\
+                  // VerifiedProviderCoverage::trust_storage_verified_spans(spans)\n\
+                  fn d() { let _ = \"trust_storage_verified_spans(spans)\"; }\n\
+                  fn e() { trust_storage_verified_spans_count(); restricted_to(&ids); }\n\
+                  #[cfg(test)]\nmod tests {\n    \
+                  fn f() { VerifiedProviderCoverage::trust_storage_verified_spans(spans); }\n}\n";
+    assert_eq!(trusted_uses(source), vec![4, 5, 8]);
+}
+
+#[test]
+fn trusted_coverage_constructor_is_allowed_only_in_verifying_storage_and_tests() {
+    let root = temporary_test_root("trusted-coverage");
+    let member = root.join("crates/member");
+    let call =
+        "fn f() { let _ = VerifiedProviderCoverage::trust_storage_verified_spans(spans); }\n";
+    let allowed = ["crates/member/src/storage"];
+    write(
+        &member,
+        "src/lib.rs",
+        "#[cfg(test)]\nmod fixtures;\nmod paper;\n",
+    );
+    write(&member, "src/storage/provider_recovery.rs", call);
+    write(&member, "src/storage/deep/candle_gap.rs", call);
+    write(&member, "src/fixtures.rs", call);
+    write(&member, "src/paper/tests.rs", call);
+    write(&member, "src/paper/gap_tests.rs", call);
+    write(&member, "tests/integration.rs", call);
+    write(
+        &member,
+        "src/paper.rs",
+        "fn f() { let _ = coverage.restricted_to(&ids); }\n",
+    );
+    assert_eq!(
+        verify_constructor_callers(&root, std::slice::from_ref(&member), &allowed),
+        Ok(())
+    );
+
+    write(&member, "src/paper.rs", call);
+    write(&member, "src/storage.rs", call);
+    write(&member, "src/storage_shim/mint.rs", call);
+    let error = verify_constructor_callers(&root, std::slice::from_ref(&member), &allowed)
+        .expect_err("production call outside storage must fail");
+    for forbidden in [
+        "crates/member/src/paper.rs:1",
+        "crates/member/src/storage.rs:1",
+        "crates/member/src/storage_shim/mint.rs:1",
+    ] {
+        assert!(
+            error.contains(forbidden),
+            "{forbidden} is a forbidden call site"
+        );
+    }
+    assert!(error.contains("restricted_to"));
+    for exempt in [
+        "provider_recovery.rs",
+        "candle_gap.rs",
+        "fixtures",
+        "paper/tests.rs",
+        "gap_tests.rs",
+        "integration.rs",
+    ] {
+        assert!(!error.contains(exempt), "{exempt} is allowed or test code");
+    }
+
+    fs::remove_dir_all(root).expect("test root should be removed");
+}
+
+#[test]
+fn trusted_coverage_callers_allow_list_matches_the_live_storage_tree() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("xtask lives in the workspace root");
+    for caller in TRUSTED_COVERAGE_CALLERS {
+        assert!(
+            root.join(caller).is_dir(),
+            "{caller} must name an existing storage source directory"
+        );
+    }
+}

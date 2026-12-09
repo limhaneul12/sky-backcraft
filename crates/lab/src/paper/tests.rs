@@ -2280,35 +2280,36 @@ fn provider_coverage_accounts_for_source_suffix_without_advancing_actual_cursor(
     )]);
     cp.feed_sources_until(&history, ts("2025-01-02T10:00:00Z"))?;
     let cursor_before = cp.source_cursors[&CandleInterval::H1].clone();
-    let coverage = VerifiedProviderCoverage::from_verified_spans(vec![ProviderAbsenceSpan {
-        proof_id: ContentHash::of_bytes(b"synthetic source omission"),
-        market: cp.market.clone(),
-        interval: CandleInterval::H1,
-        start_utc: ts("2025-01-02T10:00:00Z"),
-        end_utc: ts("2025-01-02T12:00:00Z"),
-        pre_anchor: ProviderAbsenceAnchor {
-            observation_id: ObservationId::new("synthetic-pre")?,
-            open_time_utc: ts("2025-01-02T09:00:00Z"),
-            content_digest: ContentHash::of_bytes(b"pre"),
-        },
-        post_anchor: ProviderAbsenceAnchor {
-            observation_id: ObservationId::new("synthetic-post")?,
-            open_time_utc: ts("2025-01-02T12:00:00Z"),
-            content_digest: ContentHash::of_bytes(b"post"),
-        },
-        snapshots: [
-            ProviderAbsenceSnapshotRef {
-                raw_object_id: RawObjectId::new("synthetic-first")?,
-                fetched_at_utc: ts("2025-01-02T13:00:01Z"),
-                body_digest: ContentHash::of_bytes(b"identical"),
+    let coverage =
+        VerifiedProviderCoverage::trust_storage_verified_spans(vec![ProviderAbsenceSpan {
+            proof_id: ContentHash::of_bytes(b"synthetic source omission"),
+            market: cp.market.clone(),
+            interval: CandleInterval::H1,
+            start_utc: ts("2025-01-02T10:00:00Z"),
+            end_utc: ts("2025-01-02T12:00:00Z"),
+            pre_anchor: ProviderAbsenceAnchor {
+                observation_id: ObservationId::new("synthetic-pre")?,
+                open_time_utc: ts("2025-01-02T09:00:00Z"),
+                content_digest: ContentHash::of_bytes(b"pre"),
             },
-            ProviderAbsenceSnapshotRef {
-                raw_object_id: RawObjectId::new("synthetic-second")?,
-                fetched_at_utc: ts("2025-01-02T13:00:02Z"),
-                body_digest: ContentHash::of_bytes(b"identical"),
+            post_anchor: ProviderAbsenceAnchor {
+                observation_id: ObservationId::new("synthetic-post")?,
+                open_time_utc: ts("2025-01-02T12:00:00Z"),
+                content_digest: ContentHash::of_bytes(b"post"),
             },
-        ],
-    }])?;
+            snapshots: [
+                ProviderAbsenceSnapshotRef {
+                    raw_object_id: RawObjectId::new("synthetic-first")?,
+                    fetched_at_utc: ts("2025-01-02T13:00:01Z"),
+                    body_digest: ContentHash::of_bytes(b"identical"),
+                },
+                ProviderAbsenceSnapshotRef {
+                    raw_object_id: RawObjectId::new("synthetic-second")?,
+                    fetched_at_utc: ts("2025-01-02T13:00:02Z"),
+                    body_digest: ContentHash::of_bytes(b"identical"),
+                },
+            ],
+        }])?;
     let future = btc_sources([(
         CandleInterval::H1,
         vec![candle_obs(
@@ -2353,7 +2354,7 @@ fn verified_h1_omission_10_to_11(market: &MarketId) -> Result<VerifiedProviderCo
         ProviderAbsenceAnchor, ProviderAbsenceSnapshotRef, ProviderAbsenceSpan, RawObjectId,
     };
 
-    VerifiedProviderCoverage::from_verified_spans(vec![ProviderAbsenceSpan {
+    VerifiedProviderCoverage::trust_storage_verified_spans(vec![ProviderAbsenceSpan {
         proof_id: ContentHash::of_bytes(b"synthetic H1 omission 10-11"),
         market: market.clone(),
         interval: CandleInterval::H1,
