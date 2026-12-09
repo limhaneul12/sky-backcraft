@@ -163,7 +163,7 @@ export function DailyReviewTab({
             type="date"
             value={kstDate}
             onChange={(event) => onKstDateChange(event.target.value)}
-            className="h-6 px-1 rounded border border-[var(--border)] bg-[var(--background)] num"
+            className="control-field h-6 px-1 num"
           />
         </label>
         <span>{labelOfDebriefCompleteness(debrief?.completeness)}</span>

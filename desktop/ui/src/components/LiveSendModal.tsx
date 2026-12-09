@@ -191,7 +191,7 @@ export function LiveSendModal() {
                 value={confirmationInput}
                 onChange={(e) => setConfirmationInput(e.target.value)}
                 placeholder={REQUIRED_CONFIRMATION}
-                className="w-full h-8 px-2.5 rounded border border-[var(--border)] bg-[var(--background)] num text-xs"
+                className="control-field w-full h-8 px-2.5 num text-xs"
               />
               <button
                 type="button"

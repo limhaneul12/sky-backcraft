@@ -688,7 +688,7 @@ export function StrategyBacktestWorkspace() {
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="전략 이름·지표 검색…"
               aria-label="전략 검색"
-              className="w-full h-7 pl-7 pr-2 rounded border border-[var(--border)] bg-[var(--background)] text-xs"
+              className="control-field w-full h-7 pl-7 pr-2 text-xs"
             />
           </div>
 

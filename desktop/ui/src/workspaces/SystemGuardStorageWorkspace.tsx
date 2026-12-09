@@ -648,14 +648,14 @@ export function SystemGuardStorageWorkspace() {
                   value={standaloneUrl}
                   onChange={(e) => setStandaloneUrl(e.target.value)}
                   placeholder="http://127.0.0.1:8130"
-                  className="h-8 px-2.5 rounded border border-[var(--border)] bg-[var(--card)] num"
+                  className="control-field h-8 px-2.5 num"
                 />
                 <input
                   type="password"
                   value={standaloneToken}
                   onChange={(e) => setStandaloneToken(e.target.value)}
                   placeholder="SERVICE_DESKTOP_ACCESS_TOKEN (64-hex)"
-                  className="h-8 px-2.5 rounded border border-[var(--border)] bg-[var(--card)] num"
+                  className="control-field h-8 px-2.5 num"
                 />
               </div>
               <div className="flex gap-2">
@@ -686,7 +686,7 @@ export function SystemGuardStorageWorkspace() {
                     type="text"
                     value={domain}
                     onChange={(e) => setDomain(e.target.value)}
-                    className="w-full h-8 px-2 rounded border border-[var(--border)] bg-[var(--background)] num"
+                    className="control-field w-full h-8 px-2 num"
                   />
                 </div>
                 <div>
@@ -697,7 +697,7 @@ export function SystemGuardStorageWorkspace() {
                     max={65535}
                     value={publicPort}
                     onChange={(e) => setPublicPort(Number(e.target.value))}
-                    className="w-full h-8 px-2 rounded border border-[var(--border)] bg-[var(--background)] num"
+                    className="control-field w-full h-8 px-2 num"
                   />
                 </div>
                 <div>
@@ -705,7 +705,7 @@ export function SystemGuardStorageWorkspace() {
                   <select
                     value={authMode}
                     onChange={(e) => setAuthMode(e.target.value)}
-                    className="w-full h-8 px-2 rounded border border-[var(--border)] bg-[var(--background)] num"
+                    className="control-field w-full h-8 px-2 num"
                   >
                     <option value="oauth">OAuth 2.1 + S256 PKCE</option>
                     <option value="none">Local None (루프백 전용)</option>

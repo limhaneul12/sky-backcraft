@@ -115,7 +115,7 @@ export function AccountReconcileTab({
             onChange={(event) => onReconcileUuidChange(event.target.value)}
             aria-label="대조할 업비트 주문 UUID"
             placeholder="업비트 주문 UUID"
-            className="h-7 w-64 px-2 rounded border border-[var(--border)] bg-[var(--background)] num"
+            className="control-field h-7 w-64 px-2 num"
           />
           <button
             type="submit"

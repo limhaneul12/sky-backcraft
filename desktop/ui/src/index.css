@@ -1,33 +1,92 @@
 @import "tailwindcss";
 
+/* Type scale. Tailwind v4 turns each pair into a `text-*` utility. Sizes are the only
+   sizes the application uses: nothing below 12px, Korean body text at 13px or more. */
+@theme {
+  --text-caption: 12px;
+  --text-caption--line-height: 16px;
+  --text-body: 13px;
+  --text-body--line-height: 20px;
+  --text-section: 14px;
+  --text-section--line-height: 20px;
+  --text-title: 20px;
+  --text-title--line-height: 28px;
+  --text-display: 28px;
+  --text-display--line-height: 36px;
+  --text-num-lg: 20px;
+  --text-num-lg--line-height: 28px;
+}
+
+/* Colour tokens. Foreground/background pairs are pinned by lib/tokens.contrast.test.ts,
+   which reads this file: text >= 4.5:1, control boundaries >= 3:1. */
 :root,
 :root[data-theme="dark"] {
+  /* surfaces */
   --background: #141517;
   --sidebar: #181a1e;
   --content: #1a1c20;
   --card: #1f2227;
   --elevated: #252930;
+  /* decorative dividers only (1.2:1 by design) and the stronger step used for frames */
   --border: #2c313a;
+  --hairline: var(--border);
   --border-strong: #3c424f;
+  /* boundary of every input, select, checkbox and segmented control (>= 3:1) */
+  --border-control: #707a8a;
+  /* text */
   --foreground: #ebedf0;
   --muted-foreground: #969da8;
-  --subtle-foreground: #6e7684;
+  --meta: #8a919d;
+  --subtle-foreground: var(--meta);
+  /* action */
   --primary: #4f8ff7;
   --primary-foreground: #0c121d;
-  --success: #4cc38a;
-  --warning: #e5a93c;
+  --focus: #4f8ff7;
+  /* state: hue is never the only carrier, every state also has a shape and a label */
+  --ok: #4cc38a;
+  --warn: #e5a93c;
   --error: #ef6b6b;
+  --error-text: #ff8a8a;
+  --info-text: #7aa8ff;
+  --unknown: #a87ffb;
+  --success: var(--ok);
+  --warning: var(--warn);
+  /* 14% state surfaces for rows and panels */
+  --ok-tint: #253935;
+  --warn-tint: #383229;
+  --err-tint: #3c2c31;
+  --info-tint: #263144;
+  --unknown-tint: #302b44;
+  /* solid fills: one fault headline, the E-STOP button, the live-sending chip */
+  --fault-solid: #c92a2a;
+  --estop: #b32417;
+  --live-solid: #92400e;
+  --live-edge: #fbbf24;
+  /* direction of a price or PnL: separate from state. Red up, blue down (Upbit). */
+  --dir-up: #ff6b6b;
+  --dir-down: #6ea8ff;
+  --pnl-pos: #7ad9a3;
+  --pnl-neg: #ffaba1;
   --chart-1: #4f8ff7;
   --chart-2: #a87ffb;
   --chart-3: #4cc38a;
   --chart-4: #e5a93c;
   --chart-5: #ef6b6b;
-  --authority-live-bg: #92400e;
-  --authority-live-edge: #fbbf24;
-  --authority-estop-bg: #b32417;
+  --authority-live-bg: var(--live-solid);
+  --authority-live-edge: var(--live-edge);
+  --authority-estop-bg: var(--estop);
   --authority-foreground: #ffffff;
-  --pnl-pos: #7ad9a3;
-  --pnl-neg: #ffaba1;
+  /* shape and depth */
+  --radius-control: 4px;
+  --radius-panel: 6px;
+  --radius-modal: 10px;
+  --shadow-modal: 0 12px 32px rgba(0, 0, 0, 0.45);
+  --row-dense: 32px;
+  --row-comfortable: 40px;
+  /* motion */
+  --motion-fast: 120ms;
+  --motion-panel: 180ms;
+  --motion-ease: cubic-bezier(0.2, 0, 0, 1);
   color-scheme: dark;
 }
 
@@ -38,22 +97,37 @@
   --card: #ffffff;
   --elevated: #f1f3f6;
   --border: #d8dce3;
+  --hairline: var(--border);
   --border-strong: #bcc3cf;
+  --border-control: #737c8a;
   --foreground: #17191d;
   --muted-foreground: #4f5664;
-  --subtle-foreground: #747d8c;
+  --meta: #5f6775;
+  --subtle-foreground: var(--meta);
   --primary: #2563eb;
   --primary-foreground: #ffffff;
-  --success: #146e42;
-  --warning: #a16207;
+  --focus: #2563eb;
+  --ok: #146e42;
+  --warn: #8a5200;
   --error: #b32417;
+  --error-text: #b32417;
+  --info-text: #1d4ed8;
+  --unknown: #6d3fd1;
+  --ok-tint: #e8f0ec;
+  --warn-tint: #f3eee6;
+  --err-tint: #f7e9e8;
+  --info-tint: #e9effd;
+  --unknown-tint: #efe9fb;
+  --dir-up: #c62828;
+  --dir-down: #1d4ed8;
+  --pnl-pos: #146e42;
+  --pnl-neg: #b32417;
   --chart-1: #2563eb;
   --chart-2: #7c3aed;
   --chart-3: #146e42;
   --chart-4: #b45309;
   --chart-5: #b32417;
-  --pnl-pos: #146e42;
-  --pnl-neg: #b32417;
+  --shadow-modal: 0 8px 24px rgba(23, 25, 29, 0.14);
   color-scheme: light;
 }
 
@@ -131,34 +205,78 @@ select {
   border-color: var(--primary);
 }
 
+/* State badges: tint surface, state text and a hairline of the same hue. Shapes and labels
+   carry the meaning, so the tint is a reinforcement. */
 .badge-ok {
-  background: color-mix(in srgb, var(--success) 15%, transparent);
-  color: var(--success);
-  border: 1px solid color-mix(in srgb, var(--success) 35%, transparent);
+  background: var(--ok-tint);
+  color: var(--ok);
+  border: 1px solid color-mix(in srgb, var(--ok) 35%, transparent);
 }
 
 .badge-warn {
-  background: color-mix(in srgb, var(--warning) 16%, transparent);
-  color: var(--warning);
-  border: 1px solid color-mix(in srgb, var(--warning) 38%, transparent);
+  background: var(--warn-tint);
+  color: var(--warn);
+  border: 1px solid color-mix(in srgb, var(--warn) 38%, transparent);
 }
 
 .badge-err {
-  background: color-mix(in srgb, var(--error) 15%, transparent);
-  color: var(--error);
-  border: 1px solid color-mix(in srgb, var(--error) 35%, transparent);
+  background: var(--err-tint);
+  color: var(--error-text);
+  border: 1px solid color-mix(in srgb, var(--error) 40%, transparent);
 }
 
 .badge-info {
-  background: color-mix(in srgb, var(--primary) 14%, transparent);
-  color: var(--primary);
-  border: 1px solid color-mix(in srgb, var(--primary) 32%, transparent);
+  background: var(--info-tint);
+  color: var(--info-text);
+  border: 1px solid color-mix(in srgb, var(--primary) 35%, transparent);
+}
+
+.badge-unknown {
+  background: var(--unknown-tint);
+  color: var(--unknown);
+  border: 1px solid color-mix(in srgb, var(--unknown) 38%, transparent);
 }
 
 .badge-muted {
   background: color-mix(in srgb, var(--muted-foreground) 12%, transparent);
   color: var(--muted-foreground);
   border: 1px solid color-mix(in srgb, var(--muted-foreground) 25%, transparent);
+}
+
+/* The one solid fault fill on a screen. Never more than two at a time. */
+.badge-fault {
+  background: var(--fault-solid);
+  color: #ffffff;
+  border: 1px solid var(--fault-solid);
+}
+
+.num-lg {
+  font-variant-numeric: tabular-nums;
+  font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: var(--text-num-lg);
+  line-height: var(--text-num-lg--line-height);
+  font-weight: 600;
+}
+
+/* Boundary of text inputs, selects and date pickers. */
+.control-field {
+  background: var(--background);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-control);
+  color: var(--foreground);
+}
+
+.control-field:hover {
+  border-color: var(--foreground);
+}
+
+.control-field:focus-visible {
+  border-color: var(--primary);
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--primary);
 }
 
 .diff-add {
@@ -176,7 +294,7 @@ textarea:focus-visible,
 a:focus-visible,
 summary:focus-visible,
 [tabindex]:focus-visible {
-  outline: 2px solid var(--primary);
+  outline: 2px solid var(--focus);
   outline-offset: -1px;
 }
 
@@ -231,11 +349,12 @@ summary:focus-visible,
   border-bottom: 2px solid var(--error);
 }
 
+/* Selection never relies on a background step alone: it also draws a 3px bar. */
 .row-marked {
-  box-shadow: inset 2px 0 0 0 var(--primary);
+  box-shadow: inset 3px 0 0 0 var(--primary);
 }
 
 .row-marked-tint {
   background: color-mix(in srgb, var(--primary) 11%, transparent);
-  box-shadow: inset 2px 0 0 0 var(--primary);
+  box-shadow: inset 3px 0 0 0 var(--primary);
 }

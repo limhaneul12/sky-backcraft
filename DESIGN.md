@@ -7,50 +7,71 @@ colors:
   surface: "light-dark(#f8f9fb, #1a1c20)"
   card: "light-dark(#ffffff, #1f2227)"
   elevated: "light-dark(#f1f3f6, #252930)"
-  border: "light-dark(#d8dce3, #2c313a)"
+  hairline: "light-dark(#d8dce3, #2c313a)"
+  border-control: "light-dark(#737c8a, #707a8a)"
   text-primary: "light-dark(#17191d, #ebedf0)"
   text-secondary: "light-dark(#4f5664, #969da8)"
+  meta: "light-dark(#5f6775, #8a919d)"
   accent: "light-dark(#2563eb, #4f8ff7)"
-  positive: "light-dark(#146e42, #7ad9a3)"
-  negative: "light-dark(#b32417, #ffaba1)"
-  warning: "light-dark(#a16207, #e5a93c)"
+  ok: "light-dark(#146e42, #4cc38a)"
+  warn: "light-dark(#8a5200, #e5a93c)"
+  error: "light-dark(#b32417, #ef6b6b)"
+  unknown: "light-dark(#6d3fd1, #a87ffb)"
+  direction-up: "light-dark(#c62828, #ff6b6b)"
+  direction-down: "light-dark(#1d4ed8, #6ea8ff)"
 typography:
   sans:
     fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Pretendard", "Apple SD Gothic Neo", "Segoe UI", sans-serif'
     fontSize: "13px"
+    lineHeight: "20px"
     fontWeight: 400
   title:
     fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Pretendard", "Apple SD Gothic Neo", "Segoe UI", sans-serif'
-    fontSize: "18px"
+    fontSize: "20px"
+    lineHeight: "28px"
     fontWeight: 600
+  caption:
+    fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Pretendard", "Apple SD Gothic Neo", "Segoe UI", sans-serif'
+    fontSize: "12px"
+    lineHeight: "16px"
+    fontWeight: 400
   numeric:
     fontFamily: 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace'
     fontSize: "13px"
+    lineHeight: "20px"
     fontWeight: 500
+    fontFeature: "tabular-nums"
+  numeric-large:
+    fontFamily: 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace'
+    fontSize: "20px"
+    lineHeight: "28px"
+    fontWeight: 600
     fontFeature: "tabular-nums"
 rounded:
   control: "4px"
   panel: "6px"
+  modal: "10px"
 spacing:
   xs: "4px"
   sm: "8px"
-  control: "10px"
-  panel: "14px"
-  page: "16px"
+  md: "12px"
+  lg: "16px"
+  xl: "24px"
+  xxl: "32px"
 components:
   panel:
     backgroundColor: "{colors.card}"
-    borderColor: "{colors.border}"
+    borderColor: "{colors.hairline}"
     textColor: "{colors.text-primary}"
     rounded: "{rounded.panel}"
-    padding: "14px"
+    padding: "12px"
   metric:
     backgroundColor: "{colors.card}"
-    borderColor: "{colors.border}"
+    borderColor: "{colors.hairline}"
     textColor: "{colors.text-primary}"
-    typography: "{typography.numeric}"
+    typography: "{typography.numeric-large}"
     rounded: "{rounded.panel}"
-    padding: "8px 10px"
+    padding: "12px"
 ---
 
 # Design System: Sky Backcraft v3 Quant Observer Workstation
@@ -81,33 +102,59 @@ Visual hierarchy reflects the **3-stage strategy pipeline** without ever blendin
 
 ## Colors
 
-Tokens are defined in `desktop/ui/src/index.css` and adapt cleanly between dark (default) and light themes.
+Tokens are defined once in `desktop/ui/src/index.css` as CSS custom properties (`:root[data-theme="dark" | "light"]`) and adapt between dark (default) and light themes. `src/lib/tokens.contrast.test.ts` reads that file and fails when a foreground/background pair drops below its floor, so the numbers below are enforced, not aspirational.
 
 ### Neutral Surfaces
 
-- **App Background** (`#141517` dark / `#f5f6f8` light): shell frame and chart wells.
-- **Activity Rail** (`#181a1e` dark / `#eceef2` light): left 4-tab navigation rail.
-- **Workspace Surface** (`#1a1c20` dark / `#f8f9fb` light): main observer canvas.
-- **Card / Panel** (`#1f2227` dark / `#ffffff` light): strategy cards, KPI strips, session panels, and modals.
-- **Elevated Surface** (`#252930` dark / `#f1f3f6` light): hover states, sticky table headers, and segmented tabs.
-- **Hairline Border** (`#2c313a` / `#3c424f` dark; `#d8dce3` / `#bcc3cf` light): 1px structural separation.
-- **Text Hierarchy**: Primary (`#ebedf0` / `#17191d`), Muted (`#969da8` / `#4f5664`), Subtle (`#6e7684` / `#747d8c`).
+- **App Background** (`--background` `#141517` / `#f5f6f8`): shell frame and chart wells.
+- **Activity Rail** (`--sidebar` `#181a1e` / `#eceef2`): left navigation rail.
+- **Workspace Surface** (`--content` `#1a1c20` / `#f8f9fb`): main observer canvas.
+- **Card / Panel** (`--card` `#1f2227` / `#ffffff`): strategy cards, KPI strips, session panels.
+- **Elevated Surface** (`--elevated` `#252930` / `#f1f3f6`): popovers, modals, sticky table headers, selected-row base.
+- **Hairline** (`--border`, alias `--hairline`, `#2c313a` / `#d8dce3`): decorative 1px dividers only. It is about 1.2:1 against the card by design; it never marks the edge of something you can operate.
+- **Control Border** (`--border-control` `#707a8a` / `#737c8a`): the boundary of every input, select, date picker, checkbox and segmented control. At least 3:1 against card, background and elevated surfaces (WCAG 1.4.11). Applied through the `.control-field` class.
 
-### Semantic & Authority Colors
+### Text
 
-- **Primary Accent** (`#4f8ff7` dark / `#2563eb` light): active tab indicator, selected rows/cards, keyboard focus ring (`2px` outline), and primary chart series. Never implies profit or live authorization.
-- **Verified Positive / PnL Gain** (`#7ad9a3` dark / `#146e42` light): positive financial figures paired with `+` or explicit text, and healthy WebSocket `READY` state (`#4cc38a` / `#146e42`).
-- **Verified Negative / PnL Loss** (`#ffaba1` dark / `#b32417` light): negative financial figures paired with `-` or explicit status, and error states (`#ef6b6b` / `#b32417`).
-- **Warning / Recovery** (`#e5a93c` dark / `#a16207` light): WebSocket disconnect / REST candle catch-up (`RECOVERING`), stale reads, and reconciliation alerts.
-- **Live Authority Highlight** (`#92400e` bg / `#fbbf24` edge) and **Emergency Stop** (`#b32417` bg / `#ffffff` text): reserved exclusively for global `LIVE SEND` active state and `E-STOP` safety controls.
+- **Primary** `--foreground` (`#ebedf0` / `#17191d`), **Secondary** `--muted-foreground` (`#969da8` / `#4f5664`), **Meta** `--meta` (`#8a919d` / `#5f6775`) for timestamps, captions and units. All three are at least 4.5:1 on card, elevated and background surfaces. `--subtle-foreground` is a deprecated alias of `--meta`. On a state tint, secondary text uses `--foreground` or `--muted-foreground`, never `--meta`.
+
+### State (never direction)
+
+State colours describe the system, not the market. Each state has a unique shape and a Korean label; the hue only reinforces them, because ok and warn differ in hue and barely in luminance.
+
+- **Ok** `--ok` (`#4cc38a` / `#146e42`), **Warn** `--warn` (`#e5a93c` / `#8a5200`), **Error** `--error` (`#ef6b6b` / `#b32417`) with `--error-text` for text, **Unknown** `--unknown` (`#a87ffb` / `#6d3fd1`), **Info text** `--info-text`.
+- **State tints** (`--ok-tint`, `--warn-tint`, `--err-tint`, `--info-tint`, `--unknown-tint`): about 14% surfaces for rows and badges.
+- **Solid fills** are rare: `--fault-solid` for the single fault headline (never more than two per screen), `--estop` for the emergency-stop control, `--live-solid` with `--live-edge` for the live-sending chip and its change strip.
+
+### Direction (price, PnL, candles)
+
+`--dir-up` and `--dir-down` are separate tokens from state. The product follows the Korean market convention: red is up, blue is down (`#ff6b6b` / `#c62828` up, `#6ea8ff` / `#1d4ed8` down). Direction is always printed with a sign and an arrow (`↑` `↓`, never the status shapes), so colour is redundant. Red as a state (error, E-STOP) is a different token with a different shape. `--pnl-pos` and `--pnl-neg` still hold the older green/red pair until the workspaces that use them move to the direction tokens.
+
+### Primary and Authority
+
+- **Primary Accent** (`--primary` `#4f8ff7` / `#2563eb`): active tab indicator, selected rows, the 2px keyboard focus ring (`--focus`) and the primary chart series. It never implies profit or live authorization.
+- **Live Authority** and **Emergency Stop** are reserved for global live-sending and E-STOP controls (`--live-solid` `#92400e` with white text, `--estop` `#b32417` with white text), each also differing by border shape, not only by hue.
 
 **The Evidence Before Color Rule.** Color reinforces a state; it never replaces the plain-Korean label, exact sign, data source, or authorization boundary.
 
 ## Typography
 
-- **UI & Korean Copy**: `-apple-system, BlinkMacSystemFont, "SF Pro Text", "Pretendard", "Apple SD Gothic Neo", "Segoe UI", sans-serif` with OpenType legible numerals (`cv02`, `cv03`, `cv04`, `cv11`).
+- **UI & Korean Copy**: `-apple-system, BlinkMacSystemFont, "SF Pro Text", "Pretendard", "Apple SD Gothic Neo", "Segoe UI", sans-serif` with OpenType legible numerals (`cv02`, `cv03`, `cv04`, `cv11`). Pretendard is listed but not bundled; the effective face on macOS is Apple SD Gothic Neo and SF.
 - **Financial Numbers, Timestamps & IDs (`.num`)**: `ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace` with `font-variant-numeric: tabular-nums`.
-- **Hierarchy**: Workspace headers `16–18px` semibold, panel headers `13–14px` semibold, body & table cells `12–13px`, compact metadata & badges `11px`. Long immutable IDs and hashes never crowd primary cards; human strategy names lead, while truncated IDs stay muted and full provenance lives in the on-demand `⌘I` inspector.
+
+One scale, exposed as Tailwind utilities (`text-caption`, `text-body`, `text-section`, `text-title`, `text-display`) and `.num-lg`:
+
+| Role | Size / line | Weight | Use |
+|---|---|---|---|
+| `text-display` | 28 / 36 | 600 | reserved for an empty-state hero; not used in the app today |
+| `text-title` | 20 / 28 | 600 | workspace and run header |
+| `text-section` | 14 / 20 | 600 | panel headings |
+| `text-body` | 13 / 20 | 400 | default text and table cells (Korean needs 13 or more) |
+| `text-caption` | 12 / 16 | 400 | metadata, units, the evidence line. 12px is the floor: 9, 10 and 11px sizes are retired |
+| `.num` | 13 / 20 mono | 500 | every figure, timestamp and id |
+| `.num-lg` | 20 / 28 mono | 600 | position block and KPI figures |
+
+Long immutable IDs and hashes never crowd primary cards; human strategy names lead, while truncated IDs stay muted and full provenance lives in the on-demand `⌘I` inspector.
 
 **The Number Integrity Rule.** Display formatting may round for rapid scanning via `decimal.js`, while tooltips, detail drawers, and RFC-4180 CSV exports preserve the exact server Decimal strings.
 
@@ -133,9 +180,13 @@ The Tauri v2 main window opens at **1440×900** with a **1200×780** minimum siz
 5. **Bottom Telemetry Footer + Slide-Up WebSocket Health Monitor Drawer**:
    - Persistent compact status strip summarizing Public Market WS, Private Account WS, and loopback SSE health; expands into the slide-up telemetry drawer showing `received_event_count`, `events_last_60s`, 30-bucket throughput bars, `disconnect_count`, `last_reconnect_duration_ms`, `total_downtime_ms`, `recent_reconnects` timeline, per-subscription readiness, and Private WS restart.
 
-## Elevation, Depth & Shapes
+## Space, Rows, Elevation & Shapes
 
-The workstation is flat and layered by tone rather than shadow. One-pixel hairline borders (`--border`, `--border-strong`), subtle tonal steps (`--background` → `--surface` → `--card` → `--elevated`), and restrained `4–6px` border radii maintain analytical density. Decorative gradients, glassmorphism, neon glows, and oversized pill badges are avoided. Only foreground safety modals (`LIVE SEND`, `E-STOP`, `⌘K`) and slide-up drawers use transient backdrop separation.
+- **Space** is a 4px grid: 4, 8, 12, 16, 24, 32. Panels pad 12 (dense) or 16. Table rows are one height per table: 32px dense (`--row-dense`) or 40px comfortable (`--row-comfortable`).
+- **Radius**: 4px for controls and chips, 6px for panels, 10px for modals. Pills are not used.
+- **Elevation** is tone, not shadow: `--background` → `--content` → `--card` → `--elevated`, separated by a 1px hairline. Only modals and popovers carry a shadow (`--shadow-modal`: `0 12px 32px rgba(0,0,0,.45)` dark, `0 8px 24px rgba(23,25,29,.14)` light). Decorative gradients, glassmorphism and glow are avoided.
+- **Selection** never relies on a background step alone: a selected row also draws a 3px `--primary` bar on its left edge (`.row-marked`).
+- **Motion** is short and optional: 120ms for hover and focus, 180ms for panel and tab changes (`--motion-fast`, `--motion-panel`). Nothing loops, pulses or blinks.
 
 ## The 4 Workspaces
 
