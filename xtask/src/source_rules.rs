@@ -50,8 +50,9 @@ pub(crate) fn verify_bounded_channels(root: &Path, member_roots: &[PathBuf]) -> 
     ))
 }
 
-/// Fails when production sources outside `TRUSTED_COVERAGE_CALLERS` name the
-/// trusted provider-coverage constructor. Test code is exempt, as above.
+/// Fails when a file in `TRUSTED_COVERAGE_CALLERS` is missing, or when
+/// production sources outside it name the trusted provider-coverage
+/// constructor. Test code is exempt, as above.
 pub(crate) fn verify_trusted_coverage_callers(
     root: &Path,
     member_roots: &[PathBuf],
@@ -64,6 +65,18 @@ fn verify_constructor_callers(
     member_roots: &[PathBuf],
     allowed: &[&str],
 ) -> Result<(), String> {
+    let missing = allowed
+        .iter()
+        .filter(|caller| !root.join(caller).is_file())
+        .copied()
+        .collect::<Vec<_>>();
+    if !missing.is_empty() {
+        return Err(format!(
+            "trusted provider-coverage allow list names files that do not exist:\n  {}\n\
+             Repoint `TRUSTED_COVERAGE_CALLERS` to the files that verify provider witnesses.",
+            missing.join("\n  ")
+        ));
+    }
     let violations = production_scans(member_roots)?
         .iter()
         .filter(|(path, _)| {

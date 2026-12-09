@@ -294,6 +294,24 @@ fn trusted_coverage_constructor_is_allowed_only_in_verifying_storage_and_tests()
 }
 
 #[test]
+fn trusted_coverage_allow_list_fails_closed_on_a_missing_file() {
+    let root = temporary_test_root("trusted-coverage-missing");
+    let member = root.join("crates/member");
+    write(&member, "src/lib.rs", "mod storage;\n");
+    write(&member, "src/storage/provider_recovery.rs", "fn f() {}\n");
+    let allowed = [
+        "crates/member/src/storage/provider_recovery.rs",
+        "crates/member/src/storage/renamed_candle_gap.rs",
+    ];
+    let error = verify_constructor_callers(&root, std::slice::from_ref(&member), &allowed)
+        .expect_err("a missing allow-listed file must fail the rule");
+    assert!(error.contains("crates/member/src/storage/renamed_candle_gap.rs"));
+    assert!(!error.contains("provider_recovery.rs"));
+
+    fs::remove_dir_all(root).expect("test root should be removed");
+}
+
+#[test]
 fn trusted_coverage_callers_allow_list_matches_the_live_storage_tree() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
