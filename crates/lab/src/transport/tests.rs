@@ -405,3 +405,26 @@ async fn bounded_status_sse_streams_through_global_limits_and_releases_capacity(
     assert_eq!(state.snapshot().active_requests, 0);
     Ok(())
 }
+
+#[test]
+fn cli_loopback_limits_raise_only_the_request_rate_for_scripted_invocations() {
+    let cli = TransportLimits::cli_loopback();
+    assert_eq!(
+        cli,
+        TransportLimits {
+            max_requests_per_second: MAX_CLI_REQUESTS_PER_SECOND,
+            ..TransportLimits::default()
+        }
+    );
+    // A sequential CLI loop needs at least three requests per invocation.
+    const { assert!(MAX_CLI_REQUESTS_PER_SECOND >= 3 * 50) };
+
+    let state = Arc::new(TransportState::new(cli));
+    for _ in 0..MAX_CLI_REQUESTS_PER_SECOND {
+        assert!(state.try_admit_request().is_ok());
+    }
+    assert!(matches!(
+        state.try_admit_request(),
+        Err(AdmissionRejection::Rate)
+    ));
+}

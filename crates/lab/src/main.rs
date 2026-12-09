@@ -18,11 +18,17 @@ use std::future::IntoFuture;
 use std::path::PathBuf;
 
 fn main() {
-    if let Err(error) = spot_lab::observability::init_json_stderr() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // Thin-client commands reserve stderr for their one-line error or the tool's
+    // error payload; MCP SDK client logs are not emitted for them.
+    let thin_client = matches!(
+        args.first().map(String::as_str),
+        Some("call" | "tools" | "tool-schema")
+    );
+    if !thin_client && let Err(error) = spot_lab::observability::init_json_stderr() {
         eprintln!("spot-lab: initialize logging: {error}");
         std::process::exit(1);
     }
-    let args: Vec<String> = std::env::args().skip(1).collect();
     // Both pinned Reqwest versions use the existing Ring provider. RMCP's
     // no-provider TLS feature requires this before its HTTPS client is built.
     let outcome = rustls::crypto::ring::default_provider()
@@ -336,6 +342,7 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
             )?;
             runtime()?.block_on(run_mcp_selfcheck(&args[1..]))
         }
+        Some("call" | "tools" | "tool-schema") => run_cli_client_command(args),
         Some("schemas") => {
             validate_args(&args[1..], &["--out"], &[], &[])?;
             run_schemas(&args[1..])
@@ -1354,18 +1361,9 @@ fn read_oauth_client_registry(
 }
 
 fn read_config<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, LabError> {
-    use std::io::Read as _;
     let file = std::fs::File::open(path)
         .map_err(|error| LabError::InvalidConfig(format!("read configuration: {error}")))?;
-    let mut bytes = Vec::new();
-    file.take(262_145)
-        .read_to_end(&mut bytes)
-        .map_err(|error| LabError::InvalidConfig(format!("read configuration: {error}")))?;
-    if bytes.len() > 262_144 {
-        return Err(LabError::ResourceLimit(
-            "configuration exceeds 256 KiB".into(),
-        ));
-    }
+    let bytes = read_bounded_configuration(file)?;
     if std::path::Path::new(path)
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("toml"))
@@ -1376,6 +1374,88 @@ fn read_config<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, LabError
             .map_err(|error| LabError::InvalidConfig(format!("configuration: {error}")))
     } else {
         serde_json::from_slice(&bytes).map_err(Into::into)
+    }
+}
+
+/// Shared 256 KiB request bound for configuration files and stdin requests.
+fn read_bounded_configuration(reader: impl std::io::Read) -> Result<Vec<u8>, LabError> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    reader
+        .take(262_145)
+        .read_to_end(&mut bytes)
+        .map_err(|error| LabError::InvalidConfig(format!("read configuration: {error}")))?;
+    if bytes.len() > 262_144 {
+        return Err(LabError::ResourceLimit(
+            "configuration exceeds 256 KiB".into(),
+        ));
+    }
+    Ok(bytes)
+}
+
+/// `call`, `tools` and `tool-schema`: thin clients of the server that owns the
+/// data root. They read only `<data-root>/.cli-endpoint.json`, never the database.
+fn run_cli_client_command(args: &[String]) -> Result<(), LabError> {
+    use spot_lab::cli_endpoint::client;
+
+    let command = args[0].as_str();
+    let (tool, options) = if command == "tools" {
+        (None, &args[1..])
+    } else {
+        let tool = args
+            .get(1)
+            .filter(|tool| !tool.starts_with('-'))
+            .ok_or_else(|| LabError::InvalidConfig(format!("{command} requires a tool name")))?;
+        (Some(tool.as_str()), &args[2..])
+    };
+    let value_flags: &[&str] = if command == "call" {
+        &["--request", "--data-root"]
+    } else {
+        &["--data-root"]
+    };
+    validate_args(options, value_flags, &[], &[])?;
+    let root = data_root(options);
+    match (command, tool) {
+        ("call", Some(tool)) => {
+            let path = flag_value(options, "--request").ok_or_else(|| {
+                LabError::InvalidConfig("call requires --request <json-or-toml-file | ->".into())
+            })?;
+            let request: serde_json::Value = if path == "-" {
+                serde_json::from_slice(&read_bounded_configuration(std::io::stdin().lock())?)?
+            } else {
+                read_config(&path)?
+            };
+            let serde_json::Value::Object(arguments) = request else {
+                return Err(LabError::InvalidConfig(
+                    "call request must be a JSON object of tool arguments".into(),
+                ));
+            };
+            match runtime()?.block_on(client::call_tool(&root, tool, arguments))? {
+                client::CallOutcome::Success(value) => print_json(&value),
+                client::CallOutcome::ToolError(payload) => {
+                    eprintln!("{}", serde_json::to_string_pretty(&payload)?);
+                    std::process::exit(1);
+                }
+            }
+        }
+        ("tool-schema", Some(tool)) => {
+            let tools = runtime()?.block_on(client::list_tools(&root))?;
+            let listed = tools
+                .iter()
+                .find(|listed| listed.name == tool)
+                .ok_or_else(|| {
+                    LabError::InvalidConfig(format!(
+                        "tool {tool} is not available through the CLI endpoint; run `spot-lab tools` to list them"
+                    ))
+                })?;
+            print_json(&*listed.input_schema)
+        }
+        _ => {
+            for listed in runtime()?.block_on(client::list_tools(&root))? {
+                println!("{}", client::tool_line(&listed));
+            }
+            Ok(())
+        }
     }
 }
 
@@ -1406,7 +1486,20 @@ fn runtime() -> Result<tokio::runtime::Runtime, LabError> {
 
 fn print_help() {
     println!(
-        "spot-lab <probe|collect|derive-dataset|preflight|daily-debrief|daily-debrief-receipt|plan|job|job-control|evidence-register|verify-export|replay-export|metrics-review|reproduction-package|shadow-compare|backup|restore|mcp-serve|mcp-selfcheck|schemas>"
+        "spot-lab <probe|collect|derive-dataset|preflight|daily-debrief|daily-debrief-receipt|plan|job|job-control|evidence-register|verify-export|replay-export|metrics-review|reproduction-package|shadow-compare|backup|restore|mcp-serve|mcp-selfcheck|call|tools|tool-schema|schemas>"
+    );
+    println!(
+        "  call <tool> --request <json-or-toml-file | -> [--data-root data] # '-' reads JSON from stdin; result JSON on stdout"
+    );
+    println!(
+        "  tools [--data-root data]               # one line per tool: name, read|write|destructive, summary"
+    );
+    println!("  tool-schema <tool> [--data-root data]  # that tool's input JSON Schema");
+    println!(
+        "    call/tools/tool-schema talk to the running mcp-serve that owns the data root (via <data-root>/.cli-endpoint.json);"
+    );
+    println!(
+        "    commands below that take --data-root open storage directly and only work when no server owns that data root"
     );
     println!(
         "  probe [--market KRW-BTC] [--interval h1] [--count 2] [--data-root data] [--no-save]"
@@ -1604,6 +1697,13 @@ async fn run_mcp_serve(
         spot_lab::transport::TransportLimits::default(),
     );
     let state = listener.state();
+    // Published before the job runtime starts so no concurrent storage scan can
+    // observe the descriptor's temporary file; removed after every lane joins.
+    let cli_endpoint = if cli_endpoint_enabled(exposure) {
+        Some(bind_cli_endpoint(&data_root).await?)
+    } else {
+        None
+    };
     let public_upbit_exchange = spot_lab::upbit::UpbitExchangeService::credential_free_mock();
     let send_gate =
         live_order_control.then(spot_lab::upbit::execution::LiveOrderSendGate::new_disabled);
@@ -1807,29 +1907,59 @@ async fn run_mcp_serve(
         }
         None => (None, None),
     };
+    let (mut cli_handle, cli_state, cli_endpoint_file) = match cli_endpoint {
+        Some((cli_tcp, cli_port, published)) => {
+            let cli_listener = spot_lab::transport::BoundedListener::new(
+                cli_tcp,
+                spot_lab::transport::TransportLimits::cli_loopback(),
+            );
+            let cli_state = cli_listener.state();
+            let cli_router = build_cli_router(
+                cli_port,
+                &database,
+                &upbit,
+                &job_service,
+                &public_upbit_exchange,
+                &cancellation,
+            );
+            let cli_app = apply_cli_access_layer(
+                spot_lab::transport::apply_limits(cli_router, cli_state.clone()),
+                cli_port,
+                published.token().into(),
+            );
+            tracing::info!(event = "cli_mcp_listening", bind = "127.0.0.1", cli_port);
+            let cli_graceful = cancellation.clone();
+            let handle = tokio::spawn(async move {
+                axum::serve(cli_listener, cli_app)
+                    .with_graceful_shutdown(cli_graceful.cancelled_owned())
+                    .await
+            });
+            (Some(handle), Some(cli_state), Some(published))
+        }
+        None => (None, None, None),
+    };
     let job_stopped = job_service.stopped();
     let mut job_runtime_stopped = false;
-    let (server_outcome, desktop_outcome) = tokio::select! {
-        result = &mut server => (Some(result), None),
-        result = async {
-            match desktop_handle.as_mut() {
-                Some(handle) => handle.await,
-                None => std::future::pending().await,
-            }
-        } => {
+    let (server_outcome, desktop_outcome, cli_outcome) = tokio::select! {
+        result = &mut server => (Some(result), None, None),
+        result = dedicated_lane_finished(desktop_handle.as_mut()) => {
             desktop_handle = None;
-            (None, Some(result))
+            (None, Some(result), None)
         }
-        () = wait_for_shutdown_signal() => (None, None),
+        result = dedicated_lane_finished(cli_handle.as_mut()) => {
+            cli_handle = None;
+            (None, None, Some(result))
+        }
+        () = wait_for_shutdown_signal() => (None, None, None),
         () = job_stopped.cancelled() => {
             tracing::error!(event = "job_runtime_stopped_unexpectedly");
             job_runtime_stopped = true;
-            (None, None)
+            (None, None, None)
         }
     };
     state.stop_admission();
-    if let Some(ref desktop_state) = desktop_state {
-        desktop_state.stop_admission();
+    for dedicated_state in [&desktop_state, &cli_state].into_iter().flatten() {
+        dedicated_state.stop_admission();
     }
     record_lifecycle_phase(LifecyclePhase::StopAdmission, &state);
     cancellation.cancel();
@@ -1853,42 +1983,23 @@ async fn run_mcp_serve(
             ))
         }
     };
-    let joined_desktop = async {
-        if let Some(outcome) = desktop_outcome {
-            return outcome
-                .map_err(|error| LabError::Internal(format!("desktop server join: {error}")))?
-                .map_err(|error| LabError::Internal(format!("desktop MCP server: {error}")));
-        }
-        let Some(mut handle) = desktop_handle else {
-            return Ok(());
-        };
-        if let Ok(result) =
-            tokio::time::timeout(std::time::Duration::from_secs(30), &mut handle).await
-        {
-            result
-                .map_err(|error| LabError::Internal(format!("desktop server join: {error}")))?
-                .map_err(|error| LabError::Internal(format!("desktop MCP server: {error}")))
-        } else {
-            handle
-                .await
-                .map_err(|error| LabError::Internal(format!("desktop late join: {error}")))?
-                .map_err(|error| LabError::Internal(format!("desktop MCP late join: {error}")))?;
-            Err(LabError::ResourceLimit(
-                "desktop MCP graceful shutdown exceeded 30 seconds".into(),
-            ))
-        }
-    };
-    let (server_result, desktop_result, jobs_result, realtime_result) = tokio::join!(
+    let (server_result, desktop_result, cli_result, jobs_result, realtime_result) = tokio::join!(
         joined_server,
-        joined_desktop,
+        join_dedicated_lane(desktop_outcome, desktop_handle, "desktop"),
+        join_dedicated_lane(cli_outcome, cli_handle, "CLI"),
         jobs.shutdown(),
         realtime_tasks.shutdown()
     );
     record_lifecycle_phase(LifecyclePhase::Drain, &state);
+    // Every lane and the job runtime have joined; nothing can still scan the root.
+    let cli_endpoint_removed =
+        cli_endpoint_file.map_or(Ok(()), spot_lab::cli_endpoint::PublishedEndpoint::remove);
     server_result?;
     desktop_result?;
+    cli_result?;
     jobs_result?;
     realtime_result?;
+    cli_endpoint_removed?;
     if job_runtime_stopped {
         return Err(LabError::Internal(
             "job runtime stopped unexpectedly".into(),
@@ -1916,8 +2027,174 @@ async fn run_mcp_serve(
             "desktop transport resources remain after server join".into(),
         ));
     }
+    if let Some(cli_state) = cli_state
+        && !matches!(
+            cli_state
+                .wait_for_drain(std::time::Duration::from_secs(1))
+                .await,
+            spot_lab::transport::DrainOutcome::Drained
+        )
+    {
+        return Err(LabError::Internal(
+            "CLI transport resources remain after server join".into(),
+        ));
+    }
     record_lifecycle_phase(LifecyclePhase::Join, &state);
     Ok(())
+}
+
+type DedicatedLaneHandle = tokio::task::JoinHandle<std::io::Result<()>>;
+type DedicatedLaneOutcome = Result<std::io::Result<()>, tokio::task::JoinError>;
+
+/// Resolve when a spawned dedicated listener ends; never resolves when absent.
+async fn dedicated_lane_finished(handle: Option<&mut DedicatedLaneHandle>) -> DedicatedLaneOutcome {
+    match handle {
+        Some(handle) => handle.await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Join one dedicated listener after cancellation within the shutdown deadline.
+async fn join_dedicated_lane(
+    outcome: Option<DedicatedLaneOutcome>,
+    handle: Option<DedicatedLaneHandle>,
+    label: &str,
+) -> Result<(), LabError> {
+    if let Some(outcome) = outcome {
+        return outcome
+            .map_err(|error| LabError::Internal(format!("{label} server join: {error}")))?
+            .map_err(|error| LabError::Internal(format!("{label} MCP server: {error}")));
+    }
+    let Some(mut handle) = handle else {
+        return Ok(());
+    };
+    if let Ok(result) = tokio::time::timeout(std::time::Duration::from_secs(30), &mut handle).await
+    {
+        result
+            .map_err(|error| LabError::Internal(format!("{label} server join: {error}")))?
+            .map_err(|error| LabError::Internal(format!("{label} MCP server: {error}")))
+    } else {
+        handle
+            .await
+            .map_err(|error| LabError::Internal(format!("{label} late join: {error}")))?
+            .map_err(|error| LabError::Internal(format!("{label} MCP late join: {error}")))?;
+        Err(LabError::ResourceLimit(format!(
+            "{label} MCP graceful shutdown exceeded 30 seconds"
+        )))
+    }
+}
+
+/// The CLI endpoint exists on every exposure except the isolated public demo root.
+const fn cli_endpoint_enabled(exposure: mcp::McpExposure) -> bool {
+    !exposure.public_no_auth()
+}
+
+/// Bind the CLI listener to `127.0.0.1` on an OS-assigned port and publish its
+/// descriptor. Independent of `--bind`, `--port` and `--allow-network-bind`.
+async fn bind_cli_endpoint(
+    data_root: &std::path::Path,
+) -> Result<
+    (
+        tokio::net::TcpListener,
+        u16,
+        spot_lab::cli_endpoint::PublishedEndpoint,
+    ),
+    LabError,
+> {
+    let tcp = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .map_err(|error| LabError::InvalidConfig(format!("bind 127.0.0.1:0 for CLI: {error}")))?;
+    let port = tcp
+        .local_addr()
+        .map_err(|error| LabError::Internal(format!("read CLI listener address: {error}")))?
+        .port();
+    let published = spot_lab::cli_endpoint::PublishedEndpoint::publish(data_root, port)?;
+    Ok((tcp, port, published))
+}
+
+/// `/mcp` on the CLI listener: the existing handlers under `McpExposure::Cli`
+/// with the credential-free exchange service.
+fn build_cli_router(
+    cli_port: u16,
+    database: &DatabaseHandle,
+    upbit: &UpbitClient,
+    job_service: &spot_lab::jobs::JobService,
+    public_upbit_exchange: &spot_lab::upbit::UpbitExchangeService,
+    cancellation: &tokio_util::sync::CancellationToken,
+) -> axum::Router {
+    use rmcp::transport::streamable_http_server::{
+        StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
+    };
+
+    let config = StreamableHttpServerConfig::default()
+        .with_legacy_session_mode(false)
+        .with_json_response(true)
+        .with_max_request_body_bytes(spot_lab::transport::MAX_REQUEST_BODY_BYTES)
+        .with_cancellation_token(cancellation.child_token())
+        .with_allowed_hosts(desktop_allowed_hosts(cli_port));
+    let cli_db = database.clone();
+    let cli_upbit = upbit.clone();
+    let cli_jobs = job_service.clone();
+    let cli_exchange = public_upbit_exchange.clone();
+    let service = StreamableHttpService::new(
+        move || {
+            Ok(LabMcpService::new_with_exchange(
+                cli_db.clone(),
+                cli_upbit.clone(),
+                cli_jobs.clone(),
+                mcp::McpExposure::Cli,
+                cli_exchange.clone(),
+            ))
+        },
+        LocalSessionManager::default().into(),
+        config,
+    );
+    axum::Router::new().nest_service("/mcp", service)
+}
+
+fn apply_cli_access_layer(
+    router: axum::Router,
+    cli_port: u16,
+    expected_token: std::sync::Arc<str>,
+) -> axum::Router {
+    router.layer(axum::middleware::from_fn(
+        move |request: axum::http::Request<axum::body::Body>, next: axum::middleware::Next| {
+            let expected_token = expected_token.clone();
+            async move {
+                match cli_request_rejection(request.headers(), cli_port, &expected_token) {
+                    None => next.run(request).await,
+                    Some(status) => {
+                        tracing::warn!(
+                            event = "cli_request_rejected",
+                            status = status.as_u16(),
+                            target = "spot_lab::security"
+                        );
+                        axum::http::Response::builder()
+                            .status(status)
+                            .body(axum::body::Body::empty())
+                            .unwrap_or_else(|_| axum::response::Response::default())
+                    }
+                }
+            }
+        },
+    ))
+}
+
+/// CLI gate: no browser Origin, loopback Host with this listener's port, and the
+/// exact bearer token through the shared constant-time comparison.
+fn cli_request_rejection(
+    headers: &axum::http::HeaderMap,
+    cli_port: u16,
+    expected_token: &str,
+) -> Option<axum::http::StatusCode> {
+    if headers.contains_key(axum::http::header::ORIGIN) || !desktop_host_allowed(headers, cli_port)
+    {
+        return Some(axum::http::StatusCode::FORBIDDEN);
+    }
+    if !spot_lab::oauth::accepts_legacy_bearer(headers, expected_token) {
+        return Some(axum::http::StatusCode::UNAUTHORIZED);
+    }
+    None
 }
 
 #[cfg(unix)]
@@ -2516,9 +2793,7 @@ fn apply_desktop_cors_headers(response: &mut axum::response::Response, origin: &
 /// Real MCP client round trip (initialize -> tools/list -> tools/call) using
 /// the official SDK client transport against a running server URL.
 async fn run_mcp_selfcheck(args: &[String]) -> Result<(), LabError> {
-    use rmcp::ServiceExt;
     use rmcp::model::CallToolRequestParams;
-    use rmcp::transport::StreamableHttpClientTransport;
 
     let url = flag_value(args, "--url").unwrap_or_else(|| "http://127.0.0.1:8130/mcp".into());
     let market = flag_value(args, "--market").unwrap_or_else(|| "KRW-BTC".into());
@@ -2526,8 +2801,7 @@ async fn run_mcp_selfcheck(args: &[String]) -> Result<(), LabError> {
     CandleInterval::parse_code(&interval)?;
     let count = parse_count(args)?;
 
-    let client = ()
-        .serve(StreamableHttpClientTransport::from_uri(url.clone()))
+    let client = spot_lab::cli_endpoint::client::connect(&url, None)
         .await
         .map_err(|error| LabError::NetworkUnavailable(format!("mcp initialize {url}: {error}")))?;
     let check = async {
@@ -3908,6 +4182,139 @@ mod tests {
             require_tool_success("probe_upbit", succeeded).as_deref(),
             Ok("ok")
         ));
+    }
+
+    #[test]
+    fn cli_gate_requires_exact_token_loopback_port_host_and_no_origin()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+
+        let token = "d".repeat(64);
+        let request = |host: &str, authorization: Option<String>, origin: Option<&str>| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::HOST, HeaderValue::from_str(host)?);
+            if let Some(value) = authorization {
+                headers.insert(header::AUTHORIZATION, HeaderValue::from_str(&value)?);
+            }
+            if let Some(value) = origin {
+                headers.insert(header::ORIGIN, HeaderValue::from_str(value)?);
+            }
+            Ok::<_, axum::http::header::InvalidHeaderValue>(headers)
+        };
+        let bearer = || Some(format!("Bearer {token}"));
+        for host in ["127.0.0.1:41000", "localhost:41000", "[::1]:41000"] {
+            assert_eq!(
+                cli_request_rejection(&request(host, bearer(), None)?, 41_000, &token),
+                None
+            );
+        }
+        for (authorization, expected) in [
+            (None, StatusCode::UNAUTHORIZED),
+            (Some("Bearer wrong".to_owned()), StatusCode::UNAUTHORIZED),
+            (
+                Some(format!("Bearer {}", "e".repeat(64))),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (Some(format!("Basic {token}")), StatusCode::UNAUTHORIZED),
+        ] {
+            assert_eq!(
+                cli_request_rejection(
+                    &request("127.0.0.1:41000", authorization, None)?,
+                    41_000,
+                    &token
+                ),
+                Some(expected)
+            );
+        }
+        for host in [
+            "127.0.0.1:41001",
+            "127.0.0.1",
+            "example.invalid:41000",
+            "0.0.0.0:41000",
+        ] {
+            assert_eq!(
+                cli_request_rejection(&request(host, bearer(), None)?, 41_000, &token),
+                Some(StatusCode::FORBIDDEN),
+                "{host}"
+            );
+        }
+        // No Origin is acceptable on this endpoint, not even its own loopback origin.
+        for origin in [
+            "http://127.0.0.1:41000",
+            "tauri://localhost",
+            "null",
+            "https://evil.example",
+        ] {
+            assert_eq!(
+                cli_request_rejection(
+                    &request("127.0.0.1:41000", bearer(), Some(origin))?,
+                    41_000,
+                    &token
+                ),
+                Some(StatusCode::FORBIDDEN),
+                "{origin}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cli_listener_binds_loopback_ephemeral_port_regardless_of_bind_flags()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = TempRoot::new("cli-bind")?;
+        let mut args = strings(&[
+            "--bind",
+            "0.0.0.0",
+            "--allow-network-bind",
+            "--auth-token",
+            "bearer-secret-1234567890",
+            "--port",
+            "9999",
+            "--data-root",
+        ]);
+        args.push(root.0.display().to_string());
+        let config = McpServeConfig::parse(&args)?;
+        assert!(!config.bind_address.is_loopback());
+        assert!(cli_endpoint_enabled(config.auth.exposure()));
+
+        let (listener, port, published) = bind_cli_endpoint(&config.data_root).await?;
+        let address = listener.local_addr()?;
+        assert_eq!(
+            address.ip(),
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+        );
+        assert_eq!(address.port(), port);
+        assert_ne!(port, 0);
+        assert_ne!(port, config.port);
+        let endpoint = spot_lab::cli_endpoint::CliEndpoint::load(&config.data_root)?;
+        assert_eq!(endpoint.url(), format!("http://127.0.0.1:{port}/mcp"));
+        published.remove()?;
+        assert!(
+            !config
+                .data_root
+                .join(spot_lab::cli_endpoint::ENDPOINT_FILE_NAME)
+                .exists()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cli_endpoint_is_started_for_every_exposure_except_public_no_auth()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let oauth = spot_lab::oauth::OAuthState::new(
+            "https://skybackcraft.store",
+            "owner-code-1234567890".into(),
+        )
+        .map_err(LabError::InvalidConfig)?;
+        for (auth, enabled) in [
+            (ServerAuth::None, true),
+            (ServerAuth::Bearer("bearer-secret-1234567890".into()), true),
+            (ServerAuth::OAuth(oauth), true),
+            (ServerAuth::PublicNoAuth, false),
+        ] {
+            assert_eq!(cli_endpoint_enabled(auth.exposure()), enabled);
+        }
+        Ok(())
     }
 
     #[tokio::test]

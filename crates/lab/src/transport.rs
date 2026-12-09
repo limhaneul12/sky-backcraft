@@ -38,6 +38,10 @@ pub const MAX_INFLIGHT_REQUESTS: usize = 8;
 pub const MAX_REQUESTS_PER_SECOND: u64 = 20;
 pub const MAX_DESKTOP_INFLIGHT_REQUESTS: usize = 32;
 pub const MAX_DESKTOP_REQUESTS_PER_SECOND: u64 = 200;
+/// One `spot-lab call|tools|tool-schema` invocation costs at least three requests
+/// (initialize, initialized, one list/call). A sequential shell loop is bounded by
+/// process start plus initialize at roughly 50 invocations/s, i.e. ~150 requests/s.
+pub const MAX_CLI_REQUESTS_PER_SECOND: u64 = 200;
 pub const MAX_REQUEST_BODY_BYTES: usize = 262_144;
 pub const MAX_RESPONSE_BYTES: usize = 524_288;
 pub const CONNECTION_IDLE: Duration = Duration::from_secs(30);
@@ -76,6 +80,16 @@ impl TransportLimits {
             absolute_connection_lifetime: Duration::from_hours(24),
             request_deadline: Duration::from_secs(120),
             shutdown_deadline: SHUTDOWN_DEADLINE,
+        }
+    }
+
+    /// Loopback, token-gated CLI lane: the public connection, in-flight, size and
+    /// time bounds, with a request rate sized for scripted local invocations.
+    #[must_use]
+    pub fn cli_loopback() -> Self {
+        Self {
+            max_requests_per_second: MAX_CLI_REQUESTS_PER_SECOND,
+            ..Self::default()
         }
     }
 }

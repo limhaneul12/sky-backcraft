@@ -1,6 +1,7 @@
 //! Public-data research with immutable inputs and simulated execution.
 
 pub mod automation;
+pub mod cli_endpoint;
 pub mod collection;
 pub mod contracts;
 pub mod database;

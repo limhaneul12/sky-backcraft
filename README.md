@@ -359,11 +359,19 @@ imported receipt.
 | `restore` | backup and explicit new data root | Restores under an exclusive root lock and revalidates stored data and finalized runs |
 | `mcp-serve` | bind, port, data root | Starts the bounded stateless JSON RMCP service and durable runner |
 | `mcp-selfcheck` | MCP URL plus probe options | Checks initialize, tool discovery and a bounded public probe |
+| `call <tool>` | tool arguments as JSON/TOML file or `-` (JSON on stdin), local data root | Calls one tool on the running server that owns the data root; result JSON on stdout, tool error on stderr with exit 1 |
+| `tools` | local data root | Lists the tools reachable through `call`: name, read/write/destructive marker and summary |
+| `tool-schema <tool>` | tool name and local data root | Prints that tool's input JSON Schema |
 | `schemas` | output directory | Regenerates public DTO/MCP schemas; the current generator also emits policy/history contracts |
 
 All request files are bounded to 256 KiB. Unknown, malformed and duplicate CLI
 options are rejected. JSON/TOML DTOs reject unknown fields where their typed
 contract requires it.
+
+`call`, `tools` and `tool-schema` are thin clients of the running `mcp-serve`: they
+read `<data-root>/.cli-endpoint.json` (a 0600 file naming a `127.0.0.1`-only listener
+and its per-process token) and never open storage. The commands above that take
+`--data-root` open storage directly and only work when no server owns that data root.
 
 ## Research assumptions
 

@@ -1556,6 +1556,8 @@ pub enum McpExposure {
     PublicNoAuth,
     Bearer,
     OAuth,
+    /// Loopback-only listener for the local `spot-lab call` thin client.
+    Cli,
 }
 
 impl McpExposure {
@@ -1567,6 +1569,7 @@ impl McpExposure {
             Self::Desktop => "desktop_bearer",
             Self::Bearer => "bearer",
             Self::OAuth => "oauth",
+            Self::Cli => "cli_bearer",
         }
     }
 
@@ -1592,6 +1595,15 @@ pub struct LabMcpService {
     oauth_resource_metadata_url: Option<String>,
 }
 
+/// The CLI endpoint never carries private Upbit account, order or control tools:
+/// trading read/control tools, every `upbit_*` private tool and the private restart.
+fn cli_tool_allowed(name: &str) -> bool {
+    !(TRADING_READ_TOOL_NAMES.contains(&name)
+        || TRADING_CONTROL_TOOL_NAMES.contains(&name)
+        || name.starts_with("upbit_")
+        || name == "realtime_private_restart")
+}
+
 fn apply_tool_exposure_policy(exposure: McpExposure, tool_router: &mut ToolRouter<LabMcpService>) {
     if matches!(exposure, McpExposure::Desktop) {
         tool_router
@@ -1599,6 +1611,11 @@ fn apply_tool_exposure_policy(exposure: McpExposure, tool_router: &mut ToolRoute
             .retain(|name, _route| DESKTOP_TOOL_NAMES.contains(&name.as_ref()));
     } else {
         tool_router.map.remove("realtime_private_restart");
+    }
+    if matches!(exposure, McpExposure::Cli) {
+        tool_router
+            .map
+            .retain(|name, _route| cli_tool_allowed(name.as_ref()));
     }
     if matches!(exposure, McpExposure::OAuth) {
         for route in tool_router.map.values_mut() {
@@ -4124,6 +4141,8 @@ pub fn format_parameter_diagnostic(
     })
 }
 
+#[cfg(test)]
+mod cli_exposure_tests;
 #[cfg(test)]
 mod closure_tests;
 #[cfg(test)]
