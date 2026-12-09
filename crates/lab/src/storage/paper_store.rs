@@ -3047,3 +3047,6 @@ fn load_completed_bars_after(
     }
     Ok(bars)
 }
+
+#[cfg(test)]
+mod paper_session_tests;

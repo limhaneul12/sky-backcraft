@@ -1690,4 +1690,6 @@ fn fact_batches(model: &ModelLedger) -> Result<Vec<ModelFactBatch>, LabError> {
 }
 
 #[cfg(test)]
+mod paper_feed_gap_tests;
+#[cfg(test)]
 mod tests;
