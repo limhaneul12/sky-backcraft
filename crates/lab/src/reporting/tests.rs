@@ -387,6 +387,80 @@ fn reproduction_package_is_derived_from_verified_facts_and_masks_free_form_metad
 }
 
 #[test]
+fn export_review_and_reproduction_bytes_are_pinned_for_fixed_inputs() {
+    let mut bundle = policy_fixture();
+    // Values no build can have, so the identity section is withheld.
+    bundle.manifest.code_revision = Some("fixture-revision".to_owned());
+    bundle.manifest.toolchain = "fixture-toolchain".to_owned();
+    refresh_bundle_hashes(&mut bundle);
+    let root = unique_temp_root();
+    let export = export_run(&bundle, &root, None).expect("export");
+    let artifacts: Vec<_> = export
+        .artifacts
+        .iter()
+        .map(|artifact| (artifact.relative_path.as_str(), artifact.sha256.as_str()))
+        .collect();
+    assert_eq!(
+        ContentHash::of_value(&artifacts)
+            .expect("artifact digest")
+            .as_str(),
+        "c3f6d8c8a744f222f9484e7dd7745af93d103b6c2f1d55aad4347becdf8e1d47"
+    );
+    let review_bytes = fs::read(export.directory.join("review.json")).expect("review bytes");
+    assert_eq!(
+        ContentHash::of_bytes(&review_bytes).as_str(),
+        "8e9c8c219c750d4babd75d3d121628890e6b25df4bf28e8d740253866a3cdd26"
+    );
+    assert_eq!(
+        ContentHash::of_value(&build_review(&bundle).expect("review"))
+            .expect("review digest")
+            .as_str(),
+        "8e9c8c219c750d4babd75d3d121628890e6b25df4bf28e8d740253866a3cdd26"
+    );
+
+    let withheld =
+        super::export::reproduction::reproduction_package(&export.directory).expect("evidence");
+    let withheld_bytes = serde_json::to_vec(&withheld).expect("serialize evidence");
+    assert_eq!(
+        ContentHash::of_bytes(&withheld_bytes).as_str(),
+        "cf41f8fff06f85cc5719e6caf64de33c1b37181f6ddb5d7791e1e6db549d048e"
+    );
+    let withheld = serde_json::to_value(withheld).expect("evidence value");
+    assert_eq!(
+        withheld["evidence"]["build"],
+        serde_json::json!({
+            "code_revision": null,
+            "engine_version": ENGINE_VERSION,
+            "indicator_version": INDICATOR_VERSION,
+            "rounding_version": ROUNDING_VERSION,
+            "toolchain": null,
+        })
+    );
+    fs::remove_dir_all(&root).expect("remove temp export");
+
+    // A manifest naming the running build publishes exactly those two values.
+    let (revision, toolchain) = (env!("SPOT_LAB_GIT_REVISION"), env!("SPOT_LAB_TOOLCHAIN"));
+    bundle.manifest.code_revision = Some(revision.to_owned());
+    bundle.manifest.toolchain = toolchain.to_owned();
+    refresh_bundle_hashes(&mut bundle);
+    let root = unique_temp_root();
+    let export = export_run(&bundle, &root, None).expect("export");
+    let published = serde_json::to_value(
+        super::export::reproduction::reproduction_package(&export.directory).expect("evidence"),
+    )
+    .expect("evidence value");
+    assert_eq!(published["evidence"]["build"]["code_revision"], revision);
+    assert_eq!(published["evidence"]["build"]["toolchain"], toolchain);
+    for field in ["engine_version", "indicator_version", "rounding_version"] {
+        assert_eq!(
+            published["evidence"]["build"][field],
+            withheld["evidence"]["build"][field]
+        );
+    }
+    fs::remove_dir_all(root).expect("remove temp export");
+}
+
+#[test]
 fn shadow_comparison_uses_the_same_cutoffs_with_independent_frozen_policies() {
     let mut bundle = policy_fixture();
     let mut candidate = bundle.plan.policy_revisions[0].clone();
