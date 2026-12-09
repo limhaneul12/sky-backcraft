@@ -1,5 +1,5 @@
 use super::*;
-use crate::contracts::CandleInterval;
+use backcraft_contracts::CandleInterval;
 
 /// `SYNTHETIC_TEST_ONLY` fixture in `Upbit` wire shape; newest candle
 /// first, still forming at `04:30Z` (its close is `05:00Z`).
@@ -41,7 +41,7 @@ fn completed_boundary_is_close_time_inclusive() -> Result<(), LabError> {
 
 #[tokio::test]
 async fn shared_probe_admission_rejects_without_queueing() -> Result<(), LabError> {
-    let client = UpbitClient::new()?;
+    let client = UpbitClient::new("backcraft-market-test")?;
     let clone = client.clone();
     let market = MarketId::parse_upbit("KRW-BTC")?;
     let mut in_flight = client.next_probe.lock().await;

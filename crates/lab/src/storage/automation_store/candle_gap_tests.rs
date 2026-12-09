@@ -70,7 +70,7 @@ fn publish_h1_page(
     })?;
     store.catalog_raw(&published.object)?;
     let market = MarketId::parse_upbit("KRW-BTC")?;
-    let observations = crate::upbit_candles::decode_candles(
+    let observations = backcraft_market::upbit_candles::decode_candles(
         &published.body,
         &market,
         CandleInterval::H1,

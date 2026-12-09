@@ -972,8 +972,8 @@ mod backpressure_tests {
         TerminalPolicy, TickBand, UtcRange, UtcTimestamp, Weight,
     };
     use crate::jobs::JobRuntime;
-    use crate::market_data::UpbitClient;
     use crate::storage::owner::DatabaseOwner;
+    use backcraft_market::market_data::UpbitClient;
     use rust_decimal::Decimal;
 
     #[test]

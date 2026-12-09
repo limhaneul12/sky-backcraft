@@ -20,7 +20,6 @@ use crate::contracts::{
 use crate::control_services::LiveOrderControlService;
 use crate::control_services::TradingControlService;
 use crate::jobs::JobService;
-use crate::market_data::UpbitClient;
 use crate::oauth::OAuthPermissions;
 use crate::storage::owner::DatabaseHandle;
 use crate::storage::{PolicyDeleteAdmission, ResultPage};
@@ -30,6 +29,7 @@ use crate::upbit::control::TradingControlRequest;
 use crate::upbit::live_order_control::LiveOrderControlRequest;
 use crate::upbit::preview::{OrderPreview, OrderPreviewRequest};
 use crate::upbit::reconciliation::reconcile_order_detail;
+use backcraft_market::market_data::UpbitClient;
 use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler,
     handler::server::router::tool::ToolRouter,

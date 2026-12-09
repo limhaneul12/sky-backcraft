@@ -11,7 +11,11 @@ const MAX_VERIFICATION_RECEIPT_BYTES: usize = 8_192;
 /// Workspace crates the `spot-lab` binary is built from, relative to the workspace root.
 /// Their `src/` trees and manifests form the source identity; append new crates here and
 /// in `scripts/python/research_mcp_e2e.py::SOURCE_CRATES`.
-const SOURCE_CRATES: &[&str] = &["crates/lab", "crates/backcraft-contracts"];
+const SOURCE_CRATES: &[&str] = &[
+    "crates/lab",
+    "crates/backcraft-contracts",
+    "crates/backcraft-market",
+];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let crate_root = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);

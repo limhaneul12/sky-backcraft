@@ -202,7 +202,7 @@ fn failed_execution_owner_closes_admission_and_is_joined() -> Result<(), Box<dyn
         .build()?;
     let jobs = runtime.block_on(JobRuntime::start(
         database.handle(),
-        UpbitClient::new()?,
+        UpbitClient::new(crate::identity::UPBIT_PUBLIC_USER_AGENT)?,
         root.clone(),
         None,
     ))?;
@@ -750,8 +750,13 @@ fn status_self_heals_stale_active_when_running_attempts_is_zero()
         .enable_all()
         .build()?;
     let result = runtime.block_on(async {
-        let jobs =
-            JobRuntime::start(database.clone(), UpbitClient::new()?, root.clone(), None).await?;
+        let jobs = JobRuntime::start(
+            database.clone(),
+            UpbitClient::new(crate::identity::UPBIT_PUBLIC_USER_AGENT)?,
+            root.clone(),
+            None,
+        )
+        .await?;
         let service = jobs.service();
 
         // Deliberately pollute in-memory active with a phantom job ID

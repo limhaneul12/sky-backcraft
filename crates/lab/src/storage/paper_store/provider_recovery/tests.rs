@@ -177,21 +177,25 @@ fn publish_page(
         })?,
     })?;
     store.catalog_raw(&published.object)?;
-    let mut observations =
-        crate::market_data::decode_candles(&published.body, market, interval, fetched_at)?
-            .into_iter()
-            .rev()
-            .map(|candle| {
-                let content_digest = observation_digest(&candle)?;
-                Ok(CandleObservation {
-                    id: ObservationId::from_seed(content_digest.as_str()),
-                    candle,
-                    content_digest,
-                    raw_object_ids: vec![published.object.id.clone()],
-                    constituent_ids: Vec::new(),
-                })
-            })
-            .collect::<Result<Vec<_>, LabError>>()?;
+    let mut observations = backcraft_market::market_data::decode_candles(
+        &published.body,
+        market,
+        interval,
+        fetched_at,
+    )?
+    .into_iter()
+    .rev()
+    .map(|candle| {
+        let content_digest = observation_digest(&candle)?;
+        Ok(CandleObservation {
+            id: ObservationId::from_seed(content_digest.as_str()),
+            candle,
+            content_digest,
+            raw_object_ids: vec![published.object.id.clone()],
+            constituent_ids: Vec::new(),
+        })
+    })
+    .collect::<Result<Vec<_>, LabError>>()?;
     observations.sort_by_key(|observation| observation.candle.open_time_utc);
     Ok((published.object, observations))
 }

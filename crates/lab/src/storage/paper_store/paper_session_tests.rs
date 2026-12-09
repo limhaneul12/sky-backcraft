@@ -595,7 +595,7 @@ fn provider_page_at_opens(
         body,
     })?;
     store.catalog_raw(&published.object)?;
-    let candles = crate::market_data::decode_candles(
+    let candles = backcraft_market::market_data::decode_candles(
         &published.body,
         &MarketId::parse_upbit("KRW-BTC")?,
         CandleInterval::M5,

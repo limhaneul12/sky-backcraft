@@ -2558,7 +2558,7 @@ fn derived_bundle_fixture() -> (RunBundle, DatasetId, DatasetId) {
     source.manifest.id = crate::contracts::dataset_id(&source_digests);
     source.manifest.semantic_digest = source_digests.semantic.clone();
     source.manifest.provenance_digest = source_digests.provenance;
-    let derived = crate::collection::derive_snapshot(&source, CandleInterval::H1)
+    let derived = backcraft_market::collection::derive_snapshot(&source, CandleInterval::H1)
         .expect("derive H1 snapshot");
     let source_id = source.manifest.id.clone();
     let derived_id = derived.manifest.id.clone();

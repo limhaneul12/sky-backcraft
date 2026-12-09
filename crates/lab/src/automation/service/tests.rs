@@ -16,10 +16,10 @@ use crate::contracts::{
 };
 use crate::jobs::mock_venue::PersistentMockVenue;
 use crate::jobs::{Inner, JobService};
-use crate::market_data::UpbitClient;
 use crate::storage::owner::DatabaseOwner;
 use crate::upbit::client::{UpbitAccountBalance, UpbitOrderDetail, UpbitPrivateClient};
 use crate::upbit::risk::{RiskConfig, RiskGuard};
+use backcraft_market::market_data::UpbitClient;
 use rust_decimal::Decimal;
 use std::sync::{
     Arc, Mutex,

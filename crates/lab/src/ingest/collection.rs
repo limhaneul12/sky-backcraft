@@ -2,15 +2,17 @@
 //! every raw response before parsing it, commit pages durably and assemble
 //! the dataset with the pure `collection` functions.
 
-use crate::collection::{ReuseInputs, assemble_dataset, missing_segments};
 use crate::contracts::{
     CandleInterval, CandleObservation, CollectRequest, CollectionPage, DatasetSnapshot, LabError,
     MAX_COLLECTION_CALLS, MarketId, ObservationId, RawObjectRef, RequestId, UtcTimestamp,
     observation_digest,
 };
-use crate::market_data::{CandleResponse, UpbitClient, decode_candles, parse_market_catalog};
 use crate::storage::RawObjectInput;
 use crate::storage::owner::DatabaseHandle;
+use backcraft_market::collection::{ReuseInputs, assemble_dataset, missing_segments};
+use backcraft_market::market_data::{
+    CandleResponse, UpbitClient, decode_candles, parse_market_catalog,
+};
 use std::collections::BTreeSet;
 use std::time::Duration;
 use tokio::time::Instant;

@@ -1,6 +1,6 @@
 use super::*;
 use crate::contracts::{CandleInterval, ContentHash, MarketId, ProbeCount};
-use crate::market_data::UpbitClient;
+use backcraft_market::market_data::UpbitClient;
 
 /// A response body well above the client's 1 MiB receive ceiling.
 const OVERSIZED_RESPONSE_BYTES: usize = 2 * 1_048_576;

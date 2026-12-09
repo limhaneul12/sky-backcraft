@@ -25,10 +25,10 @@ use crate::contracts::{
     StrategySpec, UtcTimestamp,
 };
 use crate::jobs::mock_venue::PersistentMockVenue;
-use crate::market_data::UpbitClient;
 use crate::storage::owner::DatabaseOwner;
 use crate::upbit::client::{UpbitAccountBalance, UpbitOrderDetail};
 use crate::upbit::risk::{RiskConfig, RiskGuard};
+use backcraft_market::market_data::UpbitClient;
 use rusqlite::params;
 use rust_decimal::Decimal;
 use std::str::FromStr;

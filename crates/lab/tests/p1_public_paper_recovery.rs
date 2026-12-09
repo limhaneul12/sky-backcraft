@@ -4,13 +4,13 @@
 //! explicitly supplied isolated database copy; it never opens the configured
 //! original root and never constructs a private or trading client.
 
+use backcraft_market::market_data::UpbitClient;
 use rust_decimal::Decimal;
 use spot_lab::contracts::{
     CandleInterval, CandleObservation, LabError, MarketDataOrigin, MarketId, ObservationId,
     PaperEventKind, PaperFreshness, PaperSessionEvent, PaperSessionId, PaperSessionMode,
     PaperSessionState, PaperVerificationStatus, ProbeCount, RawObjectRef, UtcTimestamp,
 };
-use spot_lab::market_data::UpbitClient;
 use spot_lab::realtime::{PublicMarketFeed, PublicMarketFeedConfig, PublicMarketSubscription};
 use spot_lab::storage::owner::{DatabaseHandle, DatabaseOwner};
 use std::collections::{BTreeMap, BTreeSet};
@@ -231,7 +231,7 @@ async fn run_public_paper_e2e(
     started_at: UtcTimestamp,
 ) -> Result<E2eEvidence, Box<dyn Error>> {
     let (feed, feed_owner) = PublicMarketFeed::start(
-        UpbitClient::new()?,
+        UpbitClient::new(spot_lab::identity::UPBIT_PUBLIC_USER_AGENT)?,
         database.clone(),
         PublicMarketFeedConfig::upbit_production()?,
     )?;

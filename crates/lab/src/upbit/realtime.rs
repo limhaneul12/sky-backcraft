@@ -5,7 +5,6 @@
 //! projections; the stream never applies fills or balances to financial state.
 
 use crate::contracts::{MarketId, RealtimeReconnectSample, RealtimeThroughputSample, UtcTimestamp};
-use crate::market::telemetry::FeedTelemetry;
 use crate::upbit::auth::{
     UPBIT_PRIVATE_WEBSOCKET_ENDPOINT, generate_nonce, verify_private_websocket_endpoint,
 };
@@ -13,6 +12,7 @@ use crate::upbit::client::{
     ClientError, MAX_PRIVATE_BASELINE_BYTES, PrivateBaselineByteBudget, UpbitAccountBalance,
     UpbitOrderDetail, UpbitPrivateClient,
 };
+use backcraft_market::telemetry::FeedTelemetry;
 use chrono::{DateTime, Utc};
 use futures_util::{SinkExt, StreamExt};
 use rust_decimal::Decimal;

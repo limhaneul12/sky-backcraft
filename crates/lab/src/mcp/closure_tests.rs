@@ -1,10 +1,10 @@
 use super::{CLI_ONLY_TOOL_NAMES, LabMcpService, McpExposure, result_text};
 use crate::contracts::LabError;
 use crate::jobs::JobRuntime;
-use crate::market_data::UpbitClient;
 use crate::storage::owner::DatabaseOwner;
 use axum::extract::State;
 use axum::http::{StatusCode, Uri};
+use backcraft_market::market_data::UpbitClient;
 use rmcp::ServiceExt;
 use rmcp::model::{CallToolRequestParams, object};
 use rmcp::service::{RoleClient, RunningService};

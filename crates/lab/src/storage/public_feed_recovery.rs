@@ -497,7 +497,7 @@ pub(super) fn load_verified_provider_absence_spans_with_memo(
                 validate_snapshot_page_cursor(&raw, records)?;
                 validate_span_is_absent_in_raw_page(records, span)?;
             } else {
-                let records = crate::upbit_candles::decode_candles(
+                let records = backcraft_market::upbit_candles::decode_candles(
                     &body,
                     &span.market,
                     span.interval,
@@ -609,7 +609,8 @@ fn validate_snapshot_page_header(
     body: &[u8],
 ) -> Result<Vec<crate::contracts::CandleRecord>, LabError> {
     validate_snapshot_page_metadata(raw, market, interval, body)?;
-    let records = crate::upbit_candles::decode_candles(body, market, interval, raw.fetched_at)?;
+    let records =
+        backcraft_market::upbit_candles::decode_candles(body, market, interval, raw.fetched_at)?;
     validate_snapshot_page_cursor(raw, &records)?;
     Ok(records)
 }

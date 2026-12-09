@@ -433,7 +433,7 @@ fn paper_feed_gap_resume_is_explicit_idempotent_nonretroactive_and_restart_safe(
         "old PaperSessionView without recovery_cause remains readable",
     )?;
 
-    let client = crate::market_data::UpbitClient::synthetic_local(&server.base_url)?;
+    let client = backcraft_market::market_data::UpbitClient::synthetic_local(&server.base_url)?;
     let jobs = runtime.block_on(crate::jobs::JobRuntime::start(
         database.clone(),
         client.clone(),

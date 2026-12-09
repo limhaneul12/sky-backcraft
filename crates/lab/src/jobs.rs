@@ -24,13 +24,13 @@ use crate::contracts::{
     SCHEMA_VERSION, SignalRecord, UtcTimestamp, ValidationStatus,
 };
 use crate::control_services::TradingControlService;
-use crate::market_data::UpbitClient;
 use crate::storage::owner::DatabaseHandle;
 use crate::storage::{AttemptPublication, ModelFactBatch, RootReservation};
 use crate::upbit::client::UpbitPrivateClient;
 use crate::upbit::control::ExchangeReadMode;
 use crate::upbit::execution::LiveExecutionPolicy;
 use crate::upbit::risk::{RiskConfig, RiskGuard};
+use backcraft_market::market_data::UpbitClient;
 #[cfg(test)]
 use mock_venue::PersistentMockVenue;
 use std::path::PathBuf;

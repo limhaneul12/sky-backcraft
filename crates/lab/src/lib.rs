@@ -2,15 +2,13 @@
 
 pub mod automation;
 pub mod cli_endpoint;
-pub mod collection;
 pub mod control_services;
 pub use backcraft_contracts as contracts;
 pub mod engine;
 pub mod evidence;
+pub mod identity;
 pub mod ingest;
 pub mod jobs;
-mod market;
-pub mod market_data;
 pub mod mcp;
 pub mod oauth;
 pub mod observability;
@@ -32,5 +30,4 @@ pub mod storage;
 pub mod strategy;
 pub mod transport;
 pub mod upbit;
-mod upbit_candles;
 mod verification;

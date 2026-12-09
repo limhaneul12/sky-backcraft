@@ -3,8 +3,8 @@ use crate::contracts::{
     CandleInterval, CandleObservation, MarketDataOrigin, MarketId, ObservationId, PriceKrw,
     UtcTimestamp, observation_digest,
 };
-use crate::market_data::decode_candles;
 use crate::storage::RawObjectInput;
+use backcraft_market::market_data::decode_candles;
 use rust_decimal::Decimal;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};

@@ -1,5 +1,5 @@
 use super::*;
-use crate::contracts::{
+use backcraft_contracts::{
     AssetQuantity, CandleRecord, ObservationId, PriceKrw, QuoteAmount, UtcRange, observation_digest,
 };
 use std::str::FromStr;

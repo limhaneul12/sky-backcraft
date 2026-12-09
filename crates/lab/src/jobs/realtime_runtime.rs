@@ -7,7 +7,8 @@ use crate::upbit::realtime::{
     private_account_realtime_channels, run_private_account_stream,
     run_private_account_stream_for_generation,
 };
-use crate::{contracts::LabError, market_data::UpbitClient, storage::owner::DatabaseHandle};
+use crate::{contracts::LabError, storage::owner::DatabaseHandle};
+use backcraft_market::market_data::UpbitClient;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;

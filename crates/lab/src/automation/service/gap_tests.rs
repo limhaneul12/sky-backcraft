@@ -357,9 +357,9 @@ mod journey {
         UtcTimestamp, observation_digest,
     };
     use crate::jobs::mock_venue::PersistentMockVenue;
-    use crate::market_data::UpbitClient;
     use crate::storage::RawObjectInput;
     use crate::storage::owner::{DatabaseHandle, DatabaseOwner};
+    use backcraft_market::market_data::UpbitClient;
     use rust_decimal::Decimal;
     use std::sync::{Arc, Mutex};
 
@@ -408,7 +408,7 @@ mod journey {
                 })?;
                 store.catalog_raw(&published.object)?;
                 let market = MarketId::parse_upbit("KRW-BTC")?;
-                let observations = crate::upbit_candles::decode_candles(
+                let observations = backcraft_market::upbit_candles::decode_candles(
                     &published.body,
                     &market,
                     CandleInterval::M1,

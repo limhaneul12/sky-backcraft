@@ -4,7 +4,7 @@
 //! reused for any overlapping coverage, and only the remaining missing grid
 //! segments are fetched from the exchange. Gaps are recorded, never filled.
 
-use crate::contracts::{
+use backcraft_contracts::{
     CandleInterval, CandleObservation, CollectRequest, CollectionPage, CollectionReuse,
     ContentHash, DatasetId, DatasetManifest, DatasetSnapshot, DatasetStatus, LabError,
     MAX_DATASET_ROWS, MarketDataOrigin, MarketId, NORMALIZER_VERSION, QualityIssue, QualityKind,
@@ -25,7 +25,10 @@ pub struct ReuseInputs<'a> {
 /// Split the coverage grid into contiguous missing segments, newest first.
 ///
 /// A segment exists for every maximal run of grid slots without stored data.
-pub(crate) fn missing_segments(
+///
+/// # Errors
+/// [`LabError::InvalidConfig`] when a grid timestamp overflows.
+pub fn missing_segments(
     coverage: &UtcRange,
     interval: CandleInterval,
     covered: &BTreeSet<UtcTimestamp>,
@@ -393,7 +396,7 @@ fn issue_for(
     })
 }
 
-pub use crate::contracts::RESAMPLE_VERSION;
+pub use backcraft_contracts::RESAMPLE_VERSION;
 
 /// Derive complete coarser bars while retaining the original raw evidence catalog.
 /// Only complete warmup buckets are included; evaluation boundaries are never moved.

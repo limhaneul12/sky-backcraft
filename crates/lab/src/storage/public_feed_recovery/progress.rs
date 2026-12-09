@@ -790,11 +790,15 @@ fn validate_provider_window_raw_rows(
             ));
         }
         super::validate_snapshot_page_header(&raw, market, interval, &body)?;
-        let candles =
-            crate::upbit_candles::decode_candles(&body, market, interval, raw.fetched_at)?
-                .into_iter()
-                .filter(|candle| candle.completed)
-                .collect::<Vec<_>>();
+        let candles = backcraft_market::upbit_candles::decode_candles(
+            &body,
+            market,
+            interval,
+            raw.fetched_at,
+        )?
+        .into_iter()
+        .filter(|candle| candle.completed)
+        .collect::<Vec<_>>();
         candles_by_raw.insert(raw_id, candles);
     }
     for observation in uncanonicalized {

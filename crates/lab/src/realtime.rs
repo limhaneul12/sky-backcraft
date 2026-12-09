@@ -22,10 +22,10 @@ use crate::contracts::{
     RealtimeFeedStatus, RealtimeReadinessBlocker, RealtimeSubscriptionReadiness, UtcTimestamp,
     observation_digest,
 };
-use crate::market::telemetry::FeedTelemetry;
-use crate::market_data::UpbitClient;
 use crate::storage::owner::DatabaseHandle;
 use crate::storage::{PersistedProviderRecoveryPage, ProviderFeedRecoveryCursor, RawObjectInput};
+use backcraft_market::market_data::UpbitClient;
+use backcraft_market::telemetry::FeedTelemetry;
 
 use runtime::run_feed;
 use state::FeedCache;

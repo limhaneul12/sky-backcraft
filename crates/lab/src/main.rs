@@ -1,10 +1,10 @@
 //! Typed local CLI and owned runtime composition for public-data research.
 
+use backcraft_market::market_data::UpbitClient;
 use spot_lab::contracts::{
     CandleInterval, CandleRecord, CollectRequest, DatasetStatus, LabError, MarketId, ProbeCount,
     ProbeReport, UtcTimestamp,
 };
-use spot_lab::market_data::UpbitClient;
 use spot_lab::mcp::{self, LabMcpService};
 use spot_lab::realtime_events::{
     MAX_REALTIME_EVENT_CLIENTS, RealtimeEventAuthorization, RealtimeEventTasks, RealtimeEvents,
@@ -61,7 +61,7 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
                 &flag_value(&args[1..], "--interval").unwrap_or_else(|| "h1".into()),
             )?;
             let count = parse_count(&args[1..])?;
-            let client = UpbitClient::new()?;
+            let client = UpbitClient::new(spot_lab::identity::UPBIT_PUBLIC_USER_AGENT)?;
             let owner = if flag_flag(&args[1..], "--no-save") {
                 None
             } else {
@@ -79,7 +79,7 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
             let request: CollectRequest = read_config(&path)?;
             request.validate(UtcTimestamp::now())?;
             let owner = DatabaseOwner::open(data_root(&args[1..]))?;
-            let client = UpbitClient::new()?;
+            let client = UpbitClient::new(spot_lab::identity::UPBIT_PUBLIC_USER_AGENT)?;
             let result = runtime()?.block_on(async {
                 let cancellation = tokio_util::sync::CancellationToken::new();
                 let snapshot =
@@ -151,7 +151,7 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
             let command = parse_local_request(&args[0], &path)?;
             let root = data_root(&args[1..]);
             let owner = DatabaseOwner::open(root.clone())?;
-            let upbit = UpbitClient::new()?;
+            let upbit = UpbitClient::new(spot_lab::identity::UPBIT_PUBLIC_USER_AGENT)?;
             let revision = mcp::build_git_revision();
             let result = runtime()?.block_on(run_local_request(
                 command,
@@ -288,11 +288,12 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
                         let source = store.load_dataset(&id)?.ok_or_else(|| {
                             LabError::InvalidConfig("unknown source dataset".into())
                         })?;
-                        let snapshot = spot_lab::collection::derive_snapshot(&source, target)?;
+                        let snapshot =
+                            backcraft_market::collection::derive_snapshot(&source, target)?;
                         store.finish_derived_dataset(
                             &id,
                             &snapshot,
-                            spot_lab::collection::RESAMPLE_VERSION,
+                            backcraft_market::collection::RESAMPLE_VERSION,
                         )?;
                         Ok(snapshot.manifest)
                     })
@@ -323,7 +324,7 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
             )?;
             let config = McpServeConfig::parse(&args[1..])?;
             prepare_server_root(&config)?;
-            let upbit = UpbitClient::new()?;
+            let upbit = UpbitClient::new(spot_lab::identity::UPBIT_PUBLIC_USER_AGENT)?;
             let git_revision = mcp::build_git_revision();
             let owner = DatabaseOwner::open_with_live_order_control(
                 config.data_root.clone(),
@@ -570,7 +571,7 @@ fn run_research_command(args: &[String]) -> Result<(), LabError> {
                 "validated wait request was not a research suite".into(),
             ));
         };
-        let upbit = UpbitClient::new()?;
+        let upbit = UpbitClient::new(spot_lab::identity::UPBIT_PUBLIC_USER_AGENT)?;
         runtime()?.block_on(run_waiting_suite(
             action,
             owner.handle(),
@@ -4550,7 +4551,7 @@ mod tests {
 
         let root = TempRoot::new("auth-no-public-routes")?;
         let owner = DatabaseOwner::open(root.0.clone())?;
-        let upbit = UpbitClient::new()?;
+        let upbit = UpbitClient::new(spot_lab::identity::UPBIT_PUBLIC_USER_AGENT)?;
         let jobs =
             spot_lab::jobs::JobRuntime::start(owner.handle(), upbit.clone(), root.0.clone(), None)
                 .await?;
@@ -4635,7 +4636,7 @@ mod tests {
 
         let root = TempRoot::new("dedicated-desktop")?;
         let owner = DatabaseOwner::open(root.0.clone())?;
-        let upbit = UpbitClient::new()?;
+        let upbit = UpbitClient::new(spot_lab::identity::UPBIT_PUBLIC_USER_AGENT)?;
         let jobs =
             spot_lab::jobs::JobRuntime::start(owner.handle(), upbit.clone(), root.0.clone(), None)
                 .await?;

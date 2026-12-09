@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use crate::contracts::{
+use backcraft_contracts::{
     MAX_RECENT_RECONNECT_SAMPLES, MAX_THROUGHPUT_HISTORY_SAMPLES, RealtimeFeedStatus,
     RealtimeReconnectSample, RealtimeThroughputSample, UtcTimestamp,
 };
@@ -31,7 +31,7 @@ impl ThroughputBucket {
 
 /// Fixed-memory event throughput, disconnect, downtime, and reconnect-sample tracker.
 #[derive(Debug, Clone)]
-pub(crate) struct FeedTelemetry {
+pub struct FeedTelemetry {
     received_event_count: u64,
     /// Fixed 60-slot 1-second ring buffer: `(epoch_second, count)`.
     event_buckets: [(i64, u64); ROLLING_WINDOW_SECONDS],
@@ -48,15 +48,15 @@ pub(crate) struct FeedTelemetry {
 
 /// Snapshot of telemetry fields evaluated at one instant.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FeedTelemetrySnapshot {
-    pub(crate) received_event_count: u64,
-    pub(crate) events_last_60s: u64,
-    pub(crate) disconnect_count: u64,
-    pub(crate) last_disconnected_at_utc: Option<UtcTimestamp>,
-    pub(crate) last_reconnect_duration_ms: Option<u64>,
-    pub(crate) total_downtime_ms: u64,
-    pub(crate) recent_reconnects: Vec<RealtimeReconnectSample>,
-    pub(crate) throughput_history: Vec<RealtimeThroughputSample>,
+pub struct FeedTelemetrySnapshot {
+    pub received_event_count: u64,
+    pub events_last_60s: u64,
+    pub disconnect_count: u64,
+    pub last_disconnected_at_utc: Option<UtcTimestamp>,
+    pub last_reconnect_duration_ms: Option<u64>,
+    pub total_downtime_ms: u64,
+    pub recent_reconnects: Vec<RealtimeReconnectSample>,
+    pub throughput_history: Vec<RealtimeThroughputSample>,
 }
 
 impl Default for FeedTelemetry {
@@ -67,7 +67,7 @@ impl Default for FeedTelemetry {
 
 impl FeedTelemetry {
     #[must_use]
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             received_event_count: 0,
             event_buckets: [(i64::MIN, 0); ROLLING_WINDOW_SECONDS],
@@ -108,7 +108,7 @@ impl FeedTelemetry {
         }
     }
 
-    pub(crate) fn record_event(&mut self, at: UtcTimestamp) {
+    pub fn record_event(&mut self, at: UtcTimestamp) {
         self.received_event_count = self.received_event_count.saturating_add(1);
         let second = at.0.timestamp();
         let index = usize::try_from(second.rem_euclid(ROLLING_WINDOW_SECONDS_I64)).unwrap_or(0);
@@ -141,7 +141,7 @@ impl FeedTelemetry {
     /// Record a connection failure/disconnect. If an outage is already active
     /// (for example while retry handshakes fail), preserve the original outage
     /// start time so reconnect duration reflects the full outage.
-    pub(crate) fn record_disconnect(&mut self, at: UtcTimestamp, reason: impl Into<String>) {
+    pub fn record_disconnect(&mut self, at: UtcTimestamp, reason: impl Into<String>) {
         let bucket_id = at.0.timestamp().div_euclid(THROUGHPUT_BUCKET_SECONDS);
         self.mark_bucket_disconnected(bucket_id);
         if self.active_disconnect.is_none() {
@@ -153,7 +153,7 @@ impl FeedTelemetry {
 
     /// Close an active outage when the feed reconnects, updating last/total
     /// downtime and appending to the bounded 8-entry reconnect log.
-    pub(crate) fn record_reconnected(&mut self, at: UtcTimestamp) {
+    pub fn record_reconnected(&mut self, at: UtcTimestamp) {
         let Some((disconnected_at_utc, reason)) = self.active_disconnect.take() else {
             return;
         };
@@ -188,7 +188,7 @@ impl FeedTelemetry {
     }
 
     #[must_use]
-    pub(crate) fn events_last_60s(&self, now: UtcTimestamp) -> u64 {
+    pub fn events_last_60s(&self, now: UtcTimestamp) -> u64 {
         let now_second = now.0.timestamp();
         let mut total = 0_u64;
         for &(bucket_second, count) in &self.event_buckets {
@@ -203,7 +203,7 @@ impl FeedTelemetry {
     }
 
     #[must_use]
-    pub(crate) fn throughput_history(&self, now: UtcTimestamp) -> Vec<RealtimeThroughputSample> {
+    pub fn throughput_history(&self, now: UtcTimestamp) -> Vec<RealtimeThroughputSample> {
         let Some(first_bucket) = self.first_activity_bucket else {
             return Vec::new();
         };
@@ -246,7 +246,7 @@ impl FeedTelemetry {
     }
 
     #[must_use]
-    pub(crate) fn snapshot(&self, now: UtcTimestamp) -> FeedTelemetrySnapshot {
+    pub fn snapshot(&self, now: UtcTimestamp) -> FeedTelemetrySnapshot {
         FeedTelemetrySnapshot {
             received_event_count: self.received_event_count,
             events_last_60s: self.events_last_60s(now),
@@ -259,7 +259,7 @@ impl FeedTelemetry {
         }
     }
 
-    pub(crate) fn apply_to_status(&self, status: &mut RealtimeFeedStatus, now: UtcTimestamp) {
+    pub fn apply_to_status(&self, status: &mut RealtimeFeedStatus, now: UtcTimestamp) {
         let snapshot = self.snapshot(now);
         status.received_event_count = snapshot.received_event_count;
         status.events_last_60s = snapshot.events_last_60s;

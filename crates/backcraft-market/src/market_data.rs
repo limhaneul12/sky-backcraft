@@ -4,7 +4,7 @@
 //! byte-exact with its hash and fetch timestamp. Completed means
 //! `close_time <= fetched_at`; a still-forming candle is never reported.
 
-use crate::contracts::{
+use backcraft_contracts::{
     CandleInterval, CandleRecord, LabError, MarketDataOrigin, MarketId, ProbeCount, UtcTimestamp,
 };
 use serde::Deserialize;
@@ -14,7 +14,7 @@ use tokio::sync::Mutex;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-pub(crate) use crate::upbit_candles::decode_candles;
+pub use crate::upbit_candles::decode_candles;
 
 pub const UPBIT_PUBLIC_BASE: &str = "https://api.upbit.com";
 
@@ -24,7 +24,8 @@ const MAX_RESPONSE_BYTES: usize = 1_048_576;
 // Conservative per-process spacing; other programs on the IP share Upbit's quota.
 const PROBE_SPACING: Duration = Duration::from_millis(101);
 
-pub(crate) struct CandleResponse {
+#[non_exhaustive]
+pub struct CandleResponse {
     pub source_url: String,
     pub fetched_at: UtcTimestamp,
     pub http_status: u16,
@@ -36,7 +37,7 @@ pub(crate) struct CandleResponse {
 /// One probe response together with the reserved in-flight probe slot. The
 /// response is reachable only through [`ProbePage::consume`], so the slot
 /// cannot be released before the caller has finished with the response.
-pub(crate) struct ProbePage<'a> {
+pub struct ProbePage<'a> {
     response: CandleResponse,
     fetched_at: UtcTimestamp,
     slot: tokio::sync::MutexGuard<'a, Instant>,
@@ -46,7 +47,7 @@ impl ProbePage<'_> {
     /// Hand the response and its completion cutoff to `consume` and keep the
     /// probe slot reserved until `consume` has finished. Dropping the returned
     /// future releases the slot, as dropping a probe always has.
-    pub(crate) async fn consume<T>(
+    pub async fn consume<T>(
         self,
         consume: impl AsyncFnOnce(CandleResponse, UtcTimestamp) -> T,
     ) -> T {
@@ -61,7 +62,8 @@ impl ProbePage<'_> {
     }
 }
 
-pub(crate) struct FetchFailure {
+#[non_exhaustive]
+pub struct FetchFailure {
     pub error: LabError,
     pub retryable: bool,
 }
@@ -76,7 +78,8 @@ impl FetchFailure {
 
 /// Unparsed `v1/market/all` response: a validation gate input, never
 /// archived as raw evidence.
-pub(crate) struct MarketCatalogResponse {
+#[non_exhaustive]
+pub struct MarketCatalogResponse {
     pub http_status: u16,
     pub body: Vec<u8>,
 }
@@ -91,7 +94,7 @@ struct UpbitMarketWire {
 /// # Errors
 ///
 /// [`LabError::ContractParse`] on malformed catalog JSON.
-pub(crate) fn parse_market_catalog(body: &[u8]) -> Result<Vec<String>, LabError> {
+pub fn parse_market_catalog(body: &[u8]) -> Result<Vec<String>, LabError> {
     let entries: Vec<UpbitMarketWire> = serde_json::from_slice(body)?;
     Ok(entries.into_iter().map(|entry| entry.market).collect())
 }
@@ -107,17 +110,18 @@ pub struct UpbitClient {
 }
 
 impl UpbitClient {
-    /// Build a client pinned to the `Upbit` public base URL.
+    /// Build a client pinned to the `Upbit` public base URL. `user_agent` is the
+    /// wire identity of the calling program; this crate never derives it.
     ///
     /// # Errors
     ///
     /// [`LabError::InvalidConfig`] when the underlying HTTP client cannot be
     /// constructed (TLS backend failure).
-    pub fn new() -> Result<Self, LabError> {
+    pub fn new(user_agent: &str) -> Result<Self, LabError> {
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("spot-lab/", env!("CARGO_PKG_VERSION")))
+            .user_agent(user_agent)
             .build()
             .map_err(|error| LabError::InvalidConfig(format!("http client build: {error}")))?;
         Ok(Self {
@@ -128,8 +132,13 @@ impl UpbitClient {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn synthetic_local(base_url: &str) -> Result<Self, LabError> {
+    /// Test-only client for a loopback HTTP server. Its responses are marked
+    /// `SYNTHETIC_TEST_ONLY`, and it rejects any origin other than loopback HTTP.
+    ///
+    /// # Errors
+    /// Rejects a non-loopback or non-HTTP base URL and HTTP client build failures.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn synthetic_local(base_url: &str) -> Result<Self, LabError> {
         let parsed = reqwest::Url::parse(base_url)
             .map_err(|error| LabError::InvalidConfig(format!("test base URL: {error}")))?;
         if parsed.scheme() != "http"
@@ -158,7 +167,7 @@ impl UpbitClient {
     /// # Errors
     /// Rejects a concurrent or too-early probe without sending, and reports
     /// transport failures.
-    pub(crate) async fn request_probe_page(
+    pub async fn request_probe_page(
         &self,
         market: &MarketId,
         interval: CandleInterval,
@@ -200,7 +209,10 @@ impl UpbitClient {
 
     /// Request one paced paper-session poll page of `completed_count + 1`
     /// candles and return it with its completion cutoff.
-    pub(crate) async fn request_paper_poll_page(
+    ///
+    /// # Errors
+    /// Reports transport failures.
+    pub async fn request_paper_poll_page(
         &self,
         market: &MarketId,
         interval: CandleInterval,
@@ -238,7 +250,7 @@ impl UpbitClient {
     ///
     /// # Errors
     /// Propagates cancellation and network errors.
-    pub(crate) async fn request_recovery_page(
+    pub async fn request_recovery_page(
         &self,
         market: &MarketId,
         interval: CandleInterval,
@@ -296,12 +308,14 @@ impl UpbitClient {
         Ok((response, fetched_at))
     }
 
-    /// Bounded collection request. Waiting only occurs in the single job runner;
-    /// interactive probes still reject immediately. No persistence happens here.
     /// Fetch the live Upbit market catalog (`v1/market/all`). Validation
     /// gate only: the response is bounded and never archived as raw
     /// evidence. Shares the request pacing gate with candle requests.
-    pub(crate) async fn fetch_market_catalog(
+    ///
+    /// # Errors
+    /// Reports cancellation, an elapsed deadline and transport failures, with
+    /// whether a retry may succeed.
+    pub async fn fetch_market_catalog(
         &self,
         deadline: Instant,
         cancellation: &CancellationToken,
@@ -347,7 +361,13 @@ impl UpbitClient {
         }
     }
 
-    pub(crate) async fn collect_page(
+    /// Bounded collection request. Waiting only occurs in the single job runner;
+    /// interactive probes still reject immediately. No persistence happens here.
+    ///
+    /// # Errors
+    /// Reports cancellation, an elapsed deadline and transport failures, with
+    /// whether a retry may succeed.
+    pub async fn collect_page(
         &self,
         market: &MarketId,
         interval: CandleInterval,
@@ -431,7 +451,9 @@ impl UpbitClient {
     }
 }
 
-pub(crate) fn http_error(status: u16, hash: &str, raw_file: Option<&str>) -> LabError {
+/// Classify a non-success HTTP status of a preserved raw response.
+#[must_use]
+pub fn http_error(status: u16, hash: &str, raw_file: Option<&str>) -> LabError {
     let detail = format!(
         "upbit HTTP {status}; raw_sha256={hash}; raw_file={}",
         raw_file.unwrap_or("disabled")
@@ -464,7 +486,11 @@ async fn read_body(mut response: reqwest::Response) -> Result<Vec<u8>, LabError>
     Ok(bytes)
 }
 
-pub(crate) fn validate_continuity(
+/// Check that completed candles form one contiguous run at `interval`.
+///
+/// # Errors
+/// [`LabError::DataGap`] when a candle is missing between two returned ones.
+pub fn validate_continuity(
     candles: &[CandleRecord],
     interval: CandleInterval,
 ) -> Result<(), LabError> {
@@ -487,7 +513,7 @@ pub(crate) fn validate_continuity(
 ///
 /// [`LabError::ContractParse`] on malformed JSON, mismatched market codes or
 /// out-of-contract numeric literals.
-pub(crate) fn parse_candle_bytes(
+pub fn parse_candle_bytes(
     raw: &[u8],
     market: &MarketId,
     interval: CandleInterval,

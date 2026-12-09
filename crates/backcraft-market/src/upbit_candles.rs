@@ -1,7 +1,7 @@
 //! Pure normalization of public Upbit candle pages shared by the REST adapter
 //! and durable raw-evidence validation.
 
-use crate::contracts::{
+use backcraft_contracts::{
     AssetQuantity, CandleInterval, CandleRecord, LabError, MarketId, PriceKrw, QuoteAmount,
     UtcTimestamp,
 };
@@ -26,7 +26,7 @@ struct UpbitCandleWire {
 /// # Errors
 /// Rejects malformed JSON, more than 200 records, mismatched markets,
 /// unaligned or repeated timestamps, out-of-order rows, and invalid decimals.
-pub(crate) fn decode_candles(
+pub fn decode_candles(
     raw: &[u8],
     market: &MarketId,
     interval: CandleInterval,

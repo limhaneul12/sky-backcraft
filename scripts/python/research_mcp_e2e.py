@@ -21,7 +21,7 @@ from cli_endpoint import direct_opener, wait_for_cli_endpoint
 
 TERMINAL_JOBS = {"COMPLETED", "PARTIAL", "FAILED", "CANCELLED", "INTERRUPTED", "BLOCKED"}
 # Mirrors SOURCE_CRATES in crates/lab/build.rs: the crates spot-lab is built from.
-SOURCE_CRATES = ("crates/lab", "crates/backcraft-contracts")
+SOURCE_CRATES = ("crates/lab", "crates/backcraft-contracts", "crates/backcraft-market")
 
 
 def current_source_digest():

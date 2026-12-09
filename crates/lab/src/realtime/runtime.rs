@@ -16,7 +16,7 @@ use super::subscription::{
     PublicMarketSubscription, websocket_subscription_message, websocket_type_for_interval,
 };
 use super::{CLOSE_TIMEOUT, FeedShared, PublicFeedErrorCategory, PublicMarketFeedConfig};
-use crate::market::telemetry::FeedTelemetrySnapshot;
+use backcraft_market::telemetry::FeedTelemetrySnapshot;
 
 const WS_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 

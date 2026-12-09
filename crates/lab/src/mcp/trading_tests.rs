@@ -7,7 +7,6 @@ use crate::contracts::{
     PolicyWrite, QuoteAmount, RequestId, UtcTimestamp,
 };
 use crate::jobs::JobRuntime;
-use crate::market_data::UpbitClient;
 use crate::oauth::OAuthPermissions;
 use crate::storage::owner::DatabaseOwner;
 use crate::upbit::UpbitExchangeService;
@@ -18,6 +17,7 @@ use axum::http::{Method, Request, Response, StatusCode, Uri, header};
 use axum::middleware::{Next, from_fn};
 use axum::routing::any;
 use axum::{Router, extract::State};
+use backcraft_market::market_data::UpbitClient;
 use rmcp::ServiceExt;
 use rmcp::model::{CallToolRequestParams, CallToolResult, JsonObject, ListToolsResult, object};
 use rmcp::service::{RoleClient, RunningService};
@@ -1273,7 +1273,7 @@ async fn managed_live_send_switch_requires_scoped_control_and_reports_current_st
         LiveExecutionPolicy::OperatorEnabled,
         gate.clone(),
     );
-    let upbit = UpbitClient::new()?;
+    let upbit = UpbitClient::new(crate::identity::UPBIT_PUBLIC_USER_AGENT)?;
     let runtime = JobRuntime::start(owner.handle(), upbit.clone(), root.0.clone(), None).await?;
     let service = LabMcpService::new_with_exchange(
         owner.handle(),

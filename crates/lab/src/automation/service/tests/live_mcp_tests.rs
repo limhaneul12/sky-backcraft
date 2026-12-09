@@ -382,7 +382,7 @@ fn live_service(
     let adapter: Arc<dyn VenueAdapter> = Arc::new(SyntheticLiveVenue::new(venue_state));
     let mut service = make_service_with_live_override(
         database,
-        crate::market_data::UpbitClient::synthetic_local("http://127.0.0.1:1")?,
+        backcraft_market::market_data::UpbitClient::synthetic_local("http://127.0.0.1:1")?,
         mock_venue,
         root,
         adapter,
@@ -412,7 +412,7 @@ fn live_service_with_private_client(
     ));
     let mut service = make_service_with_live_override(
         database,
-        crate::market_data::UpbitClient::synthetic_local("http://127.0.0.1:1")?,
+        backcraft_market::market_data::UpbitClient::synthetic_local("http://127.0.0.1:1")?,
         mock_venue,
         root,
         adapter,
@@ -431,7 +431,7 @@ fn live_service_with_adapter_and_gate(
     risk_guard: crate::upbit::risk::RiskGuard,
     gate: LiveOrderSendGate,
 ) -> TestResult<JobService> {
-    let upbit = crate::market_data::UpbitClient::synthetic_local("http://127.0.0.1:1")?;
+    let upbit = backcraft_market::market_data::UpbitClient::synthetic_local("http://127.0.0.1:1")?;
     Ok(live_service_with_client_adapter_and_gate(
         database, root, upbit, adapter, risk_guard, gate,
     ))
@@ -440,7 +440,7 @@ fn live_service_with_adapter_and_gate(
 fn live_service_with_client_adapter_and_gate(
     database: DatabaseHandle,
     root: PathBuf,
-    upbit: crate::market_data::UpbitClient,
+    upbit: backcraft_market::market_data::UpbitClient,
     adapter: Arc<dyn VenueAdapter>,
     risk_guard: crate::upbit::risk::RiskGuard,
     gate: LiveOrderSendGate,
@@ -2358,7 +2358,8 @@ async fn disable_then_enable_during_live_decision_account_read_rejects_old_decis
             })
             .await
     });
-    let upbit = crate::market_data::UpbitClient::synthetic_local(&format!("http://{address}"))?;
+    let upbit =
+        backcraft_market::market_data::UpbitClient::synthetic_local(&format!("http://{address}"))?;
 
     let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
     let entered = Arc::new(Notify::new());
