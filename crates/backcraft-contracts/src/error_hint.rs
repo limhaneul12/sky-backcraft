@@ -23,6 +23,111 @@ pub struct ActionableErrorHint {
     pub allowed: Option<String>,
     /// Concrete minimal remediation step an operator or agent can execute next.
     pub minimal_fix_hint: String,
+    /// Stable cause of a refused command, when the refusal is one of the
+    /// classified causes. Absent means the cause is not classified, not that
+    /// there was none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_code: Option<RefusalReasonCode>,
+}
+
+/// Stable machine-readable cause of a refused command. A classified refusal's
+/// message starts with the code (`"CODE: detail"`, or just `"CODE"`), so the
+/// message text and `reason_code` cannot disagree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RefusalReasonCode {
+    /// `confirmation` is not the literal the command requires.
+    ConfirmationRequired,
+    /// The named automation session does not exist.
+    UnknownSession,
+    /// The command applies only to LIVE sessions.
+    NotLiveSession,
+    /// LIVE trading is not enabled on this server.
+    LiveTradingDisabled,
+    /// The selected venue adapter does not serve the session's mode.
+    VenueModeMismatch,
+    /// The account adapter is not the account the session is scoped to.
+    AccountIdentityMismatch,
+    /// `expected_sequence` is not the session's current sequence; re-read it.
+    SessionSequenceConflict,
+    /// The trading emergency latch is set.
+    EmergencyLatched,
+    /// The session's state does not accept the command.
+    SessionStateNotAcknowledgeable,
+    /// The account has open, unresolved or reserved orders.
+    OpenOrReservedOrders,
+    /// The account has no LIVE activation reference.
+    LiveActivationReferenceMissing,
+    /// The account's LIVE activation reference is not VERIFIED yet.
+    LiveActivationReferenceMarksPending,
+    /// A currency other than KRW differs from the ledger.
+    NonKrwCurrencyDiffers,
+    /// The fresh account read reconciles; there is no KRW flow to acknowledge.
+    NoKrwDifference,
+    /// `expected_delta_krw` differs from the fresh read's KRW difference.
+    AccountFlowDeltaMismatch,
+    /// A session on the account changed while the command was applied.
+    SessionChanged,
+}
+
+impl RefusalReasonCode {
+    const ALL: [Self; 16] = [
+        Self::ConfirmationRequired,
+        Self::UnknownSession,
+        Self::NotLiveSession,
+        Self::LiveTradingDisabled,
+        Self::VenueModeMismatch,
+        Self::AccountIdentityMismatch,
+        Self::SessionSequenceConflict,
+        Self::EmergencyLatched,
+        Self::SessionStateNotAcknowledgeable,
+        Self::OpenOrReservedOrders,
+        Self::LiveActivationReferenceMissing,
+        Self::LiveActivationReferenceMarksPending,
+        Self::NonKrwCurrencyDiffers,
+        Self::NoKrwDifference,
+        Self::AccountFlowDeltaMismatch,
+        Self::SessionChanged,
+    ];
+
+    /// The code as it leads a refusal message.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ConfirmationRequired => "CONFIRMATION_REQUIRED",
+            Self::UnknownSession => "UNKNOWN_SESSION",
+            Self::NotLiveSession => "NOT_LIVE_SESSION",
+            Self::LiveTradingDisabled => "LIVE_TRADING_DISABLED",
+            Self::VenueModeMismatch => "VENUE_MODE_MISMATCH",
+            Self::AccountIdentityMismatch => "ACCOUNT_IDENTITY_MISMATCH",
+            Self::SessionSequenceConflict => "SESSION_SEQUENCE_CONFLICT",
+            Self::EmergencyLatched => "EMERGENCY_LATCHED",
+            Self::SessionStateNotAcknowledgeable => "SESSION_STATE_NOT_ACKNOWLEDGEABLE",
+            Self::OpenOrReservedOrders => "OPEN_OR_RESERVED_ORDERS",
+            Self::LiveActivationReferenceMissing => "LIVE_ACTIVATION_REFERENCE_MISSING",
+            Self::LiveActivationReferenceMarksPending => "LIVE_ACTIVATION_REFERENCE_MARKS_PENDING",
+            Self::NonKrwCurrencyDiffers => "NON_KRW_CURRENCY_DIFFERS",
+            Self::NoKrwDifference => "NO_KRW_DIFFERENCE",
+            Self::AccountFlowDeltaMismatch => "ACCOUNT_FLOW_DELTA_MISMATCH",
+            Self::SessionChanged => "SESSION_CHANGED",
+        }
+    }
+
+    /// A refusal message `"CODE: detail"` that carries this code.
+    #[must_use]
+    pub fn message(self, detail: impl std::fmt::Display) -> String {
+        format!("{}: {detail}", self.as_str())
+    }
+
+    /// The code a refusal message leads with. A replayed refusal keeps the
+    /// original error's category in front (`"CONFLICT: CODE: ..."`), so the
+    /// first two segments are read.
+    fn of_message(message: &str) -> Option<Self> {
+        message
+            .split(": ")
+            .take(2)
+            .find_map(|segment| Self::ALL.into_iter().find(|code| code.as_str() == segment))
+    }
 }
 
 impl LabError {
@@ -170,6 +275,7 @@ impl HintTemplate {
             requested: None,
             allowed: None,
             minimal_fix_hint: format!("{} ({detail}).", self.guidance),
+            reason_code: None,
         }
     }
 }
@@ -275,6 +381,19 @@ const HINT_INTERNAL: HintTemplate = HintTemplate {
 /// Map every [`LabError`] variant exhaustively to an [`ActionableErrorHint`].
 #[must_use]
 pub fn actionable_error_hint(error: &LabError) -> ActionableErrorHint {
+    let mut hint = category_hint(error);
+    // Every variant displays as "CATEGORY: message"; a request-limit report
+    // carries no refusal code.
+    if !matches!(error, LabError::RequestLimit(_)) {
+        hint.reason_code = error
+            .to_string()
+            .split_once(": ")
+            .and_then(|(_, message)| RefusalReasonCode::of_message(message));
+    }
+    hint
+}
+
+fn category_hint(error: &LabError) -> ActionableErrorHint {
     match error {
         LabError::InvalidConfig(m) => invalid_config_hint(m),
         LabError::InsufficientWarmup(m) if error.is_paper_shadow_candidate_warmup() => {
@@ -329,6 +448,7 @@ fn invalid_config_hint(message: &str) -> ActionableErrorHint {
                 "Give {field} between {allowed} entries (it has {count}); split the work into \
                  several plans if needed, then resubmit ({message})."
             ),
+            reason_code: None,
         };
     }
     let lower = message.to_ascii_lowercase();
@@ -363,6 +483,7 @@ fn invalid_config_hint(message: &str) -> ActionableErrorHint {
         minimal_fix_hint: format!(
             "Correct the invalid parameter according to the schema constraints and resubmit ({message})."
         ),
+        reason_code: None,
     }
 }
 
@@ -378,6 +499,7 @@ fn conflict_hint(message: &str) -> ActionableErrorHint {
                 "The stored plan {plan_id} still exists as an earlier planner wrote it: \
                  {consequence}. Next: {remedy}. The current verdict is in `requested`."
             ),
+            reason_code: None,
         };
     }
     let lower = message.to_ascii_lowercase();
@@ -391,6 +513,7 @@ fn conflict_hint(message: &str) -> ActionableErrorHint {
             minimal_fix_hint: format!(
                 "Use an authenticated local or bearer session before invoking write tools ({message})."
             ),
+            reason_code: None,
         };
     }
 
@@ -426,6 +549,7 @@ fn conflict_hint(message: &str) -> ActionableErrorHint {
         requested: None,
         allowed: None,
         minimal_fix_hint,
+        reason_code: None,
     }
 }
 
@@ -460,6 +584,7 @@ fn resource_limit_hint(message: &str) -> ActionableErrorHint {
         minimal_fix_hint: format!(
             "Reduce expression size, indicator windows, rule count, or request scope below the documented ceiling ({message})."
         ),
+        reason_code: None,
     }
 }
 
@@ -488,6 +613,7 @@ fn request_limit_hint(report: &LimitReport) -> ActionableErrorHint {
             "{item_code} exceeded by {} (requested {}, allowed {}). Reduce via: {reductions}; validate sizing with `preflight_backtest` (`spot-lab call preflight_backtest` on the server's machine or from the desktop app) before submitting.",
             exceeded.excess, exceeded.requested, exceeded.allowed
         ),
+        reason_code: None,
     }
 }
 

@@ -2544,6 +2544,11 @@ async fn acknowledged_external_deposit_reads_the_venue_and_leaves_sessions_pause
     let unexplained = &projection["account_risk"]["external_account_flow"]["unexplained"];
     assert_eq!(unexplained["delta_krw"], "250000");
     assert_eq!(unexplained["acknowledgeable"], true);
+    // Before submitting, the dialog sees each session that settles and
+    // whether the account holds its base asset (this one holds none).
+    let preview = serde_json::json!([{"session_id": session_id.as_str(),
+        "state": "NEEDS_RECONCILIATION", "holds_position": false}]);
+    assert_eq!(unexplained["affected_sessions"], preview);
 
     let acknowledge =
         |request_id: &str, confirmation: &str| -> TestResult<AutomationSessionWrite> {
@@ -2559,9 +2564,15 @@ async fn acknowledged_external_deposit_reads_the_venue_and_leaves_sessions_pause
         .automation_session_write(acknowledge("service-ack-unconfirmed", "ok")?)
         .await;
     assert!(matches!(
-        unconfirmed,
+        &unconfirmed,
         Err(crate::contracts::LabError::InvalidConfig(_))
     ));
+    assert_eq!(
+        unconfirmed
+            .err()
+            .and_then(|error| error.actionable_hint().reason_code),
+        Some(crate::contracts::RefusalReasonCode::ConfirmationRequired)
+    );
     let write = acknowledge(
         "service-ack-deposit",
         crate::contracts::ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION,
@@ -2652,6 +2663,12 @@ async fn acknowledgement_refuses_a_venue_for_another_account() -> TestResult {
     assert!(
         matches!(&refused, Err(crate::contracts::LabError::Conflict(reason)) if reason.contains("identity")),
         "{refused:?}"
+    );
+    assert_eq!(
+        refused
+            .err()
+            .and_then(|error| error.actionable_hint().reason_code),
+        Some(crate::contracts::RefusalReasonCode::AccountIdentityMismatch)
     );
     let readback = service
         .automation_session_query(AutomationSessionQuery::Request {

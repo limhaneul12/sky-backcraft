@@ -949,6 +949,25 @@ pub struct AutomationUnexplainedAccountFlow {
     pub acknowledgeable: bool,
     #[serde(default)]
     pub blocked_reasons: Vec<String>,
+    /// Every LIVE session on the account an acknowledgement would settle, read
+    /// before submitting so a dialog can warn about positions that stay
+    /// without stop-loss management while their session is not running.
+    /// Absent means not evaluated; an empty list means no session would be
+    /// affected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub affected_sessions: Option<Vec<AutomationAccountFlowSessionPreview>>,
+}
+
+/// One LIVE session an external account-flow acknowledgement would settle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationAccountFlowSessionPreview {
+    pub session_id: AutomationSessionId,
+    pub state: AutomationSessionState,
+    /// The account read at `snapshot_sequence` holds the session market's base
+    /// asset (balance plus locked above zero). Account-level, as on the
+    /// acknowledgement receipt.
+    pub holds_position: bool,
 }
 
 /// Receipt of one durable external account-flow acknowledgement.

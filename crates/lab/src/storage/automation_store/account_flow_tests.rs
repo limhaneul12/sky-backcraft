@@ -5,8 +5,9 @@ use super::tests::{
 use super::*;
 use crate::contracts::{
     ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION, AutomationAccountFlowAffectedSession,
-    AutomationExternalAccountFlowProjection, AutomationRequestReadbackState, AutomationSessionId,
-    SignedAmount,
+    AutomationAccountFlowSessionPreview, AutomationExternalAccountFlowProjection,
+    AutomationRequestReadbackState, AutomationSessionId, AutomationUnexplainedAccountFlow,
+    RefusalReasonCode, SignedAmount,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1180,5 +1181,180 @@ fn a_later_acknowledgement_leaves_a_past_debrief_observation_unchanged() -> Resu
         ContentHash::of_value(&before)?,
         ContentHash::of_value(&after)?
     );
+    Ok(())
+}
+
+fn refusal_code(
+    result: Result<AutomationSessionCommandResponse, LabError>,
+) -> Option<RefusalReasonCode> {
+    match result {
+        Ok(response) => panic!("expected a refusal, got {response:?}"),
+        Err(error) => {
+            let hint = serde_json::to_value(error.actionable_hint())
+                .unwrap_or_else(|failure| panic!("hint must serialize: {failure}"));
+            let code = error.actionable_hint().reason_code;
+            assert_eq!(
+                hint.get("reason_code").and_then(serde_json::Value::as_str),
+                code.map(RefusalReasonCode::as_str),
+                "{error}"
+            );
+            code
+        }
+    }
+}
+
+#[test]
+fn every_acknowledgement_refusal_carries_its_reason_code() -> Result<(), LabError> {
+    let mut fixture = Fixture::new("codes", &[coin("BTC", 10), krw(100_000)], Some(10_000))?;
+    assert_eq!(
+        refusal_code(fixture.acknowledge("ack-nothing", 5, "1", &[coin("BTC", 10), krw(100_000)])),
+        Some(RefusalReasonCode::NoKrwDifference)
+    );
+    let deposited = [coin("BTC", 10), krw(150_000)];
+    assert!(fixture.record(10, &deposited).is_err());
+    let sequence = fixture.view(10)?.sequence;
+    let unconfirmed = fixture.write("ack-unconfirmed", sequence, "50000", "yes")?;
+    assert_eq!(
+        refusal_code(fixture.acknowledge_write(&unconfirmed, 10, &deposited)),
+        Some(RefusalReasonCode::ConfirmationRequired)
+    );
+    let stale = fixture.write(
+        "ack-stale",
+        sequence + 1,
+        "50000",
+        ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION,
+    )?;
+    assert_eq!(
+        refusal_code(fixture.acknowledge_write(&stale, 10, &deposited)),
+        Some(RefusalReasonCode::SessionSequenceConflict)
+    );
+    assert_eq!(
+        refusal_code(fixture.acknowledge("ack-wrong", 20, "40000", &deposited)),
+        Some(RefusalReasonCode::AccountFlowDeltaMismatch)
+    );
+    // A replayed rejection keeps the code of the refusal it replays.
+    assert_eq!(
+        refusal_code(fixture.acknowledge("ack-wrong", 30, "40000", &deposited)),
+        Some(RefusalReasonCode::AccountFlowDeltaMismatch)
+    );
+    assert_eq!(
+        refusal_code(fixture.acknowledge("ack-coin", 40, "50000", &[coin("BTC", 9), krw(150_000)])),
+        Some(RefusalReasonCode::NonKrwCurrencyDiffers)
+    );
+
+    let mut pending = Fixture::new("codes-pending", &[coin("BTC", 10), krw(100_000)], None)?;
+    assert_eq!(
+        refusal_code(pending.acknowledge(
+            "ack-pending",
+            10,
+            "50000",
+            &[coin("BTC", 10), krw(150_000)]
+        )),
+        Some(RefusalReasonCode::LiveActivationReferenceMarksPending)
+    );
+    let mut missing = Fixture::without_reference("codes-missing", None)?;
+    assert_eq!(
+        refusal_code(missing.acknowledge("ack-missing", 10, "50000", &[krw(150_000)])),
+        Some(RefusalReasonCode::LiveActivationReferenceMissing)
+    );
+    let mut orders = Fixture::new("codes-orders", &[krw(100_000)], None)?;
+    orders.admit_entry(5, "reserved-before-code")?;
+    assert_eq!(
+        refusal_code(orders.acknowledge("ack-orders", 10, "50000", &[krw(150_000)])),
+        Some(RefusalReasonCode::OpenOrReservedOrders)
+    );
+    let mut stopped = Fixture::new("codes-stopped", &[krw(100_000)], None)?;
+    let session = stopped.session.clone();
+    stopped
+        .store
+        .connection
+        .execute(
+            "UPDATE automation_sessions SET state='STOPPED' WHERE session_id=?1",
+            [session.as_str()],
+        )
+        .map_err(sql_error)?;
+    assert_eq!(
+        refusal_code(stopped.acknowledge("ack-stopped", 10, "50000", &[krw(150_000)])),
+        Some(RefusalReasonCode::SessionStateNotAcknowledgeable)
+    );
+    let mut unknown = Fixture::new("codes-unknown", &[krw(100_000)], None)?;
+    unknown.session = AutomationSessionId::new("automation-session-that-does-not-exist")?;
+    let write = unknown.write(
+        "ack-unknown",
+        1,
+        "50000",
+        ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION,
+    )?;
+    assert_eq!(
+        refusal_code(unknown.acknowledge_write(&write, 10, &[krw(150_000)])),
+        Some(RefusalReasonCode::UnknownSession)
+    );
+    // An error outside the classified refusals carries no code at all.
+    let unclassified = LabError::Conflict("automation command was previously rejected".into());
+    assert_eq!(unclassified.actionable_hint().reason_code, None);
+    assert!(
+        serde_json::to_value(unclassified.actionable_hint())
+            .map_err(|error| LabError::Internal(error.to_string()))?
+            .get("reason_code")
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
+fn the_unexplained_flow_previews_the_sessions_an_acknowledgement_would_settle()
+-> Result<(), LabError> {
+    let preview = |session: &AutomationSessionId, state, holds_position| {
+        AutomationAccountFlowSessionPreview {
+            session_id: session.clone(),
+            state,
+            holds_position,
+        }
+    };
+    let reference = [krw(100_000), coin("BTC", 1)];
+    let mut holding = Fixture::new("preview-holding", &reference, Some(1_000))?;
+    let acting = holding.session.clone();
+    // The divergent read fences the paused session as well; the stopped one
+    // is not settled by an acknowledgement and is not listed.
+    let paused = holding.seed_session("preview-paused", "PAUSED", None)?;
+    holding.seed_session("preview-stopped", "STOPPED", None)?;
+    assert!(holding.record(5, &[krw(150_000), coin("BTC", 1)]).is_err());
+    let unexplained = holding
+        .flow(5)?
+        .unexplained
+        .ok_or_else(|| LabError::DataCorrupt("deposit must be unexplained".into()))?;
+    assert_eq!(
+        unexplained.affected_sessions,
+        Some(vec![
+            preview(&acting, AutomationSessionState::NeedsReconciliation, true),
+            preview(&paused, AutomationSessionState::NeedsReconciliation, true),
+        ])
+    );
+
+    let mut flat = Fixture::new("preview-flat", &[krw(100_000)], None)?;
+    let acting = flat.session.clone();
+    assert!(flat.record(5, &[krw(150_000)]).is_err());
+    let unexplained = flat
+        .flow(5)?
+        .unexplained
+        .ok_or_else(|| LabError::DataCorrupt("deposit must be unexplained".into()))?;
+    assert_eq!(
+        unexplained.affected_sessions,
+        Some(vec![preview(
+            &acting,
+            AutomationSessionState::NeedsReconciliation,
+            false
+        )])
+    );
+    // A projection stored before the preview existed reads as not evaluated,
+    // never as "no session affected".
+    let mut stored = serde_json::to_value(&unexplained)
+        .map_err(|error| LabError::Internal(error.to_string()))?;
+    if let Some(object) = stored.as_object_mut() {
+        object.remove("affected_sessions");
+    }
+    let legacy: AutomationUnexplainedAccountFlow = serde_json::from_value(stored)
+        .map_err(|error| LabError::ContractParse(error.to_string()))?;
+    assert_eq!(legacy.affected_sessions, None);
     Ok(())
 }

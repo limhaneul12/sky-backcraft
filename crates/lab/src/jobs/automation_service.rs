@@ -12,7 +12,8 @@ use crate::contracts::{
     AutomationSessionRequestReadback, AutomationSessionState, AutomationSessionStopReport,
     AutomationSessionWrite, AutomationSide, CandleInterval, CandleObservation, ContentHash,
     LabError, PriceKrw, PrivateStreamObservation, PrivateStreamObservationKind, QuoteAmount,
-    RawWebSocketTransport, RequestId, UtcTimestamp, VerifiedProviderCoverage, Weight,
+    RawWebSocketTransport, RefusalReasonCode, RequestId, UtcTimestamp, VerifiedProviderCoverage,
+    Weight,
 };
 use backcraft_engine::automation::{
     AutomationAccountPosition, AutomationCancelPreparation, AutomationCheckpoint,
@@ -1499,14 +1500,19 @@ impl JobService {
                 .await;
             let view = match session {
                 Ok(view) => view,
-                Err(error @ LabError::InvalidConfig(_)) => return Ok(Some(error)),
+                Err(LabError::InvalidConfig(message)) => {
+                    return Ok(Some(LabError::InvalidConfig(
+                        RefusalReasonCode::UnknownSession.message(message),
+                    )));
+                }
                 Err(error) => return Err(error),
             };
             if view.mode != AutomationSessionMode::Live {
                 return Ok(Some(LabError::InvalidConfig(
-                    "acknowledge_account_flow applies only to LIVE sessions; a MOCK account \
-                     has no external cash flow to acknowledge"
-                        .into(),
+                    RefusalReasonCode::NotLiveSession.message(
+                        "acknowledge_account_flow applies only to LIVE sessions; a MOCK account \
+                         has no external cash flow to acknowledge",
+                    ),
                 )));
             }
             if !automation_mode_enabled(AutomationSessionMode::Live, self.live_execution_policy()) {
@@ -1515,21 +1521,29 @@ impl JobService {
                 )));
             }
             let venue = self.automation_venue(AutomationSessionMode::Live);
-            if let Err(error) = verify_venue_mode(venue, AutomationSessionMode::Live) {
-                return Ok(Some(error));
+            if let Err(LabError::BlockedEvidence(message)) =
+                verify_venue_mode(venue, AutomationSessionMode::Live)
+            {
+                return Ok(Some(LabError::BlockedEvidence(
+                    RefusalReasonCode::VenueModeMismatch.message(message),
+                )));
             }
             Ok(
                 (venue.account_identity() != view.account_identity).then(|| {
                     LabError::Conflict(
-                        "account adapter identity differs from the durable session scope".into(),
+                        RefusalReasonCode::AccountIdentityMismatch.message(
+                            "account adapter identity differs from the durable session scope",
+                        ),
                     )
                 }),
             )
         } else {
-            Ok(Some(LabError::InvalidConfig(format!(
-                "acknowledge_account_flow requires confirmation {}",
-                crate::contracts::ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION
-            ))))
+            Ok(Some(LabError::InvalidConfig(
+                RefusalReasonCode::ConfirmationRequired.message(format_args!(
+                    "acknowledge_account_flow requires confirmation {}",
+                    crate::contracts::ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION
+                )),
+            )))
         }
     }
 

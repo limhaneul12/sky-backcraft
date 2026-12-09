@@ -25,10 +25,11 @@ use super::{
 };
 use crate::contracts::{
     ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION, AutomationAccountFlowAcknowledgementView,
-    AutomationAccountFlowAffectedSession, AutomationExternalAccountFlowProjection,
-    AutomationRequestReadbackState, AutomationSessionId, AutomationUnexplainedAccountFlow,
-    MarketId, QuoteAmount, SignedAmount,
+    AutomationAccountFlowAffectedSession, AutomationAccountFlowSessionPreview,
+    AutomationExternalAccountFlowProjection, AutomationRequestReadbackState, AutomationSessionId,
+    AutomationUnexplainedAccountFlow, MarketId, QuoteAmount, RefusalReasonCode, SignedAmount,
 };
+use std::collections::BTreeSet;
 
 /// The only currency whose external flow can be acknowledged.
 const ACKNOWLEDGEABLE_CURRENCY: &str = "KRW";
@@ -189,6 +190,8 @@ pub(super) struct LiveLedgerRead {
     /// only the loss guard of a fresh read returns it, as it did before the
     /// comparison was shared.
     failure: Option<LabError>,
+    /// Currencies the read holds (balance plus locked above zero).
+    held_currencies: BTreeSet<String>,
 }
 
 impl LiveLedgerRead {
@@ -213,11 +216,17 @@ impl LiveLedgerRead {
             }
             Err(error) => (None, Some(error)),
         };
+        let held_currencies = balances
+            .iter()
+            .filter(|balance| balance_holds_asset(balance))
+            .map(|balance| balance.currency.clone())
+            .collect();
         Ok(Self {
             snapshot_sequence,
             observed_at,
             comparison,
             failure,
+            held_currencies,
         })
     }
 
@@ -292,6 +301,11 @@ pub(super) fn external_account_flow_projection(
             delta_krw,
             acknowledgeable: blocked_reasons.is_empty(),
             blocked_reasons,
+            affected_sessions: Some(acknowledgement_session_preview(
+                connection,
+                account_identity,
+                &read.held_currencies,
+            )?),
         });
     }
     Ok(AutomationExternalAccountFlowProjection {
@@ -302,6 +316,49 @@ pub(super) fn external_account_flow_projection(
         adjusted_reference_equity_krw,
         unexplained,
     })
+}
+
+/// The sessions an acknowledgement would settle, read from the same selection
+/// it settles, with whether the read holds each market's base asset.
+fn acknowledgement_session_preview(
+    connection: &Connection,
+    account_identity: &str,
+    held_currencies: &BTreeSet<String>,
+) -> Result<Vec<AutomationAccountFlowSessionPreview>, LabError> {
+    let mut statement = connection
+        .prepare(&format!(
+            "SELECT session_id,state,market FROM automation_sessions {ACKNOWLEDGED_SESSIONS_FILTER}"
+        ))
+        .map_err(sql_error)?;
+    let rows = statement
+        .query_map([account_identity], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(sql_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(sql_error)?;
+    rows.into_iter()
+        .map(|(raw_id, raw_state, raw_market)| {
+            let market = MarketId::parse_upbit(&raw_market)?;
+            Ok(AutomationAccountFlowSessionPreview {
+                session_id: AutomationSessionId::new(raw_id)?,
+                state: parse_state(&raw_state)?,
+                holds_position: held_currencies.contains(market.base.code()),
+            })
+        })
+        .collect()
+}
+
+/// The LIVE sessions on one account an acknowledgement settles.
+const ACKNOWLEDGED_SESSIONS_FILTER: &str = "WHERE account_identity=?1 AND mode='LIVE' \
+     AND state IN ('RUNNING','PAUSED','NEEDS_RECONCILIATION') ORDER BY session_id";
+
+fn balance_holds_asset(balance: &UpbitAccountBalance) -> bool {
+    balance.balance > Decimal::ZERO || balance.locked > Decimal::ZERO
 }
 
 struct AcknowledgementRequest<'a> {
@@ -384,10 +441,12 @@ impl Store {
             ));
         };
         if confirmation != ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION {
-            return Err(LabError::InvalidConfig(format!(
-                "acknowledge_account_flow requires confirmation \
-                 {ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION}"
-            )));
+            return Err(LabError::InvalidConfig(
+                RefusalReasonCode::ConfirmationRequired.message(format_args!(
+                    "acknowledge_account_flow requires confirmation \
+                     {ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION}"
+                )),
+            ));
         }
         let request = AcknowledgementRequest {
             request_id,
@@ -424,28 +483,36 @@ fn acknowledge_in_transaction(
     let session_id = request.session_id;
     let view = load_view_with_policy(transaction, session_id, now, live_execution_policy)?
         .ok_or_else(|| {
-            LabError::InvalidConfig(format!("unknown automation session: {session_id}"))
+            LabError::InvalidConfig(
+                RefusalReasonCode::UnknownSession
+                    .message(format_args!("unknown automation session: {session_id}")),
+            )
         })?;
     if view.mode != AutomationSessionMode::Live {
         return Err(LabError::InvalidConfig(
-            "acknowledge_account_flow applies only to LIVE sessions; a MOCK account has no \
-             external cash flow to acknowledge"
-                .into(),
+            RefusalReasonCode::NotLiveSession.message(
+                "acknowledge_account_flow applies only to LIVE sessions; a MOCK account has no \
+             external cash flow to acknowledge",
+            ),
         ));
     }
     if !live_execution_policy.is_enabled() {
-        return Err(LabError::BlockedEvidence("LIVE_TRADING_DISABLED".into()));
+        return Err(LabError::BlockedEvidence(
+            RefusalReasonCode::LiveTradingDisabled.as_str().into(),
+        ));
     }
     if view.sequence != request.expected_sequence {
-        return Err(LabError::Conflict(format!(
-            "automation session sequence conflict for {session_id}: expected {}, current {}",
-            request.expected_sequence, view.sequence
-        )));
+        return Err(LabError::Conflict(
+            RefusalReasonCode::SessionSequenceConflict.message(format_args!(
+                "automation session sequence conflict for {session_id}: expected {}, current {}",
+                request.expected_sequence, view.sequence
+            )),
+        ));
     }
     if emergency_latched(transaction)? {
         return Err(LabError::BlockedEvidence(
-            "EMERGENCY_LATCHED: clear the emergency latch before acknowledging an account flow"
-                .into(),
+            RefusalReasonCode::EmergencyLatched
+                .message("clear the emergency latch before acknowledging an account flow"),
         ));
     }
     if !matches!(
@@ -454,34 +521,38 @@ fn acknowledge_in_transaction(
             | AutomationSessionState::Paused
             | AutomationSessionState::NeedsReconciliation
     ) {
-        return Err(LabError::Conflict(format!(
-            "cannot acknowledge an account flow from a {:?} automation session",
-            view.state
-        )));
+        return Err(LabError::Conflict(
+            RefusalReasonCode::SessionStateNotAcknowledgeable.message(format_args!(
+                "cannot acknowledge an account flow from a {:?} automation session",
+                view.state
+            )),
+        ));
     }
     let account_identity = view.account_identity.as_str();
     if account_has_nonterminal_orders(transaction, account_identity)?
         || has_active_reservations(transaction, account_identity)?
     {
         return Err(LabError::Conflict(
-            "OPEN_OR_RESERVED_ORDERS: cannot acknowledge an account flow while the account has \
-             open, unresolved or reserved orders"
-                .into(),
+            RefusalReasonCode::OpenOrReservedOrders.message(
+                "cannot acknowledge an account flow while the account has open, unresolved or \
+             reserved orders",
+            ),
         ));
     }
     let reference = load_live_activation_reference(transaction, account_identity)?;
     match reference.as_ref() {
         None => {
             return Err(LabError::BlockedEvidence(
-                "LIVE_ACTIVATION_REFERENCE_MISSING: no activation reference to adjust".into(),
+                RefusalReasonCode::LiveActivationReferenceMissing
+                    .message("no activation reference to adjust"),
             ));
         }
         Some(reference)
             if reference.view.valuation_state != AutomationActivationValuationState::Verified =>
         {
             return Err(LabError::BlockedEvidence(
-                "LIVE_ACTIVATION_REFERENCE_MARKS_PENDING: the activation reference is not VERIFIED"
-                    .into(),
+                RefusalReasonCode::LiveActivationReferenceMarksPending
+                    .message("the activation reference is not VERIFIED"),
             ));
         }
         Some(_) => {}
@@ -502,23 +573,28 @@ fn acknowledge_in_transaction(
         .iter()
         .any(|currency| currency != ACKNOWLEDGEABLE_CURRENCY)
     {
-        return Err(LabError::Conflict(format!(
-            "NON_KRW_CURRENCY_DIFFERS: only a KRW flow can be acknowledged; differing currencies: {}",
-            differing.join(",")
-        )));
+        return Err(LabError::Conflict(
+            RefusalReasonCode::NonKrwCurrencyDiffers.message(format_args!(
+                "only a KRW flow can be acknowledged; differing currencies: {}",
+                differing.join(",")
+            )),
+        ));
     }
     let computed = comparison.difference(ACKNOWLEDGEABLE_CURRENCY)?;
     if computed.is_zero() {
         return Err(LabError::Conflict(
-            "NO_KRW_DIFFERENCE: the fresh account read reconciles; nothing to acknowledge".into(),
+            RefusalReasonCode::NoKrwDifference
+                .message("the fresh account read reconciles; nothing to acknowledge"),
         ));
     }
     if computed != request.expected_delta_krw {
-        return Err(LabError::Conflict(format!(
-            "ACCOUNT_FLOW_DELTA_MISMATCH: expected_delta_krw {} does not equal the computed \
-             unexplained KRW difference {computed}",
-            request.expected_delta_krw
-        )));
+        return Err(LabError::Conflict(
+            RefusalReasonCode::AccountFlowDeltaMismatch.message(format_args!(
+                "expected_delta_krw {} does not equal the computed unexplained KRW difference \
+                 {computed}",
+                request.expected_delta_krw
+            )),
+        ));
     }
 
     let control_sequence: i64 = transaction
@@ -576,7 +652,8 @@ fn acknowledge_in_transaction(
         .map_err(sql_error)?;
     if updated != 1 {
         return Err(LabError::Conflict(
-            "automation session changed during account-flow acknowledgement".into(),
+            RefusalReasonCode::SessionChanged
+                .message("automation session changed during account-flow acknowledgement"),
         ));
     }
     let affected = record_acknowledgement_on_sessions(
@@ -658,12 +735,10 @@ fn record_acknowledgement_on_sessions(
 ) -> Result<Vec<AcknowledgedSession>, LabError> {
     let rows = {
         let mut statement = transaction
-            .prepare(
+            .prepare(&format!(
                 "SELECT session_id,state,sequence,market FROM automation_sessions \
-                 WHERE account_identity=?1 AND mode='LIVE' \
-                   AND state IN ('RUNNING','PAUSED','NEEDS_RECONCILIATION') \
-                 ORDER BY session_id",
-            )
+                 {ACKNOWLEDGED_SESSIONS_FILTER}"
+            ))
             .map_err(sql_error)?;
         statement
             .query_map([account_identity], |row| {
@@ -701,7 +776,8 @@ fn record_acknowledgement_on_sessions(
                 .map_err(sql_error)?;
             if changed != 1 {
                 return Err(LabError::Conflict(
-                    "automation session changed while recording an acknowledged flow".into(),
+                    RefusalReasonCode::SessionChanged
+                        .message("automation session changed while recording an acknowledged flow"),
                 ));
             }
         }
@@ -747,10 +823,9 @@ fn affected_session_outcomes(
                 )
                 .map_err(sql_error)?;
             let base = session.market.base.code();
-            let holds_position = balances.iter().any(|balance| {
-                balance.currency == base
-                    && (balance.balance > Decimal::ZERO || balance.locked > Decimal::ZERO)
-            });
+            let holds_position = balances
+                .iter()
+                .any(|balance| balance.currency == base && balance_holds_asset(balance));
             Ok(AutomationAccountFlowAffectedSession {
                 session_id: session.session_id,
                 previous_state: session.previous_state,
@@ -803,7 +878,8 @@ fn pause_running_live_sessions(
             .map_err(sql_error)?;
         if changed != 1 {
             return Err(LabError::Conflict(
-                "automation session changed while pausing for an acknowledged flow".into(),
+                RefusalReasonCode::SessionChanged
+                    .message("automation session changed while pausing for an acknowledged flow"),
             ));
         }
         reject_reserved_orders_for_session(
