@@ -2950,6 +2950,7 @@ mod tests {
                     block_reasons: Vec::new(),
                 },
                 activation_reference: None,
+                external_account_flow: None,
                 feed: AutomationFeedProjection {
                     source: AutomationDataSource::UpbitPublicFeed,
                     observation_close_at_utc: Some(now),

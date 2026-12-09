@@ -1,8 +1,8 @@
 //! KST equity observations from the SQLite account and finalized-mark owners.
 
 use super::{
-    Connection, Store, UpbitAccountBalance, json_error, mode_name, parse_decimal, sql_error,
-    validate_account_balance_ledger_at, value_live_activation_balances,
+    Connection, HistoricalLedgerRead, Store, UpbitAccountBalance, json_error, mode_name,
+    parse_decimal, sql_error, validate_account_balance_ledger_at, value_live_activation_balances,
 };
 use crate::contracts::{
     AssetQuantity, AutomationSessionMode, AutomationSessionView, ContentHash,
@@ -89,11 +89,12 @@ fn load_equity(
             "automation equity balance digest mismatch".into(),
         ));
     }
+    let snapshot_sequence = u64::try_from(sequence)
+        .map_err(|_| LabError::DataCorrupt("invalid equity snapshot sequence".into()))?;
     let mut observation = DebriefEquityObservation {
         account_identity: session.account_identity.clone(),
         mode: session.mode,
-        snapshot_sequence: u64::try_from(sequence)
-            .map_err(|_| LabError::DataCorrupt("invalid equity snapshot sequence".into()))?,
+        snapshot_sequence,
         observed_at_utc: observed_at,
         recorded_at_utc: recorded_at,
         balances_digest,
@@ -105,7 +106,10 @@ fn load_equity(
         connection,
         session,
         &balances,
-        observed_at,
+        HistoricalLedgerRead {
+            snapshot_sequence,
+            cutoff: observed_at,
+        },
         latest,
         earliest == latest,
     )? {
@@ -125,7 +129,7 @@ fn value_equity(
     connection: &Connection,
     session: &AutomationSessionView,
     balances: &[UpbitAccountBalance],
-    observed_at: UtcTimestamp,
+    read: HistoricalLedgerRead,
     requested_at: UtcTimestamp,
     require_boundary_mark: bool,
 ) -> Result<EquityValuation, LabError> {
@@ -133,6 +137,7 @@ fn value_equity(
         MissingMark, NoExactBoundaryObservation, NonBoundaryMark, StaleBalanceObservation,
         UnreconciledBalanceSnapshot, UnsupportedCurrencyUnit,
     };
+    let observed_at = read.cutoff;
     // Private venue balances carry local receipt clocks without a provider as-of boundary.
     if require_boundary_mark && session.mode == AutomationSessionMode::Live {
         return Ok(Err(NoExactBoundaryObservation));
@@ -152,7 +157,7 @@ fn value_equity(
         &session.account_identity,
         observed_at,
         balances,
-        Some(observed_at),
+        Some(read),
     ) {
         Ok(()) => {}
         Err(LabError::BlockedEvidence(_) | LabError::Conflict(_) | LabError::ResourceLimit(_)) => {

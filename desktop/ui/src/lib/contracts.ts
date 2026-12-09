@@ -1277,11 +1277,30 @@ export interface AutomationMockAssumptions {
   fill_model: string;
 }
 
+export interface AutomationUnexplainedAccountFlow {
+  snapshot_sequence: number;
+  observed_at_utc: UtcTimestamp;
+  differing_currencies: string[];
+  delta_krw: DecimalString | null;
+  acknowledgeable: boolean;
+  blocked_reasons: string[];
+}
+
+export interface AutomationExternalAccountFlowProjection {
+  acknowledged_flow_krw: DecimalString;
+  acknowledged_deposits_krw: DecimalString;
+  acknowledged_withdrawals_krw: DecimalString;
+  acknowledgement_count: number;
+  adjusted_reference_equity_krw: DecimalString | null;
+  unexplained?: AutomationUnexplainedAccountFlow | null;
+}
+
 export interface AutomationAccountRiskProjection {
   balance: AutomationBalanceProjection;
   risk: AutomationRiskUsageProjection;
   effective_loss: AutomationEffectiveLossProjection;
   activation_reference?: AutomationLiveActivationReferenceView | null;
+  external_account_flow?: AutomationExternalAccountFlowProjection | null;
   feed: AutomationFeedProjection;
   capabilities: AutomationCapabilities;
   mock_assumptions: AutomationMockAssumptions | null;

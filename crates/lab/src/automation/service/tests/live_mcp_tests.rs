@@ -92,6 +92,7 @@ struct SyntheticVenueState {
     private_not_ready: bool,
     private_not_ready_count: usize,
     hide_order_readbacks: bool,
+    failing_account_reads: usize,
     order: Option<SyntheticOrder>,
 }
 
@@ -106,6 +107,7 @@ impl SyntheticVenueState {
             private_not_ready: false,
             private_not_ready_count: 0,
             hide_order_readbacks: false,
+            failing_account_reads: 0,
             order: None,
         }
     }
@@ -141,10 +143,14 @@ impl VenueAdapter for SyntheticLiveVenue {
 
     fn account_balances(&self) -> VenueFuture<'_, Vec<VenueAccountBalance>> {
         Box::pin(async move {
-            let state = self
+            let mut state = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.failing_account_reads > 0 {
+                state.failing_account_reads -= 1;
+                return Err(VenueClientError::PrivateAccountNotReady);
+            }
             Ok(vec![
                 VenueAccountBalance {
                     currency: "KRW".into(),
@@ -2449,6 +2455,214 @@ async fn disable_then_enable_during_live_decision_account_read_rejects_old_decis
     drop(service);
     drop(live_control);
     drop(trading_control);
+    drop(database);
+    owner.shutdown()?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn acknowledged_external_deposit_reads_the_venue_and_leaves_sessions_paused() -> TestResult {
+    let root = TestRoot::new()?;
+    let owner = DatabaseOwner::open(root.0.clone())?;
+    let database = owner.handle();
+    let risk_guard = crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default());
+    let control = start_live_control(database.clone(), risk_guard.clone()).await?;
+    let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
+    let service = live_service(
+        database.clone(),
+        root.0.clone(),
+        Arc::clone(&venue_state),
+        risk_guard,
+    )?;
+    let started_at = UtcTimestamp::now();
+    let policy = create_policy(&database, started_at).await?;
+    let (session_id, _) = start_live_session_fixture(&database, &policy, started_at).await?;
+    service
+        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+        .await?;
+
+    // A synthetic external deposit; no real venue is contacted.
+    venue_state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .quote_free += Decimal::from(250_000);
+    assert!(matches!(
+        service
+            .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+            .await,
+        Err(crate::contracts::LabError::BlockedEvidence(_))
+    ));
+    let fenced = read_session(&service, &session_id).await?;
+    assert_eq!(fenced.state, AutomationSessionState::NeedsReconciliation);
+    let projection = serde_json::to_value(&fenced)?;
+    let unexplained = &projection["account_risk"]["external_account_flow"]["unexplained"];
+    assert_eq!(unexplained["delta_krw"], "250000");
+    assert_eq!(unexplained["acknowledgeable"], true);
+
+    let acknowledge =
+        |request_id: &str, confirmation: &str| -> TestResult<AutomationSessionWrite> {
+            Ok(AutomationSessionWrite::AcknowledgeAccountFlow {
+                request_id: RequestId::new(request_id)?,
+                session_id: session_id.clone(),
+                expected_sequence: fenced.sequence,
+                expected_delta_krw: crate::contracts::SignedAmount::new(Decimal::from(250_000))?,
+                confirmation: confirmation.to_owned(),
+            })
+        };
+    let unconfirmed = service
+        .automation_session_write(acknowledge("service-ack-unconfirmed", "ok")?)
+        .await;
+    assert!(matches!(
+        unconfirmed,
+        Err(crate::contracts::LabError::InvalidConfig(_))
+    ));
+    let write = acknowledge(
+        "service-ack-deposit",
+        crate::contracts::ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION,
+    )?;
+    let applied = service.automation_session_write(write.clone()).await?;
+    assert_eq!(applied.receipt.outcome, AutomationCommandOutcome::Applied);
+    assert_eq!(applied.session.state, AutomationSessionState::Paused);
+    assert_eq!(
+        applied
+            .account_flow_acknowledgement
+            .as_ref()
+            .map(|acknowledgement| acknowledgement.amount_krw.get()),
+        Some(Decimal::from(250_000))
+    );
+    let replayed = service.automation_session_write(write).await?;
+    assert_eq!(replayed.receipt.outcome, AutomationCommandOutcome::Replayed);
+    assert_eq!(
+        replayed.account_flow_acknowledgement,
+        applied.account_flow_acknowledgement
+    );
+    let paused = read_session(&service, &session_id).await?;
+    assert_eq!(paused.state, AutomationSessionState::Paused);
+    assert_eq!(paused.recovery_reason, None);
+    // The next ordinary account read reconciles without another fence.
+    service
+        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+        .await?;
+    assert_eq!(
+        read_session(&service, &session_id).await?.state,
+        AutomationSessionState::Paused
+    );
+
+    drop(service);
+    drop(control);
+    drop(database);
+    owner.shutdown()?;
+    Ok(())
+}
+
+fn service_acknowledgement(
+    request_id: &str,
+    session_id: &AutomationSessionId,
+    expected_sequence: u64,
+    delta: i64,
+) -> TestResult<AutomationSessionWrite> {
+    Ok(AutomationSessionWrite::AcknowledgeAccountFlow {
+        request_id: RequestId::new(request_id)?,
+        session_id: session_id.clone(),
+        expected_sequence,
+        expected_delta_krw: crate::contracts::SignedAmount::new(Decimal::from(delta))?,
+        confirmation: crate::contracts::ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION.to_owned(),
+    })
+}
+
+#[tokio::test]
+async fn acknowledgement_refuses_a_venue_for_another_account() -> TestResult {
+    let root = TestRoot::new()?;
+    let owner = DatabaseOwner::open(root.0.clone())?;
+    let database = owner.handle();
+    let risk_guard = crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default());
+    let control = start_live_control(database.clone(), risk_guard.clone()).await?;
+    let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
+    let service = live_service(
+        database.clone(),
+        root.0.clone(),
+        Arc::clone(&venue_state),
+        risk_guard,
+    )?;
+    let started_at = UtcTimestamp::now();
+    let policy = create_policy(&database, started_at).await?;
+    let other_account = format!("live:upbit:{}", "c".repeat(64));
+    let (session_id, _) =
+        start_live_session_fixture_for_account(&database, &policy, started_at, &other_account)
+            .await?;
+    let session = read_session(&service, &session_id).await?;
+    let refused = service
+        .automation_session_write(service_acknowledgement(
+            "service-ack-other-account",
+            &session_id,
+            session.sequence,
+            250_000,
+        )?)
+        .await;
+    assert!(
+        matches!(&refused, Err(crate::contracts::LabError::Conflict(reason)) if reason.contains("identity")),
+        "{refused:?}"
+    );
+    let readback = service
+        .automation_session_query(AutomationSessionQuery::Request {
+            request_id: RequestId::new("service-ack-other-account")?,
+        })
+        .await?;
+    assert_eq!(readback["state"], "REJECTED");
+    drop(service);
+    drop(control);
+    drop(database);
+    owner.shutdown()?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn acknowledgement_retries_the_same_request_after_a_failed_venue_read() -> TestResult {
+    let root = TestRoot::new()?;
+    let owner = DatabaseOwner::open(root.0.clone())?;
+    let database = owner.handle();
+    let risk_guard = crate::upbit::risk::RiskGuard::new(crate::upbit::risk::RiskConfig::default());
+    let control = start_live_control(database.clone(), risk_guard.clone()).await?;
+    let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
+    let service = live_service(
+        database.clone(),
+        root.0.clone(),
+        Arc::clone(&venue_state),
+        risk_guard,
+    )?;
+    let started_at = UtcTimestamp::now();
+    let policy = create_policy(&database, started_at).await?;
+    let (session_id, _) = start_live_session_fixture(&database, &policy, started_at).await?;
+    service
+        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+        .await?;
+    {
+        let mut state = venue_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.quote_free += Decimal::from(250_000);
+        state.failing_account_reads = 1;
+    }
+    let session = read_session(&service, &session_id).await?;
+    let write =
+        service_acknowledgement("service-ack-retry", &session_id, session.sequence, 250_000)?;
+    assert!(
+        service
+            .automation_session_write(write.clone())
+            .await
+            .is_err()
+    );
+    let pending = service
+        .automation_session_query(AutomationSessionQuery::Request {
+            request_id: RequestId::new("service-ack-retry")?,
+        })
+        .await?;
+    assert_eq!(pending["state"], "PENDING");
+    let applied = service.automation_session_write(write).await?;
+    assert_eq!(applied.receipt.outcome, AutomationCommandOutcome::Applied);
+    assert_eq!(applied.session.state, AutomationSessionState::Paused);
+    drop(service);
+    drop(control);
     drop(database);
     owner.shutdown()?;
     Ok(())

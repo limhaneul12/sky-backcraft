@@ -840,6 +840,14 @@ export class McpDesktopClient {
           session_id: string;
           expected_sequence: number;
           baseline: Record<string, unknown>;
+        }
+      | {
+          action: 'acknowledge_account_flow';
+          request_id: string;
+          session_id: string;
+          expected_sequence: number;
+          expected_delta_krw: string;
+          confirmation: 'ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW';
         },
   ) {
     return this.callTool<Record<string, unknown>>('automation_session_write', args);

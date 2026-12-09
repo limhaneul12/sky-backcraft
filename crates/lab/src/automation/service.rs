@@ -1182,6 +1182,12 @@ impl JobService {
         if matches!(&write, AutomationSessionWrite::CancelOrder { .. }) {
             return self.cancel_automation_order(write).await;
         }
+        if matches!(
+            &write,
+            AutomationSessionWrite::AcknowledgeAccountFlow { .. }
+        ) {
+            return Box::pin(self.acknowledge_account_flow(write)).await;
+        }
 
         if matches!(
             &write,
@@ -1470,6 +1476,118 @@ impl JobService {
             }
         }
         attempted.then_some((cancelled, reconciled_fill))
+    }
+
+    /// Refusals decided before any venue read; each one is durably rejected.
+    async fn account_flow_acknowledgement_refusal(
+        &self,
+        session_id: &crate::contracts::AutomationSessionId,
+        confirmation: &str,
+    ) -> Result<Option<LabError>, LabError> {
+        if confirmation == crate::contracts::ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION {
+            let id = session_id.clone();
+            let policy = self.live_execution_policy();
+            let session = self
+                .inner
+                .database
+                .call(
+                    "automation_acknowledge_account_flow_session",
+                    move |store| {
+                        store.automation_get_session_with_policy(&id, UtcTimestamp::now(), policy)
+                    },
+                )
+                .await;
+            let view = match session {
+                Ok(view) => view,
+                Err(error @ LabError::InvalidConfig(_)) => return Ok(Some(error)),
+                Err(error) => return Err(error),
+            };
+            if view.mode != AutomationSessionMode::Live {
+                return Ok(Some(LabError::InvalidConfig(
+                    "acknowledge_account_flow applies only to LIVE sessions; a MOCK account \
+                     has no external cash flow to acknowledge"
+                        .into(),
+                )));
+            }
+            if !automation_mode_enabled(AutomationSessionMode::Live, self.live_execution_policy()) {
+                return Ok(Some(LabError::BlockedEvidence(
+                    AUTOMATION_LIVE_DISABLED_REASON.into(),
+                )));
+            }
+            let venue = self.automation_venue(AutomationSessionMode::Live);
+            if let Err(error) = verify_venue_mode(venue, AutomationSessionMode::Live) {
+                return Ok(Some(error));
+            }
+            Ok(
+                (venue.account_identity() != view.account_identity).then(|| {
+                    LabError::Conflict(
+                        "account adapter identity differs from the durable session scope".into(),
+                    )
+                }),
+            )
+        } else {
+            Ok(Some(LabError::InvalidConfig(format!(
+                "acknowledge_account_flow requires confirmation {}",
+                crate::contracts::ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION
+            ))))
+        }
+    }
+
+    /// Read the session's LIVE account fresh through its venue adapter and let
+    /// the storage owner compute and bind the acknowledged difference. A failed
+    /// venue read leaves the request PENDING so the same request id can retry.
+    async fn acknowledge_account_flow(
+        &self,
+        write: AutomationSessionWrite,
+    ) -> Result<AutomationSessionCommandResponse, LabError> {
+        let AutomationSessionWrite::AcknowledgeAccountFlow {
+            request_id,
+            session_id,
+            confirmation,
+            ..
+        } = &write
+        else {
+            return Err(LabError::Internal(
+                "account-flow acknowledgement received another command".into(),
+            ));
+        };
+        let request_id = request_id.clone();
+        let refusal = self
+            .account_flow_acknowledgement_refusal(session_id, confirmation)
+            .await?;
+        if let Some(error) = refusal {
+            self.reject_pending_lifecycle_request(&write, &error)
+                .await?;
+            return Err(error);
+        }
+        let venue = self.automation_venue(AutomationSessionMode::Live);
+        let balances = to_upbit_balances(venue.account_balances().await.map_err(client_error)?);
+        // Same receipt-clock binding as every other private account read.
+        let observed_at = UtcTimestamp::now();
+        let live_execution_policy = self.live_execution_policy();
+        let write_for_store = write.clone();
+        let result = self
+            .inner
+            .database
+            .call("automation_acknowledge_account_flow", move |store| {
+                store.automation_acknowledge_account_flow_with_policy(
+                    &write_for_store,
+                    observed_at,
+                    &balances,
+                    live_execution_policy,
+                )
+            })
+            .await;
+        match result {
+            Err(error @ LabError::OutcomeUnknown(_)) => {
+                let readback = self.read_automation_request(&request_id).await?;
+                if let Some(response) = response_from_readback(readback)? {
+                    return self.replay_automation_write(&write, response).await;
+                }
+                Err(error)
+            }
+            other => other,
+        }
     }
 
     async fn reject_pending_lifecycle_request(
@@ -4702,7 +4820,8 @@ fn automation_request_id(write: &AutomationSessionWrite) -> &RequestId {
         | AutomationSessionWrite::Resume { request_id, .. }
         | AutomationSessionWrite::Stop { request_id, .. }
         | AutomationSessionWrite::CancelOrder { request_id, .. }
-        | AutomationSessionWrite::RecordBaseline { request_id, .. } => request_id,
+        | AutomationSessionWrite::RecordBaseline { request_id, .. }
+        | AutomationSessionWrite::AcknowledgeAccountFlow { request_id, .. } => request_id,
     }
 }
 

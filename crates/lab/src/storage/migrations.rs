@@ -137,6 +137,11 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0027_automation_debrief_receipts",
         include_str!("migrations/0027_automation_debrief_receipts.sql"),
     ),
+    (
+        28,
+        "0028_account_flow_acknowledgements",
+        include_str!("migrations/0028_account_flow_acknowledgements.sql"),
+    ),
 ];
 
 pub(super) fn apply(connection: &mut Connection) -> Result<(), LabError> {
@@ -330,6 +335,9 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+#[path = "migrations/account_flow_migration_tests.rs"]
+mod account_flow_migration_tests;
 #[cfg(test)]
 #[path = "migrations/decision_deferred_tests.rs"]
 mod decision_deferred_tests;

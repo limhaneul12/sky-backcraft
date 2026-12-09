@@ -33,6 +33,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
+mod account_flow;
 mod day_baseline;
 mod debrief_equity;
 mod debrief_receipts;
@@ -448,6 +449,9 @@ impl Store {
             AutomationSessionWrite::CancelOrder { .. } => Err(LabError::Internal(
                 "automation cancel_order must use the durable effect workflow".into(),
             )),
+            AutomationSessionWrite::AcknowledgeAccountFlow { .. } => Err(LabError::Internal(
+                "account-flow acknowledgement requires a fresh account read".into(),
+            )),
         }
     }
 
@@ -645,6 +649,7 @@ impl Store {
             order: None,
             baseline: None,
             stop_report: None,
+            account_flow_acknowledgement: None,
         };
         insert_request(
             &transaction,
@@ -748,6 +753,7 @@ impl Store {
                 order: None,
                 baseline: None,
                 stop_report: None,
+                account_flow_acknowledgement: None,
             };
             insert_request(
                 &transaction,
@@ -820,6 +826,7 @@ impl Store {
             order: None,
             baseline: None,
             stop_report: None,
+            account_flow_acknowledgement: None,
         };
         insert_request(
             &transaction,
@@ -990,6 +997,7 @@ impl Store {
             order: None,
             baseline: Some(evaluated),
             stop_report: None,
+            account_flow_acknowledgement: None,
         };
         insert_request(
             &transaction,
@@ -1154,7 +1162,10 @@ impl Store {
     }
 
     /// Recover bounded, locally applied lifecycle commands by their exact stored
-    /// payload. Cancellation requests are deliberately excluded from this replay path.
+    /// payload. Cancellation requests are deliberately excluded from this replay path,
+    /// and so are account-flow acknowledgements: an operator-confirmed amount is never
+    /// applied later on its own. A PENDING acknowledgement stays retryable by its
+    /// request id and re-reads the account when retried.
     pub(crate) fn automation_pending_lifecycle_requests(
         &self,
         limit: u32,
@@ -1168,7 +1179,7 @@ impl Store {
             .connection
             .prepare(
                 "SELECT request_json,account_identity FROM automation_session_requests \
-                 WHERE state='PENDING' AND action!='CANCEL_ORDER' \
+                 WHERE state='PENDING' AND action NOT IN ('CANCEL_ORDER','ACKNOWLEDGE_ACCOUNT_FLOW') \
                  ORDER BY created_at_utc,request_id LIMIT ?1",
             )
             .map_err(sql_error)?;
@@ -1181,9 +1192,14 @@ impl Store {
             let (write_json, account_identity) = row.map_err(sql_error)?;
             let write: AutomationSessionWrite =
                 serde_json::from_str(&write_json).map_err(json_error)?;
-            if matches!(write, AutomationSessionWrite::CancelOrder { .. }) {
+            if matches!(
+                write,
+                AutomationSessionWrite::CancelOrder { .. }
+                    | AutomationSessionWrite::AcknowledgeAccountFlow { .. }
+            ) {
                 return Err(LabError::DataCorrupt(
-                    "cancel appeared in local lifecycle request recovery".into(),
+                    "cancel or account-flow acknowledgement appeared in local lifecycle request recovery"
+                        .into(),
                 ));
             }
             Ok(AutomationPendingLifecycleRequest {
@@ -2128,10 +2144,6 @@ impl Store {
     /// Persist the account read and, only after explicit LIVE policy and control
     /// grant, freeze the first account-scoped activation observation.
     /// Decimal values remain text in durable storage.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "snapshot, trusted day-baseline creation, and ledger validation commit atomically"
-    )]
     pub(crate) fn automation_record_account_snapshot_with_policy(
         &mut self,
         account_identity: &str,
@@ -2141,191 +2153,29 @@ impl Store {
         balances: &[UpbitAccountBalance],
         live_execution_policy: LiveExecutionPolicy,
     ) -> Result<(), LabError> {
-        validate_account_identity(mode, account_identity)?;
-        if observed_at > received_at {
-            return Err(LabError::DataCorrupt(
-                "account observation timestamp is in the future".into(),
-            ));
-        }
-        let mut currencies = std::collections::BTreeSet::new();
-        for balance in balances {
-            if balance.currency.is_empty()
-                || balance.currency.len() > 15
-                || !balance
-                    .currency
-                    .bytes()
-                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
-                || balance.balance < Decimal::ZERO
-                || balance.locked < Decimal::ZERO
-                || balance.avg_buy_price < Decimal::ZERO
-                || !currencies.insert(balance.currency.clone())
-            {
-                return Err(LabError::DataCorrupt(
-                    "account snapshot has duplicate or invalid currency amounts".into(),
-                ));
-            }
-        }
-        let balances_json = serde_json::to_string(balances).map_err(json_error)?;
-        let balances_digest = ContentHash::of_value(&balances)?.to_string();
-        let day = observed_at.0.format("%Y-%m-%d").to_string();
-        let day_start = UtcTimestamp::parse_rfc3339(&format!("{day}T00:00:00Z"))?;
+        let read = AccountSnapshotRead {
+            account_identity,
+            mode,
+            observed_at,
+            received_at,
+            balances,
+        };
         let transaction = self.connection.transaction().map_err(sql_error)?;
-        let sequence: Option<i64> = transaction
-            .query_row(
-                "SELECT MAX(snapshot_sequence) FROM automation_account_snapshots",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(sql_error)?;
-        let sequence = sequence.unwrap_or(0).checked_add(1).ok_or_else(|| {
-            LabError::ResourceLimit("automation account snapshot sequence overflow".into())
-        })?;
-        transaction
-            .execute(
-                "INSERT INTO automation_account_snapshots(\
-                     snapshot_sequence,account_identity,observed_at_utc,source_mode,balances_json,balances_digest,created_at_utc\
-                 ) VALUES (?1,?2,?3,?4,?5,?6,?7)",
-                params![
-                    sequence,
-                    account_identity,
-                    observed_at.to_rfc3339(),
-                    mode_name(mode),
-                    balances_json,
-                    balances_digest,
-                    received_at.to_rfc3339(),
-                ],
-            )
-            .map_err(sql_error)?;
-        // Once a post-reconciliation account read includes an accepted venue
-        // order's lock, stop subtracting the same amount as a local reservation.
-        // Keep the reservation active for order/daily limits until terminal proof.
-        transaction
-            .execute(
-                "UPDATE automation_risk_reservations SET quote_reserved_krw='0',asset_reserved_volume='0' \
-                 WHERE state='ACTIVE' AND account_identity=?1 AND client_identifier IN ( \
-                   SELECT client_identifier FROM automation_orders WHERE account_identity=?1 \
-                     AND state IN ('OPEN','PARTIALLY_FILLED') AND detail_json IS NOT NULL \
-                     AND updated_at_utc<=?2 \
-                 )",
-                params![account_identity, received_at.to_rfc3339()],
-            )
-            .map_err(sql_error)?;
-        transaction
-            .execute(
-                "UPDATE automation_sessions SET last_balance_observed_at_utc=?1 \
-                 WHERE account_identity=?2 AND state IN ('RUNNING','PAUSED','NEEDS_RECONCILIATION')",
-                params![observed_at.to_rfc3339(), account_identity],
-            )
-            .map_err(sql_error)?;
-        let had_prior_day_baseline = account_has_any_day_baseline(&transaction, account_identity)?;
-        if !account_day_exists(&transaction, account_identity, &day)?
-            && !account_day_baseline_exists(&transaction, account_identity, &day)?
-            && let Some((equity, baseline_at)) = account_day_baseline_if_trustworthy(
-                &transaction,
-                account_identity,
-                mode,
-                day_start,
-                received_at,
-                balances,
-            )?
-        {
-            transaction
-                .execute(
-                    "INSERT INTO automation_account_days(\
-                         account_identity,day_utc,baseline_equity_krw,baseline_balances_digest,baseline_balances_json,created_at_utc\
-                     ) VALUES (?1,?2,?3,?4,?5,?6)",
-                    params![
-                        account_identity,
-                        day,
-                        equity.to_string(),
-                        balances_digest,
-                        balances_json,
-                        baseline_at.to_rfc3339()
-                    ],
-                )
-                .map_err(sql_error)?;
-            insert_automatic_mock_day_baseline(
-                &transaction,
-                AutomaticMockDayBaseline {
-                    account_identity,
-                    day: &day,
-                    day_start,
-                    baseline_at,
-                    observed_at,
-                    received_at,
-                    snapshot_sequence: from_sql_u64(sequence)?,
-                    balances,
-                    balances_digest: &balances_digest,
-                    equity,
-                    had_prior_day_baseline,
-                },
-            )?;
-        }
-        let has_daily_baseline = account_has_any_day_baseline(&transaction, account_identity)?;
-        let mut has_activation_reference =
-            activation_reference_exists(&transaction, account_identity)?;
-        if mode == AutomationSessionMode::Live
-            && live_execution_policy.is_enabled()
-            && !has_activation_reference
-        {
-            capture_live_activation_reference(
-                &transaction,
-                account_identity,
-                from_sql_u64(sequence)?,
-                observed_at,
-                received_at,
-                balances,
-                &balances_json,
-                &balances_digest,
-            )?;
-            has_activation_reference = activation_reference_exists(&transaction, account_identity)?;
-        }
-        if has_daily_baseline || has_activation_reference {
-            match validate_account_balance_ledger(
-                &transaction,
-                account_identity,
-                observed_at,
-                balances,
-            ) {
-                Ok(()) => {
-                    if mode == AutomationSessionMode::Live {
-                        clear_account_flow_reconciliation(
-                            &transaction,
-                            account_identity,
-                            received_at,
-                        )?;
-                    }
-                }
-                Err(LabError::Conflict(reason))
-                    if mode == AutomationSessionMode::Live
-                        && live_execution_policy.is_enabled() =>
-                {
-                    persist_account_flow_reconciliation(
-                        &transaction,
-                        account_identity,
-                        received_at,
-                        &reason,
-                    )?;
-                    // Keep the observed snapshot and the account-scoped session
-                    // fence durable even though the read cannot be admitted as
-                    // reconciled evidence. A later fresh matching snapshot may
-                    // move fenced sessions to PAUSED, never RUNNING.
-                    transaction.commit().map_err(sql_error)?;
-                    return Err(LabError::BlockedEvidence(format!(
-                        "LIVE_ACCOUNT_FLOW_UNRECONCILED: {reason}"
-                    )));
-                }
-                Err(error) => return Err(error),
+        let recorded = insert_account_snapshot(&transaction, &read)?;
+        match settle_account_snapshot(&transaction, &read, &recorded, live_execution_policy)? {
+            AccountSnapshotSettlement::Settled => transaction.commit().map_err(sql_error),
+            AccountSnapshotSettlement::FlowFenced(reason) => {
+                // Keep the observed snapshot and the account-scoped session
+                // fence durable even though the read cannot be admitted as
+                // reconciled evidence. A later fresh matching snapshot, or an
+                // explicit acknowledgement of the external flow, may move
+                // fenced sessions to PAUSED, never RUNNING.
+                transaction.commit().map_err(sql_error)?;
+                Err(LabError::BlockedEvidence(format!(
+                    "LIVE_ACCOUNT_FLOW_UNRECONCILED: {reason}"
+                )))
             }
         }
-        if has_activation_reference {
-            complete_pending_live_activation_valuation(
-                &transaction,
-                account_identity,
-                received_at,
-            )?;
-        }
-        transaction.commit().map_err(sql_error)
     }
 
     /// Resolve actual position context from one account snapshot plus unique exchange fills.
@@ -4301,6 +4151,7 @@ impl Store {
             order: Some(order),
             baseline: None,
             stop_report: None,
+            account_flow_acknowledgement: None,
         };
         let updated = transaction
             .execute(
@@ -4412,6 +4263,7 @@ impl Store {
             order: Some(order),
             baseline: None,
             stop_report: None,
+            account_flow_acknowledgement: None,
         };
         let changed = if terminal {
             transaction.execute(
@@ -5077,6 +4929,9 @@ fn request_action(write: &AutomationSessionWrite) -> (&RequestId, AutomationActi
         AutomationSessionWrite::RecordBaseline { request_id, .. } => {
             (request_id, AutomationAction::RecordBaseline)
         }
+        AutomationSessionWrite::AcknowledgeAccountFlow { request_id, .. } => {
+            (request_id, AutomationAction::AcknowledgeAccountFlow)
+        }
     }
 }
 
@@ -5107,7 +4962,8 @@ fn lifecycle_session_and_account(
         | AutomationSessionWrite::Resume { session_id, .. }
         | AutomationSessionWrite::Stop { session_id, .. }
         | AutomationSessionWrite::CancelOrder { session_id, .. }
-        | AutomationSessionWrite::RecordBaseline { session_id, .. } => session_id,
+        | AutomationSessionWrite::RecordBaseline { session_id, .. }
+        | AutomationSessionWrite::AcknowledgeAccountFlow { session_id, .. } => session_id,
     };
     let account_identity = connection
         .query_row(
@@ -5864,6 +5720,7 @@ fn action_name(action: AutomationAction) -> &'static str {
         AutomationAction::Stop => "STOP",
         AutomationAction::CancelOrder => "CANCEL_ORDER",
         AutomationAction::RecordBaseline => "RECORD_BASELINE",
+        AutomationAction::AcknowledgeAccountFlow => "ACKNOWLEDGE_ACCOUNT_FLOW",
     }
 }
 
@@ -7142,8 +6999,8 @@ fn effective_loss_projection(
     day_baseline: Option<&AutomationAccountDayBaselineView>,
     legacy_mock_baseline: Option<&AutomationLegacyMockBaselineView>,
     activation_reference: Option<&StoredLiveActivationReference>,
-    has_snapshot: bool,
-    observed_at: Option<UtcTimestamp>,
+    live_ledger: Option<&account_flow::LiveLedgerRead>,
+    acknowledged_flow_krw: Decimal,
     balance_freshness: AutomationFreshness,
     feed_freshness: AutomationFreshness,
     balances: &[UpbitAccountBalance],
@@ -7166,7 +7023,7 @@ fn effective_loss_projection(
             {
                 block_reasons.push("LIVE_ACTIVATION_REFERENCE_MARKS_PENDING".into());
             }
-            Some(_) if !has_snapshot => {
+            Some(_) if live_ledger.is_none() => {
                 block_reasons.push("LIVE_ACTIVATION_ACCOUNT_SNAPSHOT_MISSING".into());
             }
             Some(_) if balance_freshness != AutomationFreshness::Fresh => {
@@ -7176,22 +7033,8 @@ fn effective_loss_projection(
                 block_reasons.push("LIVE_ACTIVATION_FEED_NOT_FRESH".into());
             }
             Some(reference) => {
-                let observed_at = observed_at.ok_or_else(|| {
-                    LabError::DataCorrupt(
-                        "fresh LIVE activation snapshot has no observed timestamp".into(),
-                    )
-                })?;
-                match validate_account_balance_ledger(
-                    connection,
-                    account_identity,
-                    observed_at,
-                    balances,
-                ) {
-                    Ok(()) => {}
-                    Err(LabError::BlockedEvidence(_) | LabError::Conflict(_)) => {
-                        block_reasons.push("LIVE_ACCOUNT_FLOW_UNRECONCILED".into());
-                    }
-                    Err(error) => return Err(error),
+                if !live_ledger.is_some_and(account_flow::LiveLedgerRead::reconciles) {
+                    block_reasons.push("LIVE_ACCOUNT_FLOW_UNRECONCILED".into());
                 }
                 if block_reasons.is_empty() {
                     match value_live_activation_balances(
@@ -7202,6 +7045,9 @@ fn effective_loss_projection(
                         feed_age,
                     ) {
                         Ok((_, current_equity)) => {
+                            // The reference row is immutable; acknowledged
+                            // external flows that apply to this latest read
+                            // move the comparison point instead.
                             let reference_equity = reference
                                 .view
                                 .reference_equity_krw
@@ -7210,7 +7056,13 @@ fn effective_loss_projection(
                                         "verified activation reference omitted its equity".into(),
                                     )
                                 })?
-                                .get();
+                                .get()
+                                .checked_add(acknowledged_flow_krw)
+                                .ok_or_else(|| {
+                                    LabError::AccountingInvariant(
+                                        "adjusted activation reference exceeds Decimal".into(),
+                                    )
+                                })?;
                             let loss = reference_equity
                                 .checked_sub(current_equity)
                                 .ok_or_else(|| {
@@ -7304,27 +7156,37 @@ fn load_account_risk_projection(
         now,
         live_execution_policy,
     } = input;
-    let latest: Option<(String, String, String, String)> = connection
+    let latest: Option<(String, String, String, String, i64)> = connection
         .query_row(
-            "SELECT source_mode,observed_at_utc,created_at_utc,balances_json \
+            "SELECT source_mode,observed_at_utc,created_at_utc,balances_json,snapshot_sequence \
              FROM automation_account_snapshots WHERE account_identity=?1 \
              ORDER BY snapshot_sequence DESC LIMIT 1",
             [account_identity],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
         )
         .optional()
         .map_err(sql_error)?;
     let has_snapshot = latest.is_some();
-    let (source_mode, observed_at, received_at, balances) = if let Some(row) = latest {
-        (
-            parse_mode(&row.0)?,
-            Some(UtcTimestamp::parse_rfc3339(&row.1)?),
-            Some(UtcTimestamp::parse_rfc3339(&row.2)?),
-            serde_json::from_str::<Vec<UpbitAccountBalance>>(&row.3).map_err(json_error)?,
-        )
-    } else {
-        (mode, None, None, Vec::new())
-    };
+    let (source_mode, observed_at, received_at, balances, snapshot_sequence) =
+        if let Some(row) = latest {
+            (
+                parse_mode(&row.0)?,
+                Some(UtcTimestamp::parse_rfc3339(&row.1)?),
+                Some(UtcTimestamp::parse_rfc3339(&row.2)?),
+                serde_json::from_str::<Vec<UpbitAccountBalance>>(&row.3).map_err(json_error)?,
+                Some(from_sql_u64(row.4)?),
+            )
+        } else {
+            (mode, None, None, Vec::new(), None)
+        };
     if source_mode != mode {
         return Err(LabError::DataCorrupt(
             "account snapshot source mode differs from the frozen automation session".into(),
@@ -7417,6 +7279,27 @@ fn load_account_risk_projection(
     } else {
         None
     };
+    // One ledger comparison and one acknowledged-flow sum per view, shared by
+    // the activation loss guard and the external-flow projection.
+    let acknowledged_flow = activation_reference
+        .as_ref()
+        .map(|_| account_flow::current_acknowledged_account_flow(connection, account_identity))
+        .transpose()?;
+    let live_ledger = match (
+        activation_reference.as_ref(),
+        snapshot_sequence.zip(observed_at),
+    ) {
+        (Some(_), Some((snapshot_sequence, observed_at))) => {
+            Some(account_flow::LiveLedgerRead::load(
+                connection,
+                account_identity,
+                snapshot_sequence,
+                observed_at,
+                &balances,
+            )?)
+        }
+        _ => None,
+    };
     let effective_loss = effective_loss_projection(
         connection,
         account_identity,
@@ -7426,13 +7309,28 @@ fn load_account_risk_projection(
         day_baseline.as_ref(),
         legacy_mock_baseline.as_ref(),
         activation_reference.as_ref(),
-        has_snapshot,
-        observed_at,
+        live_ledger.as_ref(),
+        acknowledged_flow
+            .as_ref()
+            .map_or(Decimal::ZERO, |flow| flow.total_krw),
         balance_freshness,
         feed_freshness,
         &balances,
         now,
     )?;
+    let external_account_flow = activation_reference
+        .as_ref()
+        .zip(acknowledged_flow.as_ref())
+        .map(|(reference, acknowledged)| {
+            account_flow::external_account_flow_projection(
+                connection,
+                account_identity,
+                reference,
+                acknowledged,
+                live_ledger.as_ref(),
+            )
+        })
+        .transpose()?;
     let has_open_order = open_count > 0;
     let account_projection = AutomationBalanceProjection {
         source: data_source,
@@ -7526,6 +7424,7 @@ fn load_account_risk_projection(
         risk: usage,
         effective_loss,
         activation_reference: activation_reference.map(|reference| reference.view),
+        external_account_flow,
         feed,
         capabilities,
         mock_assumptions,
@@ -7616,11 +7515,239 @@ fn local_reservations(
     ))
 }
 
+/// One complete account read about to be recorded.
+#[derive(Clone, Copy)]
+struct AccountSnapshotRead<'a> {
+    account_identity: &'a str,
+    mode: AutomationSessionMode,
+    observed_at: UtcTimestamp,
+    received_at: UtcTimestamp,
+    balances: &'a [UpbitAccountBalance],
+}
+
+struct RecordedAccountSnapshot {
+    sequence: u64,
+    balances_json: String,
+    balances_digest: String,
+}
+
+enum AccountSnapshotSettlement {
+    Settled,
+    /// The read diverged from the ledger; the account fence is durable in the
+    /// transaction and the caller must commit it before reporting the block.
+    FlowFenced(String),
+}
+
+/// Validate and append one account read. Settlement happens separately so an
+/// acknowledgement can bind itself to the read before the ledger is checked.
+fn insert_account_snapshot(
+    transaction: &Transaction<'_>,
+    read: &AccountSnapshotRead<'_>,
+) -> Result<RecordedAccountSnapshot, LabError> {
+    let AccountSnapshotRead {
+        account_identity,
+        mode,
+        observed_at,
+        received_at,
+        balances,
+    } = *read;
+    validate_account_identity(mode, account_identity)?;
+    if observed_at > received_at {
+        return Err(LabError::DataCorrupt(
+            "account observation timestamp is in the future".into(),
+        ));
+    }
+    let mut currencies = std::collections::BTreeSet::new();
+    for balance in balances {
+        if balance.currency.is_empty()
+            || balance.currency.len() > 15
+            || !balance
+                .currency
+                .bytes()
+                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+            || balance.balance < Decimal::ZERO
+            || balance.locked < Decimal::ZERO
+            || balance.avg_buy_price < Decimal::ZERO
+            || !currencies.insert(balance.currency.clone())
+        {
+            return Err(LabError::DataCorrupt(
+                "account snapshot has duplicate or invalid currency amounts".into(),
+            ));
+        }
+    }
+    let balances_json = serde_json::to_string(balances).map_err(json_error)?;
+    let balances_digest = ContentHash::of_value(&balances)?.to_string();
+    let sequence: Option<i64> = transaction
+        .query_row(
+            "SELECT MAX(snapshot_sequence) FROM automation_account_snapshots",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(sql_error)?;
+    let sequence = sequence.unwrap_or(0).checked_add(1).ok_or_else(|| {
+        LabError::ResourceLimit("automation account snapshot sequence overflow".into())
+    })?;
+    transaction
+        .execute(
+            "INSERT INTO automation_account_snapshots(\
+                 snapshot_sequence,account_identity,observed_at_utc,source_mode,balances_json,balances_digest,created_at_utc\
+             ) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            params![
+                sequence,
+                account_identity,
+                observed_at.to_rfc3339(),
+                mode_name(mode),
+                balances_json,
+                balances_digest,
+                received_at.to_rfc3339(),
+            ],
+        )
+        .map_err(sql_error)?;
+    // Once a post-reconciliation account read includes an accepted venue
+    // order's lock, stop subtracting the same amount as a local reservation.
+    // Keep the reservation active for order/daily limits until terminal proof.
+    transaction
+        .execute(
+            "UPDATE automation_risk_reservations SET quote_reserved_krw='0',asset_reserved_volume='0' \
+             WHERE state='ACTIVE' AND account_identity=?1 AND client_identifier IN ( \
+               SELECT client_identifier FROM automation_orders WHERE account_identity=?1 \
+                 AND state IN ('OPEN','PARTIALLY_FILLED') AND detail_json IS NOT NULL \
+                 AND updated_at_utc<=?2 \
+             )",
+            params![account_identity, received_at.to_rfc3339()],
+        )
+        .map_err(sql_error)?;
+    transaction
+        .execute(
+            "UPDATE automation_sessions SET last_balance_observed_at_utc=?1 \
+             WHERE account_identity=?2 AND state IN ('RUNNING','PAUSED','NEEDS_RECONCILIATION')",
+            params![observed_at.to_rfc3339(), account_identity],
+        )
+        .map_err(sql_error)?;
+    Ok(RecordedAccountSnapshot {
+        sequence: from_sql_u64(sequence)?,
+        balances_json,
+        balances_digest,
+    })
+}
+
+/// Trusted day-baseline creation, activation capture, and the account ledger
+/// check for a just-inserted read, in the caller's transaction.
+fn settle_account_snapshot(
+    transaction: &Transaction<'_>,
+    read: &AccountSnapshotRead<'_>,
+    recorded: &RecordedAccountSnapshot,
+    live_execution_policy: LiveExecutionPolicy,
+) -> Result<AccountSnapshotSettlement, LabError> {
+    let AccountSnapshotRead {
+        account_identity,
+        mode,
+        observed_at,
+        received_at,
+        balances,
+    } = *read;
+    let day = observed_at.0.format("%Y-%m-%d").to_string();
+    let day_start = UtcTimestamp::parse_rfc3339(&format!("{day}T00:00:00Z"))?;
+    let had_prior_day_baseline = account_has_any_day_baseline(transaction, account_identity)?;
+    if !account_day_exists(transaction, account_identity, &day)?
+        && !account_day_baseline_exists(transaction, account_identity, &day)?
+        && let Some((equity, baseline_at)) = account_day_baseline_if_trustworthy(
+            transaction,
+            account_identity,
+            mode,
+            day_start,
+            received_at,
+            balances,
+        )?
+    {
+        transaction
+            .execute(
+                "INSERT INTO automation_account_days(\
+                     account_identity,day_utc,baseline_equity_krw,baseline_balances_digest,baseline_balances_json,created_at_utc\
+                 ) VALUES (?1,?2,?3,?4,?5,?6)",
+                params![
+                    account_identity,
+                    day,
+                    equity.to_string(),
+                    recorded.balances_digest,
+                    recorded.balances_json,
+                    baseline_at.to_rfc3339()
+                ],
+            )
+            .map_err(sql_error)?;
+        insert_automatic_mock_day_baseline(
+            transaction,
+            AutomaticMockDayBaseline {
+                account_identity,
+                day: &day,
+                day_start,
+                baseline_at,
+                observed_at,
+                received_at,
+                snapshot_sequence: recorded.sequence,
+                balances,
+                balances_digest: &recorded.balances_digest,
+                equity,
+                had_prior_day_baseline,
+            },
+        )?;
+    }
+    let has_daily_baseline = account_has_any_day_baseline(transaction, account_identity)?;
+    let mut has_activation_reference = activation_reference_exists(transaction, account_identity)?;
+    if mode == AutomationSessionMode::Live
+        && live_execution_policy.is_enabled()
+        && !has_activation_reference
+    {
+        capture_live_activation_reference(
+            transaction,
+            account_identity,
+            recorded.sequence,
+            observed_at,
+            received_at,
+            balances,
+            &recorded.balances_json,
+            &recorded.balances_digest,
+        )?;
+        has_activation_reference = activation_reference_exists(transaction, account_identity)?;
+    }
+    if has_daily_baseline || has_activation_reference {
+        match validate_account_balance_ledger(transaction, account_identity, observed_at, balances)
+        {
+            Ok(()) => {
+                if mode == AutomationSessionMode::Live {
+                    clear_account_flow_reconciliation(transaction, account_identity, received_at)?;
+                }
+            }
+            Err(LabError::Conflict(reason))
+                if mode == AutomationSessionMode::Live && live_execution_policy.is_enabled() =>
+            {
+                persist_account_flow_reconciliation(
+                    transaction,
+                    account_identity,
+                    received_at,
+                    &reason,
+                )?;
+                return Ok(AccountSnapshotSettlement::FlowFenced(reason));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    if has_activation_reference {
+        complete_pending_live_activation_valuation(transaction, account_identity, received_at)?;
+    }
+    Ok(AccountSnapshotSettlement::Settled)
+}
+
 /// Reconcile every current currency total against the durable account reference
 /// plus unique fills and cumulative fees. This catches manual deposits,
 /// withdrawals, or trades before either policy evaluation or order admission.
 const ACCOUNT_FLOW_RECONCILIATION_REASON: &str = "LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION";
 
+// Known limitation: a LIVE session already in NEEDS_RECONCILIATION for another
+// reason (for example restart readback) is re-fenced here and its original
+// reason is overwritten by the account-flow reason. Both reasons block entry,
+// and every later divergent read re-fences, so keeping the original reason
+// would be safe; it is not done yet.
 fn persist_account_flow_reconciliation(
     transaction: &Transaction<'_>,
     account_identity: &str,
@@ -7766,7 +7893,8 @@ fn clear_account_flow_reconciliation(
     Ok(())
 }
 
-#[allow(clippy::too_many_lines)] // Baseline comparison and all-currency fill/fee folding form one account-integrity check.
+/// Validate the account's current read: the latest recorded snapshot or one
+/// about to be recorded. Every acknowledged external flow applies to it.
 fn validate_account_balance_ledger(
     connection: &Connection,
     account_identity: &str,
@@ -7776,14 +7904,99 @@ fn validate_account_balance_ledger(
     validate_account_balance_ledger_at(connection, account_identity, observed_at, balances, None)
 }
 
-#[allow(clippy::too_many_lines)] // Baseline comparison and all-currency fill/fee folding share one integrity check.
+/// A recorded account read judged again for review: facts after `cutoff` and
+/// acknowledgements recorded after the read are not part of its ledger.
+#[derive(Clone, Copy)]
+struct HistoricalLedgerRead {
+    snapshot_sequence: u64,
+    cutoff: UtcTimestamp,
+}
+
 fn validate_account_balance_ledger_at(
     connection: &Connection,
     account_identity: &str,
     observed_at: UtcTimestamp,
     balances: &[UpbitAccountBalance],
-    historical_cutoff: Option<UtcTimestamp>,
+    historical: Option<HistoricalLedgerRead>,
 ) -> Result<(), LabError> {
+    let comparison = compare_account_balance_ledger(
+        connection,
+        account_identity,
+        observed_at,
+        balances,
+        historical,
+    )?;
+    if let Some(currency) = comparison.first_divergence() {
+        return Err(LabError::Conflict(format!(
+            "manual or unreconciled account divergence for {currency}: venue total differs from baseline plus durable fills"
+        )));
+    }
+    Ok(())
+}
+
+/// Per-currency totals (balance + locked) the ledger expects and the read shows.
+struct AccountLedgerComparison {
+    expected: std::collections::BTreeMap<String, Decimal>,
+    actual: std::collections::BTreeMap<String, Decimal>,
+}
+
+impl AccountLedgerComparison {
+    fn totals(&self, currency: &str) -> (Decimal, Decimal) {
+        (
+            self.expected
+                .get(currency)
+                .copied()
+                .unwrap_or(Decimal::ZERO),
+            self.actual.get(currency).copied().unwrap_or(Decimal::ZERO),
+        )
+    }
+
+    fn diverges(&self, currency: &str) -> bool {
+        let (expected, actual) = self.totals(currency);
+        expected != actual
+    }
+
+    fn first_divergence(&self) -> Option<&str> {
+        self.expected
+            .keys()
+            .chain(self.actual.keys())
+            .find(|currency| self.diverges(currency))
+            .map(String::as_str)
+    }
+
+    /// Every currency whose totals differ, sorted and unique.
+    fn differing_currencies(&self) -> Vec<String> {
+        self.expected
+            .keys()
+            .chain(self.actual.keys())
+            .filter(|currency| self.diverges(currency))
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    /// Observed minus expected total for one currency; absent counts as zero.
+    fn difference(&self, currency: &str) -> Result<Decimal, LabError> {
+        let (expected, actual) = self.totals(currency);
+        actual.checked_sub(expected).ok_or_else(|| {
+            LabError::AccountingInvariant("account flow difference exceeds Decimal".into())
+        })
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "baseline decoding and all-currency fill, fee and acknowledged-flow folding form one account-integrity fold"
+)]
+fn compare_account_balance_ledger(
+    connection: &Connection,
+    account_identity: &str,
+    observed_at: UtcTimestamp,
+    balances: &[UpbitAccountBalance],
+    historical: Option<HistoricalLedgerRead>,
+) -> Result<AccountLedgerComparison, LabError> {
+    let historical_cutoff = historical.map(|read| read.cutoff);
     let cutoff = historical_cutoff.map(UtcTimestamp::to_rfc3339);
     let cap = if cutoff.is_some() {
         i64::try_from(crate::contracts::MAX_AUTOMATION_REVIEW_FACTS)
@@ -7984,10 +8197,28 @@ fn validate_account_balance_ledger_at(
         })?;
     }
     let quote = expected.get("KRW").copied().unwrap_or(Decimal::ZERO);
+    let quote = quote.checked_sub(fees).ok_or_else(|| {
+        LabError::DataCorrupt("expected account quote balance underflow after fees".into())
+    })?;
+    // Operator-acknowledged external KRW flows extend only the activation
+    // reference (an acknowledgement cannot exist without one). Applicability is
+    // decided by recording order, not by a clock: an acknowledgement belongs to
+    // the account read it was computed from and to every read recorded after it,
+    // never to a read recorded before it. A read observed after the deposit but
+    // recorded before the acknowledgement was judged unreconciled when it was
+    // recorded and is judged the same way on review. Receipt clocks are kept at
+    // second precision and can tie, recording order cannot.
+    let acknowledged = if baseline_kind == "activation" {
+        let through = historical.map(|read| read.snapshot_sequence);
+        account_flow::acknowledged_account_flow(connection, account_identity, through, cap)?
+            .total_krw
+    } else {
+        Decimal::ZERO
+    };
     expected.insert(
         "KRW".into(),
-        quote.checked_sub(fees).ok_or_else(|| {
-            LabError::DataCorrupt("expected account quote balance underflow after fees".into())
+        quote.checked_add(acknowledged).ok_or_else(|| {
+            LabError::DataCorrupt("expected account quote balance overflow after flows".into())
         })?,
     );
 
@@ -8006,16 +8237,7 @@ fn validate_account_balance_ledger_at(
         })?;
         actual.insert(balance.currency.clone(), amount);
     }
-    for currency in expected.keys().chain(actual.keys()) {
-        let expected_amount = expected.get(currency).copied().unwrap_or(Decimal::ZERO);
-        let actual_amount = actual.get(currency).copied().unwrap_or(Decimal::ZERO);
-        if expected_amount != actual_amount {
-            return Err(LabError::Conflict(format!(
-                "manual or unreconciled account divergence for {currency}: venue total differs from baseline plus durable fills"
-            )));
-        }
-    }
-    Ok(())
+    Ok(AccountLedgerComparison { expected, actual })
 }
 
 fn is_legacy_mock_daily_loss_block(
@@ -8641,6 +8863,8 @@ fn parse_decimal(value: &str) -> Result<Decimal, LabError> {
     })
 }
 
+#[cfg(test)]
+mod account_flow_tests;
 mod admission_deferred;
 #[cfg(test)]
 mod admission_deferred_tests;

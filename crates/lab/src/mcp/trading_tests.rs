@@ -720,6 +720,27 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
             .await?,
         )?;
         assert_eq!(sessions_after_denied_start["total_count"], 0);
+        let acknowledge = |request_id: &str| {
+            serde_json::json!({
+                "action": "acknowledge_account_flow",
+                "request_id": request_id,
+                "session_id": "oauth-unknown-session",
+                "expected_sequence": 1,
+                "expected_delta_krw": "250000",
+                "confirmation": "ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW",
+            })
+        };
+        let denied_acknowledgement = call_tool(
+            &read,
+            "automation_session_write",
+            acknowledge("oauth-read-acknowledge-denied"),
+        )
+        .await?;
+        assert_scope_challenge(denied_acknowledgement, "mcp trading:read trading:control");
+        let acknowledgement_readback =
+            automation_request_readback(&read, &RequestId::new("oauth-read-acknowledge-denied")?)
+                .await?;
+        assert_eq!(acknowledgement_readback["state"], "NOT_RECORDED");
 
         let denied_pause = call_tool(
             &read,
@@ -770,6 +791,35 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
         );
         let rejected_start = automation_request_readback(&control, &control_start_id).await?;
         assert_eq!(rejected_start["state"], "REJECTED");
+        let control_acknowledgement = call_tool(
+            &control,
+            "automation_session_write",
+            acknowledge("oauth-control-acknowledge-unknown-session"),
+        )
+        .await?;
+        assert_eq!(control_acknowledgement.is_error, Some(true));
+        assert!(control_acknowledgement.meta.is_none());
+        assert!(
+            !result_text(control_acknowledgement).contains("require Desktop authority"),
+            "trading:control may acknowledge an external account flow over OAuth"
+        );
+        let mut withdrawal = acknowledge("oauth-control-acknowledge-withdrawal");
+        withdrawal["expected_delta_krw"] = serde_json::json!("-250000");
+        let oauth_withdrawal = call_tool(&control, "automation_session_write", withdrawal).await?;
+        assert_eq!(oauth_withdrawal.is_error, Some(true));
+        assert!(
+            result_text(oauth_withdrawal)
+                .contains("withdrawals must be acknowledged from the desktop app"),
+            "OAuth must refuse a withdrawal acknowledgement"
+        );
+        assert_eq!(
+            automation_request_readback(
+                &control,
+                &RequestId::new("oauth-control-acknowledge-withdrawal")?
+            )
+            .await?["state"],
+            "NOT_RECORDED"
+        );
         let sessions_after_rejected_start = tool_json(
             call_tool(
                 &control,
@@ -1403,6 +1453,25 @@ async fn native_desktop_trading_control_uses_trusted_attestation_without_order_e
     let desktop = connect_mcp(&server.url, Some("native-desktop-fixture")).await?;
 
     let assertions = async {
+        let desktop_withdrawal = call_tool(
+            &desktop,
+            "automation_session_write",
+            serde_json::json!({
+                "action": "acknowledge_account_flow",
+                "request_id": "desktop-acknowledge-withdrawal",
+                "session_id": "desktop-unknown-session",
+                "expected_sequence": 1,
+                "expected_delta_krw": "-250000",
+                "confirmation": "ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW",
+            }),
+        )
+        .await?;
+        let desktop_withdrawal_text = result_text(desktop_withdrawal);
+        assert!(
+            !desktop_withdrawal_text.contains("desktop app"),
+            "Desktop authority may acknowledge a withdrawal: {desktop_withdrawal_text}"
+        );
+        assert!(desktop_withdrawal_text.contains("unknown automation session"));
         let denied_start = tool_json(
             call_tool(
                 &hard_off,

@@ -5,7 +5,7 @@
 
 use super::{
     AssetQuantity, CandleInterval, ContentHash, LabError, MarketId, ObservationId,
-    PolicyRevisionRef, PriceKrw, QuoteAmount, RequestId, UtcTimestamp,
+    PolicyRevisionRef, PriceKrw, QuoteAmount, RequestId, SignedAmount, UtcTimestamp,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -504,7 +504,12 @@ pub enum AutomationAction {
     Stop,
     CancelOrder,
     RecordBaseline,
+    AcknowledgeAccountFlow,
 }
+
+/// Literal operator confirmation required by `acknowledge_account_flow`.
+pub const ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION: &str =
+    "ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -554,6 +559,19 @@ pub enum AutomationSessionWrite {
         session_id: AutomationSessionId,
         expected_sequence: u64,
         baseline: AutomationAccountDayBaselineInput,
+    },
+    /// Explain the currently observed external KRW cash flow (deposit is
+    /// positive, withdrawal negative) on the session's LIVE account. The backend
+    /// reads the account fresh; `expected_delta_krw` must equal the computed
+    /// unexplained difference exactly. Fenced sessions become PAUSED, never
+    /// RUNNING; an explicit `resume` is still required.
+    AcknowledgeAccountFlow {
+        request_id: RequestId,
+        session_id: AutomationSessionId,
+        expected_sequence: u64,
+        expected_delta_krw: SignedAmount,
+        /// Must be `ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW`.
+        confirmation: String,
     },
 }
 
@@ -897,6 +915,56 @@ pub struct AutomationLiveActivationReferenceView {
     pub reference_equity_krw: Option<QuoteAmount>,
 }
 
+/// LIVE account cash flows the operator has acknowledged, and the reference
+/// equity the activation loss guard compares against.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationExternalAccountFlowProjection {
+    /// Sum of acknowledged KRW flows (deposits positive, withdrawals negative).
+    pub acknowledged_flow_krw: SignedAmount,
+    /// Sum of acknowledged deposits (positive flows).
+    pub acknowledged_deposits_krw: QuoteAmount,
+    /// Magnitude of acknowledged withdrawals (negative flows).
+    pub acknowledged_withdrawals_krw: QuoteAmount,
+    pub acknowledgement_count: u32,
+    /// `reference_equity_krw + acknowledged_flow_krw`; absent until the
+    /// activation reference valuation is VERIFIED.
+    pub adjusted_reference_equity_krw: Option<SignedAmount>,
+    /// Present only while the latest account read does not reconcile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unexplained: Option<AutomationUnexplainedAccountFlow>,
+}
+
+/// The latest account read's difference from the activation reference plus
+/// durable fills, fees and acknowledged flows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationUnexplainedAccountFlow {
+    pub snapshot_sequence: u64,
+    pub observed_at_utc: UtcTimestamp,
+    /// Every currency whose total (balance + locked) differs, sorted.
+    pub differing_currencies: Vec<String>,
+    /// Observed minus expected KRW total; send it as `expected_delta_krw`.
+    pub delta_krw: Option<SignedAmount>,
+    pub acknowledgeable: bool,
+    #[serde(default)]
+    pub blocked_reasons: Vec<String>,
+}
+
+/// Receipt of one durable external account-flow acknowledgement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationAccountFlowAcknowledgementView {
+    pub request_id: RequestId,
+    pub account_identity: String,
+    pub session_id: AutomationSessionId,
+    pub currency: String,
+    pub amount_krw: SignedAmount,
+    pub snapshot_sequence: u64,
+    pub control_sequence: u64,
+    pub acknowledged_at_utc: UtcTimestamp,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AutomationFeedProjection {
@@ -937,6 +1005,10 @@ pub struct AutomationAccountRiskProjection {
     pub effective_loss: AutomationEffectiveLossProjection,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activation_reference: Option<AutomationLiveActivationReferenceView>,
+    /// Acknowledged external cash flows applied to the activation reference and,
+    /// while the latest account read does not reconcile, its unexplained part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_account_flow: Option<AutomationExternalAccountFlowProjection>,
     pub feed: AutomationFeedProjection,
     pub capabilities: AutomationCapabilities,
     pub mock_assumptions: Option<AutomationMockAssumptions>,
@@ -995,6 +1067,8 @@ pub struct AutomationSessionCommandResponse {
     /// Detailed stop execution report populated when stopping a session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_report: Option<AutomationSessionStopReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_flow_acknowledgement: Option<AutomationAccountFlowAcknowledgementView>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
