@@ -293,6 +293,7 @@ fn a_source_gap_during_restart_replay_keeps_the_restart_cause() -> Result<(), La
 fn a_recovery_cause_never_combines_onto_a_session_held_for_another_reason() -> Result<(), LabError>
 {
     const ACCOUNT_FLOW: &str = "LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION";
+    const RESTART: &str = "PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK";
     let root = std::env::temp_dir().join(format!(
         "sky-backcraft-recovery-held-{}-{}",
         std::process::id(),
@@ -340,7 +341,6 @@ fn a_recovery_cause_never_combines_onto_a_session_held_for_another_reason() -> R
 
         // The restart reason passed onto itself stays one reason, not
         // "X: after X".
-        const RESTART: &str = "PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK";
         store
             .connection
             .execute(
