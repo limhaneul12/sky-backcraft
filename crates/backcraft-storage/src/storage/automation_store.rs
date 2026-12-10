@@ -2295,9 +2295,10 @@ impl Store {
     /// ledger holds. It is not comparable while an own order on the account
     /// is in flight (sent without a final venue state: `SUBMITTED_UNKNOWN`,
     /// `OPEN`, `PARTIALLY_FILLED` or `NEEDS_RECONCILIATION`), or when an own
-    /// fill, fee accrual or starting baseline has an effect time in or after
-    /// the whole second the read was requested in. Such a read is not
-    /// recorded and changes no session: no fence and no release.
+    /// fill, fee accrual, day baseline, activation reference or flow
+    /// acknowledgement was recorded, on the local clock, in or after the whole
+    /// second the read was requested in. Such a read is not recorded and
+    /// changes no session: no fence and no release.
     ///
     /// Not comparable is bounded. Once the account's last recorded read is
     /// older than the smallest `max_balance_age_seconds` of its RUNNING or
@@ -7931,21 +7932,37 @@ fn account_read_not_comparable(
     if in_flight {
         return Ok(Some(NotComparableCause::OwnOrdersInFlight));
     }
-    // Venue fill clocks have whole-second precision: an effect in the second
-    // the request was sent may postdate the read, so it counts as after it.
+    // Each own effect is judged by when this process recorded it, on the same
+    // local clock as the request start, never by a venue clock: an effect
+    // recorded before the request was sent happened before the venue computed
+    // the read. Stored times are truncated to whole seconds, so an effect
+    // recorded in the request's second counts as after it.
+    //
+    // Local recording times: a fill's `created_at_utc`, a fee accrual's
+    // `observed_at_utc`, a day baseline record's `created_at_utc`, the
+    // activation reference's `created_at_utc` (its read's arrival) and an
+    // acknowledgement's `acknowledged_at_utc` (its read's arrival). A day row
+    // without a baseline record has only its reference time; it gets one
+    // extra second of margin.
     let requested_second = request.requested_at.0.timestamp();
     let effect_after: bool = transaction
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM automation_fills f JOIN automation_orders o \
                USING(client_identifier) WHERE o.account_identity=?1 \
-               AND unixepoch(f.trade_time_utc)>=?2) \
+               AND unixepoch(f.created_at_utc)>=?2) \
              OR EXISTS(SELECT 1 FROM automation_fee_accruals f JOIN automation_orders o \
                USING(client_identifier) WHERE o.account_identity=?1 \
                AND unixepoch(f.observed_at_utc)>=?2) \
-             OR EXISTS(SELECT 1 FROM automation_account_days WHERE account_identity=?1 \
-               AND unixepoch(created_at_utc)>=?2) \
+             OR EXISTS(SELECT 1 FROM automation_account_day_baselines \
+               WHERE account_identity=?1 AND unixepoch(created_at_utc)>=?2) \
+             OR EXISTS(SELECT 1 FROM automation_account_days d WHERE d.account_identity=?1 \
+               AND NOT EXISTS(SELECT 1 FROM automation_account_day_baselines b \
+                 WHERE b.account_identity=d.account_identity AND b.day_utc=d.day_utc) \
+               AND unixepoch(d.created_at_utc)+1>=?2) \
              OR EXISTS(SELECT 1 FROM automation_live_activation_references \
-               WHERE account_identity=?1 AND unixepoch(reference_observed_at_utc)>=?2)",
+               WHERE account_identity=?1 AND unixepoch(created_at_utc)>=?2) \
+             OR EXISTS(SELECT 1 FROM automation_account_flow_acknowledgements \
+               WHERE account_identity=?1 AND unixepoch(acknowledged_at_utc)>=?2)",
             params![account, requested_second],
             |row| row.get(0),
         )

@@ -940,6 +940,56 @@ fn a_paused_session_keeps_its_order_readback_reason_while_reads_are_not_comparab
     Ok(())
 }
 
+/// An own fill is judged by when this process recorded it, not by the
+/// venue's trade clock. With the venue clock behind ours the fill is stamped
+/// before the read was requested although it was recorded after; the read,
+/// computed before the fill, is not comparable. (Before, the venue stamp made
+/// it comparable and the session was fenced for its own fill.)
+#[test]
+fn an_own_fill_is_judged_by_its_local_recording_time_not_the_venue_clock() -> Result<(), LabError> {
+    let mut fixture = Fixture::new("venue-clock", &[krw(100_000)], None)?;
+    let order = fixture.admit_entry(5, "venue-clock-entry")?;
+    let identifier = order.client_identifier.as_str().to_owned();
+    let venue_time = fixture.at(2).to_rfc3339();
+    let recorded = fixture.at(9).to_rfc3339();
+    fixture
+        .store
+        .connection
+        .execute_batch(&format!(
+            "UPDATE automation_orders SET state='FILLED',executed_volume='500',remaining_volume='0',\
+                 paid_fee_krw='0',remaining_fee_krw='0',trades_count=1,updated_at_utc='{recorded}' \
+               WHERE client_identifier='{identifier}';
+             UPDATE automation_risk_reservations SET state='RELEASED',released_at_utc='{recorded}' \
+               WHERE client_identifier='{identifier}';
+             UPDATE automation_intents SET state='ORDER_RECONCILED' \
+               WHERE intent_id=(SELECT intent_id FROM automation_orders WHERE client_identifier='{identifier}');
+             INSERT INTO automation_fills(trade_uuid,client_identifier,session_id,market,side,price_krw,\
+                 volume,funds_krw,trade_time_utc,source_digest,created_at_utc) \
+               VALUES ('venue-clock-fill','{identifier}','{session}','KRW-BTC','BID','10','500','5000',\
+                       '{venue_time}','fixture','{recorded}');",
+            session = fixture.session.as_str(),
+        ))
+        .map_err(sql_error)?;
+    // Requested at 8, before the fill was recorded at 9; computed without it.
+    assert_eq!(
+        fixture.read_requested(8, 10, &[krw(100_000)], false)?,
+        AccountReadOutcome::NotComparable {
+            diverges: true,
+            own_orders_in_flight: false,
+        }
+    );
+    assert_eq!(fixture.view(10)?.state, AutomationSessionState::Running);
+    // Requested after the fill's recorded second: it reflects the fill.
+    assert_eq!(
+        fixture.read(10, &[coin("BTC", 500), krw(95_000)])?,
+        AccountReadOutcome::Recorded
+    );
+    let running = fixture.view(10)?;
+    assert_eq!(running.state, AutomationSessionState::Running);
+    assert_eq!(running.recovery_reason, None);
+    Ok(())
+}
+
 #[test]
 fn a_restart_keeps_no_not_comparable_read_as_agreement() -> Result<(), LabError> {
     let mut fixture = Fixture::new("restart", &[krw(100_000)], None)?;
