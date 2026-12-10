@@ -895,6 +895,51 @@ fn an_unconfirmed_own_order_past_the_bound_does_not_hide_a_deposit() -> Result<(
     Ok(())
 }
 
+/// A PAUSED session waiting on an order readback keeps that reason while the
+/// account's reads are not comparable, and past the bound when they match.
+/// (Before the bound compared reads, past it the read fenced the session with
+/// the account flow reason and a later matching read left it PAUSED with no
+/// reason, so the order readback no longer selected it.)
+#[test]
+fn a_paused_session_keeps_its_order_readback_reason_while_reads_are_not_comparable()
+-> Result<(), LabError> {
+    const ORDER_READBACK: &str = "ORDER_READBACK_REQUIRED";
+    let mut fixture = Fixture::new("paused-readback", &[krw(100_000)], None)?;
+    fixture.order_in_state(5, "paused-readback-entry", "NEEDS_RECONCILIATION")?;
+    fixture
+        .store
+        .connection
+        .execute(
+            "UPDATE automation_sessions SET state='PAUSED',recovery_reason=?1 WHERE session_id=?2",
+            params![ORDER_READBACK, fixture.session.as_str()],
+        )
+        .map_err(sql_error)?;
+    let bound = i64::from(baseline_test_risk_policy()?.max_balance_age_seconds);
+    let held = |fixture: &Fixture, seconds: i64| -> Result<(), LabError> {
+        let view = fixture.view(seconds)?;
+        assert_eq!(view.state, AutomationSessionState::Paused, "at {seconds}");
+        assert_eq!(
+            view.recovery_reason.as_deref(),
+            Some(ORDER_READBACK),
+            "at {seconds}"
+        );
+        Ok(())
+    };
+    assert!(matches!(
+        fixture.read(10, &[krw(150_000)])?,
+        AccountReadOutcome::NotComparable { .. }
+    ));
+    held(&fixture, 10)?;
+    for seconds in [bound + 1, 2 * bound + 5] {
+        assert_eq!(
+            fixture.read(seconds, &[krw(100_000)])?,
+            AccountReadOutcome::Recorded
+        );
+        held(&fixture, seconds)?;
+    }
+    Ok(())
+}
+
 #[test]
 fn a_restart_keeps_no_not_comparable_read_as_agreement() -> Result<(), LabError> {
     let mut fixture = Fixture::new("restart", &[krw(100_000)], None)?;
