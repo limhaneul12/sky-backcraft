@@ -133,7 +133,7 @@ async fn cli_exposure_cannot_call_private_tools_or_read_automation_analysis()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let root =
-        std::env::temp_dir().join(format!("spot-lab-mcp-cli-{}-{nonce}", std::process::id()));
+        std::env::temp_dir().join(format!("backcraft-mcp-cli-{}-{nonce}", std::process::id()));
     std::fs::create_dir(&root)?;
     let owner = DatabaseOwner::open(root.clone())?;
     let upbit = UpbitClient::new(crate::TEST_UPBIT_USER_AGENT)?;
@@ -256,7 +256,7 @@ async fn authoring_tools_are_unlisted_and_unroutable_on_public_exposures()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "spot-lab-mcp-authoring-{}-{nonce}",
+        "backcraft-mcp-authoring-{}-{nonce}",
         std::process::id()
     ));
     std::fs::create_dir(&root)?;

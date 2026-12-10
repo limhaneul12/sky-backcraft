@@ -1651,7 +1651,7 @@ impl TestRoot {
     fn new(label: &str) -> io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let path = std::env::temp_dir().join(format!(
-            "spot-lab-public-ws-{label}-{}-{}",
+            "backcraft-public-ws-{label}-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));

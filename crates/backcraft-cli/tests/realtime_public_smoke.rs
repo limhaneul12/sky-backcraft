@@ -1,11 +1,11 @@
 //! Explicit public-provider smoke; ordinary CI remains hermetic.
 
+use backcraft_cli::contracts::{CandleInterval, LabError, MarketId, ProbeCount};
 use backcraft_market::market_data::UpbitClient;
 use backcraft_runtime::realtime::{
     PublicMarketFeed, PublicMarketFeedConfig, PublicMarketSubscription,
 };
 use backcraft_storage::storage::owner::DatabaseOwner;
-use spot_lab::contracts::{CandleInterval, LabError, MarketId, ProbeCount};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[test]
@@ -26,7 +26,7 @@ fn production_public_feed_receives_bootstraps_and_joins() -> Result<(), Box<dyn 
         .build()?;
     let outcome = runtime.block_on(async {
     let (feed, owner) = PublicMarketFeed::start(
-        UpbitClient::new(spot_lab::identity::UPBIT_PUBLIC_USER_AGENT)?,
+        UpbitClient::new(backcraft_cli::identity::UPBIT_PUBLIC_USER_AGENT)?,
         database.handle(),
         PublicMarketFeedConfig::upbit_production()?,
     )?;

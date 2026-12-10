@@ -221,7 +221,7 @@ fn saved_decision_analysis_mcp_workflow_preserves_both_source_families()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "spot-lab-decision-analysis-mcp-{}-{nonce}",
+        "backcraft-decision-analysis-mcp-{}-{nonce}",
         std::process::id()
     ));
     std::fs::create_dir(&root)?;
@@ -726,7 +726,7 @@ fn ledger_projection_preserves_page_metadata_cost_units_and_open_exit()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "spot-lab-projection-{}-{nonce}",
+        "backcraft-projection-{}-{nonce}",
         std::process::id()
     ));
     let store = backcraft_storage::storage::Store::open(&root)?;
@@ -796,7 +796,7 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
-    let root = std::env::temp_dir().join(format!("spot-lab-mcp-{}-{nonce}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("backcraft-mcp-{}-{nonce}", std::process::id()));
     std::fs::create_dir(&root)?;
     let database = backcraft_storage::storage::owner::DatabaseOwner::open(root.clone())?;
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1763,7 +1763,7 @@ fn public_no_auth_blocks_mutations_and_permits_reads() -> Result<(), Box<dyn std
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "spot-lab-mcp-noauth-{}-{nonce}",
+        "backcraft-mcp-noauth-{}-{nonce}",
         std::process::id()
     ));
     std::fs::create_dir(&root)?;
@@ -2078,7 +2078,7 @@ fn paper_query_diagnostics_correlate_and_redact_over_http() -> Result<(), Box<dy
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "spot-lab-paper-query-diagnostics-{}-{nonce}",
+        "backcraft-paper-query-diagnostics-{}-{nonce}",
         std::process::id()
     ));
     std::fs::create_dir(&root)?;
@@ -2392,7 +2392,7 @@ fn actionable_error_hint_attaches_to_mcp_tool_error_structured_content()
 fn compile_preview_and_actionable_error_hint_work_over_mcp()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!(
-        "spot-lab-mcp-compile-preview-{}-{}",
+        "backcraft-mcp-compile-preview-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?

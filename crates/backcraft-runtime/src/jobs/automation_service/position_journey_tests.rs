@@ -251,7 +251,7 @@ impl Desk {
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "spot-lab-position-journey-{label}-{}-{nonce}",
+            "backcraft-position-journey-{label}-{}-{nonce}",
             std::process::id()
         ));
         std::fs::create_dir(&root)?;
@@ -795,7 +795,7 @@ async fn the_public_feed_confirms_a_one_minute_hole_and_the_session_steps_across
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "spot-lab-position-journey-real-feed-{}-{nonce}",
+        "backcraft-position-journey-real-feed-{}-{nonce}",
         std::process::id()
     ));
     std::fs::create_dir(&root)?;

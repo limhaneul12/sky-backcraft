@@ -1,12 +1,12 @@
 //! Shared fixtures for hermetic integration tests.
 //! Strictly hermetic: no live network, no live orders, isolated SQLite storage.
 
-use chrono::DateTime;
-use rust_decimal::Decimal;
-use spot_lab::contracts::{
+use backcraft_cli::contracts::{
     AssetQuantity, CandleInterval, CandleObservation, CandleRecord, ContentHash, LabError,
     MarketId, ObservationId, PriceKrw, QuoteAmount, UtcTimestamp,
 };
+use chrono::DateTime;
+use rust_decimal::Decimal;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -40,7 +40,7 @@ const E2E_BINARY_ENV: &str = "BACKCRAFT_E2E_BINARY";
 /// The binary under test: the production build `cargo xtask test` passes in
 /// `BACKCRAFT_E2E_BINARY`, else the one Cargo built for this test run (which has
 /// the dev-dependency `test-support` features unified in).
-pub fn spot_lab_binary() -> std::ffi::OsString {
+pub fn backcraft_binary() -> std::ffi::OsString {
     std::env::var_os(E2E_BINARY_ENV).unwrap_or_else(|| env!("CARGO_BIN_EXE_backcraft").into())
 }
 
@@ -70,8 +70,8 @@ pub fn ts(secs: i64) -> Result<UtcTimestamp, LabError> {
 }
 
 pub fn replay_spec(
-    range: spot_lab::contracts::UtcRange,
-) -> Result<spot_lab::contracts::ExperimentSpec, LabError> {
+    range: backcraft_cli::contracts::UtcRange,
+) -> Result<backcraft_cli::contracts::ExperimentSpec, LabError> {
     Ok(serde_json::from_value(serde_json::json!({
         "schema_version": "1.0",
         "dataset_ids": ["dataset-segment-test"],
@@ -103,13 +103,13 @@ pub fn replay_spec(
 
 pub fn segmented_replay_fixture() -> Result<
     (
-        spot_lab::contracts::ResolvedPlan,
-        spot_lab::contracts::DatasetSnapshot,
-        spot_lab::contracts::RunId,
+        backcraft_cli::contracts::ResolvedPlan,
+        backcraft_cli::contracts::DatasetSnapshot,
+        backcraft_cli::contracts::RunId,
     ),
     LabError,
 > {
-    use spot_lab::contracts::{
+    use backcraft_cli::contracts::{
         CollectRequest, DatasetManifest, DatasetSnapshot, DatasetStatus, MarketDataOrigin,
         RequestId, RunId, UtcRange,
     };

@@ -1041,7 +1041,7 @@ fn mtf_buy_rules_revision() -> FrozenPolicyRevision {
 fn first_owner_batch_uses_prestart_h1_source_for_first_m1_rules_decision()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!(
-        "spot-lab-paper-mtf-owner-bootstrap-{}-{}",
+        "backcraft-paper-mtf-owner-bootstrap-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
@@ -1175,7 +1175,7 @@ fn first_owner_batch_uses_prestart_h1_source_for_first_m1_rules_decision()
 fn first_fresh_database_owner_batch_bootstraps_s1_before_post_start_evaluation()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!(
-        "spot-lab-paper-fresh-bootstrap-{}-{}",
+        "backcraft-paper-fresh-bootstrap-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
@@ -1346,7 +1346,7 @@ fn paper_store_lifecycle_cas_idempotency_pause_resume_stop_and_delete_protection
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "spot-lab-paper-store-{}-{nonce}",
+        "backcraft-paper-store-{}-{nonce}",
         std::process::id()
     ));
     let mut store = crate::storage::Store::open(&root)?;
@@ -2579,7 +2579,7 @@ fn export_p13_paper_fixture(
     as_of: UtcTimestamp,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let source_root = std::env::temp_dir().join(format!(
-        "spot-lab-p13-fixture-source-{}-{}",
+        "backcraft-p13-fixture-source-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?

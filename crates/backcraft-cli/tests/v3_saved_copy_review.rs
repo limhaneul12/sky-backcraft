@@ -1,10 +1,10 @@
 //! Opt-in acceptance on a fenced backup, never on the original runtime root.
 
-use backcraft_storage::storage::Store;
-use rusqlite::OpenFlags;
-use spot_lab::contracts::{
+use backcraft_cli::contracts::{
     ContentHash, PaperReviewSelection, PaperSessionId, PolicyDefinition, PolicyRevisionRef,
 };
+use backcraft_storage::storage::Store;
+use rusqlite::OpenFlags;
 use std::io::Write;
 use std::os::unix::fs::MetadataExt;
 
@@ -93,14 +93,14 @@ fn saved_copy_policy_identity_and_passive_audits() -> Result<(), Box<dyn std::er
         "paper-session-83af0a9b150da971ee2a4616b8e821c5e981f6b88d7d756469f7ccc5f57bc555",
     )?;
     let session_projection =
-        store.paper_get_session(&session, spot_lab::contracts::UtcTimestamp::now())?;
+        store.paper_get_session(&session, backcraft_cli::contracts::UtcTimestamp::now())?;
     assert!(
         session_projection
             .session
             .markets
             .iter()
             .all(|market| market.verification.status
-                != spot_lab::contracts::PaperVerificationStatus::Fail)
+                != backcraft_cli::contracts::PaperVerificationStatus::Fail)
     );
     let mut reviews = Vec::new();
     for event_sequence in [1108, 1109, 1110] {

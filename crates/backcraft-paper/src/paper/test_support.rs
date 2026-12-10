@@ -317,7 +317,7 @@ impl PaperFeedTestRoot {
             .map_err(std::io::Error::other)?
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "spot-lab-paper-feed-recovery-{}-{nonce}",
+            "backcraft-paper-feed-recovery-{}-{nonce}",
             std::process::id()
         ));
         std::fs::create_dir(&root)?;

@@ -51,7 +51,7 @@ const PROXY_VARIABLES: [&str; 8] = [
 const DATA_ROOT_ENV: &str = "BACKCRAFT_DATA_ROOT";
 /// `HOME` for thin-client children, so the desktop-root fallback never reaches
 /// the real `~/Library/Application Support/Sky Backcraft/research`.
-const ISOLATED_HOME: &str = "/nonexistent/spot-lab-cli-test-home";
+const ISOLATED_HOME: &str = "/nonexistent/backcraft-cli-test-home";
 /// Authoring/maintenance tools that only the desktop and CLI lanes serve.
 const CLI_ONLY_TOOLS: [&str; 11] = [
     "collection_schedule",
@@ -76,7 +76,7 @@ impl Workspace {
     fn new(label: &str) -> Result<Self, Box<dyn Error>> {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "spot-lab-cli-e2e-{label}-{}-{}-{nonce}",
+            "backcraft-cli-e2e-{label}-{}-{}-{nonce}",
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));

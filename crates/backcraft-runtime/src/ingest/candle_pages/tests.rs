@@ -55,7 +55,7 @@ fn rejected_response_preserves_raw_bytes() -> Result<(), Box<dyn std::error::Err
     ];
     for (index, (status, body, expected)) in cases.into_iter().enumerate() {
         let root = TestDirectory(
-            std::env::temp_dir().join(format!("spot-lab-raw-{}-{index}", std::process::id())),
+            std::env::temp_dir().join(format!("backcraft-raw-{}-{index}", std::process::id())),
         );
         std::fs::create_dir(&root.0)?;
         let owner = DatabaseOwner::open(root.0.clone())?;

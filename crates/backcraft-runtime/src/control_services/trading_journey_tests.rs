@@ -46,7 +46,7 @@ fn trading_control_is_fail_closed_durable_and_idempotent() -> Result<(), Box<dyn
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let root =
-        std::env::temp_dir().join(format!("spot-lab-control-{}-{nonce}", std::process::id()));
+        std::env::temp_dir().join(format!("backcraft-control-{}-{nonce}", std::process::id()));
     std::fs::create_dir_all(&root)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -168,7 +168,7 @@ fn cancelled_emergency_reply_still_commits_and_blocks_execution()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "spot-lab-control-cancel-{}-{nonce}",
+        "backcraft-control-cancel-{}-{nonce}",
         std::process::id()
     ));
     std::fs::create_dir_all(&root)?;
@@ -269,7 +269,7 @@ fn isolated_mock_control_exercises_approval_and_transitions()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "spot-lab-control-mock-{}-{nonce}",
+        "backcraft-control-mock-{}-{nonce}",
         std::process::id()
     ));
     std::fs::create_dir_all(&root)?;

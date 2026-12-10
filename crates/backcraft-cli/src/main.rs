@@ -1,5 +1,9 @@
 //! Typed local CLI and owned runtime composition for public-data research.
 
+use backcraft_cli::contracts::{
+    CandleInterval, CandleRecord, CollectRequest, DatasetStatus, LabError, MarketId, ProbeCount,
+    ProbeReport, UtcTimestamp,
+};
 use backcraft_interface::mcp::{self, LabMcpService};
 use backcraft_interface::realtime_events::{
     MAX_REALTIME_EVENT_CLIENTS, RealtimeEventAuthorization, RealtimeEventTasks, RealtimeEvents,
@@ -7,10 +11,6 @@ use backcraft_interface::realtime_events::{
 };
 use backcraft_market::market_data::UpbitClient;
 use backcraft_storage::storage::owner::{DatabaseHandle, DatabaseOwner};
-use spot_lab::contracts::{
-    CandleInterval, CandleRecord, CollectRequest, DatasetStatus, LabError, MarketId, ProbeCount,
-    ProbeReport, UtcTimestamp,
-};
 
 use backcraft_interface::observability::{LifecyclePhase, record_lifecycle_phase};
 use std::collections::HashSet;
@@ -35,11 +35,13 @@ fn main() {
         .install_default()
         .map_err(|_| LabError::Internal("TLS provider was already installed before startup".into()))
         .and_then(|()| {
-            backcraft_runtime::jobs::install_build_identity(&spot_lab::identity::BUILD_IDENTITY)
+            backcraft_runtime::jobs::install_build_identity(
+                &backcraft_cli::identity::BUILD_IDENTITY,
+            )
         })
-        .and_then(
-            |()| backcraft_interface::install_server_build(spot_lab::identity::server_build()),
-        )
+        .and_then(|()| {
+            backcraft_interface::install_server_build(backcraft_cli::identity::server_build())
+        })
         .and_then(|()| dispatch(&args));
     if let Err(error) = outcome {
         eprintln!("backcraft: {error}");
@@ -67,7 +69,7 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
                 &flag_value(&args[1..], "--interval").unwrap_or_else(|| "h1".into()),
             )?;
             let count = parse_count(&args[1..])?;
-            let client = UpbitClient::new(spot_lab::identity::UPBIT_PUBLIC_USER_AGENT)?;
+            let client = UpbitClient::new(backcraft_cli::identity::UPBIT_PUBLIC_USER_AGENT)?;
             let owner = if flag_flag(&args[1..], "--no-save") {
                 None
             } else {
@@ -85,7 +87,7 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
             let request: CollectRequest = read_config(&path)?;
             request.validate(UtcTimestamp::now())?;
             let owner = DatabaseOwner::open(data_root(&args[1..]))?;
-            let client = UpbitClient::new(spot_lab::identity::UPBIT_PUBLIC_USER_AGENT)?;
+            let client = UpbitClient::new(backcraft_cli::identity::UPBIT_PUBLIC_USER_AGENT)?;
             let result = runtime()?.block_on(async {
                 let cancellation = tokio_util::sync::CancellationToken::new();
                 let snapshot = backcraft_runtime::ingest::collect(
@@ -141,7 +143,7 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
             let path = flag_value(&args[1..], "--request").ok_or_else(|| {
                 LabError::InvalidConfig("daily-debrief-receipt requires --request".into())
             })?;
-            let receipt: spot_lab::contracts::AlexandriaDebriefReceipt = read_config(&path)?;
+            let receipt: backcraft_cli::contracts::AlexandriaDebriefReceipt = read_config(&path)?;
             receipt.validate()?;
             let owner = DatabaseOwner::open(data_root(&args[1..]))?;
             let result = owner
@@ -163,8 +165,8 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
             let command = parse_local_request(&args[0], &path)?;
             let root = data_root(&args[1..]);
             let owner = DatabaseOwner::open(root.clone())?;
-            let upbit = UpbitClient::new(spot_lab::identity::UPBIT_PUBLIC_USER_AGENT)?;
-            let revision = spot_lab::identity::build_git_revision();
+            let upbit = UpbitClient::new(backcraft_cli::identity::UPBIT_PUBLIC_USER_AGENT)?;
+            let revision = backcraft_cli::identity::build_git_revision();
             let result = runtime()?.block_on(run_local_request(
                 command,
                 owner.handle(),
@@ -192,8 +194,8 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
                 })
             };
             let directory = PathBuf::from(required("--directory")?);
-            let baseline = spot_lab::contracts::ModelId::new(required("--baseline")?)?;
-            let shadow = spot_lab::contracts::ModelId::new(required("--shadow")?)?;
+            let baseline = backcraft_cli::contracts::ModelId::new(required("--baseline")?)?;
+            let shadow = backcraft_cli::contracts::ModelId::new(required("--shadow")?)?;
             let package = backcraft_reporting::reporting::read_export_package(&directory)?;
             print_json(
                 &backcraft_reporting::reporting::comparison::compare_shadow_models(
@@ -224,7 +226,7 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
             print_json(
                 &backcraft_reporting::reporting::export::reproduction::reproduction_package(
                     std::path::Path::new(&path),
-                    &spot_lab::identity::BUILD_IDENTITY,
+                    &backcraft_cli::identity::BUILD_IDENTITY,
                 )?,
             )
         }
@@ -238,13 +240,13 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
             let report = if args[0] == "replay-export" {
                 backcraft_reporting::replay::replay_package(
                     &package,
-                    &spot_lab::identity::BUILD_IDENTITY,
+                    &backcraft_cli::identity::BUILD_IDENTITY,
                 )?
             } else {
                 package.validation
             };
             print_json(&report)?;
-            if report.status != spot_lab::contracts::ValidationStatus::Pass {
+            if report.status != backcraft_cli::contracts::ValidationStatus::Pass {
                 return Err(LabError::AccountingInvariant(report.findings.join("; ")));
             }
             Ok(())
@@ -267,7 +269,7 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
             let result = owner
                 .handle()
                 .call_blocking("reseed_builtin_policies", move |store| {
-                    let builtins = spot_lab::contracts::builtin_policy_definitions()?;
+                    let builtins = backcraft_cli::contracts::builtin_policy_definitions()?;
                     store.seed_builtin_policies(&builtins, UtcTimestamp::now())?;
                     serde_json::to_value(store.list_policies(None, 100)?).map_err(LabError::from)
                 })
@@ -293,7 +295,7 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
                 &[],
                 &[],
             )?;
-            let id = spot_lab::contracts::DatasetId::new(
+            let id = backcraft_cli::contracts::DatasetId::new(
                 flag_value(&args[1..], "--source").ok_or_else(|| {
                     LabError::InvalidConfig("derive-dataset requires --source <dataset-id>".into())
                 })?,
@@ -346,8 +348,8 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
             )?;
             let config = McpServeConfig::parse(&args[1..])?;
             prepare_server_root(&config)?;
-            let upbit = UpbitClient::new(spot_lab::identity::UPBIT_PUBLIC_USER_AGENT)?;
-            let git_revision = spot_lab::identity::build_git_revision();
+            let upbit = UpbitClient::new(backcraft_cli::identity::UPBIT_PUBLIC_USER_AGENT)?;
+            let git_revision = backcraft_cli::identity::build_git_revision();
             let owner = DatabaseOwner::open_with_live_order_control(
                 config.data_root.clone(),
                 config.live_order_control,
@@ -385,7 +387,7 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
 }
 
 fn run_policy_command(args: &[String]) -> Result<(), LabError> {
-    use spot_lab::contracts::{HistoryQuery, PolicyQuery, PolicyWrite};
+    use backcraft_cli::contracts::{HistoryQuery, PolicyQuery, PolicyWrite};
     enum Request {
         Write(Box<PolicyWrite>),
         Query(PolicyQuery),
@@ -446,13 +448,13 @@ fn run_policy_command(args: &[String]) -> Result<(), LabError> {
 }
 
 enum ResearchCommand {
-    Suite(spot_lab::contracts::ResearchSuiteAction),
-    Schedule(spot_lab::contracts::CollectionScheduleAction),
-    Maintenance(spot_lab::contracts::StorageMaintenanceAction),
+    Suite(backcraft_cli::contracts::ResearchSuiteAction),
+    Schedule(backcraft_cli::contracts::CollectionScheduleAction),
+    Maintenance(backcraft_cli::contracts::StorageMaintenanceAction),
 }
 
 fn parse_research_command(args: &[String]) -> Result<(ResearchCommand, bool), LabError> {
-    use spot_lab::contracts::{
+    use backcraft_cli::contracts::{
         CollectionScheduleAction, ResearchSuiteAction, StorageMaintenanceAction,
         validate_research_page,
     };
@@ -538,9 +540,9 @@ fn parse_research_command(args: &[String]) -> Result<(ResearchCommand, bool), La
 
 fn write_policy_cli(
     store: &mut backcraft_storage::storage::Store,
-    write: spot_lab::contracts::PolicyWrite,
+    write: backcraft_cli::contracts::PolicyWrite,
 ) -> Result<serde_json::Value, LabError> {
-    use spot_lab::contracts::PolicyWrite;
+    use backcraft_cli::contracts::PolicyWrite;
     let now = UtcTimestamp::now();
     match write {
         PolicyWrite::Sweep {
@@ -564,7 +566,7 @@ fn write_policy_cli(
             research,
             ..
         } => Ok(serde_json::to_value(
-            spot_lab::contracts::preflight_parameter_sweep(
+            backcraft_cli::contracts::preflight_parameter_sweep(
                 family,
                 &template,
                 &mode,
@@ -593,13 +595,13 @@ fn run_research_command(args: &[String]) -> Result<(), LabError> {
                 "validated wait request was not a research suite".into(),
             ));
         };
-        let upbit = UpbitClient::new(spot_lab::identity::UPBIT_PUBLIC_USER_AGENT)?;
+        let upbit = UpbitClient::new(backcraft_cli::identity::UPBIT_PUBLIC_USER_AGENT)?;
         runtime()?.block_on(run_waiting_suite(
             action,
             owner.handle(),
             upbit,
             root,
-            spot_lab::identity::build_git_revision(),
+            backcraft_cli::identity::build_git_revision(),
         ))
     } else {
         runtime()?.block_on(run_offline_research_command(request, owner.handle()))
@@ -608,13 +610,13 @@ fn run_research_command(args: &[String]) -> Result<(), LabError> {
 }
 
 async fn run_waiting_suite(
-    action: spot_lab::contracts::ResearchSuiteAction,
+    action: backcraft_cli::contracts::ResearchSuiteAction,
     database: DatabaseHandle,
     upbit: UpbitClient,
     root: PathBuf,
     revision: Option<String>,
 ) -> Result<(), LabError> {
-    use spot_lab::contracts::ResearchSuiteAction;
+    use backcraft_cli::contracts::ResearchSuiteAction;
 
     let runtime =
         backcraft_runtime::jobs::JobRuntime::start(database, upbit, root, revision).await?;
@@ -625,7 +627,7 @@ async fn run_waiting_suite(
             .get("id")
             .and_then(serde_json::Value::as_str)
             .ok_or_else(|| LabError::DataCorrupt("suite result omitted id".into()))?;
-        let suite_id = spot_lab::contracts::SuiteId::new(id)?;
+        let suite_id = backcraft_cli::contracts::SuiteId::new(id)?;
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(1900);
         while value.get("status").and_then(serde_json::Value::as_str) == Some("running") {
             if tokio::time::Instant::now() >= deadline {
@@ -664,10 +666,10 @@ async fn run_offline_research_command(
 }
 
 async fn run_offline_suite(
-    action: spot_lab::contracts::ResearchSuiteAction,
+    action: backcraft_cli::contracts::ResearchSuiteAction,
     database: &DatabaseHandle,
 ) -> Result<serde_json::Value, LabError> {
-    use spot_lab::contracts::ResearchSuiteAction;
+    use backcraft_cli::contracts::ResearchSuiteAction;
 
     match action {
         ResearchSuiteAction::Plan { request } => {
@@ -749,7 +751,7 @@ async fn run_offline_suite(
 }
 
 async fn create_offline_suite(
-    request: spot_lab::contracts::ResearchSuiteRequest,
+    request: backcraft_cli::contracts::ResearchSuiteRequest,
     database: &DatabaseHandle,
 ) -> Result<serde_json::Value, LabError> {
     let _verified_inputs =
@@ -783,10 +785,10 @@ async fn create_offline_suite(
 }
 
 async fn run_offline_schedule(
-    action: spot_lab::contracts::CollectionScheduleAction,
+    action: backcraft_cli::contracts::CollectionScheduleAction,
     database: &DatabaseHandle,
 ) -> Result<serde_json::Value, LabError> {
-    use spot_lab::contracts::CollectionScheduleAction;
+    use backcraft_cli::contracts::CollectionScheduleAction;
 
     match action {
         CollectionScheduleAction::Create { request } => {
@@ -864,10 +866,10 @@ async fn run_offline_schedule(
 }
 
 async fn run_offline_maintenance(
-    action: spot_lab::contracts::StorageMaintenanceAction,
+    action: backcraft_cli::contracts::StorageMaintenanceAction,
     database: &DatabaseHandle,
 ) -> Result<serde_json::Value, LabError> {
-    use spot_lab::contracts::{StorageMaintenanceAction, StorageMaintenanceResult};
+    use backcraft_cli::contracts::{StorageMaintenanceAction, StorageMaintenanceResult};
 
     let result = match action {
         StorageMaintenanceAction::Usage => {
@@ -962,12 +964,12 @@ async fn run_offline_maintenance(
 
 async fn read_offline_storage_growth(
     database: &DatabaseHandle,
-    earlier: Option<Box<spot_lab::contracts::StorageGrowthSample>>,
-) -> Result<spot_lab::contracts::StorageMaintenanceResult, LabError> {
+    earlier: Option<Box<backcraft_cli::contracts::StorageGrowthSample>>,
+) -> Result<backcraft_cli::contracts::StorageMaintenanceResult, LabError> {
     database
         .call("storage_growth_cli", move |store| {
             let observation = store.storage_growth(earlier.as_deref(), UtcTimestamp::now())?;
-            Ok(spot_lab::contracts::StorageMaintenanceResult::Growth {
+            Ok(backcraft_cli::contracts::StorageMaintenanceResult::Growth {
                 observation: Box::new(observation),
             })
         })
@@ -975,10 +977,10 @@ async fn read_offline_storage_growth(
 }
 
 enum LocalRequest {
-    Plan(Box<spot_lab::contracts::PlanRequest>),
-    Job(spot_lab::contracts::JobSubmission),
-    Control(spot_lab::contracts::JobControl),
-    Evidence(spot_lab::contracts::EvidenceImport),
+    Plan(Box<backcraft_cli::contracts::PlanRequest>),
+    Job(backcraft_cli::contracts::JobSubmission),
+    Control(backcraft_cli::contracts::JobControl),
+    Evidence(backcraft_cli::contracts::EvidenceImport),
 }
 
 fn parse_local_request(command: &str, path: &str) -> Result<LocalRequest, LabError> {
@@ -1006,7 +1008,7 @@ async fn run_local_request(
     revision: Option<String>,
     wait: bool,
 ) -> Result<(), LabError> {
-    use spot_lab::contracts::{AttemptState, JobControl};
+    use backcraft_cli::contracts::{AttemptState, JobControl};
     match request {
         LocalRequest::Plan(request) => {
             print_json(&backcraft_runtime::plan_preparation::prepare(&database, *request).await?)
@@ -1419,7 +1421,7 @@ fn read_bounded_configuration(reader: impl std::io::Read) -> Result<Vec<u8>, Lab
 /// `call`, `tools` and `tool-schema`: thin clients of the server that owns the
 /// data root. They read only `<data-root>/.cli-endpoint.json`, never the database.
 fn run_cli_client_command(args: &[String]) -> Result<(), LabError> {
-    use spot_lab::cli_endpoint::client;
+    use backcraft_cli::cli_endpoint::client;
 
     let command = args[0].as_str();
     let (tool, options) = if command == "tools" {
@@ -1521,7 +1523,7 @@ fn cli_data_root(
     local: &std::path::Path,
     desktop: Option<PathBuf>,
 ) -> Result<PathBuf, LabError> {
-    use spot_lab::cli_endpoint::ENDPOINT_FILE_NAME;
+    use backcraft_cli::cli_endpoint::ENDPOINT_FILE_NAME;
     if let Some(flag) = flag {
         return Ok(PathBuf::from(flag));
     }
@@ -1553,7 +1555,7 @@ fn shadowed_desktop_root<'a>(
     local: &std::path::Path,
     desktop: Option<&'a std::path::Path>,
 ) -> Option<&'a std::path::Path> {
-    use spot_lab::cli_endpoint::ENDPOINT_FILE_NAME;
+    use backcraft_cli::cli_endpoint::ENDPOINT_FILE_NAME;
     let has_endpoint =
         |root: &std::path::Path| std::fs::symlink_metadata(root.join(ENDPOINT_FILE_NAME)).is_ok();
     desktop.filter(|desktop| has_endpoint(local) && has_endpoint(desktop))
@@ -2155,8 +2157,10 @@ async fn run_mcp_serve(
     );
     record_lifecycle_phase(LifecyclePhase::Drain, &state);
     // Every lane and the job runtime have joined; nothing can still scan the root.
-    let cli_endpoint_removed =
-        cli_endpoint_file.map_or(Ok(()), spot_lab::cli_endpoint::PublishedEndpoint::remove);
+    let cli_endpoint_removed = cli_endpoint_file.map_or(
+        Ok(()),
+        backcraft_cli::cli_endpoint::PublishedEndpoint::remove,
+    );
     server_result?;
     desktop_result?;
     cli_result?;
@@ -2294,7 +2298,7 @@ async fn bind_cli_endpoint(
     (
         tokio::net::TcpListener,
         u16,
-        spot_lab::cli_endpoint::PublishedEndpoint,
+        backcraft_cli::cli_endpoint::PublishedEndpoint,
     ),
     LabError,
 > {
@@ -2305,7 +2309,7 @@ async fn bind_cli_endpoint(
         .local_addr()
         .map_err(|error| LabError::Internal(format!("read CLI listener address: {error}")))?
         .port();
-    let published = spot_lab::cli_endpoint::PublishedEndpoint::publish(data_root, port)?;
+    let published = backcraft_cli::cli_endpoint::PublishedEndpoint::publish(data_root, port)?;
     Ok((tcp, port, published))
 }
 
@@ -2578,8 +2582,8 @@ fn build_public_mcp_and_oauth_routers(
                             if backcraft_interface::oauth::accepts_legacy_bearer(request.headers(), &secret) {
                                 next.run(request).await
                             } else {
-                                let diagnostic = spot_lab::contracts::McpDiagnosticError {
-                                    error_code: spot_lab::contracts::McpDiagnosticErrorCode::AuthenticationFailed,
+                                let diagnostic = backcraft_cli::contracts::McpDiagnosticError {
+                                    error_code: backcraft_cli::contracts::McpDiagnosticErrorCode::AuthenticationFailed,
                                     rfc_error: "invalid_token".into(),
                                     error_description: "Bearer token does not match server secret".into(),
                                     remediation: "Verify MCP bearer token secret configured in client environment.".into(),
@@ -3009,7 +3013,7 @@ async fn run_mcp_selfcheck(args: &[String]) -> Result<(), LabError> {
     CandleInterval::parse_code(&interval)?;
     let count = parse_count(args)?;
 
-    let client = spot_lab::cli_endpoint::client::connect(&url, None)
+    let client = backcraft_cli::cli_endpoint::client::connect(&url, None)
         .await
         .map_err(|error| LabError::NetworkUnavailable(format!("mcp initialize {url}: {error}")))?;
     let check = async {
@@ -3129,31 +3133,31 @@ fn run_schemas(args: &[String]) -> Result<(), LabError> {
         (
             "decision-analysis-query",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::DecisionAnalysisQuery
+                backcraft_cli::contracts::DecisionAnalysisQuery
             ))?,
         ),
         (
             "decision-analysis-response",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::DecisionAnalysisResponse
+                backcraft_cli::contracts::DecisionAnalysisResponse
             ))?,
         ),
         (
             "recorded-decision-explanation",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::RecordedDecisionExplanation
+                backcraft_cli::contracts::RecordedDecisionExplanation
             ))?,
         ),
         (
             "decision-preparation",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::DecisionPreparation
+                backcraft_cli::contracts::DecisionPreparation
             ))?,
         ),
         (
             "admission-deferred-fact",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::AdmissionDeferredFact
+                backcraft_cli::contracts::AdmissionDeferredFact
             ))?,
         ),
         (
@@ -3165,25 +3169,25 @@ fn run_schemas(args: &[String]) -> Result<(), LabError> {
         (
             "paper-review-query",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::PaperReviewQuery
+                backcraft_cli::contracts::PaperReviewQuery
             ))?,
         ),
         (
             "paper-decision-review",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::PaperDecisionReview
+                backcraft_cli::contracts::PaperDecisionReview
             ))?,
         ),
         (
             "paper-review-audit-response",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::PaperReviewAuditResponse
+                backcraft_cli::contracts::PaperReviewAuditResponse
             ))?,
         ),
         (
             "counterfactual-report",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::CounterfactualReport
+                backcraft_cli::contracts::CounterfactualReport
             ))?,
         ),
         (
@@ -3201,29 +3205,29 @@ fn run_schemas(args: &[String]) -> Result<(), LabError> {
         (
             "sweep-preflight-report",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::SweepPreflightReport
+                backcraft_cli::contracts::SweepPreflightReport
             ))?,
         ),
         (
             "schedule-recovery-state",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::ScheduleRecoveryState
+                backcraft_cli::contracts::ScheduleRecoveryState
             ))?,
         ),
         (
             "portfolio-result-summary",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::PortfolioProjection<
-                    spot_lab::contracts::PortfolioResultSummary,
+                backcraft_cli::contracts::PortfolioProjection<
+                    backcraft_cli::contracts::PortfolioResultSummary,
                 >
             ))?,
         ),
         (
             "portfolio-equity",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::PortfolioProjection<
-                    spot_lab::contracts::PortfolioProjectionPage<
-                        spot_lab::contracts::PortfolioEquityPoint,
+                backcraft_cli::contracts::PortfolioProjection<
+                    backcraft_cli::contracts::PortfolioProjectionPage<
+                        backcraft_cli::contracts::PortfolioEquityPoint,
                     >,
                 >
             ))?,
@@ -3231,9 +3235,9 @@ fn run_schemas(args: &[String]) -> Result<(), LabError> {
         (
             "portfolio-allocations",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::PortfolioProjection<
-                    spot_lab::contracts::PortfolioProjectionPage<
-                        spot_lab::contracts::PortfolioAllocationPoint,
+                backcraft_cli::contracts::PortfolioProjection<
+                    backcraft_cli::contracts::PortfolioProjectionPage<
+                        backcraft_cli::contracts::PortfolioAllocationPoint,
                     >,
                 >
             ))?,
@@ -3241,9 +3245,9 @@ fn run_schemas(args: &[String]) -> Result<(), LabError> {
         (
             "portfolio-rebalances",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::PortfolioProjection<
-                    spot_lab::contracts::PortfolioProjectionPage<
-                        spot_lab::contracts::PortfolioRebalancePoint,
+                backcraft_cli::contracts::PortfolioProjection<
+                    backcraft_cli::contracts::PortfolioProjectionPage<
+                        backcraft_cli::contracts::PortfolioRebalancePoint,
                     >,
                 >
             ))?,
@@ -3251,17 +3255,17 @@ fn run_schemas(args: &[String]) -> Result<(), LabError> {
         (
             "portfolio-contributions",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::PortfolioProjection<
-                    spot_lab::contracts::PortfolioContributions,
+                backcraft_cli::contracts::PortfolioProjection<
+                    backcraft_cli::contracts::PortfolioContributions,
                 >
             ))?,
         ),
         (
             "portfolio-regime-timeline",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::PortfolioProjection<
-                    spot_lab::contracts::PortfolioProjectionPage<
-                        spot_lab::contracts::PortfolioRegimeTimelinePoint,
+                backcraft_cli::contracts::PortfolioProjection<
+                    backcraft_cli::contracts::PortfolioProjectionPage<
+                        backcraft_cli::contracts::PortfolioRegimeTimelinePoint,
                     >,
                 >
             ))?,
@@ -3269,80 +3273,86 @@ fn run_schemas(args: &[String]) -> Result<(), LabError> {
         (
             "portfolio-regime-summary",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::PortfolioProjection<
-                    spot_lab::contracts::PortfolioRegimeResult,
+                backcraft_cli::contracts::PortfolioProjection<
+                    backcraft_cli::contracts::PortfolioRegimeResult,
                 >
             ))?,
         ),
         (
             "research-suite-action",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::ResearchSuiteAction
+                backcraft_cli::contracts::ResearchSuiteAction
             ))?,
         ),
         (
             "research-suite-request",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::ResearchSuiteRequest
+                backcraft_cli::contracts::ResearchSuiteRequest
             ))?,
         ),
         (
             "research-suite-summary",
-            schema_json(&schemars::schema_for!(spot_lab::contracts::SuiteSummary))?,
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::SuiteSummary
+            ))?,
         ),
         (
             "research-suite-case",
-            schema_json(&schemars::schema_for!(spot_lab::contracts::SuiteCase))?,
+            schema_json(&schemars::schema_for!(backcraft_cli::contracts::SuiteCase))?,
         ),
         (
             "research-comparison-row",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::SuiteComparisonRow
+                backcraft_cli::contracts::SuiteComparisonRow
             ))?,
         ),
         (
             "collection-schedule-action",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::CollectionScheduleAction
+                backcraft_cli::contracts::CollectionScheduleAction
             ))?,
         ),
         (
             "collection-schedule-record",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::CollectionScheduleRecord
+                backcraft_cli::contracts::CollectionScheduleRecord
             ))?,
         ),
         (
             "collection-freshness",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::CollectionFreshness
+                backcraft_cli::contracts::CollectionFreshness
             ))?,
         ),
         (
             "storage-maintenance-action",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::StorageMaintenanceAction
+                backcraft_cli::contracts::StorageMaintenanceAction
             ))?,
         ),
         (
             "storage-maintenance-result",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::StorageMaintenanceResult
+                backcraft_cli::contracts::StorageMaintenanceResult
             ))?,
         ),
         (
             "artifact-query",
-            schema_json(&schemars::schema_for!(spot_lab::contracts::ArtifactQuery))?,
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::ArtifactQuery
+            ))?,
         ),
         (
             "artifact-query-result",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::ArtifactQueryResult
+                backcraft_cli::contracts::ArtifactQueryResult
             ))?,
         ),
         (
             "limit-report",
-            schema_json(&schemars::schema_for!(spot_lab::contracts::LimitReport))?,
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::LimitReport
+            ))?,
         ),
         (
             "run-result-summary",
@@ -3365,209 +3375,223 @@ fn run_schemas(args: &[String]) -> Result<(), LabError> {
         (
             "policy-definition",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::PolicyDefinition
+                backcraft_cli::contracts::PolicyDefinition
             ))?,
         ),
         (
             "policy-write",
-            schema_json(&schemars::schema_for!(spot_lab::contracts::PolicyWrite))?,
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::PolicyWrite
+            ))?,
         ),
         (
             "policy-query",
-            schema_json(&schemars::schema_for!(spot_lab::contracts::PolicyQuery))?,
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::PolicyQuery
+            ))?,
         ),
         (
             "policy-revision",
-            schema_json(&schemars::schema_for!(spot_lab::contracts::PolicyRevision))?,
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::PolicyRevision
+            ))?,
         ),
         (
             "automation-session-write",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::AutomationSessionWrite
+                backcraft_cli::contracts::AutomationSessionWrite
             ))?,
         ),
         (
             "automation-session-query",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::AutomationSessionQuery
+                backcraft_cli::contracts::AutomationSessionQuery
             ))?,
         ),
         (
             "automation-session-view",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::AutomationSessionView
+                backcraft_cli::contracts::AutomationSessionView
             ))?,
         ),
         (
             "automation-session-command-response",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::AutomationSessionCommandResponse
+                backcraft_cli::contracts::AutomationSessionCommandResponse
             ))?,
         ),
         (
             "automation-session-request-readback",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::AutomationSessionRequestReadback
+                backcraft_cli::contracts::AutomationSessionRequestReadback
             ))?,
         ),
         (
             "automation-event-page",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::AutomationEventPage
+                backcraft_cli::contracts::AutomationEventPage
             ))?,
         ),
         (
             "automation-ledger-page",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::AutomationLedgerPage
+                backcraft_cli::contracts::AutomationLedgerPage
             ))?,
         ),
         (
             "automation-decision-page",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::AutomationDecisionPage
+                backcraft_cli::contracts::AutomationDecisionPage
             ))?,
         ),
         (
             "automation-decision-detail",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::AutomationDecisionDetail
+                backcraft_cli::contracts::AutomationDecisionDetail
             ))?,
         ),
         (
             "automation-performance-report",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::AutomationPerformanceReport
+                backcraft_cli::contracts::AutomationPerformanceReport
             ))?,
         ),
         (
             "automation-review-snapshot",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::AutomationReviewSnapshot
+                backcraft_cli::contracts::AutomationReviewSnapshot
             ))?,
         ),
         (
             "automation-review-export-manifest",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::AutomationReviewExportManifest
+                backcraft_cli::contracts::AutomationReviewExportManifest
             ))?,
         ),
         (
             "automation-review-export-chunk",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::AutomationReviewExportChunk
+                backcraft_cli::contracts::AutomationReviewExportChunk
             ))?,
         ),
         (
             "history-query",
-            schema_json(&schemars::schema_for!(spot_lab::contracts::HistoryQuery))?,
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::HistoryQuery
+            ))?,
         ),
         (
             "delete-resource",
-            schema_json(&schemars::schema_for!(spot_lab::contracts::DeleteResource))?,
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::DeleteResource
+            ))?,
         ),
         (
             "delete-preview",
-            schema_json(&schemars::schema_for!(spot_lab::contracts::DeletePreview))?,
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::DeletePreview
+            ))?,
         ),
         (
             "hard-delete-request",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::HardDeleteRequest
+                backcraft_cli::contracts::HardDeleteRequest
             ))?,
         ),
         (
             "delete-outcome",
-            schema_json(&schemars::schema_for!(spot_lab::contracts::DeleteOutcome))?,
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::DeleteOutcome
+            ))?,
         ),
         (
             "policy-delete-preview-echo",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::PolicyDeletePreviewEcho
+                backcraft_cli::contracts::PolicyDeletePreviewEcho
             ))?,
         ),
         (
             "policy-delete-item-request",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::PolicyDeleteItemRequest
+                backcraft_cli::contracts::PolicyDeleteItemRequest
             ))?,
         ),
         (
             "policy-delete-write-request",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::PolicyDeleteWriteRequest
+                backcraft_cli::contracts::PolicyDeleteWriteRequest
             ))?,
         ),
         (
             "policy-delete-query-request",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::PolicyDeleteQueryRequest
+                backcraft_cli::contracts::PolicyDeleteQueryRequest
             ))?,
         ),
         (
             "policy-delete-item-status",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::PolicyDeleteItemStatus
+                backcraft_cli::contracts::PolicyDeleteItemStatus
             ))?,
         ),
         (
             "policy-delete-request-state",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::PolicyDeleteRequestState
+                backcraft_cli::contracts::PolicyDeleteRequestState
             ))?,
         ),
         (
             "policy-delete-reason-code",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::PolicyDeleteReasonCode
+                backcraft_cli::contracts::PolicyDeleteReasonCode
             ))?,
         ),
         (
             "policy-delete-remediation-code",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::PolicyDeleteRemediationCode
+                backcraft_cli::contracts::PolicyDeleteRemediationCode
             ))?,
         ),
         (
             "policy-delete-effect",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::PolicyDeleteEffect
+                backcraft_cli::contracts::PolicyDeleteEffect
             ))?,
         ),
         (
             "policy-delete-write-error-code",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::PolicyDeleteWriteErrorCode
+                backcraft_cli::contracts::PolicyDeleteWriteErrorCode
             ))?,
         ),
         (
             "policy-delete-write-error-detail",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::PolicyDeleteWriteErrorDetail
+                backcraft_cli::contracts::PolicyDeleteWriteErrorDetail
             ))?,
         ),
         (
             "policy-delete-write-error",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::PolicyDeleteWriteError
+                backcraft_cli::contracts::PolicyDeleteWriteError
             ))?,
         ),
         (
             "policy-delete-item-readback",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::PolicyDeleteItemReadback
+                backcraft_cli::contracts::PolicyDeleteItemReadback
             ))?,
         ),
         (
             "policy-delete-counts",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::PolicyDeleteCounts
+                backcraft_cli::contracts::PolicyDeleteCounts
             ))?,
         ),
         (
             "policy-delete-readback",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::PolicyDeleteReadback
+                backcraft_cli::contracts::PolicyDeleteReadback
             ))?,
         ),
         (
@@ -3585,20 +3609,26 @@ fn run_schemas(args: &[String]) -> Result<(), LabError> {
         ("market-id", schema_json(&schemars::schema_for!(MarketId))?),
         (
             "collect-request",
-            schema_json(&schemars::schema_for!(spot_lab::contracts::CollectRequest))?,
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::CollectRequest
+            ))?,
         ),
         (
             "dataset-snapshot",
-            schema_json(&schemars::schema_for!(spot_lab::contracts::DatasetSnapshot))?,
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::DatasetSnapshot
+            ))?,
         ),
         (
             "experiment-spec",
-            schema_json(&schemars::schema_for!(spot_lab::contracts::ExperimentSpec))?,
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::ExperimentSpec
+            ))?,
         ),
         (
             "backtest-preflight-response",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::BacktestPreflightResponse
+                backcraft_cli::contracts::BacktestPreflightResponse
             ))?,
         ),
         (
@@ -3610,76 +3640,90 @@ fn run_schemas(args: &[String]) -> Result<(), LabError> {
         (
             "alexandria-debrief-receipt",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::AlexandriaDebriefReceipt
+                backcraft_cli::contracts::AlexandriaDebriefReceipt
             ))?,
         ),
         (
             "automation-operational-dashboard",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::AutomationOperationalDashboard
+                backcraft_cli::contracts::AutomationOperationalDashboard
             ))?,
         ),
         (
             "paper-shadow-request",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::PaperShadowRequest
+                backcraft_cli::contracts::PaperShadowRequest
             ))?,
         ),
         (
             "paper-shadow-report",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::PaperShadowReport
+                backcraft_cli::contracts::PaperShadowReport
             ))?,
         ),
         (
             "plan-request",
-            schema_json(&schemars::schema_for!(spot_lab::contracts::PlanRequest))?,
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::PlanRequest
+            ))?,
         ),
         (
             "resolved-plan",
-            schema_json(&schemars::schema_for!(spot_lab::contracts::ResolvedPlan))?,
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::ResolvedPlan
+            ))?,
         ),
         (
             "run-request",
-            schema_json(&schemars::schema_for!(spot_lab::contracts::RunRequest))?,
+            schema_json(&schemars::schema_for!(backcraft_cli::contracts::RunRequest))?,
         ),
         (
             "run-bundle",
-            schema_json(&schemars::schema_for!(spot_lab::contracts::RunBundle))?,
+            schema_json(&schemars::schema_for!(backcraft_cli::contracts::RunBundle))?,
         ),
         (
             "model-ledger",
-            schema_json(&schemars::schema_for!(spot_lab::contracts::ModelLedger))?,
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::ModelLedger
+            ))?,
         ),
         (
             "evidence-import",
-            schema_json(&schemars::schema_for!(spot_lab::contracts::EvidenceImport))?,
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::EvidenceImport
+            ))?,
         ),
         (
             "job-submission",
-            schema_json(&schemars::schema_for!(spot_lab::contracts::JobSubmission))?,
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::JobSubmission
+            ))?,
         ),
         (
             "job-control",
-            schema_json(&schemars::schema_for!(spot_lab::contracts::JobControl))?,
+            schema_json(&schemars::schema_for!(backcraft_cli::contracts::JobControl))?,
         ),
         (
             "job-record",
-            schema_json(&schemars::schema_for!(spot_lab::contracts::JobRecord))?,
+            schema_json(&schemars::schema_for!(backcraft_cli::contracts::JobRecord))?,
         ),
         (
             "result-query",
-            schema_json(&schemars::schema_for!(spot_lab::contracts::ResultQuery))?,
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::ResultQuery
+            ))?,
         ),
         (
             "validation-report",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::ValidationReport
+                backcraft_cli::contracts::ValidationReport
             ))?,
         ),
         (
             "artifact-ref",
-            schema_json(&schemars::schema_for!(spot_lab::contracts::ArtifactRef))?,
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::ArtifactRef
+            ))?,
         ),
         (
             "mcp-dataset-query",
@@ -3716,7 +3760,7 @@ fn run_schemas(args: &[String]) -> Result<(), LabError> {
         (
             "policy-compile-preview-report",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::PolicyCompilePreviewReport
+                backcraft_cli::contracts::PolicyCompilePreviewReport
             ))?,
         ),
         (
@@ -3728,7 +3772,7 @@ fn run_schemas(args: &[String]) -> Result<(), LabError> {
         (
             "actionable-error-hint",
             schema_json(&schemars::schema_for!(
-                spot_lab::contracts::ActionableErrorHint
+                backcraft_cli::contracts::ActionableErrorHint
             ))?,
         ),
     ];
@@ -3757,7 +3801,7 @@ mod tests {
                 .duration_since(std::time::UNIX_EPOCH)?
                 .as_nanos();
             let path = std::env::temp_dir()
-                .join(format!("spot-lab-{label}-{}-{nonce}", std::process::id()));
+                .join(format!("backcraft-{label}-{}-{nonce}", std::process::id()));
             std::fs::create_dir_all(&path)?;
             Ok(Self(path))
         }
@@ -3928,7 +3972,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "spot-lab-invalid-listener-{}-{nonce}",
+            "backcraft-invalid-listener-{}-{nonce}",
             std::process::id()
         ));
         let args = vec![
@@ -4184,8 +4228,8 @@ mod tests {
         let request = temporary.0.join("request.json");
         std::fs::write(
             &request,
-            serde_json::to_vec(&spot_lab::contracts::ResearchSuiteAction::Get {
-                suite_id: spot_lab::contracts::SuiteId::new("suite-read-only")?,
+            serde_json::to_vec(&backcraft_cli::contracts::ResearchSuiteAction::Get {
+                suite_id: backcraft_cli::contracts::SuiteId::new("suite-read-only")?,
             })?,
         )?;
         let result = dispatch(&[
@@ -4223,7 +4267,7 @@ mod tests {
     #[test]
     fn readonly_research_cli_preserves_stale_and_queued_work_across_processes()
     -> Result<(), Box<dyn std::error::Error>> {
-        use spot_lab::contracts::{CollectionScheduleAction, StorageMaintenanceAction};
+        use backcraft_cli::contracts::{CollectionScheduleAction, StorageMaintenanceAction};
 
         let temporary = TempRoot::new("readonly-research-cli")?;
         let data_root = temporary.0.join("data");
@@ -4271,13 +4315,13 @@ mod tests {
         data_root: &std::path::Path,
     ) -> Result<
         (
-            spot_lab::contracts::JobId,
-            spot_lab::contracts::JobId,
-            spot_lab::contracts::ScheduleId,
+            backcraft_cli::contracts::JobId,
+            backcraft_cli::contracts::JobId,
+            backcraft_cli::contracts::ScheduleId,
         ),
         Box<dyn std::error::Error>,
     > {
-        use spot_lab::contracts::{
+        use backcraft_cli::contracts::{
             CandleInterval, CollectRequest, CollectionScheduleRequest, JobPayload, JobSubmission,
             MarketId, RequestId, ScheduleRetryPolicy, UtcRange,
         };
@@ -4368,9 +4412,9 @@ mod tests {
 
     fn research_cli_state(
         root: &std::path::Path,
-        first: &spot_lab::contracts::JobId,
-        second: &spot_lab::contracts::JobId,
-        schedule: &spot_lab::contracts::ScheduleId,
+        first: &backcraft_cli::contracts::JobId,
+        second: &backcraft_cli::contracts::JobId,
+        schedule: &backcraft_cli::contracts::ScheduleId,
     ) -> Result<serde_json::Value, LabError> {
         let owner = DatabaseOwner::open(root.to_path_buf())?;
         let first = first.clone();
@@ -4507,13 +4551,13 @@ mod tests {
         assert_eq!(address.port(), port);
         assert_ne!(port, 0);
         assert_ne!(port, config.port);
-        let endpoint = spot_lab::cli_endpoint::CliEndpoint::load(&config.data_root)?;
+        let endpoint = backcraft_cli::cli_endpoint::CliEndpoint::load(&config.data_root)?;
         assert_eq!(endpoint.url(), format!("http://127.0.0.1:{port}/mcp"));
         published.remove()?;
         assert!(
             !config
                 .data_root
-                .join(spot_lab::cli_endpoint::ENDPOINT_FILE_NAME)
+                .join(backcraft_cli::cli_endpoint::ENDPOINT_FILE_NAME)
                 .exists()
         );
         Ok(())
@@ -4562,7 +4606,10 @@ mod tests {
         };
         let publish = |root: &std::path::Path| -> std::io::Result<()> {
             std::fs::create_dir_all(root)?;
-            std::fs::write(root.join(spot_lab::cli_endpoint::ENDPOINT_FILE_NAME), b"{}")
+            std::fs::write(
+                root.join(backcraft_cli::cli_endpoint::ENDPOINT_FILE_NAME),
+                b"{}",
+            )
         };
 
         // 5. Neither root has a descriptor: one error names both places.
@@ -4646,9 +4693,9 @@ mod tests {
 
         let root = TempRoot::new("auth-no-public-routes")?;
         let owner = DatabaseOwner::open(root.0.clone())?;
-        let upbit = UpbitClient::new(spot_lab::identity::UPBIT_PUBLIC_USER_AGENT)?;
+        let upbit = UpbitClient::new(backcraft_cli::identity::UPBIT_PUBLIC_USER_AGENT)?;
         // As `main` does before any runtime starts.
-        backcraft_runtime::jobs::install_build_identity(&spot_lab::identity::BUILD_IDENTITY)?;
+        backcraft_runtime::jobs::install_build_identity(&backcraft_cli::identity::BUILD_IDENTITY)?;
         let jobs = backcraft_runtime::jobs::JobRuntime::start(
             owner.handle(),
             upbit.clone(),
@@ -4745,9 +4792,9 @@ mod tests {
 
         let root = TempRoot::new("dedicated-desktop")?;
         let owner = DatabaseOwner::open(root.0.clone())?;
-        let upbit = UpbitClient::new(spot_lab::identity::UPBIT_PUBLIC_USER_AGENT)?;
+        let upbit = UpbitClient::new(backcraft_cli::identity::UPBIT_PUBLIC_USER_AGENT)?;
         // As `main` does before any runtime starts.
-        backcraft_runtime::jobs::install_build_identity(&spot_lab::identity::BUILD_IDENTITY)?;
+        backcraft_runtime::jobs::install_build_identity(&backcraft_cli::identity::BUILD_IDENTITY)?;
         let jobs = backcraft_runtime::jobs::JobRuntime::start(
             owner.handle(),
             upbit.clone(),
@@ -4907,8 +4954,8 @@ mod tests {
     async fn desktop_gate_attests_a_trading_start() -> Result<(), Box<dyn std::error::Error>> {
         let root = TempRoot::new("desktop-gate-start")?;
         let owner = DatabaseOwner::open(root.0.clone())?;
-        let upbit = UpbitClient::new(spot_lab::identity::UPBIT_PUBLIC_USER_AGENT)?;
-        backcraft_runtime::jobs::install_build_identity(&spot_lab::identity::BUILD_IDENTITY)?;
+        let upbit = UpbitClient::new(backcraft_cli::identity::UPBIT_PUBLIC_USER_AGENT)?;
+        backcraft_runtime::jobs::install_build_identity(&backcraft_cli::identity::BUILD_IDENTITY)?;
         let jobs = backcraft_runtime::jobs::JobRuntime::start(
             owner.handle(),
             upbit.clone(),

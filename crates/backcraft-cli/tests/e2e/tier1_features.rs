@@ -1,6 +1,6 @@
 use super::harness::{TestEnvironment, ts};
+use backcraft_cli::contracts::MarketId;
 use rust_decimal::Decimal;
-use spot_lab::contracts::MarketId;
 
 #[test]
 fn t1_06_storage_reports_table_and_index_byte_counts() -> Result<(), Box<dyn std::error::Error>> {
@@ -65,7 +65,7 @@ fn t1_06_storage_compact_measures_reclaimed_bytes() -> Result<(), Box<dyn std::e
 #[test]
 fn t1_09_preflight_projects_execution_and_decision_events() -> Result<(), Box<dyn std::error::Error>>
 {
-    use spot_lab::contracts::{CandleInterval, UtcRange};
+    use backcraft_cli::contracts::{CandleInterval, UtcRange};
     let mut spec = super::harness::replay_spec(UtcRange::new(ts(0)?, ts(3600)?)?)?;
     spec.decision_interval = CandleInterval::M5;
     let result = backcraft_research::planning::preflight_experiment_spec(&spec)?;
@@ -78,7 +78,7 @@ fn t1_09_preflight_projects_execution_and_decision_events() -> Result<(), Box<dy
 
 #[test]
 fn t1_09_preflight_reports_only_the_exceeded_run_cap() -> Result<(), Box<dyn std::error::Error>> {
-    use spot_lab::contracts::{LimitItem, StrategySpec, UtcRange};
+    use backcraft_cli::contracts::{LimitItem, StrategySpec, UtcRange};
     let mut spec = super::harness::replay_spec(UtcRange::new(ts(0)?, ts(6000 * 60)?)?)?;
     spec.markets.push(MarketId::parse_upbit("KRW-ETH")?);
     spec.markets.push(MarketId::parse_upbit("KRW-XRP")?);

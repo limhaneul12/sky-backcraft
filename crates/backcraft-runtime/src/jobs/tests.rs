@@ -194,7 +194,8 @@ fn paper_review_query_does_not_drive_a_stopped_runtime() -> Result<(), Box<dyn s
 #[test]
 fn failed_execution_owner_closes_admission_and_is_joined() -> Result<(), Box<dyn std::error::Error>>
 {
-    let root = std::env::temp_dir().join(format!("spot-lab-runner-failure-{}", std::process::id()));
+    let root =
+        std::env::temp_dir().join(format!("backcraft-runner-failure-{}", std::process::id()));
     std::fs::create_dir(&root)?;
     let database = DatabaseOwner::open(root.clone())?;
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -238,7 +239,7 @@ fn failed_execution_owner_closes_admission_and_is_joined() -> Result<(), Box<dyn
 #[test]
 fn durable_queue_is_polled_when_submission_notification_is_lost()
 -> Result<(), Box<dyn std::error::Error>> {
-    let root = std::env::temp_dir().join(format!("spot-lab-lost-wake-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("backcraft-lost-wake-{}", std::process::id()));
     std::fs::create_dir(&root)?;
     let owner = DatabaseOwner::open(root.clone())?;
     let database = owner.handle();
@@ -607,7 +608,7 @@ static TEST_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 
 fn temp_root(name: &str) -> (PathBuf, TempDirGuard) {
     let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!("spot-lab-{name}-{}-{id}", std::process::id()));
+    let path = std::env::temp_dir().join(format!("backcraft-{name}-{}-{id}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
     std::fs::create_dir_all(&path).expect("create temp root");
     (path.clone(), TempDirGuard(path))

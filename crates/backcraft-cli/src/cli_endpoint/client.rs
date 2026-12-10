@@ -429,7 +429,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
         let root =
-            std::env::temp_dir().join(format!("spot-lab-cli-rate-{}-{nonce}", std::process::id()));
+            std::env::temp_dir().join(format!("backcraft-cli-rate-{}-{nonce}", std::process::id()));
         std::fs::create_dir_all(&root)?;
         let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let port = tcp.local_addr()?.port();

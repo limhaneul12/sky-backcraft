@@ -478,7 +478,7 @@ mod credential_file_tests {
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
         Ok(std::env::temp_dir().join(format!(
-            "spot-lab-upbit-{label}-{}-{nonce}",
+            "backcraft-upbit-{label}-{}-{nonce}",
             std::process::id()
         )))
     }

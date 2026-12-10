@@ -395,7 +395,7 @@ impl RuntimeManager {
             }
         };
 
-        let helper_bin = match self.resolve_spot_lab_binary() {
+        let helper_bin = match self.resolve_backcraft_binary() {
             Ok(path) => path,
             Err(err) => {
                 self.mark_failed_immediate(&err.to_string());
@@ -1008,11 +1008,11 @@ impl RuntimeManager {
         }
     }
 
-    fn resolve_spot_lab_binary(&self) -> Result<PathBuf, HostError> {
+    fn resolve_backcraft_binary(&self) -> Result<PathBuf, HostError> {
         if let Some(path) = self.helper_override.as_ref() {
             return verify_executable(path);
         }
-        resolve_spot_lab_binary()
+        resolve_backcraft_binary()
     }
 
     fn resolve_cloudflared_binary(&self) -> Option<PathBuf> {
@@ -1032,7 +1032,7 @@ impl Drop for RuntimeManager {
 /// Resolves the `backcraft` helper binary:
 /// 1. `SKY_BACKCRAFT_HELPER_BIN` environment variable (fail-closed if set to an invalid path).
 /// 2. Sibling executable `<current_exe_dir>/backcraft` (`Contents/MacOS/backcraft`).
-pub fn resolve_spot_lab_binary() -> Result<PathBuf, HostError> {
+pub fn resolve_backcraft_binary() -> Result<PathBuf, HostError> {
     if let Some(raw) = std::env::var_os(ENV_HELPER_BIN) {
         let path = PathBuf::from(raw);
         if !path.as_os_str().is_empty() {

@@ -35,7 +35,7 @@ def migration_fixture(root, count=2):
 class HelperGateTests(unittest.TestCase):
     def test_source_digest_covers_the_crates_the_build_script_hashes(self):
         workspace = Path(__file__).resolve().parents[3]
-        build = (workspace / "crates/lab/build.rs").read_text(encoding="utf-8")
+        build = (workspace / "crates/backcraft-cli/build.rs").read_text(encoding="utf-8")
         declared = re.search(r"const SOURCE_CRATES: &\[&str\] = &\[([^\]]*)\];", build)
         self.assertIsNotNone(declared)
         self.assertEqual(tuple(re.findall(r'"([^"]+)"', declared.group(1))),

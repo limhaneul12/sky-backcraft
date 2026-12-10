@@ -19,18 +19,18 @@ fn t2_06_storage_boundary_corrupted_sqlite_header_detection()
 #[test]
 fn t2_09_preflight_rejects_empty_markets() -> Result<(), Box<dyn std::error::Error>> {
     let mut spec =
-        super::harness::replay_spec(spot_lab::contracts::UtcRange::new(ts(0)?, ts(60)?)?)?;
+        super::harness::replay_spec(backcraft_cli::contracts::UtcRange::new(ts(0)?, ts(60)?)?)?;
     spec.markets.clear();
     assert!(matches!(
         backcraft_research::planning::preflight_experiment_spec(&spec),
-        Err(spot_lab::contracts::LabError::InvalidConfig(_))
+        Err(backcraft_cli::contracts::LabError::InvalidConfig(_))
     ));
     Ok(())
 }
 
 #[test]
 fn t2_09_preflight_accepts_exact_model_threshold() -> Result<(), Box<dyn std::error::Error>> {
-    use spot_lab::contracts::{CandleInterval, LimitItem, UtcRange};
+    use backcraft_cli::contracts::{CandleInterval, LimitItem, UtcRange};
     let end = 6250 * 4 * 3600;
     let mut spec = super::harness::replay_spec(UtcRange::new(ts(0)?, ts(end)?)?)?;
     spec.decision_interval = CandleInterval::H4;
@@ -74,7 +74,7 @@ fn t2_12_continuous_rejects_range_endpoints_and_off_grid_split()
                 split,
                 &|| false,
             ),
-            Err(spot_lab::contracts::LabError::InvalidConfig(_))
+            Err(backcraft_cli::contracts::LabError::InvalidConfig(_))
         ));
     }
     Ok(())
@@ -83,7 +83,7 @@ fn t2_12_continuous_rejects_range_endpoints_and_off_grid_split()
 #[test]
 fn planning_blocks_only_quality_errors_in_the_selected_causal_window()
 -> Result<(), Box<dyn std::error::Error>> {
-    use spot_lab::contracts::{
+    use backcraft_cli::contracts::{
         AdmissionStatus, DatasetId, DatasetStatus, QualityIssue, QualityKind, QualitySeverity,
         UtcRange,
     };

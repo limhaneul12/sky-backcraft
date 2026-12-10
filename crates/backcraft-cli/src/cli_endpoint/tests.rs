@@ -9,7 +9,7 @@ struct TempRoot(PathBuf);
 impl TempRoot {
     fn new(label: &str) -> Result<Self, std::io::Error> {
         let path = std::env::temp_dir().join(format!(
-            "spot-lab-cli-endpoint-{label}-{}-{}",
+            "backcraft-cli-endpoint-{label}-{}-{}",
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));

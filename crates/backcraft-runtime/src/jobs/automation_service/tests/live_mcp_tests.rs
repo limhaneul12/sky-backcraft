@@ -61,7 +61,7 @@ impl TestRoot {
             .as_nanos();
         // The clock alone repeats across tests started together in one process.
         let path = std::env::temp_dir().join(format!(
-            "spot-lab-live-service-{}-{}-{nonce}",
+            "backcraft-live-service-{}-{}-{nonce}",
             std::process::id(),
             TEST_ROOT_SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));

@@ -434,7 +434,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "spot-lab-control-stale-status-{}-{nonce}",
+            "backcraft-control-stale-status-{}-{nonce}",
             std::process::id()
         ));
         std::fs::create_dir_all(&root)?;
@@ -491,7 +491,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "spot-lab-control-pending-safety-{}-{nonce}",
+            "backcraft-control-pending-safety-{}-{nonce}",
             std::process::id()
         ));
         std::fs::create_dir_all(&root)?;
@@ -561,7 +561,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "spot-lab-control-live-off-mock-admission-{}-{nonce}",
+            "backcraft-control-live-off-mock-admission-{}-{nonce}",
             std::process::id()
         ));
         std::fs::create_dir_all(&root)?;
@@ -668,7 +668,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "spot-lab-control-restart-fence-{}-{nonce}",
+            "backcraft-control-restart-fence-{}-{nonce}",
             std::process::id()
         ));
         std::fs::create_dir_all(&root)?;

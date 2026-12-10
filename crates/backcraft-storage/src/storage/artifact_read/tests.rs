@@ -8,7 +8,7 @@ fn bounded_chunks_reassemble_exactly_and_reject_invalid_identity_path_hash_and_b
         .expect("system time")
         .as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "spot-lab-artifact-read-{}-{nonce}",
+        "backcraft-artifact-read-{}-{nonce}",
         std::process::id()
     ));
     let relative_path = "exports/test-run/review.json";

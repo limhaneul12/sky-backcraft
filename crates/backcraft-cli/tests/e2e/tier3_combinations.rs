@@ -23,12 +23,12 @@ fn t3_02_preflight_and_execution_pipeline() -> Result<(), Box<dyn std::error::Er
 #[test]
 fn cli_preflight_never_creates_a_data_root() -> Result<(), Box<dyn std::error::Error>> {
     use super::harness::{TestEnvironment, replay_spec, ts};
-    use spot_lab::contracts::{BacktestPreflightResponse, UtcRange};
+    use backcraft_cli::contracts::{BacktestPreflightResponse, UtcRange};
 
     let env = TestEnvironment::new("cli-preflight")?;
     let spec = replay_spec(UtcRange::new(ts(0)?, ts(60 * 60)?)?)?;
     std::fs::write(env.root.join("spec.json"), serde_json::to_vec(&spec)?)?;
-    let output = std::process::Command::new(super::harness::spot_lab_binary())
+    let output = std::process::Command::new(super::harness::backcraft_binary())
         .current_dir(&env.root)
         .args(["preflight", "--request", "spec.json"])
         .output()?;
@@ -71,7 +71,7 @@ fn cli_daily_debrief_reconciles_late_fills_on_economic_day()
         env.root.join("evidence.json"),
         serde_json::to_vec(&request)?,
     )?;
-    let output = std::process::Command::new(super::harness::spot_lab_binary())
+    let output = std::process::Command::new(super::harness::backcraft_binary())
         .current_dir(&env.root)
         .args(["daily-debrief", "--request", "evidence.json"])
         .output()?;
@@ -87,13 +87,13 @@ fn cli_daily_debrief_reconciles_late_fills_on_economic_day()
     assert_eq!(
         report
             .intraday_net_pnl_krw
-            .map(spot_lab::contracts::SignedAmount::get),
+            .map(backcraft_cli::contracts::SignedAmount::get),
         Some(rust_decimal::Decimal::from(90))
     );
     assert_eq!(
         report
             .cumulative_net_pnl_krw
-            .map(spot_lab::contracts::SignedAmount::get),
+            .map(backcraft_cli::contracts::SignedAmount::get),
         Some(rust_decimal::Decimal::from(110))
     );
     assert_eq!(

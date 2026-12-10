@@ -503,7 +503,7 @@ mod journey {
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "spot-lab-automation-gap-journey-{}-{gap_slots}-{nonce}",
+            "backcraft-automation-gap-journey-{}-{gap_slots}-{nonce}",
             std::process::id()
         ));
         std::fs::create_dir(&root)?;

@@ -20,9 +20,9 @@ from cli_endpoint import direct_opener, wait_for_cli_endpoint
 
 
 TERMINAL_JOBS = {"COMPLETED", "PARTIAL", "FAILED", "CANCELLED", "INTERRUPTED", "BLOCKED"}
-# Mirrors SOURCE_CRATES in crates/lab/build.rs: the crates backcraft is built from.
+# Mirrors SOURCE_CRATES in crates/backcraft-cli/build.rs: the crates backcraft is built from.
 SOURCE_CRATES = (
-    "crates/lab",
+    "crates/backcraft-cli",
     "crates/backcraft-contracts",
     "crates/backcraft-engine",
     "crates/backcraft-market",
@@ -38,7 +38,7 @@ SOURCE_CRATES = (
 
 def current_source_digest():
     workspace = Path(__file__).resolve().parents[2]
-    sources = [workspace / "crates" / "lab" / "build.rs", workspace / "Cargo.toml"]
+    sources = [workspace / "crates" / "backcraft-cli" / "build.rs", workspace / "Cargo.toml"]
     for member in SOURCE_CRATES:
         crate = workspace / member
         sources += [path for path in (crate / "src").rglob("*") if path.suffix in {".rs", ".sql"}]

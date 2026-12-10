@@ -1879,7 +1879,7 @@ fn derived_bundle_fixture() -> (RunBundle, DatasetId, DatasetId) {
 fn unique_temp_root() -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     std::env::temp_dir().join(format!(
-        "spot-lab-reporting-{}-{}",
+        "backcraft-reporting-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ))

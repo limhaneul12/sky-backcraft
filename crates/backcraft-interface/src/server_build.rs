@@ -63,7 +63,7 @@ pub(crate) fn server_build() -> Result<ServerBuild, LabError> {
     #[cfg(test)]
     {
         Ok(ServerBuild {
-            package: "spot-lab",
+            package: "backcraft-cli",
             version: "0.1.0",
             identity: &TEST_BUILD_IDENTITY,
             verification_receipt: None,

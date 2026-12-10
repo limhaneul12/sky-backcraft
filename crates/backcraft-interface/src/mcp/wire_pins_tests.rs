@@ -35,7 +35,7 @@ impl Root {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |duration| duration.as_nanos());
         let path = std::env::temp_dir().join(format!(
-            "spot-lab-wire-pins-{label}-{}-{nonce}",
+            "backcraft-wire-pins-{label}-{}-{nonce}",
             std::process::id()
         ));
         std::fs::create_dir_all(&path)?;

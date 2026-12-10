@@ -614,7 +614,7 @@ fn build_production_binary(root: &Path) -> Result<PathBuf, String> {
             "build",
             "--locked",
             "--package",
-            "spot-lab",
+            "backcraft-cli",
             "--bin",
             "backcraft",
             "--message-format=json-render-diagnostics",

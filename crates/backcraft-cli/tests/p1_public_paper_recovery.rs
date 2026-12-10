@@ -4,17 +4,17 @@
 //! explicitly supplied isolated database copy; it never opens the configured
 //! original root and never constructs a private or trading client.
 
+use backcraft_cli::contracts::{
+    CandleInterval, CandleObservation, LabError, MarketDataOrigin, MarketId, ObservationId,
+    PaperEventKind, PaperFreshness, PaperSessionEvent, PaperSessionId, PaperSessionMode,
+    PaperSessionState, PaperVerificationStatus, ProbeCount, RawObjectRef, UtcTimestamp,
+};
 use backcraft_market::market_data::UpbitClient;
 use backcraft_runtime::realtime::{
     PublicMarketFeed, PublicMarketFeedConfig, PublicMarketSubscription,
 };
 use backcraft_storage::storage::owner::{DatabaseHandle, DatabaseOwner};
 use rust_decimal::Decimal;
-use spot_lab::contracts::{
-    CandleInterval, CandleObservation, LabError, MarketDataOrigin, MarketId, ObservationId,
-    PaperEventKind, PaperFreshness, PaperSessionEvent, PaperSessionId, PaperSessionMode,
-    PaperSessionState, PaperVerificationStatus, ProbeCount, RawObjectRef, UtcTimestamp,
-};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::io;
@@ -42,7 +42,7 @@ struct MarketBatch {
 }
 
 struct DurableSnapshot {
-    view: spot_lab::contracts::PaperSessionView,
+    view: backcraft_cli::contracts::PaperSessionView,
     events: Vec<PaperSessionEvent>,
 }
 
@@ -233,7 +233,7 @@ async fn run_public_paper_e2e(
     started_at: UtcTimestamp,
 ) -> Result<E2eEvidence, Box<dyn Error>> {
     let (feed, feed_owner) = PublicMarketFeed::start(
-        UpbitClient::new(spot_lab::identity::UPBIT_PUBLIC_USER_AGENT)?,
+        UpbitClient::new(backcraft_cli::identity::UPBIT_PUBLIC_USER_AGENT)?,
         database.clone(),
         PublicMarketFeedConfig::upbit_production()?,
     )?;
@@ -618,7 +618,7 @@ fn assert_mtf_history(
 }
 
 fn assert_market_account_marks(
-    view: &spot_lab::contracts::PaperSessionView,
+    view: &backcraft_cli::contracts::PaperSessionView,
     evaluated_at: UtcTimestamp,
 ) {
     assert_eq!(view.markets.len(), MARKETS.len());
@@ -761,7 +761,7 @@ fn frozen_event_sources(
         assert!(observation.candle.completed);
         assert_eq!(
             observation.content_digest,
-            spot_lab::contracts::observation_digest(&observation.candle)?,
+            backcraft_cli::contracts::observation_digest(&observation.candle)?,
         );
         assert_eq!(
             observation.id,
@@ -809,7 +809,7 @@ fn durable_json(snapshot: &DurableSnapshot) -> Result<serde_json::Value, LabErro
     }))
 }
 
-fn assert_original_session_identity(view: &spot_lab::contracts::PaperSessionView) {
+fn assert_original_session_identity(view: &backcraft_cli::contracts::PaperSessionView) {
     assert_eq!(view.session_id.as_str(), SESSION_ID);
     assert_eq!(view.origin_request_id.as_str(), ORIGIN_REQUEST_ID);
     assert_eq!(view.policy_ref.policy_id.as_str(), POLICY_ID);

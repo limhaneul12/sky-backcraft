@@ -680,7 +680,7 @@ struct TempRoot(PathBuf);
 impl TempRoot {
     fn new(label: &str) -> Result<Self, LabError> {
         let path = std::env::temp_dir().join(format!(
-            "spot-lab-journey-fixture-{label}-{}-{}",
+            "backcraft-journey-fixture-{label}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

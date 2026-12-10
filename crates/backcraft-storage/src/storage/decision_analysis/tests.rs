@@ -20,7 +20,7 @@ impl TestRoot {
             .as_nanos();
         let sequence = TEST_ROOT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!(
-            "spot-lab-decision-analysis-{}-{nonce}-{sequence}",
+            "backcraft-decision-analysis-{}-{nonce}-{sequence}",
             std::process::id(),
         ));
         std::fs::create_dir(&root)

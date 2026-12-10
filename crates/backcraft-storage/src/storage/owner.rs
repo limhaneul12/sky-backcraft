@@ -105,7 +105,7 @@ pub struct DatabaseOwner {
 
 /// Name of the thread that owns the SQLite connection, as process listings and
 /// panic messages show it. Fixed here rather than derived from the crate.
-pub(crate) const OWNER_THREAD_NAME: &str = "spot-lab-storage";
+pub(crate) const OWNER_THREAD_NAME: &str = "backcraft-storage";
 
 impl DatabaseOwner {
     /// Start the sole connection owner. Call outside an async executor.

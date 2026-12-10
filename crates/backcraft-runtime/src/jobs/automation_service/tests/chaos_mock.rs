@@ -149,7 +149,7 @@ async fn test_chaos_dropped_submit_response_deterministic_recovery()
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
-    let root = std::env::temp_dir().join(format!("spot-lab-chaos-dropped-{nonce}"));
+    let root = std::env::temp_dir().join(format!("backcraft-chaos-dropped-{nonce}"));
     std::fs::create_dir_all(&root)?;
     let owner = DatabaseOwner::open(root.clone())?;
     let database = owner.handle();
@@ -250,7 +250,7 @@ async fn test_chaos_duplicate_intent_admission_idempotent() -> Result<(), Box<dy
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
-    let root = std::env::temp_dir().join(format!("spot-lab-chaos-intent-{nonce}"));
+    let root = std::env::temp_dir().join(format!("backcraft-chaos-intent-{nonce}"));
     std::fs::create_dir_all(&root)?;
     let owner = DatabaseOwner::open(root.clone())?;
     let database = owner.handle();
@@ -305,7 +305,7 @@ async fn test_chaos_out_of_order_and_duplicate_partial_fills()
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
-    let root = std::env::temp_dir().join(format!("spot-lab-chaos-fills-{nonce}"));
+    let root = std::env::temp_dir().join(format!("backcraft-chaos-fills-{nonce}"));
     std::fs::create_dir_all(&root)?;
     let owner = DatabaseOwner::open(root.clone())?;
     let database = owner.handle();
@@ -396,7 +396,7 @@ async fn test_chaos_cancel_fill_race_deterministic_resolution()
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
-    let root = std::env::temp_dir().join(format!("spot-lab-chaos-cancel-{nonce}"));
+    let root = std::env::temp_dir().join(format!("backcraft-chaos-cancel-{nonce}"));
     std::fs::create_dir_all(&root)?;
     let owner = DatabaseOwner::open(root.clone())?;
     let database = owner.handle();
@@ -790,7 +790,7 @@ async fn test_chaos_stress_100_cycles_dropped_submit_zero_duplicates()
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
-    let root = std::env::temp_dir().join(format!("spot-lab-chaos-100-cycles-{nonce}"));
+    let root = std::env::temp_dir().join(format!("backcraft-chaos-100-cycles-{nonce}"));
     std::fs::create_dir_all(&root)?;
     let owner = DatabaseOwner::open(root.clone())?;
     let database = owner.handle();
@@ -1003,7 +1003,7 @@ async fn test_chaos_cancel_fill_race_noop_and_exact_ledger_invariants()
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
-    let root = std::env::temp_dir().join(format!("spot-lab-chaos-cancel-race-{nonce}"));
+    let root = std::env::temp_dir().join(format!("backcraft-chaos-cancel-race-{nonce}"));
     std::fs::create_dir_all(&root)?;
     let owner = DatabaseOwner::open(root.clone())?;
     let database = owner.handle();
@@ -1249,7 +1249,7 @@ async fn test_chaos_interleaved_out_of_order_partial_fills_and_cancels()
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
-    let root = std::env::temp_dir().join(format!("spot-lab-chaos-interleaved-{nonce}"));
+    let root = std::env::temp_dir().join(format!("backcraft-chaos-interleaved-{nonce}"));
     std::fs::create_dir_all(&root)?;
     let owner = DatabaseOwner::open(root.clone())?;
     let database = owner.handle();
@@ -1535,7 +1535,7 @@ async fn test_chaos_session_stop_cancels_resting_orders_preserves_user_assets()
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
-    let root = std::env::temp_dir().join(format!("spot-lab-chaos-stop-{nonce}"));
+    let root = std::env::temp_dir().join(format!("backcraft-chaos-stop-{nonce}"));
     std::fs::create_dir_all(&root)?;
     let owner = DatabaseOwner::open(root.clone())?;
     let database = owner.handle();

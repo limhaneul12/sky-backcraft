@@ -155,7 +155,7 @@ fn a_job_event_is_logged_under_its_pinned_target() -> Result<(), Box<dyn std::er
 #[ignore = "runs in its own process from a_job_event_is_logged_under_its_pinned_target"]
 fn capture_a_job_event_target() -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!(
-        "spot-lab-runtime-self-naming-{}-{}",
+        "backcraft-runtime-self-naming-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?

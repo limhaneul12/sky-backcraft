@@ -26,7 +26,7 @@ CMD ["sh", "scripts/shell/ci.sh"]
 FROM source AS builder
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
-    cargo build --locked --release --package spot-lab
+    cargo build --locked --release --package backcraft-cli
 
 FROM debian:bookworm-slim AS runtime
 

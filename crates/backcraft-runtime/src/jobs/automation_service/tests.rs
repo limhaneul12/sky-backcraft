@@ -212,7 +212,7 @@ fn frozen_policy_fills_through_mock_venue_and_restart_does_not_duplicate_it()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "spot-lab-automation-service-{}-{nonce}",
+        "backcraft-automation-service-{}-{nonce}",
         std::process::id()
     ));
     std::fs::create_dir(&root)?;
@@ -722,7 +722,7 @@ fn live_disabled_blocks_private_reads_and_effects_before_adapter_access()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "spot-lab-automation-live-disabled-{}-{nonce}",
+        "backcraft-automation-live-disabled-{}-{nonce}",
         std::process::id()
     ));
     std::fs::create_dir(&root)?;
@@ -872,7 +872,7 @@ fn queued_owner_claim_observes_fast_emergency_latch_before_store_claim()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "spot-lab-automation-fast-emergency-claim-{}-{nonce}",
+        "backcraft-automation-fast-emergency-claim-{}-{nonce}",
         std::process::id()
     ));
     std::fs::create_dir(&root)?;
@@ -1467,7 +1467,7 @@ async fn live_order_disable_preserves_reserved_mock_orders()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "spot-lab-live-order-disable-mock-preserved-{}-{nonce}",
+        "backcraft-live-order-disable-mock-preserved-{}-{nonce}",
         std::process::id()
     ));
     let owner = DatabaseOwner::open_with_live_order_control(root.clone(), true)?;
@@ -1755,7 +1755,7 @@ fn post_ack_is_validated_then_only_canonical_get_reconciles_fills()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "spot-lab-automation-post-ack-readback-{}-{nonce}",
+        "backcraft-automation-post-ack-readback-{}-{nonce}",
         std::process::id()
     ));
     std::fs::create_dir(&root)?;
@@ -1836,7 +1836,7 @@ fn coordinator_reconciles_pending_cancel_each_cycle_without_repeating_delete()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "spot-lab-automation-cancel-cycle-{}-{nonce}",
+        "backcraft-automation-cancel-cycle-{}-{nonce}",
         std::process::id()
     ));
     std::fs::create_dir(&root)?;
@@ -1963,7 +1963,7 @@ fn paused_restart_reconciliation_clears_reason_without_auto_resuming()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "spot-lab-automation-paused-restart-{}-{nonce}",
+        "backcraft-automation-paused-restart-{}-{nonce}",
         std::process::id()
     ));
     std::fs::create_dir(&root)?;
@@ -2075,7 +2075,7 @@ fn startup_drains_more_than_one_lifecycle_page_before_reserved_dispatch()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "spot-lab-automation-late-stop-recovery-{}-{nonce}",
+        "backcraft-automation-late-stop-recovery-{}-{nonce}",
         std::process::id()
     ));
     std::fs::create_dir(&root)?;
@@ -2211,7 +2211,7 @@ fn joined_runtime_applies_pending_stop_before_restart_fence_on_two_starts()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "spot-lab-automation-joined-stop-startup-{}-{nonce}",
+        "backcraft-automation-joined-stop-startup-{}-{nonce}",
         std::process::id()
     ));
     std::fs::create_dir_all(&root)?;
@@ -2374,7 +2374,7 @@ fn emergency_after_send_claim_blocks_effect_and_preserves_reservation()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "spot-lab-automation-after-claim-emergency-{}-{nonce}",
+        "backcraft-automation-after-claim-emergency-{}-{nonce}",
         std::process::id()
     ));
     std::fs::create_dir(&root)?;
@@ -2477,7 +2477,7 @@ fn fast_emergency_latch_before_claim_prevents_service_submit()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "spot-lab-automation-emergency-claim-{}-{nonce}",
+        "backcraft-automation-emergency-claim-{}-{nonce}",
         std::process::id()
     ));
     std::fs::create_dir(&root)?;
@@ -2612,7 +2612,7 @@ fn live_midnight_baseline_rollover_watchdog_rolls_over_exact_ledger_and_fails_cl
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "spot-lab-live-auto-rollover-{}-{nonce}",
+        "backcraft-live-auto-rollover-{}-{nonce}",
         std::process::id()
     ));
     std::fs::create_dir(&root)?;

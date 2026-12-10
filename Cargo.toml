@@ -11,7 +11,7 @@ members = [
     "crates/backcraft-storage",
     "crates/backcraft-runtime",
     "crates/backcraft-interface",
-    "crates/lab",
+    "crates/backcraft-cli",
 ]
 resolver = "3"
 

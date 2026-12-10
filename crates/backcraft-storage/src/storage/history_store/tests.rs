@@ -16,7 +16,7 @@ impl HistoryTestRoot {
             .expect("system clock after Unix epoch")
             .as_nanos();
         let path =
-            std::env::temp_dir().join(format!("spot-lab-history-{}-{nonce}", std::process::id()));
+            std::env::temp_dir().join(format!("backcraft-history-{}-{nonce}", std::process::id()));
         std::fs::create_dir(&path).expect("create history fixture root");
         Self(path)
     }

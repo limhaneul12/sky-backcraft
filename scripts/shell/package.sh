@@ -26,7 +26,7 @@ esac
 APP_PATH="$OUTPUT_DIRECTORY/Sky Backcraft.app"
 python3 "$REPOSITORY_ROOT/scripts/python/dist_outputs.py" "$OUTPUT_DIRECTORY" --check
 VERSION=$(cd "$REPOSITORY_ROOT" && cargo metadata --locked --no-deps --format-version 1 \
-  | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "spot-lab"))')
+  | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "backcraft-cli"))')
 
 if command -v bun >/dev/null 2>&1; then
   BUN_BIN=$(command -v bun)

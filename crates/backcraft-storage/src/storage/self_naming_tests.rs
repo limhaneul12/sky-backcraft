@@ -8,7 +8,7 @@ use tracing_subscriber::layer::SubscriberExt as _;
 
 #[test]
 fn storage_names_are_pinned() {
-    assert_eq!(OWNER_THREAD_NAME, "spot-lab-storage");
+    assert_eq!(OWNER_THREAD_NAME, "backcraft-storage");
     assert_eq!(
         [
             log_target::STORAGE,
