@@ -959,19 +959,7 @@ impl Store {
         // Observations still referenced by survivors are retained, never deleted.
         if candidate_observations > 0 {
             connection
-                .execute_batch(
-                    "DELETE FROM del_obs WHERE
-                     EXISTS (SELECT 1 FROM dataset_members m WHERE m.observation_id=del_obs.id AND m.dataset_id NOT IN (SELECT id FROM del_datasets))
-                     OR EXISTS (SELECT 1 FROM observation_constituents c WHERE c.constituent_id=del_obs.id AND c.observation_id NOT IN (SELECT id FROM del_obs))
-                     OR EXISTS (SELECT 1 FROM signal_source_bars s JOIN signals sg ON sg.signal_id=s.signal_id WHERE s.observation_id=del_obs.id AND sg.run_id NOT IN (SELECT id FROM del_runs))
-                     OR EXISTS (SELECT 1 FROM fills f WHERE f.source_bar_id=del_obs.id AND f.run_id NOT IN (SELECT id FROM del_runs))
-                     OR EXISTS (SELECT 1 FROM account_marks am WHERE am.source_bar_id=del_obs.id AND am.run_id NOT IN (SELECT id FROM del_runs))
-                     OR EXISTS (SELECT 1 FROM collection_page_members pm WHERE pm.observation_id=del_obs.id AND pm.request_id NOT IN (SELECT id FROM del_requests))
-                     OR EXISTS (SELECT 1 FROM automation_candles ac WHERE ac.observation_id=del_obs.id)
-                     OR EXISTS (SELECT 1 FROM provider_absence_pending_reads pap WHERE pap.pre_anchor_id=del_obs.id OR pap.post_anchor_id=del_obs.id OR pap.conflict_observation_id=del_obs.id)
-                     OR EXISTS (SELECT 1 FROM provider_absence_conflicts pac WHERE pac.observation_id=del_obs.id)
-                     OR EXISTS (SELECT 1 FROM candle_observations co JOIN paper_market_checkpoints pmc ON pmc.market=co.market WHERE co.id=del_obs.id AND pmc.session_id NOT IN (SELECT id FROM del_paper_sessions));",
-                )
+                .execute_batch(PRUNE_SHARED_OBSERVATIONS_SQL)
                 .map_err(sql_error)?;
             let check_paper_sessions: i64 = connection
                 .query_row(
@@ -1086,18 +1074,7 @@ impl Store {
             .map_err(sql_error)?;
         if candidate_raws > 0 {
             connection
-                .execute_batch(
-                    "DELETE FROM del_raws WHERE
-                     EXISTS (SELECT 1 FROM dataset_raw_objects r WHERE r.raw_object_id=del_raws.id AND r.dataset_id NOT IN (SELECT id FROM del_datasets))
-                     OR EXISTS (SELECT 1 FROM quality_issue_raw_objects q WHERE q.raw_object_id=del_raws.id AND q.dataset_id NOT IN (SELECT id FROM del_datasets))
-                     OR EXISTS (SELECT 1 FROM observation_raw_objects o WHERE o.raw_object_id=del_raws.id AND o.observation_id NOT IN (SELECT id FROM del_obs))
-                     OR EXISTS (SELECT 1 FROM collection_raw_objects c WHERE c.raw_object_id=del_raws.id AND c.request_id NOT IN (SELECT id FROM del_requests))
-                     OR EXISTS (SELECT 1 FROM collection_pages p WHERE p.raw_object_id=del_raws.id AND p.request_id NOT IN (SELECT id FROM del_requests))
-                     OR EXISTS (SELECT 1 FROM provider_absence_pending_reads WHERE first_raw_object_id=del_raws.id OR conflict_raw_object_id=del_raws.id)
-                     OR EXISTS (SELECT 1 FROM provider_absence_spans WHERE first_raw_object_id=del_raws.id OR second_raw_object_id=del_raws.id)
-                     OR EXISTS (SELECT 1 FROM provider_absence_conflicts WHERE raw_object_id=del_raws.id)
-                     OR EXISTS (SELECT 1 FROM provider_feed_recovery_pages WHERE raw_object_id=del_raws.id);",
-                )
+                .execute_batch(PRUNE_SHARED_RAWS_SQL)
                 .map_err(sql_error)?;
         }
         let retained_raws = self.scalar("SELECT COUNT(*) FROM del_raws")?;
@@ -2061,7 +2038,47 @@ CREATE INDEX IF NOT EXISTS idx_fk_dataset_obs_raw_objects_raw ON dataset_observa
 CREATE INDEX IF NOT EXISTS idx_fk_dataset_obs_constituents_obs ON dataset_observation_constituents(observation_id);
 CREATE INDEX IF NOT EXISTS idx_fk_dataset_obs_constituents_const ON dataset_observation_constituents(constituent_id);
 CREATE INDEX IF NOT EXISTS idx_fk_quality_issue_raw_objects_raw ON quality_issue_raw_objects(raw_object_id);
-CREATE INDEX IF NOT EXISTS idx_fk_collection_raw_objects_raw ON collection_raw_objects(raw_object_id);";
+CREATE INDEX IF NOT EXISTS idx_fk_collection_raw_objects_raw ON collection_raw_objects(raw_object_id);
+CREATE INDEX IF NOT EXISTS idx_fk_signal_source_bars_obs ON signal_source_bars(observation_id);
+CREATE INDEX IF NOT EXISTS idx_fk_fills_source_bar ON fills(source_bar_id);
+CREATE INDEX IF NOT EXISTS idx_fk_account_marks_source_bar ON account_marks(source_bar_id);
+CREATE INDEX IF NOT EXISTS idx_fk_automation_candles_obs ON automation_candles(observation_id);
+CREATE INDEX IF NOT EXISTS idx_fk_paper_market_checkpoints_market ON paper_market_checkpoints(market);
+CREATE INDEX IF NOT EXISTS idx_fk_absence_pending_pre_anchor ON provider_absence_pending_reads(pre_anchor_id);
+CREATE INDEX IF NOT EXISTS idx_fk_absence_pending_post_anchor ON provider_absence_pending_reads(post_anchor_id);
+CREATE INDEX IF NOT EXISTS idx_fk_absence_pending_conflict_obs ON provider_absence_pending_reads(conflict_observation_id);
+CREATE INDEX IF NOT EXISTS idx_fk_absence_pending_first_raw ON provider_absence_pending_reads(first_raw_object_id);
+CREATE INDEX IF NOT EXISTS idx_fk_absence_pending_conflict_raw ON provider_absence_pending_reads(conflict_raw_object_id);
+CREATE INDEX IF NOT EXISTS idx_fk_absence_spans_first_raw ON provider_absence_spans(first_raw_object_id);
+CREATE INDEX IF NOT EXISTS idx_fk_absence_spans_second_raw ON provider_absence_spans(second_raw_object_id);
+CREATE INDEX IF NOT EXISTS idx_fk_absence_conflicts_obs ON provider_absence_conflicts(observation_id);
+CREATE INDEX IF NOT EXISTS idx_fk_absence_conflicts_raw ON provider_absence_conflicts(raw_object_id);
+CREATE INDEX IF NOT EXISTS idx_fk_recovery_pages_raw ON provider_feed_recovery_pages(raw_object_id);";
+
+/// Observations still referenced by survivors are retained, never deleted.
+const PRUNE_SHARED_OBSERVATIONS_SQL: &str = "DELETE FROM del_obs WHERE
+ EXISTS (SELECT 1 FROM dataset_members m WHERE m.observation_id=del_obs.id AND m.dataset_id NOT IN (SELECT id FROM del_datasets))
+ OR EXISTS (SELECT 1 FROM observation_constituents c WHERE c.constituent_id=del_obs.id AND c.observation_id NOT IN (SELECT id FROM del_obs))
+ OR EXISTS (SELECT 1 FROM signal_source_bars s JOIN signals sg ON sg.signal_id=s.signal_id WHERE s.observation_id=del_obs.id AND sg.run_id NOT IN (SELECT id FROM del_runs))
+ OR EXISTS (SELECT 1 FROM fills f WHERE f.source_bar_id=del_obs.id AND f.run_id NOT IN (SELECT id FROM del_runs))
+ OR EXISTS (SELECT 1 FROM account_marks am WHERE am.source_bar_id=del_obs.id AND am.run_id NOT IN (SELECT id FROM del_runs))
+ OR EXISTS (SELECT 1 FROM collection_page_members pm WHERE pm.observation_id=del_obs.id AND pm.request_id NOT IN (SELECT id FROM del_requests))
+ OR EXISTS (SELECT 1 FROM automation_candles ac WHERE ac.observation_id=del_obs.id)
+ OR EXISTS (SELECT 1 FROM provider_absence_pending_reads pap WHERE pap.pre_anchor_id=del_obs.id OR pap.post_anchor_id=del_obs.id OR pap.conflict_observation_id=del_obs.id)
+ OR EXISTS (SELECT 1 FROM provider_absence_conflicts pac WHERE pac.observation_id=del_obs.id)
+ OR EXISTS (SELECT 1 FROM candle_observations co JOIN paper_market_checkpoints pmc ON pmc.market=co.market WHERE co.id=del_obs.id AND pmc.session_id NOT IN (SELECT id FROM del_paper_sessions));";
+
+/// Raw objects still referenced by survivors are retained, never deleted.
+const PRUNE_SHARED_RAWS_SQL: &str = "DELETE FROM del_raws WHERE
+ EXISTS (SELECT 1 FROM dataset_raw_objects r WHERE r.raw_object_id=del_raws.id AND r.dataset_id NOT IN (SELECT id FROM del_datasets))
+ OR EXISTS (SELECT 1 FROM quality_issue_raw_objects q WHERE q.raw_object_id=del_raws.id AND q.dataset_id NOT IN (SELECT id FROM del_datasets))
+ OR EXISTS (SELECT 1 FROM observation_raw_objects o WHERE o.raw_object_id=del_raws.id AND o.observation_id NOT IN (SELECT id FROM del_obs))
+ OR EXISTS (SELECT 1 FROM collection_raw_objects c WHERE c.raw_object_id=del_raws.id AND c.request_id NOT IN (SELECT id FROM del_requests))
+ OR EXISTS (SELECT 1 FROM collection_pages p WHERE p.raw_object_id=del_raws.id AND p.request_id NOT IN (SELECT id FROM del_requests))
+ OR EXISTS (SELECT 1 FROM provider_absence_pending_reads WHERE first_raw_object_id=del_raws.id OR conflict_raw_object_id=del_raws.id)
+ OR EXISTS (SELECT 1 FROM provider_absence_spans WHERE first_raw_object_id=del_raws.id OR second_raw_object_id=del_raws.id)
+ OR EXISTS (SELECT 1 FROM provider_absence_conflicts WHERE raw_object_id=del_raws.id)
+ OR EXISTS (SELECT 1 FROM provider_feed_recovery_pages WHERE raw_object_id=del_raws.id);";
 
 /// Closure-expansion edges; each `INSERT..SELECT` returns newly added rows.
 const SCOPE_EDGES: &[&str] = &[

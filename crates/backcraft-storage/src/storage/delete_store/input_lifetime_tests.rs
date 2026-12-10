@@ -997,3 +997,27 @@ fn dataset_preview_is_rechecked_after_a_consumer_is_submitted() {
             .is_some()
     );
 }
+
+/// The shared-reference pruning probes every referencing table once per
+/// candidate; without an index on the probed column each probe is a full scan.
+#[test]
+fn shared_reference_pruning_probes_indexes_instead_of_scanning() {
+    let root = InputLifetimeRoot::new();
+    let store = Store::open(&root.0).expect("open store");
+    store.init_scope_tables().expect("create scope tables");
+    for sql in [PRUNE_SHARED_OBSERVATIONS_SQL, PRUNE_SHARED_RAWS_SQL] {
+        let mut statement = store
+            .connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .expect("explain pruning statement");
+        let scans = statement
+            .query_map([], |row| row.get::<_, String>(3))
+            .expect("query plan")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("query plan rows")
+            .into_iter()
+            .filter(|detail| detail.starts_with("SCAN ") && !detail.starts_with("SCAN del_"))
+            .collect::<Vec<_>>();
+        assert!(scans.is_empty(), "full scans per candidate: {scans:?}");
+    }
+}
