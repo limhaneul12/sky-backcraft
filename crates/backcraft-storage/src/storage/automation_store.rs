@@ -6897,12 +6897,18 @@ fn account_market_episode(
 ) -> Result<AccountMarketEpisodeFacts, LabError> {
     let mut statement = connection
         .prepare(
+            // An operator release leaves the position at its time, with no
+            // proceeds, fee or price: it is not a sale.
             "SELECT f.side,f.volume,f.funds_krw,f.trade_time_utc,f.price_krw, \
-                    o.executed_volume,o.paid_fee_krw,o.rules_snapshot_json,o.decision_mark_krw \
+                    o.executed_volume,o.paid_fee_krw,o.rules_snapshot_json,o.decision_mark_krw, \
+                    f.trade_uuid \
              FROM automation_fills f \
              JOIN automation_orders o USING(client_identifier) \
              WHERE o.account_identity=?1 AND f.market=?2 \
-             ORDER BY f.trade_time_utc,f.trade_uuid",
+             UNION ALL \
+             SELECT 'RELEASE',quantity,'0',released_at_utc,'0','0','0','','0',request_id \
+             FROM automation_position_releases WHERE account_identity=?1 AND market=?2 \
+             ORDER BY 4,10",
         )
         .map_err(sql_error)?;
     let rows = statement
@@ -7036,6 +7042,36 @@ fn account_market_episode(
                     episode_fill_count = episode_fill_count.saturating_add(1);
                     episode_sell_fill_count = episode_sell_fill_count.saturating_add(1);
                     last_fill = Some((backcraft_contracts::Side::Sell, price, volume, at));
+                }
+            }
+            "RELEASE" => {
+                if volume > quantity {
+                    return Err(LabError::DataCorrupt(
+                        "a position release exceeds the owned position".into(),
+                    ));
+                }
+                // The released part's basis leaves the strategy's books
+                // without a realized result; the coins become the user's own.
+                let remaining = quantity - volume;
+                if remaining == Decimal::ZERO {
+                    quantity = Decimal::ZERO;
+                    cost_basis = Decimal::ZERO;
+                    allocated_entry_fee = Decimal::ZERO;
+                    opened = None;
+                    reference = None;
+                    episode_fill_count = 0;
+                    episode_buy_fill_count = 0;
+                    episode_sell_fill_count = 0;
+                    last_fill = None;
+                } else {
+                    cost_basis = cost_basis.checked_mul(remaining).ok_or_else(|| {
+                        LabError::DataCorrupt("released cost basis scaling overflow".into())
+                    })? / quantity;
+                    allocated_entry_fee =
+                        allocated_entry_fee.checked_mul(remaining).ok_or_else(|| {
+                            LabError::DataCorrupt("released entry fee scaling overflow".into())
+                        })? / quantity;
+                    quantity = remaining;
                 }
             }
             other => return Err(LabError::DataCorrupt(format!("unknown fill side {other}"))),

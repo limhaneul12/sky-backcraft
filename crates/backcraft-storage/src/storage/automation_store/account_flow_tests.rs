@@ -6,8 +6,9 @@ use super::*;
 use backcraft_contracts::{
     ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION, AutomationAccountAssetDelta,
     AutomationAccountFlowAffectedSession, AutomationAccountFlowSessionPreview,
-    AutomationExternalAccountFlowProjection, AutomationRequestReadbackState, AutomationSessionId,
-    AutomationUnexplainedAccountFlow, RefusalReasonCode, SignedAmount,
+    AutomationExternalAccountFlowProjection, AutomationPositionReleaseRequest,
+    AutomationRequestReadbackState, AutomationSessionId, AutomationUnexplainedAccountFlow,
+    RefusalReasonCode, SignedAmount,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -796,12 +797,19 @@ fn a_coin_bought_outside_the_app_is_acknowledged_with_its_cost_in_one_request()
     Ok(())
 }
 
-/// The owner sold coins a session holds. The difference cannot become the
-/// user's own, so it is refused with the shortfall and the session; stopping
-/// the session does not release its claim (its fills stay).
+/// The owner sold coins a session holds before a macro event. The difference
+/// cannot become the user's own while the session claims them, so it is
+/// refused with the shortfall and the session, also after the session stops.
+/// The operator releases the stopped session's claim; then the coin sale and
+/// its cash are acknowledged, the other session on the same market reads a
+/// correct position again, and nothing was recorded as sold by the app.
 #[test]
-fn a_sale_below_a_session_position_is_refused_even_after_the_session_stops() -> Result<(), LabError>
-{
+#[expect(
+    clippy::too_many_lines,
+    reason = "one journey from the hand sale through stop, release and acknowledgement"
+)]
+fn a_hand_sale_of_a_session_position_is_recovered_by_stop_release_and_acknowledgement()
+-> Result<(), LabError> {
     // The entry's decision candle is the KRW-BTC mark.
     let mut fixture = Fixture::new("coin-shortfall", &[krw(100_000)], None)?;
     let order = fixture.admit_entry(5, "shortfall-entry")?;
@@ -852,36 +860,103 @@ fn a_sale_below_a_session_position_is_refused_even_after_the_session_stops() -> 
         "{message}"
     );
 
-    // Stopped, the session's fills still claim its 500 BTC.
-    let other = fixture.seed_session("coin-shortfall-other", "NEEDS_RECONCILIATION", None)?;
-    fixture
-        .store
-        .connection
-        .execute(
-            "UPDATE automation_sessions SET state='STOPPED' WHERE session_id=?1",
-            [fixture.session.as_str()],
-        )
-        .map_err(sql_error)?;
-    let sequence = fixture.sequence_of(&other)?;
-    let write = AutomationSessionWrite::AcknowledgeAccountFlow {
-        request_id: RequestId::new("ack-shortfall-after-stop")?,
-        session_id: other,
-        expected_sequence: sequence,
-        expected_delta_krw: amount("2000")?,
-        confirmation: ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION.into(),
-        expected_asset_deltas: vec![AutomationAccountAssetDelta {
-            currency: "BTC".into(),
-            delta: amount("-200")?,
-        }],
+    // A second session on the same market cannot read a position: the
+    // account's fills claim more than the exchange holds.
+    let other = fixture.seed_session(
+        "coin-shortfall-other",
+        "NEEDS_RECONCILIATION",
+        Some("LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION"),
+    )?;
+    let (_, strategy, user_held) = fixture.store.automation_session_stop_facts(&other)?;
+    assert_eq!((strategy, user_held), (None, None));
+
+    // Stopped (allowed from NEEDS_RECONCILIATION), the fills still claim 500.
+    let held = fixture.view(32)?;
+    assert_eq!(held.state, AutomationSessionState::NeedsReconciliation);
+    let stopped = fixture.store.automation_write_with_policy(
+        &AutomationSessionWrite::Stop {
+            request_id: RequestId::new("shortfall-stop")?,
+            session_id: fixture.session.clone(),
+            expected_sequence: held.sequence,
+        },
+        None,
+        None,
+        fixture.at(32),
+        POLICY,
+    )?;
+    assert_eq!(stopped.session.state, AutomationSessionState::Stopped);
+    let acknowledge = |request_id: &str, sequence| -> Result<AutomationSessionWrite, LabError> {
+        Ok(AutomationSessionWrite::AcknowledgeAccountFlow {
+            request_id: RequestId::new(request_id)?,
+            session_id: other.clone(),
+            expected_sequence: sequence,
+            expected_delta_krw: amount("2000")?,
+            confirmation: ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION.into(),
+            expected_asset_deltas: vec![AutomationAccountAssetDelta {
+                currency: "BTC".into(),
+                delta: amount("-200")?,
+            }],
+        })
     };
+    let write = acknowledge("ack-shortfall-after-stop", fixture.sequence_of(&other)?)?;
     assert_eq!(
-        refusal_code(fixture.acknowledge_write(&write, 40, &sold)),
+        refusal_code(fixture.acknowledge_write(&write, 34, &sold)),
         Some(RefusalReasonCode::NonKrwPositionShortfall)
     );
     assert_eq!(
         fixture.count("SELECT COUNT(*) FROM automation_account_asset_flow_acknowledgements")?,
         0
     );
+
+    // The operator releases the stopped session's whole remaining claim.
+    let release = |request_id: &str, quantity: &str| -> Result<_, LabError> {
+        Ok(AutomationPositionReleaseRequest {
+            request_id: RequestId::new(request_id)?,
+            session_id: fixture.session.clone(),
+            expected_quantity: AssetQuantity::new(
+                Decimal::from_str_exact(quantity)
+                    .map_err(|error| LabError::InvalidConfig(error.to_string()))?,
+            )?,
+            reason: "sold by hand before the CPI release".into(),
+        })
+    };
+    let stale = release("release-stale", "400")?;
+    assert_eq!(
+        fixture
+            .store
+            .automation_release_session_position(&stale, "OPERATOR_APPROVAL", fixture.at(35))
+            .err()
+            .and_then(|error| error.actionable_hint().reason_code),
+        Some(RefusalReasonCode::PositionReleaseQuantityMismatch)
+    );
+    let request = release("release-claim", "500")?;
+    let released = fixture.store.automation_release_session_position(
+        &request,
+        "OPERATOR_APPROVAL",
+        fixture.at(35),
+    )?;
+    assert!(!released.replayed);
+    let replayed = fixture.store.automation_release_session_position(
+        &request,
+        "OPERATOR_APPROVAL",
+        fixture.at(36),
+    )?;
+    assert!(replayed.replayed);
+    assert_eq!(replayed.released_at_utc, released.released_at_utc);
+
+    // Now the coins left on the exchange and the sale's cash are the user's.
+    let write = acknowledge("ack-after-release", fixture.sequence_of(&other)?)?;
+    let applied = fixture.acknowledge_write(&write, 40, &sold)?;
+    assert_eq!(applied.session.state, AutomationSessionState::Paused);
+    assert_eq!(fixture.state_of(&fixture.session.clone())?.0, "STOPPED");
+    fixture.record(45, &sold)?;
+    let (_, strategy, user_held) = fixture.store.automation_session_stop_facts(&other)?;
+    assert_eq!(
+        (strategy, user_held),
+        (Some(Decimal::ZERO), Some(Decimal::from(300)))
+    );
+    // No fill or sale was recorded for the released coins.
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM automation_fills")?, 1);
     Ok(())
 }
 
@@ -966,6 +1041,24 @@ fn an_emergency_clear_is_refused_while_an_own_order_is_unresolved() -> Result<()
         fixture.count("SELECT COUNT(*) FROM trading_control_emergency_clears")?,
         0
     );
+
+    // A MOCK order moves no money and may rest forever: it does not block.
+    fixture
+        .store
+        .connection
+        .execute(
+            "UPDATE automation_sessions SET mode='MOCK' WHERE session_id=?1",
+            [fixture.session.as_str()],
+        )
+        .map_err(sql_error)?;
+    let cleared = fixture.store.clear_emergency_latch(
+        "clear-past-mock",
+        latched.snapshot.sequence,
+        "venue checked by hand",
+        "OPERATOR_APPROVAL",
+        &fixture.at(8).to_rfc3339(),
+    )?;
+    assert!(!cleared.snapshot.emergency_latched);
     Ok(())
 }
 

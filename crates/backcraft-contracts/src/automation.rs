@@ -581,6 +581,28 @@ pub enum AutomationSessionWrite {
     },
 }
 
+impl AutomationSessionWrite {
+    /// An acknowledgement with any outflow: a KRW withdrawal or a coin that
+    /// left the account. Each lowers the activation loss reference, so only
+    /// the desktop operator may acknowledge one, never a remote grant.
+    #[must_use]
+    pub fn acknowledges_an_outflow(&self) -> bool {
+        match self {
+            Self::AcknowledgeAccountFlow {
+                expected_delta_krw,
+                expected_asset_deltas,
+                ..
+            } => {
+                expected_delta_krw.get().is_sign_negative()
+                    || expected_asset_deltas
+                        .iter()
+                        .any(|asset| asset.delta.get().is_sign_negative())
+            }
+            _ => false,
+        }
+    }
+}
+
 /// Shared account risk bounds frozen into every automation session.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -950,6 +972,36 @@ pub struct AutomationAcknowledgedAssetFlow {
     pub value_krw: SignedAmount,
 }
 
+/// Release a STOPPED LIVE session's whole remaining position claim, for coins
+/// the owner sold or moved outside the app. Operator-only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationPositionReleaseRequest {
+    pub request_id: RequestId,
+    pub session_id: AutomationSessionId,
+    /// The session's remaining position the operator saw; refused if it moved.
+    pub expected_quantity: AssetQuantity,
+    /// The operator's stated reason, recorded on the release.
+    pub reason: String,
+}
+
+/// A recorded release. Nothing was sold by the app and no fill or price is
+/// recorded: the session's position is its net fills minus `quantity`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationPositionRelease {
+    pub request_id: RequestId,
+    pub session_id: AutomationSessionId,
+    pub market: MarketId,
+    pub quantity: AssetQuantity,
+    pub reason: String,
+    /// The approval the release ran under (`OPERATOR_APPROVAL`).
+    pub approval_evidence: String,
+    pub released_at_utc: UtcTimestamp,
+    /// The request id was already applied; this is its original record.
+    pub replayed: bool,
+}
+
 /// LIVE account flows the operator has acknowledged, and the reference
 /// equity the activation loss guard compares against.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1290,6 +1342,40 @@ mod order_identifier_tests {
         assert_eq!(
             identifier.as_str(),
             "auto-69d5705c18ffbbadfdf117e695a8ed044716881c900d450a0464f581454"
+        );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod outflow_tests {
+    use super::AutomationSessionWrite;
+
+    /// A KRW deposit paired with a coin that left the account still lowers
+    /// the loss reference, so it counts as an outflow.
+    #[test]
+    fn a_coin_leaving_the_account_is_an_outflow_even_with_a_deposit()
+    -> Result<(), serde_json::Error> {
+        let write = |krw: &str, assets: serde_json::Value| {
+            serde_json::from_value::<AutomationSessionWrite>(serde_json::json!({
+                "action": "acknowledge_account_flow", "request_id": "ack",
+                "session_id": "session", "expected_sequence": 1,
+                "expected_delta_krw": krw, "confirmation": "ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW",
+                "expected_asset_deltas": assets,
+            }))
+        };
+        assert!(!write("50000", serde_json::json!([]))?.acknowledges_an_outflow());
+        assert!(
+            !write("0", serde_json::json!([{"currency": "BTC", "delta": "1"}]))?
+                .acknowledges_an_outflow()
+        );
+        assert!(write("-1", serde_json::json!([]))?.acknowledges_an_outflow());
+        assert!(
+            write(
+                "50000",
+                serde_json::json!([{"currency": "BTC", "delta": "-1"}])
+            )?
+            .acknowledges_an_outflow()
         );
         Ok(())
     }

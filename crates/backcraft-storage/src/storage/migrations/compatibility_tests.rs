@@ -165,7 +165,7 @@ const MIGRATION_PINS: [(i64, &str, &str); 29] = [
     (
         29,
         "0029_emergency_clear_and_asset_flows",
-        "89db9f593b5d928a708804776c4d27005f14883721a8e425b1ddf4a915e6e67a",
+        "6dcb1e5224385e259108f407bfd35c981202f317820d6303c0e6f1c480d4767c",
     ),
 ];
 
@@ -173,14 +173,15 @@ const MIGRATION_PINS: [(i64, &str, &str); 29] = [
 const FIXTURE_MIGRATIONS: usize = 28;
 
 /// Tables added after the fixture was written; it upgrades to them empty.
-const TABLES_ADDED_AFTER_FIXTURE: [&str; 2] = [
+const TABLES_ADDED_AFTER_FIXTURE: [&str; 3] = [
     "automation_account_asset_flow_acknowledgements",
+    "automation_position_releases",
     "trading_control_emergency_clears",
 ];
 
 /// Digest of the ordered `sqlite_master` dump of a freshly migrated database.
 const FRESH_SCHEMA_DIGEST: &str =
-    "bdb13ddc71466876791b8a7c260e1b827523448db3fbf0638aa7b5fef35c0ddd";
+    "e0d439b140416c074f93f279eaa0c65a6d3e2287aeed6d435f419f988d2c2c8f";
 
 /// Digest of every row of every table in the compatibility fixture.
 const FIXTURE_ROWS_DIGEST: &str =

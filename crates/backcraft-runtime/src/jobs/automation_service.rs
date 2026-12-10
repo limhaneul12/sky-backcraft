@@ -7,13 +7,13 @@ use super::JobService;
 use crate::contracts::venue::{VenueClientError, VenueOrderChance, VenueOrderDetail};
 use crate::contracts::{
     AssetQuantity, AutomationCommandOutcome, AutomationIntentId, AutomationOrderIdentifier,
-    AutomationOrderKind, AutomationOrderRequest, AutomationOrderState,
-    AutomationRequestReadbackState, AutomationSessionCommandResponse, AutomationSessionMode,
-    AutomationSessionRequestReadback, AutomationSessionState, AutomationSessionStopReport,
-    AutomationSessionWrite, AutomationSide, CandleInterval, CandleObservation, ContentHash,
-    LabError, PriceKrw, PrivateStreamObservation, PrivateStreamObservationKind, QuoteAmount,
-    RawWebSocketTransport, RefusalReasonCode, RequestId, UtcTimestamp, VerifiedProviderCoverage,
-    Weight,
+    AutomationOrderKind, AutomationOrderRequest, AutomationOrderState, AutomationPositionRelease,
+    AutomationPositionReleaseRequest, AutomationRequestReadbackState,
+    AutomationSessionCommandResponse, AutomationSessionMode, AutomationSessionRequestReadback,
+    AutomationSessionState, AutomationSessionStopReport, AutomationSessionWrite, AutomationSide,
+    CandleInterval, CandleObservation, ContentHash, LabError, PriceKrw, PrivateStreamObservation,
+    PrivateStreamObservationKind, QuoteAmount, RawWebSocketTransport, RefusalReasonCode, RequestId,
+    UtcTimestamp, VerifiedProviderCoverage, Weight,
 };
 use backcraft_engine::automation::{
     AutomationAccountPosition, AutomationCancelPreparation, AutomationCheckpoint,
@@ -1773,6 +1773,28 @@ impl JobService {
             }
             other => other,
         }
+    }
+
+    /// Release a STOPPED LIVE session's whole remaining position claim under
+    /// an operator approval, for coins the owner sold or moved outside the
+    /// app. Nothing is sold and no fill is recorded; see
+    /// `Store::automation_release_session_position`. An unknown outcome is
+    /// resolved by retrying the same request id, which replays.
+    ///
+    /// # Errors
+    /// The store's classified refusals, request-id conflicts and failures.
+    pub async fn release_session_position(
+        &self,
+        request: AutomationPositionReleaseRequest,
+        _approval: crate::control_services::OperatorApproval,
+    ) -> Result<AutomationPositionRelease, LabError> {
+        let now = UtcTimestamp::now();
+        self.inner
+            .database
+            .call("automation_release_session_position", move |store| {
+                store.automation_release_session_position(&request, "OPERATOR_APPROVAL", now)
+            })
+            .await
     }
 
     async fn reject_pending_lifecycle_request(

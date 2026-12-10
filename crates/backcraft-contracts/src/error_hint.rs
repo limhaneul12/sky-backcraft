@@ -79,10 +79,16 @@ pub enum RefusalReasonCode {
     EmergencyNotLatched,
     /// `expected_sequence` is not the trading control's current sequence.
     TradingControlSequenceConflict,
+    /// A position release needs a STOPPED session.
+    SessionNotStopped,
+    /// The session holds no position to release.
+    NoPositionToRelease,
+    /// `expected_quantity` is not the session's remaining position.
+    PositionReleaseQuantityMismatch,
 }
 
 impl RefusalReasonCode {
-    const ALL: [Self; 20] = [
+    const ALL: [Self; 23] = [
         Self::ConfirmationRequired,
         Self::UnknownSession,
         Self::NotLiveSession,
@@ -103,6 +109,9 @@ impl RefusalReasonCode {
         Self::AssetMarkUnavailable,
         Self::EmergencyNotLatched,
         Self::TradingControlSequenceConflict,
+        Self::SessionNotStopped,
+        Self::NoPositionToRelease,
+        Self::PositionReleaseQuantityMismatch,
     ];
 
     /// The code as it leads a refusal message.
@@ -129,6 +138,9 @@ impl RefusalReasonCode {
             Self::AssetMarkUnavailable => "ASSET_MARK_UNAVAILABLE",
             Self::EmergencyNotLatched => "EMERGENCY_NOT_LATCHED",
             Self::TradingControlSequenceConflict => "TRADING_CONTROL_SEQUENCE_CONFLICT",
+            Self::SessionNotStopped => "SESSION_NOT_STOPPED",
+            Self::NoPositionToRelease => "NO_POSITION_TO_RELEASE",
+            Self::PositionReleaseQuantityMismatch => "POSITION_RELEASE_QUANTITY_MISMATCH",
         }
     }
 

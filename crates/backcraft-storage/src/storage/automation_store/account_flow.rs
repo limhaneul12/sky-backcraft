@@ -33,13 +33,15 @@ use super::{
     settle_account_snapshot, sql_error, to_sql_u64,
 };
 use backcraft_contracts::{
-    ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION, AutomationAccountAssetDelta,
+    ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION, AssetQuantity, AutomationAccountAssetDelta,
     AutomationAccountFlowAcknowledgementView, AutomationAccountFlowAffectedSession,
     AutomationAccountFlowSessionPreview, AutomationAcknowledgedAssetFlow,
-    AutomationExternalAccountFlowProjection, AutomationRequestReadbackState, AutomationSessionId,
+    AutomationExternalAccountFlowProjection, AutomationPositionRelease,
+    AutomationPositionReleaseRequest, AutomationRequestReadbackState, AutomationSessionId,
     AutomationUnexplainedAccountFlow, CandleObservation, MarketId, QuoteAmount, RefusalReasonCode,
     SignedAmount,
 };
+use rusqlite::OptionalExtension;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The cash currency; every other currency is an asset with a market mark.
@@ -190,9 +192,9 @@ fn reference_is_verified(reference: Option<&StoredLiveActivationReference>) -> b
     })
 }
 
-/// The account's own-fill position in `currency`: the net of every session's
-/// fills in that asset's KRW market, and each session holding a positive part.
-/// A session keeps its fills, and so its claim, after it stops.
+/// The account's own position in `currency`: every session's net fills in
+/// that asset's KRW market minus its operator release, and each session
+/// holding a positive part. A stopped session keeps its claim until released.
 fn session_positions(
     connection: &Connection,
     account_identity: &str,
@@ -202,7 +204,9 @@ fn session_positions(
         .prepare(
             "SELECT o.session_id,f.side,f.volume FROM automation_fills f \
              JOIN automation_orders o USING(client_identifier) \
-             WHERE o.account_identity=?1 AND f.market=?2 ORDER BY o.session_id",
+             WHERE o.account_identity=?1 AND f.market=?2 \
+             UNION ALL SELECT session_id,'RELEASE',quantity FROM automation_position_releases \
+             WHERE account_identity=?1 AND market=?2",
         )
         .map_err(sql_error)?
         .query_map(
@@ -226,7 +230,7 @@ fn session_positions(
         let position = positions.entry(session).or_default();
         *position = match side.as_str() {
             "BID" => position.checked_add(volume),
-            "ASK" => position.checked_sub(volume),
+            "ASK" | "RELEASE" => position.checked_sub(volume),
             _ => return Err(LabError::DataCorrupt("unknown persisted fill side".into())),
         }
         .ok_or_else(overflow)?;
@@ -1157,4 +1161,188 @@ fn pause_running_live_sessions(
         )?;
     }
     Ok(())
+}
+
+/// Event reason on a session whose remaining position the operator released.
+const RELEASED_EVENT_REASON: &str = "OPERATOR_POSITION_RELEASE";
+
+impl Store {
+    /// Release a STOPPED LIVE session's whole remaining position claim, for
+    /// coins the owner sold or moved outside the app. One append-only record;
+    /// nothing is sold and no fill or price is recorded. The session's
+    /// position becomes its net fills minus the released quantity, so the
+    /// coins left on the exchange become the user's own once an account-flow
+    /// acknowledgement explains the difference. The same request id replays.
+    ///
+    /// # Errors
+    /// Refusals carry their [`RefusalReasonCode`]: unknown or non-LIVE
+    /// session, a session not STOPPED, the emergency latch, unresolved own
+    /// orders on the account, no position, or `expected_quantity` not the
+    /// remaining position. A request id reused differently is a plain
+    /// conflict; SQLite and decoding failures.
+    pub fn automation_release_session_position(
+        &mut self,
+        request: &AutomationPositionReleaseRequest,
+        approval_evidence: &str,
+        now: UtcTimestamp,
+    ) -> Result<AutomationPositionRelease, LabError> {
+        let reason = request.reason.trim();
+        if reason.is_empty() || reason.chars().count() > 512 {
+            return Err(LabError::InvalidConfig(
+                "a position release requires a stated reason of 1..=512 characters".into(),
+            ));
+        }
+        let transaction = self.connection.transaction().map_err(sql_error)?;
+        if let Some(stored) = read_position_release(&transaction, request.request_id.as_str())? {
+            if stored.session_id != request.session_id
+                || stored.quantity != request.expected_quantity
+                || stored.reason != reason
+            {
+                return Err(LabError::Conflict(
+                    "position release request_id was already used for a different command".into(),
+                ));
+            }
+            return Ok(stored);
+        }
+        let session_id = &request.session_id;
+        let (account_identity, market) = releasable_session(&transaction, session_id)?;
+        let (_, holders) = session_positions(&transaction, &account_identity, market.base.code())?;
+        let remaining = holders
+            .into_iter()
+            .find(|(holder, _)| holder == session_id.as_str())
+            .map(|(_, position)| position)
+            .ok_or_else(|| {
+                RefusalReasonCode::NoPositionToRelease
+                    .conflict(format_args!("session {session_id} holds no position"))
+            })?;
+        if remaining != request.expected_quantity.get() {
+            return Err(
+                RefusalReasonCode::PositionReleaseQuantityMismatch.conflict(format_args!(
+                    "expected_quantity {} is not the session's remaining position {remaining}",
+                    request.expected_quantity.get()
+                )),
+            );
+        }
+        transaction
+            .execute(
+                "INSERT INTO automation_position_releases(request_id,session_id,account_identity,\
+                 market,quantity,reason,approval_evidence,released_at_utc) \
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![
+                    request.request_id.as_str(),
+                    session_id.as_str(),
+                    account_identity,
+                    market.code(),
+                    remaining.to_string(),
+                    reason,
+                    approval_evidence,
+                    now.to_rfc3339(),
+                ],
+            )
+            .map_err(sql_error)?;
+        insert_event(
+            &transaction,
+            session_id,
+            next_event_sequence(&transaction, session_id)?,
+            AutomationEventKind::BaselineRecorded,
+            now,
+            serde_json::json!({
+                "reason": RELEASED_EVENT_REASON,
+                "request_id": request.request_id.as_str(),
+                "released_quantity": remaining.to_string(),
+                "note": "released by the operator; not sold by the app, no fill recorded",
+            }),
+        )?;
+        transaction.commit().map_err(sql_error)?;
+        Ok(AutomationPositionRelease {
+            request_id: request.request_id.clone(),
+            session_id: session_id.clone(),
+            market,
+            quantity: request.expected_quantity,
+            reason: reason.to_owned(),
+            approval_evidence: approval_evidence.to_owned(),
+            released_at_utc: now,
+            replayed: false,
+        })
+    }
+}
+
+/// The account and market of a session whose position may be released: a
+/// STOPPED LIVE session, no emergency latch, no unresolved own order.
+fn releasable_session(
+    connection: &Connection,
+    session_id: &AutomationSessionId,
+) -> Result<(String, MarketId), LabError> {
+    let (mode, state, account_identity, market): (String, String, String, String) = connection
+        .query_row(
+            "SELECT mode,state,account_identity,market FROM automation_sessions \
+             WHERE session_id=?1",
+            [session_id.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()
+        .map_err(sql_error)?
+        .ok_or_else(|| {
+            RefusalReasonCode::UnknownSession
+                .invalid_config(format_args!("unknown automation session: {session_id}"))
+        })?;
+    if mode != "LIVE" {
+        return Err(RefusalReasonCode::NotLiveSession
+            .invalid_config("a position release applies only to LIVE sessions"));
+    }
+    if parse_state(&state)? != AutomationSessionState::Stopped {
+        return Err(RefusalReasonCode::SessionNotStopped
+            .conflict("stop the session before releasing its position"));
+    }
+    if emergency_latched(connection)? {
+        return Err(RefusalReasonCode::EmergencyLatched
+            .blocked("clear the emergency latch before releasing a position"));
+    }
+    if account_has_nonterminal_orders(connection, &account_identity)?
+        || has_active_reservations(connection, &account_identity)?
+    {
+        return Err(RefusalReasonCode::OpenOrReservedOrders.conflict(
+            "cannot release a position while the account has open, unresolved or reserved orders",
+        ));
+    }
+    Ok((account_identity, MarketId::parse_upbit(&market)?))
+}
+
+fn read_position_release(
+    connection: &Connection,
+    request_id: &str,
+) -> Result<Option<AutomationPositionRelease>, LabError> {
+    let row = connection
+        .query_row(
+            "SELECT session_id,market,quantity,reason,approval_evidence,released_at_utc \
+             FROM automation_position_releases WHERE request_id=?1",
+            [request_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(sql_error)?;
+    row.map(|(session, market, quantity, reason, evidence, at)| {
+        Ok(AutomationPositionRelease {
+            request_id: RequestId::new(request_id)?,
+            session_id: AutomationSessionId::new(session)?,
+            market: MarketId::parse_upbit(&market)?,
+            quantity: AssetQuantity::new(Decimal::from_str_exact(&quantity).map_err(|error| {
+                LabError::DataCorrupt(format!("invalid released quantity: {error}"))
+            })?)?,
+            reason,
+            approval_evidence: evidence,
+            released_at_utc: UtcTimestamp::parse_rfc3339(&at)?,
+            replayed: true,
+        })
+    })
+    .transpose()
 }

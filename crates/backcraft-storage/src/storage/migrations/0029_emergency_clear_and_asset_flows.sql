@@ -1,4 +1,4 @@
--- Two additive tables; no existing table or row changes.
+-- Three additive tables; no existing table or row changes.
 
 -- One row per operator clear of the emergency latch, written in the same
 -- transaction that clears the latch, leaves trading control PAUSED and turns
@@ -83,4 +83,45 @@ CREATE TRIGGER automation_account_asset_flow_acknowledgements_no_delete
     BEFORE DELETE ON automation_account_asset_flow_acknowledgements
 BEGIN
     SELECT RAISE(ABORT, 'automation_account_asset_flow_acknowledgements is append-only');
+END;
+
+-- Operator release of a STOPPED LIVE session's whole remaining position claim,
+-- for coins the owner sold or moved outside the app. Nothing is sold and no
+-- fill or price is recorded: the session's position becomes its net fills
+-- minus the released quantity, and the coins still on the exchange become the
+-- user's own once an account-flow acknowledgement explains the difference.
+CREATE TABLE automation_position_releases (
+    request_id TEXT PRIMARY KEY CHECK (length(request_id) BETWEEN 1 AND 128),
+    session_id TEXT NOT NULL UNIQUE REFERENCES automation_sessions(session_id) ON DELETE RESTRICT,
+    account_identity TEXT NOT NULL,
+    market TEXT NOT NULL CHECK (length(market) BETWEEN 1 AND 32),
+    quantity TEXT NOT NULL CHECK (length(quantity) BETWEEN 1 AND 64),
+    reason TEXT NOT NULL CHECK (length(reason) BETWEEN 1 AND 512),
+    approval_evidence TEXT NOT NULL CHECK (length(approval_evidence) BETWEEN 1 AND 128),
+    released_at_utc TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX automation_position_releases_account
+    ON automation_position_releases(account_identity, market, released_at_utc);
+
+CREATE TRIGGER automation_position_releases_no_replace
+    BEFORE INSERT ON automation_position_releases
+    WHEN EXISTS (
+        SELECT 1 FROM automation_position_releases
+        WHERE request_id = NEW.request_id OR session_id = NEW.session_id
+    )
+BEGIN
+    SELECT RAISE(ABORT, 'automation_position_releases is append-only');
+END;
+
+CREATE TRIGGER automation_position_releases_no_update
+    BEFORE UPDATE ON automation_position_releases
+BEGIN
+    SELECT RAISE(ABORT, 'automation_position_releases is append-only');
+END;
+
+CREATE TRIGGER automation_position_releases_no_delete
+    BEFORE DELETE ON automation_position_releases
+BEGIN
+    SELECT RAISE(ABORT, 'automation_position_releases is append-only');
 END;

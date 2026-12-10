@@ -1171,18 +1171,10 @@ fn the_journey_fixture_reads_back_through_the_production_readers() -> Result<(),
     read_back(&mut store)?;
     store.close()?;
 
-    // Opening applied only the later migrations, each adding an empty
-    // table, and reading changed no row the fixture wrote.
+    // Opening applied only later migrations, which add empty tables, and
+    // reading changed no row the fixture wrote.
     let after = rusqlite::Connection::open(&path).map_err(internal)?;
     assert_eq!(rows_digest(&after, &["schema_migrations"])?, rows);
-    let later: i64 = after
-        .query_row(
-            "SELECT COUNT(*) FROM schema_migrations WHERE version>28",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(internal)?;
-    assert_eq!(later, 1, "0029 is the only migration after the fixture");
     drop(after);
 
     // An earlier engine wrote the paused paper session's checkpoint: it

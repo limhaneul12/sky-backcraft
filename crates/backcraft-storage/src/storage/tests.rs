@@ -789,6 +789,7 @@ fn paper_provider_proof_index_migration_upgrades_and_reopens_without_rewriting_p
              DROP TABLE automation_account_flow_acknowledgements; \
              DROP TABLE trading_control_emergency_clears; \
              DROP TABLE automation_account_asset_flow_acknowledgements; \
+             DROP TABLE automation_position_releases; \
              DELETE FROM schema_migrations WHERE version>=25;",
         )
         .expect("simulate a schema 24 database");
@@ -843,6 +844,7 @@ fn malformed_paper_event_rolls_back_provider_proof_index_migration() {
              DROP TABLE automation_account_flow_acknowledgements; \
              DROP TABLE trading_control_emergency_clears; \
              DROP TABLE automation_account_asset_flow_acknowledgements; \
+             DROP TABLE automation_position_releases; \
              DELETE FROM schema_migrations WHERE version>=25; \
              PRAGMA foreign_keys=OFF; \
              PRAGMA ignore_check_constraints=ON;",

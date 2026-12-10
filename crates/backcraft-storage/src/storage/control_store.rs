@@ -711,15 +711,21 @@ fn read_receipt(
         })
 }
 
-/// Refuse an emergency clear while any own order is unresolved in the
-/// ledger, a risk reservation is active or an order intent is pending.
+/// Refuse an emergency clear while any LIVE own order is unresolved in the
+/// ledger, its risk reservation is active or a LIVE order intent is pending.
+/// MOCK orders can rest indefinitely and move no money, so they do not count.
 fn refuse_unresolved_own_orders(connection: &Connection) -> Result<(), LabError> {
     let unresolved: bool = connection
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM automation_orders \
-               WHERE state NOT IN ('FILLED','CANCELLED','REJECTED')) \
-             OR EXISTS(SELECT 1 FROM automation_risk_reservations WHERE state='ACTIVE') \
-             OR EXISTS(SELECT 1 FROM automation_intents WHERE state='PENDING')",
+            "SELECT EXISTS(SELECT 1 FROM automation_orders o JOIN automation_sessions s \
+               USING(session_id) WHERE s.mode='LIVE' \
+               AND o.state NOT IN ('FILLED','CANCELLED','REJECTED')) \
+             OR EXISTS(SELECT 1 FROM automation_risk_reservations r \
+               JOIN automation_orders o USING(client_identifier) \
+               JOIN automation_sessions s ON s.session_id=o.session_id \
+               WHERE s.mode='LIVE' AND r.state='ACTIVE') \
+             OR EXISTS(SELECT 1 FROM automation_intents i JOIN automation_sessions s \
+               USING(session_id) WHERE s.mode='LIVE' AND i.state='PENDING')",
             [],
             |row| row.get(0),
         )
