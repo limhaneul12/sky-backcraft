@@ -46,6 +46,7 @@ const AUTOMATION_RECONCILIATION_REASON: &str =
     "PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK";
 const AUTOMATION_LIVE_DISABLED_REASON: &str = "LIVE_TRADING_DISABLED";
 const ACCOUNT_FLOW_FENCE_REASON: &str = "LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION";
+const ORDER_READBACK_FENCE_REASON: &str = "ORDER_READBACK_REQUIRED";
 
 /// The clock that stamps an account read (its request and its observation)
 /// and an order reconciliation. Outside tests it is the wall clock.
@@ -916,27 +917,9 @@ impl JobService {
         })
         .await?;
         if let Some(identifier) = detail.identifier.as_deref() {
-            let identifier = AutomationOrderIdentifier::new(identifier.to_owned())?;
-            let target_id = identifier.clone();
-            let target = self
-                .inner
-                .database
-                .call("automation_closed_order_readback_target", move |store| {
-                    store.automation_order_readback_target(&target_id)
-                })
+            // The history list carries no trades: an owned order is read back in full.
+            self.readback_known_private_order(identifier, account_identity, generation, false)
                 .await?;
-            if target
-                .as_ref()
-                .is_some_and(|target| target.account_identity == account_identity)
-            {
-                self.reconcile_private_venue_detail(
-                    &identifier,
-                    detail.clone(),
-                    account_identity,
-                    false,
-                )
-                .await?;
-            }
         }
         Ok(())
     }
@@ -2181,9 +2164,12 @@ impl JobService {
         }
 
         if record.view.state == AutomationSessionState::NeedsReconciliation {
-            if record.view.recovery_reason.as_deref() == Some(ACCOUNT_FLOW_FENCE_REASON) {
-                // Keep the candle cursor current so an acknowledgement finds a
-                // fresh mark: every bar is saved as a catch-up HOLD, without an
+            if matches!(
+                record.view.recovery_reason.as_deref(),
+                Some(ACCOUNT_FLOW_FENCE_REASON | ORDER_READBACK_FENCE_REASON)
+            ) {
+                // Keep the candle cursor current so the acknowledgement or the
+                // order recovery finds a fresh mark: every bar is saved as a catch-up HOLD, without an
                 // account read, a decision, an order or a protection check.
                 return self.process_next_decision_batch(record, true).await;
             }
@@ -2356,10 +2342,11 @@ impl JobService {
             }
             let observation = candidates[index].clone();
             let is_last_available = index + 1 == candidates.len();
-            let flow_fenced = record.view.recovery_reason.as_deref()
-                == Some(ACCOUNT_FLOW_FENCE_REASON)
-                && record.view.state == AutomationSessionState::NeedsReconciliation;
-            let is_current_eligible = !flow_fenced
+            let fence = [ACCOUNT_FLOW_FENCE_REASON, ORDER_READBACK_FENCE_REASON]
+                .into_iter()
+                .find(|reason| record.view.recovery_reason.as_deref() == Some(*reason))
+                .filter(|_| record.view.state == AutomationSessionState::NeedsReconciliation);
+            let is_current_eligible = fence.is_none()
                 && is_last_available
                 && age_seconds(UtcTimestamp::now(), observation.candle.close_time_utc)?
                     <= i64::from(record.view.risk.max_feed_age_seconds);
@@ -2479,8 +2466,8 @@ impl JobService {
                     self.persist_warmup_candle(record, &observation, &checkpoint, restart_replay)
                         .await?;
                 } else {
-                    let reason = if flow_fenced {
-                        ACCOUNT_FLOW_FENCE_REASON
+                    let reason = if let Some(fence) = fence {
+                        fence
                     } else if age_seconds(UtcTimestamp::now(), observation.candle.close_time_utc)?
                         > i64::from(record.view.risk.max_feed_age_seconds)
                     {

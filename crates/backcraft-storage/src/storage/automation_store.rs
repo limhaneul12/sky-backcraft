@@ -8339,8 +8339,9 @@ fn settle_account_snapshot(
 const ACCOUNT_FLOW_RECONCILIATION_REASON: &str = "LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION";
 
 /// Fenced states that still save finalized candles, never trading on them:
-/// restart readback replay, and an unexplained account flow (so the
-/// acknowledgement finds a fresh mark for the coins it values).
+/// restart readback replay, an unexplained account flow (so the
+/// acknowledgement finds a fresh mark for the coins it values), and an order
+/// readback (which clears only against a fresh mark).
 fn records_candles_while_fenced(state: &str, recovery_reason: Option<&str>) -> bool {
     state == "RUNNING"
         || (state == "NEEDS_RECONCILIATION"
@@ -8348,6 +8349,7 @@ fn records_candles_while_fenced(state: &str, recovery_reason: Option<&str>) -> b
                 recovery_reason,
                 Some(
                     "PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK"
+                        | "ORDER_READBACK_REQUIRED"
                         | ACCOUNT_FLOW_RECONCILIATION_REASON
                 )
             ))

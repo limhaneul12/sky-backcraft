@@ -1559,6 +1559,7 @@ async fn private_bootstrap_exact_reads_pending_orders_and_marks_only_bounded_cov
 
     let order_body = Arc::new(Mutex::new(Vec::<u8>::new()));
     let open_orders_body = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let closed_orders_body = Arc::new(Mutex::new(b"[]".to_vec()));
     let baseline_account_body = Arc::new(Mutex::new(Vec::<u8>::new()));
     let account_body = Arc::new(Mutex::new(Vec::<u8>::new()));
     let frame_body = Arc::new(Mutex::new(Vec::<u8>::new()));
@@ -1573,6 +1574,7 @@ async fn private_bootstrap_exact_reads_pending_orders_and_marks_only_bounded_cov
     let rest_app = axum::Router::new().fallback({
         let order_body = Arc::clone(&order_body);
         let open_orders_body = Arc::clone(&open_orders_body);
+        let closed_orders_body = Arc::clone(&closed_orders_body);
         let baseline_account_body = Arc::clone(&baseline_account_body);
         let account_body = Arc::clone(&account_body);
         let open_reads = Arc::clone(&open_reads);
@@ -1584,6 +1586,7 @@ async fn private_bootstrap_exact_reads_pending_orders_and_marks_only_bounded_cov
         move |uri: Uri| {
             let order_body = Arc::clone(&order_body);
             let open_orders_body = Arc::clone(&open_orders_body);
+            let closed_orders_body = Arc::clone(&closed_orders_body);
             let baseline_account_body = Arc::clone(&baseline_account_body);
             let account_body = Arc::clone(&account_body);
             let open_reads = Arc::clone(&open_reads);
@@ -1628,7 +1631,10 @@ async fn private_bootstrap_exact_reads_pending_orders_and_marks_only_bounded_cov
                     }
                     "/v1/orders/closed" => {
                         closed_history_reads.fetch_add(1, Ordering::SeqCst);
-                        b"[]".to_vec()
+                        closed_orders_body
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .clone()
                     }
                     _ => br#"{"error":{"name":"order_not_found"}}"#.to_vec(),
                 };
@@ -1836,6 +1842,12 @@ async fn private_bootstrap_exact_reads_pending_orders_and_marks_only_bounded_cov
             serde_json::to_vec(&frame)?,
         )
     };
+    // Upbit's history list names the order and its trade count, never the trades.
+    let mut listed: serde_json::Value = serde_json::from_slice(&order_detail_body)?;
+    listed["trades"] = serde_json::json!([]);
+    *closed_orders_body
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = serde_json::to_vec(&vec![listed])?;
     *order_body
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = order_detail_body;
@@ -1903,7 +1915,7 @@ async fn private_bootstrap_exact_reads_pending_orders_and_marks_only_bounded_cov
     }
 
     assert!(service.realtime_status().private.ready_for_decisions);
-    assert_eq!(exact_order_reads.load(Ordering::SeqCst), 3);
+    assert_eq!(exact_order_reads.load(Ordering::SeqCst), 4);
     assert_eq!(open_reads.load(Ordering::SeqCst), 1);
     assert_eq!(closed_history_reads.load(Ordering::SeqCst), 1);
     assert!(account_reads.load(Ordering::SeqCst) >= 2);
