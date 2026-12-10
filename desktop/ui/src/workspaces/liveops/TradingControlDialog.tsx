@@ -41,6 +41,8 @@ export interface TradingControlDialogProps {
   reviewed: TradingControlReview;
   /** The order-sending switch as last read; `null` when it is not known. */
   sendSwitch: boolean | null;
+  /** `live_order_control_available`; `null` when not read. */
+  orderControlAvailable?: boolean | null;
   /** The session list as last read, with its read clock and the server's counts. */
   roster: TradingControlRead['roster'];
   globallyMasked: boolean;
@@ -73,6 +75,7 @@ export function TradingControlDialog({
   action,
   reviewed,
   sendSwitch,
+  orderControlAvailable,
   roster,
   globallyMasked,
   current,
@@ -115,7 +118,7 @@ export function TradingControlDialog({
         retry,
         reviewed: { state: reviewed.state, sequence: reviewed.sequence },
       });
-      const outcome = readControlResponse(action, requestId, response);
+      const outcome = readControlResponse(action, requestId, response, orderControlAvailable ?? null);
       if (outcome.kind === 'applied') setPhase({ kind: 'done', applied: outcome.applied });
       else if (outcome.kind === 'refused') setPhase({ kind: 'refused', refusal: outcome.refusal });
       else setPhase({ kind: 'unknown', message: outcome.message, code: null });

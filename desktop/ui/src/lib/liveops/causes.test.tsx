@@ -61,6 +61,13 @@ describe('deriveCauseLadder', () => {
     expect(policyOff?.root.action).not.toContain('켜지기 전에는');
   });
 
+  it('names a send gate that is off, not a start-up setting, when the server has a gate', () => {
+    const ladder = deriveCauseLadder(['LIVE_TRADING_DISABLED'], { orderControlAvailable: true });
+    expect(ladder?.root.label).toBe('실주문 전송이 꺼져 있습니다');
+    expect(ladder?.root.action).toBe('전송을 켜면 해제됩니다');
+    expect(ladder?.root.action).not.toContain('--live-order-control');
+  });
+
   it('ranks the execution policy above the account-flow fence, as the operator order says', () => {
     const ladder = deriveCauseLadder(['LIVE_ACCOUNT_FLOW_UNRECONCILED', 'LIVE_TRADING_DISABLED']);
     expect(ladder?.root.label).toBe('이 서버에서는 실주문 실행이 허용되어 있지 않습니다');

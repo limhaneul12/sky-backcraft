@@ -72,7 +72,13 @@ export function useTradingControlRead(nowMs: number): TradingControlRead {
           nowMs: Math.max(nowMs, list.dataUpdatedAt),
         });
   return {
-    view: { status, health, authExpired, roster: rosterHealth },
+    view: {
+      status,
+      health,
+      authExpired,
+      roster: rosterHealth,
+      orderControlAvailable: send.data?.live_order_control_available ?? null,
+    },
     roster: {
       items: listItems,
       total: typeof list.data?.total_count === 'number' ? list.data.total_count : null,

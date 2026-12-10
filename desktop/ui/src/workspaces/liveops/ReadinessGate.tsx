@@ -78,17 +78,19 @@ function GateHeadline({
   accountFlow,
   balanceMasked,
   accountFlowAction,
+  orderControlAvailable,
 }: {
   model: GateModel;
   accountFlow: AutomationExternalAccountFlowProjection | null | undefined;
   balanceMasked: boolean;
+  orderControlAvailable?: boolean | null;
   accountFlowAction?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const { headline } = model;
   // Overlays (auth expired, control stale) turn the glyph to unknown; a ladder would read as
   // current there, so it is withheld.
-  const ladder = headline.glyph === 'unknown' || headline.canEnter ? null : deriveCauseLadder(headline.rawReasons);
+  const ladder = headline.glyph === 'unknown' || headline.canEnter ? null : deriveCauseLadder(headline.rawReasons, { orderControlAvailable });
   if (!ladder) {
     return (
       <p
@@ -154,10 +156,13 @@ export function ReadinessGate({
   accountFlow,
   balanceMasked = true,
   accountFlowAction,
+  orderControlAvailable,
 }: {
   model: GateModel;
   accountFlow?: AutomationExternalAccountFlowProjection | null;
   balanceMasked?: boolean;
+  /** `live_order_control_available`: with a send gate, LIVE_TRADING_DISABLED means the gate is off. */
+  orderControlAvailable?: boolean | null;
   /** The "acknowledge deposit/withdrawal" entry, shown in the account-flow row. */
   accountFlowAction?: ReactNode;
 }) {
@@ -168,6 +173,7 @@ export function ReadinessGate({
         accountFlow={accountFlow}
         balanceMasked={balanceMasked}
         accountFlowAction={accountFlowAction}
+        orderControlAvailable={orderControlAvailable}
       />
       <dl className="min-h-[68px] grid grid-cols-6 divide-x divide-[var(--border)]">
         {model.cells.map((cell) => {

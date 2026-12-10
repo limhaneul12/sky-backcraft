@@ -1124,6 +1124,7 @@ export function LiveOpsWorkspace() {
 
             <ReadinessGate
               model={gateModel}
+              orderControlAvailable={bundle?.live_order_control?.live_order_control_available ?? controlRead.view.orderControlAvailable}
               accountFlow={accountFlow}
               balanceMasked={balanceMasked}
               accountFlowAction={accountFlowAction}
@@ -1227,6 +1228,7 @@ export function LiveOpsWorkspace() {
           action={controlTarget.action}
           reviewed={controlTarget.reviewed}
           sendSwitch={controlRead.sendSwitch}
+          orderControlAvailable={controlRead.view.orderControlAvailable}
           roster={controlRead.roster}
           globallyMasked={balanceMasked}
           current={{

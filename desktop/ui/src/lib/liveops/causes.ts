@@ -2,7 +2,7 @@ import type { EntryBlockCategory, AutomationExternalAccountFlowProjection } from
 import { formatKrw } from '@/lib/decimal';
 import { knownBlockCodeLabel, labelOfBlockReason } from './labels';
 import { describeRecoveryReason, recoveryRemedy } from './positionManagement';
-import { EMERGENCY_CLEAR_FACT, remedy, renderRemedy, type Remedy } from './remedy';
+import { EMERGENCY_CLEAR_FACT, SEND_OFF_LABEL, SEND_OFF_STEP, remedy, renderRemedy, type Remedy } from './remedy';
 
 /**
  * The cause ladder: the backend's flat list of admission block codes, put in the order an
@@ -40,9 +40,15 @@ interface Rule {
   match: (code: string) => boolean;
   /** Codes this rule is exercised with in `remedies.test.ts`. */
   examples: readonly string[];
-  label?: (code: string) => string;
+  label?: (code: string, context: LadderContext) => string;
   /** The step for the code; absent means no step is named. */
-  remedy?: (code: string) => Remedy;
+  remedy?: (code: string, context: LadderContext) => Remedy;
+}
+
+/** What the screen knows beyond the codes; `null`/absent means not read, never "no". */
+export interface LadderContext {
+  /** `live_order_control_available`: a shared send gate exists, so the code means the gate is off. */
+  orderControlAvailable?: boolean | null;
 }
 
 const ACCOUNT_FLOW_CODES: ReadonlySet<string> = new Set([
@@ -93,14 +99,18 @@ const RULES: readonly Rule[] = [
     remedy: () => remedy('none', '상단 칩의 실주문 전송이 켜지기 전에는 주문이 나가지 않습니다'),
   },
   {
-    // The process-level execution policy fixed when the server started; the runtime send switch
-    // does not change it.
+    // With a send gate this is the gate being off; without one it is the process-level execution
+    // policy fixed when the server started, which the send switch does not change.
     key: 'live_policy_off',
     rank: 1,
     match: exact('LIVE_TRADING_DISABLED'),
     examples: ['LIVE_TRADING_DISABLED'],
-    label: () => '이 서버에서는 실주문 실행이 허용되어 있지 않습니다',
-    remedy: () => remedy('operator:server-setting', '상단의 실주문 전송 스위치로는 바뀌지 않습니다'),
+    label: (_code, context) =>
+      context.orderControlAvailable === true ? SEND_OFF_LABEL : '이 서버에서는 실주문 실행이 허용되어 있지 않습니다',
+    remedy: (_code, context) =>
+      context.orderControlAvailable === true
+        ? remedy('none', SEND_OFF_STEP)
+        : remedy('operator:server-setting', '상단의 실주문 전송 스위치로는 바뀌지 않습니다'),
   },
   {
     key: 'paused',
@@ -153,8 +163,8 @@ const RULES: readonly Rule[] = [
       'RECOVERY:PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK',
       'RECOVERY:ORDER_READBACK_REQUIRED',
     ],
-    label: (code) => describeRecoveryReason(recoveryHeadOf(code) ?? code),
-    remedy: (code) => recoveryRemedy(recoveryHeadOf(code)),
+    label: (code, context) => describeRecoveryReason(recoveryHeadOf(code) ?? code, context.orderControlAvailable),
+    remedy: (code, context) => recoveryRemedy(recoveryHeadOf(code), context),
   },
   {
     key: 'order_reconciliation',
@@ -208,8 +218,8 @@ const RULES: readonly Rule[] = [
       'RECOVERY:LIVE_GRANT_INACTIVE',
       'RECOVERY:SOMETHING_NEW',
     ],
-    label: (code) => describeRecoveryReason(recoveryHeadOf(code) ?? code),
-    remedy: (code) => recoveryRemedy(recoveryHeadOf(code)),
+    label: (code, context) => describeRecoveryReason(recoveryHeadOf(code) ?? code, context.orderControlAvailable),
+    remedy: (code, context) => recoveryRemedy(recoveryHeadOf(code), context),
   },
   {
     key: 'loss_basis',
@@ -249,9 +259,9 @@ export const CAUSE_RULE_EXAMPLES: ReadonlyArray<{ key: string; examples: readonl
 );
 
 /** The step a code carries on the cause ladder, rendered from its typed remedy. */
-export function causeRemedyOf(code: string): Remedy {
+export function causeRemedyOf(code: string, context: LadderContext = {}): Remedy {
   const rule = RULES.find((candidate) => candidate.match(code));
-  if (rule) return rule.remedy?.(code) ?? remedy('none');
+  if (rule) return rule.remedy?.(code, context) ?? remedy('none');
   return knownBlockCodeLabel(code) === null ? remedy('none', UNKNOWN_DESCRIPTION) : remedy('none');
 }
 
@@ -280,6 +290,7 @@ function normalize(reason: EntryBlockCategory | string): { code: string; label: 
  */
 export function deriveCauseLadder(
   rawReasons: ReadonlyArray<EntryBlockCategory | string>,
+  context: LadderContext = {},
 ): CauseLadder | null {
   const byKey = new Map<string, { cause: Cause; rank: number }>();
   for (const reason of rawReasons) {
@@ -291,8 +302,8 @@ export function deriveCauseLadder(
       if (!existing.cause.codes.includes(code)) existing.cause.codes.push(code);
       continue;
     }
-    const named = rule?.label?.(code) ?? typedLabel ?? knownBlockCodeLabel(code);
-    const step = rule ? (rule.remedy?.(code) ?? remedy('none')) : named === null ? remedy('none', UNKNOWN_DESCRIPTION) : remedy('none');
+    const named = rule?.label?.(code, context) ?? typedLabel ?? knownBlockCodeLabel(code);
+    const step = rule ? (rule.remedy?.(code, context) ?? remedy('none')) : named === null ? remedy('none', UNKNOWN_DESCRIPTION) : remedy('none');
     byKey.set(key, {
       // Unnamed codes are read early; a code with a typed label but no rule goes last.
       rank: rule?.rank ?? (named === null ? UNKNOWN_RANK : 9),

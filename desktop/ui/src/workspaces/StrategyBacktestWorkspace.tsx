@@ -53,6 +53,9 @@ import { StatusGlyph } from '@/components/ui/StatusGlyph';
 type OriginFilter = 'all' | 'user' | 'builtin';
 type LedgerSection = 'fills' | 'orders' | 'episodes' | 'signals';
 
+// Server bound for result_query ledger pages (1..=100); a larger limit is refused outright.
+const LEDGER_PAGE_LIMIT = 100;
+
 const STRATEGY_LABEL_KO: Record<string, string> = {
   S1: 'S1 변동성 돌파',
   S2: 'S2 돈치안 채널',
@@ -438,7 +441,7 @@ export function StrategyBacktestWorkspace() {
           run_id: activeRunId!,
           model_id: activeModel?.model_id ?? null,
           section: ledgerSection,
-          limit: 500,
+          limit: LEDGER_PAGE_LIMIT,
         },
         signal,
       ),
@@ -452,6 +455,9 @@ export function StrategyBacktestWorkspace() {
     const candidate = raw.items ?? raw.records ?? raw.rows ?? raw[ledgerSection];
     return Array.isArray(candidate) ? (candidate as Array<Record<string, unknown>>) : [];
   }, [ledgerQuery.data, ledgerSection]);
+
+  const rawTotal = ledgerQuery.data?.total_count;
+  const ledgerTotal = typeof rawTotal === 'number' ? rawTotal : null;
 
   const rowVirtualizer = useVirtualizer({
     count: ledgerRows.length,
@@ -1398,7 +1404,11 @@ export function StrategyBacktestWorkspace() {
                     ))}
                   </div>
                   <span className="text-caption text-[var(--muted-foreground)] num">
-                    {ledgerQuery.isError && ledgerQuery.data === undefined ? '—' : `${ledgerRows.length}건`} · 행 클릭 시 상세 원문 표시
+                    {ledgerQuery.isError && ledgerQuery.data === undefined
+                      ? '—'
+                      : ledgerTotal !== null && ledgerTotal > ledgerRows.length
+                        ? `${ledgerRows.length}/${ledgerTotal}건 (처음 ${ledgerRows.length}건만 표시)`
+                        : `${ledgerRows.length}건`} · 행 클릭 시 상세 원문 표시
                   </span>
                 </div>
 

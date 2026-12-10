@@ -439,7 +439,12 @@ describe('controlInputsFromBundle', () => {
       },
       heldSession(),
     );
-    expect(inputs).toEqual({ liveSendEnabled: false, orderAdmissionBlocked: true, emergencyLatched: false });
+    expect(inputs).toEqual({
+      liveSendEnabled: false,
+      orderAdmissionBlocked: true,
+      emergencyLatched: false,
+      orderControlAvailable: null,
+    });
   });
 
   it('does not read the server policy as the send switch, nor a policy-off projection as a pause', () => {

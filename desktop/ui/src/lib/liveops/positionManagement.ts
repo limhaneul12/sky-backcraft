@@ -4,7 +4,7 @@ import type {
   LiveOpsBundleResponse,
 } from '@/lib/contracts';
 import { decimalSign } from '@/lib/decimal';
-import { EMERGENCY_CLEAR_FACT, remedy, renderRemedy, type Remedy } from './remedy';
+import { EMERGENCY_CLEAR_FACT, SEND_OFF_LABEL, SEND_OFF_STEP, remedy, renderRemedy, type Remedy } from './remedy';
 
 /**
  * "Is the open position being managed right now, and if not, why."
@@ -112,6 +112,8 @@ export interface PositionManagement {
   sessionState: string;
   /** `capabilities.can_resume`; null when the projection is absent. */
   canResume: boolean | null;
+  /** `live_order_control_available`: a shared send gate exists, so a disabled code means it is off. */
+  orderControlAvailable?: boolean | null;
 }
 
 export interface ManagementInputs {
@@ -122,6 +124,8 @@ export interface ManagementInputs {
   /** Account-wide order admission paused. null = the control projection did not say. */
   orderAdmissionBlocked: boolean | null;
   emergencyLatched?: boolean;
+  /** `live_order_control_available`; null = the control projection did not say. */
+  orderControlAvailable?: boolean | null;
   /** The screen's own snapshot is old or failed to refresh, so state may have moved on. */
   viewStale?: boolean;
 }
@@ -485,6 +489,7 @@ export function derivePositionManagement(input: ManagementInputs): PositionManag
     recoveryReason,
     sessionState: String(session.state),
     canResume: risk ? risk.capabilities.can_resume : null,
+    orderControlAvailable: input.orderControlAvailable ?? null,
   };
 }
 
@@ -500,7 +505,7 @@ export function controlInputsFromBundle(
     'trading_control' | 'live_order_control' | 'emergency_latched'
   >,
   _session: AutomationSessionView,
-): Pick<ManagementInputs, 'liveSendEnabled' | 'orderAdmissionBlocked' | 'emergencyLatched'> {
+): Pick<ManagementInputs, 'liveSendEnabled' | 'orderAdmissionBlocked' | 'emergencyLatched' | 'orderControlAvailable'> {
   const order = bundle.live_order_control;
   const trading = bundle.trading_control;
   return {
@@ -514,6 +519,7 @@ export function controlInputsFromBundle(
         ? (order?.order_admission_blocked ?? null)
         : (trading?.order_admission_blocked ?? order?.order_admission_blocked ?? null),
     emergencyLatched: bundle.emergency_latched,
+    orderControlAvailable: order?.live_order_control_available ?? null,
   };
 }
 
@@ -547,8 +553,10 @@ function recoveryHead(code: string): string {
  * One Korean sentence for a `recovery_reason` code. A code with a `:detail`
  * suffix maps by its head; an unknown code is shown raw, never hidden.
  */
-export function describeRecoveryReason(code: string): string {
-  return RECOVERY_REASON_KO[recoveryHead(code)] ?? `알 수 없는 복구 사유입니다 (${code})`;
+export function describeRecoveryReason(code: string, orderControlAvailable?: boolean | null): string {
+  const head = recoveryHead(code);
+  if (head === 'LIVE_TRADING_DISABLED' && orderControlAvailable === true) return `${SEND_OFF_LABEL}. 세션이 멈췄습니다`;
+  return RECOVERY_REASON_KO[head] ?? `알 수 없는 복구 사유입니다 (${code})`;
 }
 
 /** Gap and evidence reasons the store will not resume (docs/live-trading-mcp.md, "Missing finalized candles"). */
@@ -566,6 +574,7 @@ const NOT_RESUMABLE_RECOVERY: ReadonlySet<string> = new Set([
 /** What the session's own state adds to a recovery reason: a user pause or stop outlives the reason. */
 export interface RecoveryContext {
   state?: string | null;
+  orderControlAvailable?: boolean | null;
 }
 
 const RESTART_CONDITIONS =
@@ -599,7 +608,9 @@ export function recoveryRemedy(code: string | null, context: RecoveryContext = {
         '계좌 잔고(원화 또는 코인)가 장부와 다릅니다',
       );
     case 'LIVE_TRADING_DISABLED':
-      return remedy('operator:server-setting', '이 세션은 재개할 수 없습니다. 서버가 실주문 실행을 허용하지 않아 멈췄습니다');
+      return context.orderControlAvailable === true
+        ? remedy('none', `이 세션은 재개할 수 없습니다. ${SEND_OFF_STEP}`)
+        : remedy('operator:server-setting', '이 세션은 재개할 수 없습니다. 서버가 실주문 실행을 허용하지 않아 멈췄습니다');
     case 'LIVE_GRANT_INACTIVE':
       return remedy(
         'operator:new-session',
@@ -626,7 +637,7 @@ export function recoveryRestore(code: string | null, context: RecoveryContext = 
 export function unevaluatedHeldRemedy(m: PositionManagement): Remedy | null {
   if (m.sessionState === 'PAUSED') {
     if (m.recoveryReason) {
-      return withPrefix('복구 사유가 있어 재개할 수 없습니다', recoveryRemedy(m.recoveryReason, { state: 'PAUSED' }));
+      return withPrefix('복구 사유가 있어 재개할 수 없습니다', recoveryRemedy(m.recoveryReason, { state: 'PAUSED', orderControlAvailable: m.orderControlAvailable }));
     }
     return m.canResume === true
       ? remedy('operator:resume-session')
@@ -634,7 +645,7 @@ export function unevaluatedHeldRemedy(m: PositionManagement): Remedy | null {
   }
   if (m.sessionState === 'NEEDS_RECONCILIATION') {
     return m.recoveryReason
-      ? recoveryRemedy(m.recoveryReason, { state: 'NEEDS_RECONCILIATION' })
+      ? recoveryRemedy(m.recoveryReason, { state: 'NEEDS_RECONCILIATION', orderControlAvailable: m.orderControlAvailable })
       : remedy('none', '복구 사유가 기록되지 않았습니다. 세션 상태를 확인하세요');
   }
   return null;
@@ -682,23 +693,23 @@ const NEW_LIVE_START =
 const REASON_COPY: Record<ManagementReasonCode, ReasonEntry> = {
   SESSION_RECOVERY: (m) => ({
     sentence: m.recoveryReason
-      ? `세션이 복구 상태입니다: ${describeRecoveryReason(m.recoveryReason)}`
+      ? `세션이 복구 상태입니다: ${describeRecoveryReason(m.recoveryReason, m.orderControlAvailable)}`
       : '세션이 복구 상태입니다 (사유 미기록)',
-    remedy: recoveryRemedy(m.recoveryReason, { state: m.sessionState }),
+    remedy: recoveryRemedy(m.recoveryReason, { state: m.sessionState, orderControlAvailable: m.orderControlAvailable }),
   }),
   SESSION_PAUSED: (m) => ({
     sentence: m.recoveryReason
-      ? `세션이 일시정지 상태입니다 (복구 사유 있음): ${describeRecoveryReason(m.recoveryReason)}`
+      ? `세션이 일시정지 상태입니다 (복구 사유 있음): ${describeRecoveryReason(m.recoveryReason, m.orderControlAvailable)}`
       : '세션이 일시정지 상태입니다',
     remedy: m.recoveryReason
-      ? withPrefix('복구 사유가 있어 재개할 수 없습니다', recoveryRemedy(m.recoveryReason, { state: m.sessionState }))
+      ? withPrefix('복구 사유가 있어 재개할 수 없습니다', recoveryRemedy(m.recoveryReason, { state: m.sessionState, orderControlAvailable: m.orderControlAvailable }))
       : m.canResume === true
         ? remedy('operator:resume-session')
         : remedy('operator:resume-session', '서버가 재개할 수 있다고 알리지 않았습니다. 차단 사유가 풀려야 재개할 수 있습니다'),
   }),
   SESSION_STOPPED: (m) => ({
     sentence: m.recoveryReason
-      ? `세션이 종료되었습니다: ${describeRecoveryReason(m.recoveryReason)}`
+      ? `세션이 종료되었습니다: ${describeRecoveryReason(m.recoveryReason, m.orderControlAvailable)}`
       : '세션이 종료되었습니다',
     remedy: remedy('operator:new-session', '종료된 세션은 재개할 수 없습니다'),
   }),
@@ -714,10 +725,13 @@ const REASON_COPY: Record<ManagementReasonCode, ReasonEntry> = {
     sentence: `알 수 없는 세션 상태입니다 (${detail ?? '—'})`,
     remedy: remedy('none', '세션 상태를 직접 확인하세요'),
   }),
-  LIVE_POLICY_OFF: () => ({
-    sentence: '이 서버 프로세스에서는 실주문 실행이 허용되어 있지 않습니다',
-    remedy: remedy('operator:server-setting', '실주문 전송 스위치로는 바뀌지 않습니다'),
-  }),
+  LIVE_POLICY_OFF: (m) =>
+    m.orderControlAvailable === true
+      ? { sentence: SEND_OFF_LABEL, remedy: remedy('none', SEND_OFF_STEP) }
+      : {
+          sentence: '이 서버 프로세스에서는 실주문 실행이 허용되어 있지 않습니다',
+          remedy: remedy('operator:server-setting', '실주문 전송 스위치로는 바뀌지 않습니다'),
+        },
   SEND_SWITCH_OFF: () => ({
     sentence: '전송 스위치가 꺼져 있습니다',
     remedy: remedy(
@@ -820,7 +834,7 @@ function withPrefix(prefix: string, base: Remedy): Remedy {
 const NOTE_COPY: Record<ManagementNoteCode, (m: PositionManagement, detail: string | null) => string> = {
   SESSION_RECOVERY: (m) =>
     m.recoveryReason
-      ? `세션 복구 중: ${describeRecoveryReason(m.recoveryReason)}`
+      ? `세션 복구 중: ${describeRecoveryReason(m.recoveryReason, m.orderControlAvailable)}`
       : '세션이 복구 상태입니다',
   ENTRIES_BLOCKED_BY_LOSS_LIMIT: () => '손실 한도로 신규 진입은 막혀 있습니다 (잔고가 최신인 동안 청산은 승인됩니다)',
   ASSET_EXPOSURE_UNKNOWN: () => '자산 노출을 산출하지 못해 신규 진입은 막혀 있습니다 (청산에는 영향 없음)',

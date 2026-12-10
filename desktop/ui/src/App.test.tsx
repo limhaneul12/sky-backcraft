@@ -1692,6 +1692,7 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
     const pruneCalls: unknown[] = [];
     const csvCalls: unknown[] = [];
     let legacySummaryCalls = 0;
+    const ledgerLimits: number[] = [];
     chartSeriesDataCalls.length = 0;
     chartMarkerCalls.length = 0;
 
@@ -1729,7 +1730,10 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
           }),
           result_query: (args) => {
             if (args.action === 'summary') legacySummaryCalls += 1;
-            if (args.action === 'ledger') return { items: [] };
+            if (args.action === 'ledger') {
+              ledgerLimits.push((args.query as { limit: number }).limit);
+              return { items: [] };
+            }
             return {};
           },
           automation_session_query: () => ({ items: [], returned_count: 0, total_count: 0 }),
@@ -1895,6 +1899,9 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
       // 1-trip run-chart-bundle populates backend Net PnL, MDD, EMA 20/60 overlays & markers with zero legacy result_query(summary) waterfall
       await waitFor(() => expect(screen.getByText('−2.50%')).toBeInTheDocument());
       expect(legacySummaryCalls).toBe(0);
+      // The server refuses a ledger page above 100 rows.
+      await waitFor(() => expect(ledgerLimits.length).toBeGreaterThan(0));
+      expect(Math.max(...ledgerLimits)).toBeLessThanOrEqual(100);
       // Return is a direction (red up, blue down) with an arrow; the drawdown is a fall.
       expect(screen.getByText('+4.50%')).toHaveAttribute('data-direction', 'positive');
       expect(screen.getByText('−2.50%').className).toContain('--dir-down');

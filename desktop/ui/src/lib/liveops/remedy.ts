@@ -56,6 +56,13 @@ export function isMarketAffecting(kind: RemedyKind): boolean {
   return MARKET_AFFECTING_KINDS.has(kind);
 }
 
+/**
+ * `LIVE_TRADING_DISABLED` is the shared send gate being off whenever a gate exists
+ * (`live_order_control_available`), and the fixed start-up policy only when there is none.
+ */
+export const SEND_OFF_LABEL = '실주문 전송이 꺼져 있습니다';
+export const SEND_OFF_STEP = '전송을 켜면 해제됩니다';
+
 /** The fixed sentence a kind adds. Each states what is true, not what will happen afterwards. */
 const KIND_SENTENCE: Record<RemedyKind, string | null> = {
   none: null,
