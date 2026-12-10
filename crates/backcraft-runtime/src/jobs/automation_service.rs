@@ -45,6 +45,7 @@ const PRIVATE_CLOSED_ORDER_MAX_WINDOW_DAYS: i64 = 7;
 const AUTOMATION_RECONCILIATION_REASON: &str =
     "PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK";
 const AUTOMATION_LIVE_DISABLED_REASON: &str = "LIVE_TRADING_DISABLED";
+const ACCOUNT_FLOW_FENCE_REASON: &str = "LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION";
 
 /// The clock that stamps an account read (its request and its observation)
 /// and an order reconciliation. Outside tests it is the wall clock.
@@ -2180,6 +2181,12 @@ impl JobService {
         }
 
         if record.view.state == AutomationSessionState::NeedsReconciliation {
+            if record.view.recovery_reason.as_deref() == Some(ACCOUNT_FLOW_FENCE_REASON) {
+                // Keep the candle cursor current so an acknowledgement finds a
+                // fresh mark: every bar is saved as a catch-up HOLD, without an
+                // account read, a decision, an order or a protection check.
+                return self.process_next_decision_batch(record, true).await;
+            }
             if record.view.recovery_reason.as_deref() != Some(AUTOMATION_RECONCILIATION_REASON) {
                 return Ok(());
             }
@@ -2349,7 +2356,11 @@ impl JobService {
             }
             let observation = candidates[index].clone();
             let is_last_available = index + 1 == candidates.len();
-            let is_current_eligible = is_last_available
+            let flow_fenced = record.view.recovery_reason.as_deref()
+                == Some(ACCOUNT_FLOW_FENCE_REASON)
+                && record.view.state == AutomationSessionState::NeedsReconciliation;
+            let is_current_eligible = !flow_fenced
+                && is_last_available
                 && age_seconds(UtcTimestamp::now(), observation.candle.close_time_utc)?
                     <= i64::from(record.view.risk.max_feed_age_seconds);
             let boundary_gap = match record.view.last_finalized_candle_at {
@@ -2468,14 +2479,15 @@ impl JobService {
                     self.persist_warmup_candle(record, &observation, &checkpoint, restart_replay)
                         .await?;
                 } else {
-                    let reason =
-                        if age_seconds(UtcTimestamp::now(), observation.candle.close_time_utc)?
-                            > i64::from(record.view.risk.max_feed_age_seconds)
-                        {
-                            "FEED_STALE"
-                        } else {
-                            "SUPERSEDED_BY_CURRENT_CAUSAL_CANDLE"
-                        };
+                    let reason = if flow_fenced {
+                        ACCOUNT_FLOW_FENCE_REASON
+                    } else if age_seconds(UtcTimestamp::now(), observation.candle.close_time_utc)?
+                        > i64::from(record.view.risk.max_feed_age_seconds)
+                    {
+                        "FEED_STALE"
+                    } else {
+                        "SUPERSEDED_BY_CURRENT_CAUSAL_CANDLE"
+                    };
                     self.persist_catchup_decision(
                         record,
                         &observation,

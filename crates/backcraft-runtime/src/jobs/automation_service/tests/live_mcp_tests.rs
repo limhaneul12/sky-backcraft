@@ -112,6 +112,8 @@ struct SyntheticVenueState {
     /// second trade is then stamped when it is read back. Unset, both trades
     /// carry the local submit time.
     venue_order_at: Option<UtcTimestamp>,
+    /// A market buy fills exactly this volume, whatever its budget buys.
+    fixed_fill_volume: Option<Decimal>,
 }
 
 #[derive(Clone, Copy)]
@@ -146,6 +148,7 @@ impl SyntheticVenueState {
             held_account_read: None,
             reports_mock: false,
             venue_order_at: None,
+            fixed_fill_volume: None,
         }
     }
 }
@@ -237,7 +240,7 @@ impl VenueAdapter for SyntheticLiveVenue {
         let state = Arc::clone(&self.state);
         let request = request.clone();
         Box::pin(async move {
-            {
+            let fixed_fill_volume = {
                 let mut state = state
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -245,7 +248,8 @@ impl VenueAdapter for SyntheticLiveVenue {
                     state.private_not_ready_count += 1;
                     return Err(VenueClientError::PrivateAccountNotReady);
                 }
-            }
+                state.fixed_fill_volume
+            };
             let crate::contracts::AutomationOrderKind::MarketBuy { budget } = &request.order else {
                 return Err(VenueClientError::InvalidParams(
                     "synthetic LIVE journey expects its bounded market-buy intent".into(),
@@ -253,8 +257,9 @@ impl VenueAdapter for SyntheticLiveVenue {
             };
             let budget = budget.get();
             let mark = decision_mark.get();
-            let volume =
-                (budget / mark).round_dp_with_strategy(8, rust_decimal::RoundingStrategy::ToZero);
+            let volume = fixed_fill_volume.unwrap_or_else(|| {
+                (budget / mark).round_dp_with_strategy(8, rust_decimal::RoundingStrategy::ToZero)
+            });
             let funds = mark.checked_mul(volume).ok_or_else(|| {
                 VenueClientError::InvalidParams("synthetic LIVE fill funds overflow".into())
             })?;
@@ -661,6 +666,10 @@ impl VenueAdapter for BlockingAccountBalanceVenue {
 }
 
 fn live_policy_definition() -> PolicyDefinition {
+    live_policy_definition_at(TARGET_WEIGHT)
+}
+
+fn live_policy_definition_at(weight: f64) -> PolicyDefinition {
     PolicyDefinition {
         schema_version: "1.0".into(),
         name: "synthetic-live-target-weight".into(),
@@ -690,9 +699,7 @@ fn live_policy_definition() -> PolicyDefinition {
                         right: NumericExpr::Constant { value: 0.0 },
                     },
                     target: PolicyTarget::Weight {
-                        value: NumericExpr::Constant {
-                            value: TARGET_WEIGHT,
-                        },
+                        value: NumericExpr::Constant { value: weight },
                     },
                 }],
                 fallback: PolicyTarget::Hold,
@@ -773,8 +780,27 @@ async fn start_live_session_fixture_with_risk(
     account_identity: &str,
     risk: crate::contracts::AutomationRiskPolicy,
 ) -> TestResult<(AutomationSessionId, AutomationSessionWrite)> {
+    start_live_session_request(
+        database,
+        policy,
+        started_at,
+        account_identity,
+        risk,
+        "synthetic-live-session-start",
+    )
+    .await
+}
+
+async fn start_live_session_request(
+    database: &DatabaseHandle,
+    policy: &FrozenPolicyRevision,
+    started_at: UtcTimestamp,
+    account_identity: &str,
+    risk: crate::contracts::AutomationRiskPolicy,
+    request_id: &str,
+) -> TestResult<(AutomationSessionId, AutomationSessionWrite)> {
     let start = AutomationSessionWrite::Start {
-        request_id: RequestId::new("synthetic-live-session-start")?,
+        request_id: RequestId::new(request_id)?,
         policy_ref: policy.reference.clone(),
         market: MarketId::parse_upbit(MARKET)?,
         decision_interval: CandleInterval::M1,
@@ -813,8 +839,22 @@ async fn seed_causal_live_buy(
     session_id: &AutomationSessionId,
     close_time: UtcTimestamp,
 ) -> TestResult<()> {
+    let weight = seed_causal_buy_at(database, policy, session_id, close_time, 10_000).await?;
+    assert_eq!(weight, Decimal::new(1, 3));
+    Ok(())
+}
+
+/// Records one causal BUY decision at `close_time` closing at `price`;
+/// returns the target weight the policy asked for.
+async fn seed_causal_buy_at(
+    database: &DatabaseHandle,
+    policy: &FrozenPolicyRevision,
+    session_id: &AutomationSessionId,
+    close_time: UtcTimestamp,
+    price: i64,
+) -> TestResult<Decimal> {
     let market = MarketId::parse_upbit(MARKET)?;
-    let close_price = PriceKrw::new(Decimal::from(10_000))?;
+    let close_price = PriceKrw::new(Decimal::from(price))?;
     let candle = CandleRecord {
         market: market.code().clone(),
         interval: CandleInterval::M1,
@@ -825,7 +865,7 @@ async fn seed_causal_live_buy(
         low: close_price,
         close: close_price,
         volume: AssetQuantity::new(Decimal::ONE)?,
-        quote_turnover: QuoteAmount::new(Decimal::from(10_000))?,
+        quote_turnover: QuoteAmount::new(Decimal::from(price))?,
         completed: true,
     };
     let content_digest = crate::contracts::observation_digest(&candle)?;
@@ -841,10 +881,6 @@ async fn seed_causal_live_buy(
     let evaluation = checkpoint
         .observe(&observation, position)?
         .ok_or("one completed Close bar should evaluate the synthetic Rules policy")?;
-    assert_eq!(
-        evaluation.constrained_target_weight.get(),
-        Decimal::new(1, 3)
-    );
     checkpoint.last_observation = Some(observation.clone());
     checkpoint.held_decision_bars = 1;
     let checkpoint_json = serde_json::to_string(&checkpoint)?;
@@ -873,7 +909,7 @@ async fn seed_causal_live_buy(
         })
         .await?;
     assert!(inserted);
-    Ok(())
+    Ok(evaluation.constrained_target_weight.get())
 }
 
 async fn read_session(
@@ -3602,5 +3638,362 @@ async fn acknowledgement_refuses_a_venue_that_serves_another_mode() -> TestResul
     drop(control);
     drop(database);
     owner.shutdown()?;
+    Ok(())
+}
+
+/// Public M1 candle JSON (Upbit's shape) closing flat at `price`.
+fn flat_candle_json(close: UtcTimestamp, price: i64) -> serde_json::Value {
+    let open = close.0 - chrono::Duration::minutes(1);
+    serde_json::json!({
+        "market": MARKET,
+        "candle_date_time_utc": open.format("%Y-%m-%dT%H:%M:%S").to_string(),
+        "opening_price": price,
+        "high_price": price,
+        "low_price": price,
+        "trade_price": price,
+        "candle_acc_trade_volume": 1,
+        "candle_acc_trade_price": price
+    })
+}
+
+fn sale_acknowledgement(
+    request_id: &str,
+    session_id: &AutomationSessionId,
+    expected_sequence: u64,
+) -> TestResult<AutomationSessionWrite> {
+    Ok(AutomationSessionWrite::AcknowledgeAccountFlow {
+        request_id: RequestId::new(request_id)?,
+        session_id: session_id.clone(),
+        expected_sequence,
+        expected_delta_krw: crate::contracts::SignedAmount::new(Decimal::from(197_900))?,
+        confirmation: crate::contracts::ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION.to_owned(),
+        expected_asset_deltas: vec![crate::contracts::AutomationAccountAssetDelta {
+            currency: "BTC".into(),
+            delta: crate::contracts::SignedAmount::new(Decimal::new(-2, 3))?,
+        }],
+    })
+}
+
+/// The only LIVE session holds a position, the owner sells it by hand, the
+/// session is stopped and its claim released, and a new LIVE session starts
+/// on the same market. Its first account read fences it; while fenced it
+/// keeps saving finalized candles (no decision, no order), so the
+/// acknowledgement finds a fresh mark after the older ones went stale. Once
+/// acknowledged and resumed it decides normally, and the loss measured
+/// against the moved reference is the 1,100 KRW the sale actually cost.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one LIVE recovery journey from a hand sale through release, fence and acknowledgement to a normal decision"
+)]
+async fn a_new_session_after_a_hand_sale_and_release_recovers_through_an_acknowledgement()
+-> TestResult {
+    use axum::http::StatusCode;
+
+    let root = TestRoot::new()?;
+    let owner = DatabaseOwner::open(root.0.clone())?;
+    let database = owner.handle();
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
+        backcraft_upbit::upbit::risk::RiskConfig::default(),
+    );
+    let control = start_live_control(database.clone(), Arc::new(risk_guard_control)).await?;
+    // Keep the journey on one UTC day.
+    let into_day = UtcTimestamp::now().0.timestamp().rem_euclid(86_400);
+    if into_day < 420 {
+        tokio::time::sleep(std::time::Duration::from_secs(
+            u64::try_from(420 - into_day).unwrap_or(420),
+        ))
+        .await;
+    }
+    let latest = first_post_start_close(UtcTimestamp(
+        UtcTimestamp::now().0 - chrono::Duration::seconds(5),
+    ))
+    .1;
+    let minutes = |n: i64| UtcTimestamp(latest.0 - chrono::Duration::minutes(n));
+    let candles = Arc::new(Mutex::new(String::from("[]")));
+    let served = Arc::clone(&candles);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let app = axum::Router::new().fallback(move || {
+        let body = served
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        async move {
+            (
+                StatusCode::OK,
+                [("Remaining-Req", "group=candle; min=1800; sec=59")],
+                body,
+            )
+        }
+    });
+    let (stop_http, stopped_http) = tokio::sync::oneshot::channel();
+    let http_server = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = stopped_http.await;
+            })
+            .await
+    });
+    let serve = |closes: &[UtcTimestamp]| {
+        let body = serde_json::Value::Array(
+            closes
+                .iter()
+                .map(|close| flat_candle_json(*close, 99_500_000))
+                .collect(),
+        );
+        *candles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = body.to_string();
+    };
+    let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
+    {
+        let mut state = venue_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.quote_free = Decimal::from(350_000);
+        state.fixed_fill_volume = Some(Decimal::new(2, 3));
+    }
+    let service = live_service_with_upbit(
+        database.clone(),
+        root.0.clone(),
+        venue_state.clone(),
+        risk_guard,
+        backcraft_market::market_data::UpbitClient::synthetic_local(&format!("http://{address}"))?,
+    )?;
+    let write = crate::contracts::PolicyWrite::Create {
+        request_id: RequestId::new("single-session-policy")?,
+        definition: live_policy_definition_at(0.6),
+    };
+    let created_at = minutes(6);
+    let policy = database
+        .call("test_create_single_session_policy", move |store| {
+            store.write_policy(&write, created_at)
+        })
+        .await?
+        .snapshot;
+    let risk = crate::contracts::AutomationRiskPolicy {
+        max_order_notional_krw: QuoteAmount::new(Decimal::from(300_000))?,
+        max_daily_notional_krw: QuoteAmount::new(Decimal::from(1_000_000))?,
+        max_asset_exposure_krw: QuoteAmount::new(Decimal::from(300_000))?,
+        max_daily_loss_krw: QuoteAmount::new(Decimal::from(100_000))?,
+        activation_loss_limit_krw: Some(QuoteAmount::new(Decimal::from(3_000))?),
+        hard_stop_loss_bps: None,
+        reentry_cooldown_bars: None,
+        max_open_orders: 1,
+        max_orders_per_interval: 1,
+        max_balance_age_seconds: 3_600,
+        max_feed_age_seconds: 300,
+    };
+
+    // Session A buys 0.002 BTC at 100,000,000 (fee 100) from 350,000 KRW.
+    let (first, _) = start_live_session_request(
+        &database,
+        &policy,
+        UtcTimestamp(minutes(2).0 - chrono::Duration::seconds(30)),
+        LIVE_ACCOUNT_ID,
+        risk.clone(),
+        "single-session-first",
+    )
+    .await?;
+    service
+        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+        .await?;
+    seed_causal_buy_at(&database, &policy, &first, minutes(2), 100_000_000).await?;
+    let mut passes = Vec::new();
+    for _ in 0..4 {
+        past_the_recorded_second().await;
+        passes.push(
+            service
+                .process_due_automation_sessions(UtcTimestamp::now())
+                .await,
+        );
+    }
+    let ledger = read_ledger(&service, &first).await?;
+    assert_eq!(
+        ledger["orders"][0]["state"], "FILLED",
+        "{ledger} {passes:?}"
+    );
+    past_the_recorded_second().await;
+    service
+        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+        .await?;
+    assert_eq!(
+        read_session(&service, &first).await?.state,
+        AutomationSessionState::Running
+    );
+
+    // The owner sells the coins by hand at 99,000,000 and receives 197,900.
+    {
+        let mut state = venue_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(state.quote_free, Decimal::from(149_900));
+        state.base_free -= Decimal::new(2, 3);
+        state.quote_free += Decimal::from(197_900);
+        state.order = None;
+    }
+    past_the_recorded_second().await;
+    assert!(
+        service
+            .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+            .await
+            .is_err()
+    );
+    let fenced_first = read_session(&service, &first).await?;
+    assert_eq!(
+        fenced_first.state,
+        AutomationSessionState::NeedsReconciliation
+    );
+    let shortfall = service
+        .automation_session_write(sale_acknowledgement(
+            "single-ack-shortfall",
+            &first,
+            fenced_first.sequence,
+        )?)
+        .await;
+    assert!(
+        matches!(&shortfall, Err(error) if error.to_string().contains("NON_KRW_POSITION_SHORTFALL")),
+        "{shortfall:?}"
+    );
+
+    // Stop A and release its claim on the coins it no longer holds.
+    let stopped = service
+        .automation_session_write(AutomationSessionWrite::Stop {
+            request_id: RequestId::new("single-session-stop")?,
+            session_id: first.clone(),
+            expected_sequence: read_session(&service, &first).await?.sequence,
+        })
+        .await?;
+    assert_eq!(stopped.session.state, AutomationSessionState::Stopped);
+    let released = service
+        .release_session_position(
+            crate::contracts::AutomationPositionReleaseRequest {
+                request_id: RequestId::new("single-session-release")?,
+                session_id: first.clone(),
+                expected_quantity: AssetQuantity::new(Decimal::new(2, 3))?,
+                reason: "sold by hand on the exchange".into(),
+            },
+            crate::control_services::OperatorApprovalIssuer::claim()?.approve(),
+        )
+        .await?;
+    assert_eq!(released.quantity.get(), Decimal::new(2, 3));
+
+    // Session B starts on the same market; its first read fences it.
+    let (second, _) = start_live_session_request(
+        &database,
+        &policy,
+        UtcTimestamp(minutes(1).0 - chrono::Duration::seconds(30)),
+        LIVE_ACCOUNT_ID,
+        risk,
+        "single-session-second",
+    )
+    .await?;
+    past_the_recorded_second().await;
+    assert!(
+        service
+            .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+            .await
+            .is_err()
+    );
+    let fenced = read_session(&service, &second).await?;
+    assert_eq!(fenced.state, AutomationSessionState::NeedsReconciliation);
+    assert_eq!(
+        fenced.recovery_reason.as_deref(),
+        Some("LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION")
+    );
+
+    // A bar closes while it is fenced: it is saved, not traded. Without it
+    // the only mark is A's older bar at 100,000,000, which would value the
+    // sale at the wrong price and, once past the feed window, not at all.
+    serve(&[minutes(1)]);
+    service
+        .process_due_automation_sessions(UtcTimestamp::now())
+        .await?;
+    let caught_up = read_session(&service, &second).await?;
+    assert_eq!(caught_up.state, AutomationSessionState::NeedsReconciliation);
+    assert_eq!(caught_up.last_finalized_candle_at, Some(minutes(1)));
+    let session_for_read = second.clone();
+    let fenced_bars = database
+        .call("test_read_fenced_bars", move |store| {
+            store.automation_test_intent_actions(&session_for_read)
+        })
+        .await?;
+    let expected_bar = (
+        "HOLD".to_owned(),
+        Some("LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION".to_owned()),
+    );
+    assert_eq!(fenced_bars, vec![expected_bar]);
+    assert_eq!(
+        venue_state_counts(&venue_state).0,
+        1,
+        "no order while fenced"
+    );
+
+    // The coin and KRW difference is acknowledged against the fresh mark.
+    let acknowledged = service
+        .automation_session_write(sale_acknowledgement(
+            "single-ack-sale",
+            &second,
+            caught_up.sequence,
+        )?)
+        .await?;
+    assert_eq!(
+        acknowledged.receipt.outcome,
+        AutomationCommandOutcome::Applied
+    );
+    assert_eq!(acknowledged.session.state, AutomationSessionState::Paused);
+    past_the_recorded_second().await;
+    service
+        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+        .await?;
+    let paused = read_session(&service, &second).await?;
+    let loss = &paused
+        .account_risk
+        .as_ref()
+        .ok_or("LIVE session omitted its account risk")?
+        .effective_loss;
+    // Reference 350,000 moved by 197,900 - 0.002 x 99,500,000 = -1,100;
+    // the account now holds 347,800 KRW and no BTC.
+    assert_eq!(
+        loss.used_krw.map(QuoteAmount::get),
+        Some(Decimal::from(1_100))
+    );
+    assert!(!loss.admission_blocked);
+
+    // Resumed, the next fresh bar is decided normally: no user-held BTC and
+    // no claim left, so the policy buys again.
+    let resumed = service
+        .automation_session_write(AutomationSessionWrite::Resume {
+            request_id: RequestId::new("single-session-resume")?,
+            session_id: second.clone(),
+            expected_sequence: paused.sequence,
+        })
+        .await?;
+    assert_eq!(resumed.session.state, AutomationSessionState::Running);
+    serve(&[latest, minutes(1)]);
+    past_the_recorded_second().await;
+    let decided = service
+        .process_due_automation_sessions(UtcTimestamp::now())
+        .await;
+    let session_for_read = second.clone();
+    let bars = database
+        .call("test_read_resumed_bars", move |store| {
+            store.automation_test_intent_actions(&session_for_read)
+        })
+        .await?;
+    assert_eq!(
+        bars.last(),
+        Some(&("BUY".to_owned(), None)),
+        "{bars:?} {decided:?}"
+    );
+    assert_eq!(venue_state_counts(&venue_state).0, 2, "{decided:?}");
+
+    let _ = stop_http.send(());
+    http_server.await??;
+    drop(service);
+    drop(control);
+    owner.shutdown()?;
+    drop(root);
     Ok(())
 }

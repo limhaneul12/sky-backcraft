@@ -2833,9 +2833,7 @@ impl Store {
             .ok_or_else(|| {
                 LabError::InvalidConfig(format!("unknown automation session {session_id}"))
             })?;
-        let restart_replay = session.0 == "NEEDS_RECONCILIATION"
-            && session.5.as_deref() == Some("PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK");
-        if session.0 != "RUNNING" && !restart_replay {
+        if !records_candles_while_fenced(&session.0, session.5.as_deref()) {
             return Err(LabError::Conflict(
                 "automation session is not running; no candle was processed".into(),
             ));
@@ -2931,7 +2929,7 @@ impl Store {
             .execute(
                 "UPDATE automation_sessions SET checkpoint_json=?1,last_finalized_candle_at_utc=?2, \
                  last_feed_received_at_utc=?3,updated_at_utc=?3 WHERE session_id=?4 \
-                 AND (state='RUNNING' OR (state='NEEDS_RECONCILIATION' AND recovery_reason='PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK'))",
+                 AND (state='RUNNING' OR (state='NEEDS_RECONCILIATION' AND recovery_reason IN ('PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK','LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION')))",
                 params![
                     checkpoint_json,
                     observation.candle.close_time_utc.to_rfc3339(),
@@ -3062,11 +3060,19 @@ impl Store {
             .ok_or_else(|| {
                 LabError::InvalidConfig(format!("unknown automation session {session_id}"))
             })?;
-        let restart_replay = session.0 == "NEEDS_RECONCILIATION"
-            && session.5.as_deref() == Some("PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK");
-        if session.0 != "RUNNING" && !restart_replay {
+        if !records_candles_while_fenced(&session.0, session.5.as_deref()) {
             return Err(LabError::Conflict(
                 "automation session is not running; no decision was processed".into(),
+            ));
+        }
+        // A session fenced for an unexplained account flow only keeps its
+        // candle cursor current: it never records a trade intent.
+        if session.5.as_deref() == Some(ACCOUNT_FLOW_RECONCILIATION_REASON)
+            && session.0 != "RUNNING"
+            && action != "HOLD"
+        {
+            return Err(LabError::Conflict(
+                "a session fenced for an unexplained account flow records no trade decision".into(),
             ));
         }
         let market = MarketId::parse_upbit(&session.1)?;
@@ -3169,7 +3175,7 @@ impl Store {
                 .execute(
                     "UPDATE automation_sessions SET checkpoint_json=?1,last_finalized_candle_at_utc=?2, \
                      last_feed_received_at_utc=?3,updated_at_utc=?3 WHERE session_id=?4 \
-                     AND (state='RUNNING' OR (state='NEEDS_RECONCILIATION' AND recovery_reason='PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK'))",
+                     AND (state='RUNNING' OR (state='NEEDS_RECONCILIATION' AND recovery_reason IN ('PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK','LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION')))",
                     params![
                         checkpoint_json,
                         observation.candle.close_time_utc.to_rfc3339(),
@@ -6198,7 +6204,7 @@ fn set_automation_recovery(
                THEN ?1 || ': after ' || recovery_reason ELSE ?1 END,\
              updated_at_utc=?2 \
              WHERE session_id=?3 AND (state='RUNNING' OR (state='NEEDS_RECONCILIATION' \
-               AND recovery_reason='PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK'))",
+               AND recovery_reason IN ('PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK','LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION')))",
             params![reason, now.to_rfc3339(), session_id.as_str()],
         )
         .map_err(sql_error)?;
@@ -8261,6 +8267,21 @@ fn settle_account_snapshot(
 /// plus unique fills and cumulative fees. This catches manual deposits,
 /// withdrawals, or trades before either policy evaluation or order admission.
 const ACCOUNT_FLOW_RECONCILIATION_REASON: &str = "LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION";
+
+/// Fenced states that still save finalized candles, never trading on them:
+/// restart readback replay, and an unexplained account flow (so the
+/// acknowledgement finds a fresh mark for the coins it values).
+fn records_candles_while_fenced(state: &str, recovery_reason: Option<&str>) -> bool {
+    state == "RUNNING"
+        || (state == "NEEDS_RECONCILIATION"
+            && matches!(
+                recovery_reason,
+                Some(
+                    "PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK"
+                        | ACCOUNT_FLOW_RECONCILIATION_REASON
+                )
+            ))
+}
 
 // Fences RUNNING and PAUSED LIVE sessions only. A session already in
 // NEEDS_RECONCILIATION keeps its own reason (for example restart readback):

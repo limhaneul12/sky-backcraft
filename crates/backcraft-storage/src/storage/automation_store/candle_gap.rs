@@ -46,7 +46,6 @@ pub(super) const CANDLE_BACKLOG_EXCEEDS_FEED_PAGE: &str = "CANDLE_BACKLOG_EXCEED
 /// consumed evidence found reserved exits still to send: it enters recovery,
 /// under the record's `reason`, once none remains.
 pub(super) const RESERVED_EXITS_BEFORE_RECOVERY: &str = "RESERVED_EXITS_BEFORE_RECOVERY";
-const RESTART_REPLAY_REASON: &str = "PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK";
 /// Same bound as paper sessions' consumed provider proofs.
 pub(super) const MAX_SESSION_PROVIDER_PROOFS: usize = 256;
 
@@ -466,9 +465,7 @@ fn classify_session_candle(
         .optional()
         .map_err(sql_error)?
         .ok_or_else(|| LabError::InvalidConfig(format!("unknown automation session {session_id}")))?;
-    let restart_replay = state == "NEEDS_RECONCILIATION"
-        && recovery_reason.as_deref() == Some(RESTART_REPLAY_REASON);
-    if state != "RUNNING" && !restart_replay {
+    if !super::records_candles_while_fenced(&state, recovery_reason.as_deref()) {
         return Err(LabError::Conflict(
             "automation session is not running; no candle was processed".into(),
         ));
