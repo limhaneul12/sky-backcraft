@@ -943,6 +943,12 @@ fn a_hand_sale_of_a_session_position_is_recovered_by_stop_release_and_acknowledg
     )?;
     assert!(replayed.replayed);
     assert_eq!(replayed.released_at_utc, released.released_at_utc);
+    let reviewed = crate::storage::automation_review::load_position_releases(
+        &fixture.store.connection,
+        &fixture.session.clone(),
+    )?;
+    assert_eq!(reviewed.len(), 1);
+    assert_eq!(reviewed[0].quantity.get(), Decimal::from(500));
 
     // Now the coins left on the exchange and the sale's cash are the user's.
     let write = acknowledge("ack-after-release", fixture.sequence_of(&other)?)?;

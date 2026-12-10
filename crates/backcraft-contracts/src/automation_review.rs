@@ -5,7 +5,7 @@ use super::{
     AutomationOrderIdentifier, AutomationOrderView, AutomationRiskPolicy, AutomationSessionId,
     AutomationSessionMode, AutomationSessionState, CandleInterval, CandleObservation, ContentHash,
     FrozenPolicyRevision, MarketId, ObservationId, PolicyRevisionRef, PriceKrw, QuoteAmount,
-    SignedAmount, UtcTimestamp,
+    RequestId, SignedAmount, UtcTimestamp,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -144,6 +144,18 @@ pub struct AutomationReviewSnapshot {
     pub events: Vec<AutomationEvent>,
     #[serde(default)]
     pub opening_inventory: Option<AutomationReviewOpeningInventory>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub position_releases: Vec<AutomationReviewPositionRelease>,
+}
+
+/// Session quantity the operator released after a sale outside the app: no fill, no price.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationReviewPositionRelease {
+    pub request_id: RequestId,
+    pub quantity: AssetQuantity,
+    pub released_at_utc: UtcTimestamp,
+    pub reason: String,
 }
 
 /// Nullable numeric metric with a mandatory explanation when unavailable.
@@ -187,6 +199,9 @@ pub struct AutomationPerformanceReport {
     pub mark_observation_id: Option<ObservationId>,
     pub mark_content_digest: Option<ContentHash>,
     pub opening_inventory: Option<AutomationReviewOpeningInventory>,
+    /// Released, unpriced quantity: excluded from the position, no exit and no realized P&L.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub position_releases: Vec<AutomationReviewPositionRelease>,
     pub methodology: String,
     pub warnings: Vec<String>,
 }

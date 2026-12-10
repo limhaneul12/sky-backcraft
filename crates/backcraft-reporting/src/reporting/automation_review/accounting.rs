@@ -23,6 +23,8 @@ pub(super) struct Accounting {
     pub warnings: Vec<String>,
 }
 
+pub(super) const RELEASED_UNPRICED: &str = "POSITION_RELEASED_UNPRICED";
+
 fn add(a: Decimal, b: Decimal) -> Result<Decimal, LabError> {
     a.checked_add(b).ok_or_else(overflow)
 }
@@ -78,6 +80,8 @@ pub(super) fn calculate(s: &AutomationReviewSnapshot) -> Result<Accounting, LabE
             }
         }
     }
+    apply_releases(s, &mut volume, &mut cost, &mut inherited, &mut warnings)?;
+    let released = !s.position_releases.is_empty();
     let missing_opening = (!s.fills.is_empty() || !fees.is_zero()) && s.opening_inventory.is_none();
     let reason = if inherited {
         "OPENING_INVENTORY_COST_UNKNOWN"
@@ -104,7 +108,7 @@ pub(super) fn calculate(s: &AutomationReviewSnapshot) -> Result<Accounting, LabE
     }
     let total = valuation
         .value
-        .filter(|_| reliable)
+        .filter(|_| reliable && !released)
         .map(|u| add(realized, u))
         .transpose()?;
     Ok(Accounting {
@@ -120,9 +124,46 @@ pub(super) fn calculate(s: &AutomationReviewSnapshot) -> Result<Accounting, LabE
         mark_price: valuation.price,
         mark_time: valuation.time,
         reason: reason.into(),
-        mark_reason: valuation.reason.into(),
+        mark_reason: if released && valuation.reason.is_empty() {
+            RELEASED_UNPRICED
+        } else {
+            valuation.reason
+        }
+        .into(),
         warnings,
     })
+}
+
+/// A release removes quantity and its share of cost without an exit price or realized P&L.
+fn apply_releases(
+    s: &AutomationReviewSnapshot,
+    volume: &mut Decimal,
+    cost: &mut Decimal,
+    inherited: &mut bool,
+    warnings: &mut Vec<String>,
+) -> Result<(), LabError> {
+    for release in &s.position_releases {
+        let quantity = release.quantity.get();
+        if quantity > *volume {
+            *inherited = true;
+        }
+        if !*inherited {
+            let removed = if quantity == *volume {
+                *cost
+            } else {
+                mul(*cost, div(quantity, *volume)?)?
+            };
+            *cost = sub(*cost, removed)?;
+            *volume = sub(*volume, quantity)?;
+        }
+        warnings.push(format!(
+            "{RELEASED_UNPRICED}: {quantity} released at {} ({}); not sold by the app, so no exit \
+             price or realized P&L is recorded and the result is incomplete for this quantity",
+            release.released_at_utc.to_rfc3339(),
+            release.reason
+        ));
+    }
+    Ok(())
 }
 
 struct Valuation {
@@ -408,12 +449,23 @@ pub(super) fn daily_projection(
         None
     };
     let attributable = reason.is_none();
-    let start_total = fold_total(&start_state, start_mark, attributable)?;
-    let end_total = fold_total(&end_state, end_mark, attributable)?;
+    let released_by = |boundary: UtcTimestamp, inclusive: bool| {
+        s.position_releases.iter().any(|release| {
+            let at = release.released_at_utc;
+            at <= receipt_cutoff_utc && (at < boundary || (inclusive && at == boundary))
+        })
+    };
+    let (released_at_start, released_at_end) = (
+        released_by(start_utc, false),
+        released_by(end_utc, include_end),
+    );
+    let start_total = fold_total(&start_state, start_mark, attributable && !released_at_start)?;
+    let end_total = fold_total(&end_state, end_mark, attributable && !released_at_end)?;
     let mark_missing = attributable
         && ((start_state.qty > Decimal::ZERO && start_total.is_none())
             || (end_state.qty > Decimal::ZERO && end_total.is_none()));
     let unavailable_reason = reason
+        .or_else(|| (released_at_start || released_at_end).then_some(RELEASED_UNPRICED))
         .or_else(|| mark_missing.then_some("NO_SAVED_COMPLETED_MARK_STRICTLY_AFTER_LAST_FILL"));
 
     Ok(super::DailyAccountingProjection {

@@ -54,6 +54,7 @@ pub(super) fn fixture() -> AutomationReviewSnapshot {
             base_quantity: AssetQuantity::new(Decimal::ZERO).expect("opening quantity"),
             balances_digest: ContentHash::of_value(&opening_balances()).expect("opening digest"),
         }),
+        position_releases: Vec::new(),
     };
     for (hour, price, action) in [
         (1, "100", AutomationReviewAction::Buy),
@@ -272,6 +273,47 @@ fn hand_computed_partial_fill_cost_basis_is_not_cashflow() {
     );
     assert!(report.return_ratio.value.is_none());
     assert!(report.max_drawdown_ratio.unavailable_reason.is_some());
+}
+
+#[test]
+fn a_released_position_is_listed_unpriced_and_leaves_realized_pnl_unchanged() {
+    let mut s = fixture();
+    let before = build_performance(&s).expect("report before release");
+    let stored = serde_json::to_value(&s).expect("snapshot json");
+    assert!(
+        stored.get("position_releases").is_none(),
+        "no release keeps stored bytes"
+    );
+    s.position_releases.push(AutomationReviewPositionRelease {
+        request_id: RequestId::new("release-1").expect("request id"),
+        quantity: AssetQuantity::new(Decimal::ONE).expect("quantity"),
+        released_at_utc: ts(3, 0),
+        reason: "sold on the exchange by hand".into(),
+    });
+    let report = build_performance(&s).expect("released report");
+    assert_eq!(
+        report.remaining_volume.expect("position").get(),
+        Decimal::ZERO
+    );
+    assert_eq!(
+        report.remaining_cost_krw.expect("cost").get(),
+        Decimal::ZERO
+    );
+    assert_eq!(report.realized_pnl_krw.value, before.realized_pnl_krw.value);
+    assert_eq!(report.sell_funds_krw.get(), before.sell_funds_krw.get());
+    assert_eq!(report.fill_count, before.fill_count);
+    assert!(report.total_pnl_krw.value.is_none());
+    assert_eq!(
+        report.total_pnl_krw.unavailable_reason.as_deref(),
+        Some("POSITION_RELEASED_UNPRICED")
+    );
+    assert_eq!(report.position_releases[0].quantity.get(), Decimal::ONE);
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("not sold by the app") && w.contains("incomplete"))
+    );
 }
 
 #[test]

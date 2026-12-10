@@ -77,6 +77,7 @@ fn prepare(snapshot: &AutomationReviewSnapshot) -> Result<PreparedReview, LabErr
         snapshot.fee_accruals.len(),
         snapshot.events.len(),
         usize::from(snapshot.opening_inventory.is_some()),
+        snapshot.position_releases.len(),
     ]
     .into_iter()
     .try_fold(0_usize, |sum, n| sum.checked_add(n).ok_or_else(overflow))?;
@@ -252,6 +253,16 @@ fn validate_ledger_links(snapshot: &AutomationReviewSnapshot) -> Result<(), LabE
             return Err(corrupt("fee accrual has no unique owned order"));
         }
     }
+    let last_fill_recorded = snapshot.fills.iter().map(|row| row.recorded_at_utc).max();
+    for release in &snapshot.position_releases {
+        if release.quantity.get() <= Decimal::ZERO
+            || last_fill_recorded.is_some_and(|time| release.released_at_utc < time)
+        {
+            return Err(corrupt(
+                "position release is empty or precedes a session fill",
+            ));
+        }
+    }
     let mut events = BTreeSet::new();
     for event in &snapshot.events {
         if event.session_id != snapshot.session.session_id || !events.insert(event.sequence) {
@@ -299,6 +310,7 @@ fn snapshot_time(snapshot: &AutomationReviewSnapshot) -> UtcTimestamp {
         .chain(snapshot.fills.iter().map(|f| f.recorded_at_utc))
         .chain(snapshot.fee_accruals.iter().map(|f| f.observed_at_utc))
         .chain(snapshot.events.iter().map(|e| e.at_utc))
+        .chain(snapshot.position_releases.iter().map(|r| r.released_at_utc))
         .chain([snapshot.session.updated_at_utc])
         .max()
         .unwrap_or(snapshot.session.created_at_utc)
@@ -343,6 +355,7 @@ fn performance(prepared: &PreparedReview) -> Result<AutomationPerformanceReport,
         mark_observation_id: mark.map(|c|c.id.clone()),
         mark_content_digest: mark.map(|c|c.content_digest.clone()),
         opening_inventory: s.opening_inventory.clone(),
+        position_releases: s.position_releases.clone(),
         methodology: "Session-owned fills; P&L attribution requires a verified zero opening-base reference before the first owned order; weighted-average buy cost including allocated order fees; sell proceeds net of allocated fees. Fees allocated by observed fill funds with final-fill residual. Net quote cashflow is not profit. Marks are saved completed candles strictly after the last stored fill time, not current quotes; equal timestamps are ambiguous. Shared account capital, external positions and account returns are not attributed to this session. Stored trade times retain their original receipt/provenance semantics.".into(),
         warnings: result.warnings,
     })

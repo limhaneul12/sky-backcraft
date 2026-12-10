@@ -6,11 +6,11 @@ use backcraft_contracts::{
     AutomationDecisionSummary, AutomationEvent, AutomationEventKind, AutomationFillView,
     AutomationIntentId, AutomationOrderIdentifier, AutomationOrderView, AutomationReviewAction,
     AutomationReviewFee, AutomationReviewFill, AutomationReviewOpeningInventory,
-    AutomationReviewOrder, AutomationReviewSession, AutomationReviewSnapshot, AutomationRiskPolicy,
-    AutomationSessionId, AutomationSessionMode, AutomationSessionState, AutomationSessionView,
-    CandleInterval, CandleObservation, ContentHash, FrozenPolicyRevision, LabError, MarketId,
-    ObservationId, PolicyRevisionRef, PriceKrw, ProbeCount, QuoteAmount, UtcTimestamp,
-    observation_digest, validate_frozen_policy,
+    AutomationReviewOrder, AutomationReviewPositionRelease, AutomationReviewSession,
+    AutomationReviewSnapshot, AutomationRiskPolicy, AutomationSessionId, AutomationSessionMode,
+    AutomationSessionState, AutomationSessionView, CandleInterval, CandleObservation, ContentHash,
+    FrozenPolicyRevision, LabError, MarketId, ObservationId, PolicyRevisionRef, PriceKrw,
+    ProbeCount, QuoteAmount, RequestId, UtcTimestamp, observation_digest, validate_frozen_policy,
 };
 use rusqlite::{
     Connection, OptionalExtension, TransactionBehavior, params, params_from_iter,
@@ -525,6 +525,7 @@ fn load_review_snapshot(
     let (fills, fees) = load_review_fills_and_fees(connection, session_id, &orders)?;
     let events = load_review_events(connection, session_id, &candles, &decisions, &orders)?;
     let opening_inventory = load_opening_inventory(connection, &session, &orders)?;
+    let position_releases = load_position_releases(connection, session_id)?;
     let snapshot = AutomationReviewSnapshot {
         session,
         frozen_policy,
@@ -535,6 +536,7 @@ fn load_review_snapshot(
         fee_accruals: fees,
         events,
         opening_inventory,
+        position_releases,
     };
     validate_snapshot_fact_limit(&snapshot)?;
     let encoded_len = super::serialized_json_len(&snapshot).map_err(super::json_error)?;
@@ -545,6 +547,40 @@ fn load_review_snapshot(
         )));
     }
     Ok(snapshot)
+}
+
+pub(super) fn load_position_releases(
+    connection: &Connection,
+    session_id: &AutomationSessionId,
+) -> Result<Vec<AutomationReviewPositionRelease>, LabError> {
+    let row = connection
+        .query_row(
+            "SELECT request_id,quantity,released_at_utc,reason \
+             FROM automation_position_releases WHERE session_id=?1",
+            [session_id.as_str()],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(super::sql_error)?;
+    row.map(|(request_id, quantity, at, reason)| {
+        Ok(AutomationReviewPositionRelease {
+            request_id: RequestId::new(request_id)?,
+            quantity: AssetQuantity::new(Decimal::from_str_exact(&quantity).map_err(|error| {
+                LabError::DataCorrupt(format!("invalid released quantity: {error}"))
+            })?)?,
+            released_at_utc: UtcTimestamp::parse_rfc3339(&at)?,
+            reason,
+        })
+    })
+    .into_iter()
+    .collect()
 }
 
 fn load_review_decisions(
