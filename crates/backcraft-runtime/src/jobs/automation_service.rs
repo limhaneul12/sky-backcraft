@@ -2177,11 +2177,13 @@ impl JobService {
                 .await
             {
                 Ok(view) => record.view = view,
-                // A fenced session falls through to save the new bars: the
-                // recovery needs a fresh mark that only they supply.
+                // A fenced or paused session falls through to save the new bars:
+                // the recovery needs a fresh mark that only they supply.
                 Err(LabError::BlockedEvidence(_) | LabError::Conflict(_))
-                    if order_readback_reason
-                        && record.view.state == AutomationSessionState::NeedsReconciliation => {}
+                    if record.view.state == AutomationSessionState::Paused
+                        || order_readback_reason
+                            && record.view.state == AutomationSessionState::NeedsReconciliation => {
+                }
                 Err(LabError::BlockedEvidence(_) | LabError::Conflict(_)) => return Ok(()),
                 Err(error) => return Err(error),
             }
@@ -2275,6 +2277,15 @@ impl JobService {
                 .await?;
         }
 
+        if record.view.state == AutomationSessionState::Paused
+            && record
+                .view
+                .recovery_reason
+                .as_deref()
+                .is_none_or(|reason| reason == AUTOMATION_RECONCILIATION_REASON)
+        {
+            return self.keep_paused_session_current(record).await;
+        }
         if !matches!(record.view.state, AutomationSessionState::Running) {
             return Ok(());
         }
@@ -2298,6 +2309,25 @@ impl JobService {
                 .await?;
             *record = refreshed;
             let _processed = self.process_pending_intents(record).await?;
+        }
+        Ok(())
+    }
+
+    /// A paused session saves every bar and keeps its account read current, so
+    /// it can be resumed. It decides, orders and checks no stop.
+    async fn keep_paused_session_current(
+        &self,
+        record: &mut AutomationRuntimeRecord,
+    ) -> Result<(), LabError> {
+        let balance_fresh = record.view.account_risk.as_ref().is_some_and(|risk| {
+            risk.balance.freshness == crate::contracts::AutomationFreshness::Fresh
+        });
+        self.process_next_decision_batch(record, false).await?;
+        if !balance_fresh
+            && super::realtime_runtime::live_private_readiness_is_open(self, record.view.mode)
+        {
+            self.refresh_account(record.view.mode, &record.account_identity)
+                .await?;
         }
         Ok(())
     }
@@ -2378,10 +2408,15 @@ impl JobService {
             }
             let observation = candidates[index].clone();
             let is_last_available = index + 1 == candidates.len();
-            let fence = [ACCOUNT_FLOW_FENCE_REASON, ORDER_READBACK_FENCE_REASON]
-                .into_iter()
-                .find(|reason| record.view.recovery_reason.as_deref() == Some(*reason))
-                .filter(|_| record.view.state == AutomationSessionState::NeedsReconciliation);
+            let paused = record.view.state == AutomationSessionState::Paused;
+            let fence = if paused {
+                Some("SESSION_PAUSED")
+            } else {
+                [ACCOUNT_FLOW_FENCE_REASON, ORDER_READBACK_FENCE_REASON]
+                    .into_iter()
+                    .find(|reason| record.view.recovery_reason.as_deref() == Some(*reason))
+                    .filter(|_| record.view.state == AutomationSessionState::NeedsReconciliation)
+            };
             let is_current_eligible = fence.is_none()
                 && is_last_available
                 && age_seconds(UtcTimestamp::now(), observation.candle.close_time_utc)?
@@ -2496,7 +2531,11 @@ impl JobService {
                                 LabError::ResourceLimit("held decision bar count overflow".into())
                             })?;
                     }
-                    checkpoint.note_catch_up_low(observation.candle.low);
+                    // A pause is the owner's own: on resume only the price
+                    // then counts, not a dip that recovered meanwhile.
+                    if !paused {
+                        checkpoint.note_catch_up_low(observation.candle.low);
+                    }
                 }
                 if pre_start {
                     self.persist_warmup_candle(record, &observation, &checkpoint, restart_replay)

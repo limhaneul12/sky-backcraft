@@ -1640,6 +1640,7 @@ impl Store {
             ));
         }
         let due_predicate = "s.state IN ('RUNNING','NEEDS_RECONCILIATION') \
+            OR (s.state='PAUSED' AND s.recovery_reason IS NULL) \
             OR (s.state IN ('PAUSED','STOPPED') AND s.recovery_reason IN ( \
                 'ORDER_READBACK_REQUIRED','PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK')) \
             OR EXISTS (SELECT 1 FROM automation_orders o WHERE o.session_id=s.session_id \
@@ -2945,7 +2946,7 @@ impl Store {
             .execute(
                 "UPDATE automation_sessions SET checkpoint_json=?1,last_finalized_candle_at_utc=?2, \
                  last_feed_received_at_utc=?3,updated_at_utc=?3 WHERE session_id=?4 \
-                 AND (state='RUNNING' OR (state='NEEDS_RECONCILIATION' AND recovery_reason IN ('PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK','LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION','ORDER_READBACK_REQUIRED')))",
+                 AND (state='RUNNING' OR (state='PAUSED' AND (recovery_reason IS NULL OR recovery_reason='PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK')) OR (state='NEEDS_RECONCILIATION' AND recovery_reason IN ('PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK','LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION','ORDER_READBACK_REQUIRED')))",
                 params![
                     checkpoint_json,
                     observation.candle.close_time_utc.to_rfc3339(),
@@ -3081,12 +3082,13 @@ impl Store {
                 "automation session is not running; no decision was processed".into(),
             ));
         }
-        // A fenced session only keeps its candle cursor current: it never
-        // records a trade intent.
-        if matches!(
-            session.5.as_deref(),
-            Some(ACCOUNT_FLOW_RECONCILIATION_REASON | "ORDER_READBACK_REQUIRED")
-        ) && session.0 != "RUNNING"
+        // A paused or fenced session only keeps its candle cursor current: it
+        // never records a trade intent.
+        if (session.0 == "PAUSED"
+            || matches!(
+                session.5.as_deref(),
+                Some(ACCOUNT_FLOW_RECONCILIATION_REASON | "ORDER_READBACK_REQUIRED")
+            ) && session.0 != "RUNNING")
             && action != "HOLD"
         {
             return Err(LabError::Conflict(
@@ -3193,7 +3195,7 @@ impl Store {
                 .execute(
                     "UPDATE automation_sessions SET checkpoint_json=?1,last_finalized_candle_at_utc=?2, \
                      last_feed_received_at_utc=?3,updated_at_utc=?3 WHERE session_id=?4 \
-                     AND (state='RUNNING' OR (state='NEEDS_RECONCILIATION' AND recovery_reason IN ('PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK','LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION','ORDER_READBACK_REQUIRED')))",
+                     AND (state='RUNNING' OR (state='PAUSED' AND (recovery_reason IS NULL OR recovery_reason='PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK')) OR (state='NEEDS_RECONCILIATION' AND recovery_reason IN ('PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK','LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION','ORDER_READBACK_REQUIRED')))",
                     params![
                         checkpoint_json,
                         observation.candle.close_time_utc.to_rfc3339(),
@@ -6222,7 +6224,8 @@ fn set_automation_recovery(
              recovery_reason=CASE WHEN state='NEEDS_RECONCILIATION' AND recovery_reason<>?1 \
                THEN ?1 || ': after ' || recovery_reason ELSE ?1 END,\
              updated_at_utc=?2 \
-             WHERE session_id=?3 AND (state='RUNNING' OR (state='NEEDS_RECONCILIATION' \
+             WHERE session_id=?3 AND (state='RUNNING' OR (state='PAUSED' AND recovery_reason IS NULL) \
+               OR (state='NEEDS_RECONCILIATION' \
                AND recovery_reason='PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK'))",
             params![reason, now.to_rfc3339(), session_id.as_str()],
         )
@@ -8362,12 +8365,17 @@ fn settle_account_snapshot(
 /// withdrawals, or trades before either policy evaluation or order admission.
 const ACCOUNT_FLOW_RECONCILIATION_REASON: &str = "LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION";
 
-/// Fenced states that still save finalized candles, never trading on them:
-/// restart readback replay, an unexplained account flow (so the
+/// Fenced states that still save finalized candles, never trading on them: a
+/// user pause (so the session can be resumed), restart readback replay, an unexplained account flow (so the
 /// acknowledgement finds a fresh mark for the coins it values), and an order
 /// readback (which clears only against a fresh mark).
 fn records_candles_while_fenced(state: &str, recovery_reason: Option<&str>) -> bool {
     state == "RUNNING"
+        || (state == "PAUSED"
+            && matches!(
+                recovery_reason,
+                None | Some("PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK")
+            ))
         || (state == "NEEDS_RECONCILIATION"
             && matches!(
                 recovery_reason,

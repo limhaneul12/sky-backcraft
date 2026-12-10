@@ -356,6 +356,13 @@ impl Desk {
         Ok(())
     }
 
+    fn write(&self, write: AutomationSessionWrite) -> Result<AutomationSessionView, LabError> {
+        Ok(self
+            .runtime
+            .block_on(self.service.automation_session_write(write))?
+            .session)
+    }
+
     fn session(&self) -> Result<AutomationSessionView, LabError> {
         let session_id = self.session_id.clone();
         self.runtime.block_on(
@@ -666,6 +673,129 @@ fn a_stop_breached_only_during_catch_up_exits_on_the_first_fresh_bar() -> TestRe
         "9500"
     );
     assert_eq!(desk.btc()?, Decimal::ZERO);
+    desk.finish()
+}
+
+#[test]
+fn a_paused_session_stays_resumable_and_ignores_a_dip_that_recovered_while_paused() -> TestResult {
+    let mut limits = risk(100_000, 3_600)?;
+    limits.max_balance_age_seconds = 1;
+    let desk = Desk::open("paused-upkeep", policy(Some(0.005)), limits)?;
+    let mut bars = vec![flat(desk.slot(0), 10_000), flat(desk.slot(1), 10_000)];
+    desk.serve(&bars);
+    desk.settle()?;
+    assert_eq!(desk.btc()?, Decimal::from(5));
+    let paused = desk.write(AutomationSessionWrite::Pause {
+        request_id: RequestId::new("paused-upkeep-pause")?,
+        session_id: desk.session_id.clone(),
+        expected_sequence: desk.session()?.sequence,
+    })?;
+    let balance_at = |view: &AutomationSessionView| {
+        view.account_risk
+            .as_ref()
+            .and_then(|risk| risk.balance.observed_at_utc)
+    };
+    let balance_before = balance_at(&paused);
+    std::thread::sleep(std::time::Duration::from_millis(1_500));
+
+    // slots[2] trades through the 9,700 stop and recovers while paused.
+    bars.push(Bar {
+        open: desk.slot(2),
+        low: 9_500,
+        close: 10_000,
+    });
+    desk.serve(&bars);
+    desk.settle()?;
+    let view = desk.session()?;
+    assert_eq!(view.state, AutomationSessionState::Paused, "{view:?}");
+    assert_eq!(view.last_finalized_candle_at, Some(ts(desk.slot(2) + 60)));
+    assert!(balance_at(&view) > balance_before, "{view:?}");
+    let intents = desk.intents()?;
+    let (action, _, evaluation, _) = intents.last().expect("paused bar");
+    assert_eq!(action, "HOLD", "{intents:?}");
+    assert_eq!(evaluation["recovery_disposition"], "SESSION_PAUSED");
+
+    desk.write(AutomationSessionWrite::Resume {
+        request_id: RequestId::new("paused-upkeep-resume")?,
+        session_id: desk.session_id.clone(),
+        expected_sequence: view.sequence,
+    })?;
+    desk.runtime
+        .block_on(desk.service.automation_session_query(
+            crate::contracts::AutomationSessionQuery::Decisions {
+                session_id: desk.session_id.clone(),
+                offset: 0,
+                limit: 100,
+            },
+        ))?;
+    bars.push(flat(desk.slot(3), 10_000));
+    desk.serve(&bars);
+    desk.settle()?;
+    let intents = desk.intents()?;
+    assert!(
+        intents
+            .iter()
+            .all(|intent| !reasons(&intent.2).contains(&"HARD_STOP_LOSS_BREACHED".to_owned())),
+        "{intents:?}"
+    );
+    assert_eq!(desk.btc()?, Decimal::from(5));
+    desk.finish()
+}
+
+#[test]
+fn a_session_paused_during_restart_recovery_still_saves_new_bars() -> TestResult {
+    // A one-second feed bound: no saved mark is fresh enough to clear the
+    // restart reason before the next bar is saved.
+    let desk = Desk::open("paused-restart-bars", policy(None), risk(100_000, 1)?)?;
+    let mut bars = vec![flat(desk.slot(0), 10_000), flat(desk.slot(1), 10_000)];
+    desk.serve(&bars);
+    desk.settle()?;
+    desk.runtime.block_on(
+        desk.database
+            .call("test_require_restart_while_paused", |store| {
+                store.automation_require_restart_reconciliation(UtcTimestamp::now())
+            }),
+    )?;
+    desk.write(AutomationSessionWrite::Pause {
+        request_id: RequestId::new("paused-restart-pause")?,
+        session_id: desk.session_id.clone(),
+        expected_sequence: desk.session()?.sequence,
+    })?;
+    assert!(desk.session()?.recovery_reason.is_some());
+
+    bars.push(flat(desk.slot(2), 10_000));
+    desk.serve(&bars);
+    desk.settle()?;
+    let view = desk.session()?;
+    assert_eq!(view.state, AutomationSessionState::Paused, "{view:?}");
+    assert_eq!(view.last_finalized_candle_at, Some(ts(desk.slot(2) + 60)));
+    desk.finish()
+}
+
+#[test]
+fn a_paused_session_with_a_missing_bar_says_why_it_cannot_resume() -> TestResult {
+    let desk = Desk::open("paused-gap", policy(None), risk(100_000, 3_600)?)?;
+    let mut bars = vec![flat(desk.slot(0), 10_000), flat(desk.slot(1), 10_000)];
+    desk.serve(&bars);
+    desk.settle()?;
+    desk.write(AutomationSessionWrite::Pause {
+        request_id: RequestId::new("paused-gap-pause")?,
+        session_id: desk.session_id.clone(),
+        expected_sequence: desk.session()?.sequence,
+    })?;
+    bars.push(flat(desk.slot(3), 10_000));
+    desk.serve(&bars);
+    desk.settle()?;
+    let view = desk.session()?;
+    assert_eq!(
+        view.state,
+        AutomationSessionState::NeedsReconciliation,
+        "{view:?}"
+    );
+    assert_eq!(
+        view.recovery_reason.as_deref(),
+        Some("MISSING_FINALIZED_CANDLE_GAP")
+    );
     desk.finish()
 }
 
