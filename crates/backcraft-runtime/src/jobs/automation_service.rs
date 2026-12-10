@@ -2354,9 +2354,21 @@ impl JobService {
             return Ok(());
         }
 
-        let source_bars = self
-            .load_cross_interval_bars(&checkpoint, &record.view.market, UtcTimestamp::now())
-            .await?;
+        // A source that needs more bars than one bounded page can never be
+        // fed: its cursor only ages. Fence it like the other source gaps; poll
+        // failures below stay transient and propagate.
+        let plan = match cross_source_fetch_plan(&checkpoint, UtcTimestamp::now()) {
+            Ok(plan) => plan,
+            Err(error @ LabError::DataGap(_)) => {
+                self.hold_automation_source_gap(record, &error).await?;
+                *record = self
+                    .load_runtime_record(&record.view.session_id, UtcTimestamp::now())
+                    .await?;
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        let source_bars = self.load_cross_interval_bars(plan).await?;
         let batch_end = candidates.len().min(AUTOMATION_CATCHUP_LIMIT);
         for index in 0..batch_end {
             if self.inner.stop.is_cancelled() {
@@ -4111,7 +4123,7 @@ impl JobService {
         let mut checkpoint = restore_checkpoint(&current)?;
         let checked = async {
             let sources = self
-                .load_cross_interval_bars(&checkpoint, &current.view.market, now)
+                .load_cross_interval_bars(cross_source_fetch_plan(&checkpoint, now)?)
                 .await?;
             feed_causal_sources(&mut checkpoint, &sources, now)?;
             let cursors = checkpoint.evaluator.cross_last_close();
@@ -4238,61 +4250,13 @@ impl JobService {
 
     async fn load_cross_interval_bars(
         &self,
-        checkpoint: &AutomationCheckpoint,
-        _market: &crate::contracts::MarketId,
-        now: UtcTimestamp,
+        plan: Vec<(crate::contracts::MarketId, CandleInterval, u32)>,
     ) -> Result<
         BTreeMap<(crate::contracts::MarketId, CandleInterval), Vec<CandleObservation>>,
         LabError,
     > {
-        let requirements = checkpoint.evaluator.cross_source_requirements();
-        let cursors = checkpoint.evaluator.cross_last_close();
-        let indicators = checkpoint.evaluator.cross_source_indicators();
         let mut batches = BTreeMap::new();
-        for (source_market, interval, warmup) in requirements {
-            let mut oldest = None;
-            let mut missing_cursor = false;
-            for (id, candidate_market, candidate_interval, _) in &indicators {
-                if *candidate_market != source_market || *candidate_interval != interval {
-                    continue;
-                }
-                match cursors.get(id) {
-                    Some(close) => {
-                        oldest =
-                            Some(oldest.map_or(*close, |prior: UtcTimestamp| prior.min(*close)));
-                    }
-                    None => missing_cursor = true,
-                }
-            }
-            let count = if missing_cursor || oldest.is_none() {
-                warmup.max(1)
-            } else {
-                let age = now.0.signed_duration_since(oldest.unwrap_or(now).0);
-                if age < chrono::Duration::zero() {
-                    return Err(LabError::DataCorrupt(
-                        "policy source cursor is later than the runtime clock".into(),
-                    ));
-                }
-                let seconds = interval.duration().num_seconds();
-                let elapsed = age.num_seconds().div_euclid(seconds);
-                if elapsed <= 0 {
-                    continue;
-                }
-                usize::try_from(elapsed).map_err(|_| {
-                    LabError::DataGap("policy source catch-up exceeds platform bounds".into())
-                })?
-            };
-            let count = u32::try_from(count).map_err(|_| {
-                LabError::InsufficientWarmup(
-                    "policy source warmup exceeds supported history".into(),
-                )
-            })?;
-            if count > AUTOMATION_MAX_CANDLES {
-                return Err(LabError::DataGap(format!(
-                    "policy source {} {interval:?} needs {count} bars; bounded feed history is {AUTOMATION_MAX_CANDLES}",
-                    source_market.code()
-                )));
-            }
+        for (source_market, interval, count) in plan {
             let batch = self
                 .poll_observations(&source_market, interval, count)
                 .await?;
@@ -4300,6 +4264,62 @@ impl JobService {
         }
         Ok(batches)
     }
+}
+
+/// Bars each policy source must read now. `DATA_GAP` when one needs more
+/// than a bounded feed page: no later pass can close that.
+fn cross_source_fetch_plan(
+    checkpoint: &AutomationCheckpoint,
+    now: UtcTimestamp,
+) -> Result<Vec<(crate::contracts::MarketId, CandleInterval, u32)>, LabError> {
+    let requirements = checkpoint.evaluator.cross_source_requirements();
+    let cursors = checkpoint.evaluator.cross_last_close();
+    let indicators = checkpoint.evaluator.cross_source_indicators();
+    let mut plan = Vec::new();
+    for (source_market, interval, warmup) in requirements {
+        let mut oldest = None;
+        let mut missing_cursor = false;
+        for (id, candidate_market, candidate_interval, _) in &indicators {
+            if *candidate_market != source_market || *candidate_interval != interval {
+                continue;
+            }
+            match cursors.get(id) {
+                Some(close) => {
+                    oldest = Some(oldest.map_or(*close, |prior: UtcTimestamp| prior.min(*close)));
+                }
+                None => missing_cursor = true,
+            }
+        }
+        let count = if missing_cursor || oldest.is_none() {
+            warmup.max(1)
+        } else {
+            let age = now.0.signed_duration_since(oldest.unwrap_or(now).0);
+            if age < chrono::Duration::zero() {
+                return Err(LabError::DataCorrupt(
+                    "policy source cursor is later than the runtime clock".into(),
+                ));
+            }
+            let seconds = interval.duration().num_seconds();
+            let elapsed = age.num_seconds().div_euclid(seconds);
+            if elapsed <= 0 {
+                continue;
+            }
+            usize::try_from(elapsed).map_err(|_| {
+                LabError::DataGap("policy source catch-up exceeds platform bounds".into())
+            })?
+        };
+        let count = u32::try_from(count).map_err(|_| {
+            LabError::InsufficientWarmup("policy source warmup exceeds supported history".into())
+        })?;
+        if count > AUTOMATION_MAX_CANDLES {
+            return Err(LabError::DataGap(format!(
+                "policy source {} {interval:?} needs {count} bars; bounded feed history is {AUTOMATION_MAX_CANDLES}",
+                source_market.code()
+            )));
+        }
+        plan.push((source_market, interval, count));
+    }
+    Ok(plan)
 }
 
 fn private_account_event_generation(event: &PrivateAccountEvent) -> u64 {

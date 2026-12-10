@@ -216,6 +216,186 @@ fn initialized_cross_source_must_reach_each_decisions_completed_boundary()
     Ok(())
 }
 
+/// A policy source that needs more bars than one bounded feed page can never
+/// be fed. The session is fenced with the reason instead of staying RUNNING
+/// while every pass fails with only a log line.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one local-only pass needs the candle server, policy and session it decides on"
+)]
+fn a_policy_source_past_the_bounded_feed_fences_the_session()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::contracts::{AutomationSessionState, MarketId, UtcTimestamp};
+    use axum::http::StatusCode;
+
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "backcraft-automation-source-bound-{}-{nonce}",
+        std::process::id()
+    ));
+    std::fs::create_dir(&root)?;
+    let owner = DatabaseOwner::open(root.clone())?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let outcome = runtime.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let close_epoch = chrono::Utc::now().timestamp().div_euclid(60) * 60;
+        let open = chrono::DateTime::from_timestamp(close_epoch - 60, 0)
+            .ok_or("fixture candle start is out of range")?;
+        let close = chrono::DateTime::from_timestamp(close_epoch, 0)
+            .ok_or("fixture candle close is out of range")?;
+        let body = serde_json::json!([{
+            "market": "KRW-BTC",
+            "candle_date_time_utc": open.format("%Y-%m-%dT%H:%M:%S").to_string(),
+            "opening_price": 10000,
+            "high_price": 10000,
+            "low_price": 10000,
+            "trade_price": 10000,
+            "candle_acc_trade_volume": 1,
+            "candle_acc_trade_price": 10000
+        }])
+        .to_string();
+        let app = axum::Router::new().fallback(move || {
+            let body = body.clone();
+            async move {
+                (
+                    StatusCode::OK,
+                    [("Remaining-Req", "group=candle; min=1800; sec=59")],
+                    body,
+                )
+            }
+        });
+        let (stop_http, stopped_http) = tokio::sync::oneshot::channel::<()>();
+        let http_server = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = stopped_http.await;
+                })
+                .await
+        });
+
+        let database = owner.handle();
+        let mock_venue = PersistentMockVenue::new(database.clone());
+        mock_venue
+            .initialize(UtcTimestamp(close - chrono::Duration::seconds(60)))
+            .await?;
+        let upbit = UpbitClient::synthetic_local(&format!("http://{address}"))?;
+        let service = make_service_with_mock_override(
+            database.clone(),
+            upbit,
+            mock_venue,
+            root.clone(),
+            None,
+        );
+        // 250 hourly bars of warmup; one feed page holds 199.
+        let definition = PolicyDefinition {
+            schema_version: "1.0".into(),
+            name: "source-past-bounded-feed".into(),
+            description: "SYNTHETIC_TEST_ONLY hourly source longer than one feed page".into(),
+            program: PolicyProgram::Rules {
+                program: RulesProgram {
+                    condition_roles: Vec::new(),
+                    indicators: vec![PolicyIndicator {
+                        id: "h1-sma".into(),
+                        indicator: PolicyIndicatorKind::Sma { window: 250 },
+                        source_interval: Some(CandleInterval::H1),
+                        source_market: None,
+                    }],
+                    states: Vec::new(),
+                    rules: vec![PolicyRule {
+                        id: "enter".into(),
+                        condition: BoolExpr::Compare {
+                            comparison: CompareOp::Gt,
+                            left: NumericExpr::Indicator {
+                                id: "h1-sma".into(),
+                            },
+                            right: NumericExpr::Constant { value: 0.0 },
+                        },
+                        target: PolicyTarget::Weight {
+                            value: NumericExpr::Constant { value: 0.001 },
+                        },
+                    }],
+                    fallback: PolicyTarget::Hold,
+                    signal_expiry: PolicySignalExpiry::EndOfRange,
+                },
+            },
+        };
+        let policy_write = PolicyWrite::Create {
+            request_id: RequestId::new("source-bound-policy")?,
+            definition,
+        };
+        let policy = database
+            .call("test_create_source_bound_policy", move |store| {
+                store.write_policy(&policy_write, UtcTimestamp::now())
+            })
+            .await?;
+        let start = AutomationSessionWrite::Start {
+            request_id: RequestId::new("source-bound-start")?,
+            policy_ref: policy.snapshot.reference.clone(),
+            market: MarketId::parse_upbit("KRW-BTC")?,
+            decision_interval: CandleInterval::M1,
+            mode: AutomationSessionMode::Mock,
+            risk: AutomationRiskPolicy {
+                max_order_notional_krw: QuoteAmount::new(Decimal::from(100_000))?,
+                max_daily_notional_krw: QuoteAmount::new(Decimal::from(1_000_000))?,
+                max_asset_exposure_krw: QuoteAmount::new(Decimal::from(100_000))?,
+                max_daily_loss_krw: QuoteAmount::new(Decimal::from(100_000))?,
+                activation_loss_limit_krw: None,
+                hard_stop_loss_bps: None,
+                reentry_cooldown_bars: None,
+                max_open_orders: 1,
+                max_orders_per_interval: 1,
+                max_balance_age_seconds: 3_600,
+                max_feed_age_seconds: 3_600,
+            },
+        };
+        let frozen = policy.snapshot.clone();
+        let started_at = UtcTimestamp(close - chrono::Duration::seconds(1));
+        let started = database
+            .call("test_start_source_bound_session", move |store| {
+                store.automation_begin_request(&start, Some("mock:upbit-default"), started_at)?;
+                store.automation_write(
+                    &start,
+                    Some(frozen),
+                    Some("mock:upbit-default".into()),
+                    started_at,
+                )
+            })
+            .await?;
+        let session_id = started.session.session_id;
+
+        service
+            .process_due_automation_sessions(UtcTimestamp::now())
+            .await?;
+        let session = database
+            .call("test_read_source_bound_session", move |store| {
+                store.automation_get_session(&session_id, UtcTimestamp::now())
+            })
+            .await?;
+        let _ = stop_http.send(());
+        http_server.await??;
+        assert_eq!(session.state, AutomationSessionState::NeedsReconciliation);
+        assert!(
+            session
+                .recovery_reason
+                .as_deref()
+                .is_some_and(|reason| reason.starts_with("SOURCE_COVERAGE_GAP")),
+            "{:?}",
+            session.recovery_reason
+        );
+        Ok::<(), Box<dyn std::error::Error>>(())
+    });
+    drop(runtime);
+    drop(owner);
+    let _ = std::fs::remove_dir_all(&root);
+    outcome
+}
+
 #[test]
 #[expect(
     clippy::too_many_lines,
