@@ -1,0 +1,147 @@
+//! Digest pins of what MCP and desktop clients see; they name no crate path,
+//! so they hold across a crate move. A change here is a client-visible change.
+
+use super::{LabMcpService, McpExposure};
+use backcraft_market::market_data::UpbitClient;
+use backcraft_runtime::jobs::JobRuntime;
+use backcraft_storage::storage::owner::DatabaseOwner;
+use backcraft_upbit::upbit::UpbitExchangeService;
+use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
+use rmcp::ServerHandler as _;
+use sha2::{Digest as _, Sha256};
+use std::fmt::Write as _;
+use std::future::IntoFuture as _;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const METADATA_URL: &str = "https://skybackcraft.store/.well-known/oauth-protected-resource";
+
+/// The `initialize` result (server info, protocol version, capabilities,
+/// instructions) and the tool list with schemas of every exposure.
+const MCP_SURFACE_DIGEST: &str = "c386be4bd2d1b50a1cfa8622fc0ccee53f5454f165f9fdabe295cb48715d9d8f";
+
+/// Method and path of every desktop API route, with the status the route and
+/// the other method answer to a request without a valid body.
+const DESKTOP_ROUTES_DIGEST: &str =
+    "c4d5876b2a338bdb64cbf784fec7a13e3954388f4674df11c3c34ac10c458ba4";
+
+struct Root(std::path::PathBuf);
+
+impl Root {
+    fn new(label: &str) -> Result<Self, std::io::Error> {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        let path = std::env::temp_dir().join(format!(
+            "spot-lab-wire-pins-{label}-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for Root {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[tokio::test]
+async fn mcp_initialize_and_tool_lists_are_pinned() -> TestResult {
+    let root = Root::new("mcp")?;
+    let owner = DatabaseOwner::open(root.0.clone())?;
+    let upbit = UpbitClient::synthetic_local("http://127.0.0.1:9")?;
+    let jobs = JobRuntime::start(owner.handle(), upbit.clone(), root.0.clone(), None).await?;
+    let build = |exposure, policy| {
+        let (exchange, controllers) =
+            UpbitExchangeService::new_mock_with_policy_and_send_gate(policy);
+        LabMcpService::new_with_exchange_controllers(
+            owner.handle(),
+            upbit.clone(),
+            jobs.service(),
+            exposure,
+            exchange,
+            &controllers,
+        )
+    };
+    let disabled = LiveExecutionPolicy::Disabled;
+    let services = [
+        ("local", build(McpExposure::Local, disabled)),
+        ("public_no_auth", build(McpExposure::PublicNoAuth, disabled)),
+        ("bearer", build(McpExposure::Bearer, disabled)),
+        ("cli", build(McpExposure::Cli, disabled)),
+        ("desktop", build(McpExposure::Desktop, disabled)),
+        ("oauth", build(McpExposure::OAuth, disabled)),
+        (
+            "oauth_trading",
+            build(McpExposure::OAuth, disabled).with_remote_trading_oauth(METADATA_URL.to_owned()),
+        ),
+    ];
+    let mut surface = Vec::new();
+    for (name, service) in &services {
+        let mut tools = service.tool_router.list_all();
+        tools.sort_by(|left, right| left.name.cmp(&right.name));
+        surface.push(serde_json::json!({
+            "exposure": name,
+            "initialize": serde_json::to_value(service.get_info())?,
+            "tools": serde_json::to_value(&tools)?,
+        }));
+    }
+    drop(services);
+    jobs.shutdown().await?;
+    owner.shutdown()?;
+    let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&surface)?));
+    assert_eq!(digest, MCP_SURFACE_DIGEST);
+    Ok(())
+}
+
+#[tokio::test]
+async fn desktop_api_route_table_is_pinned() -> TestResult {
+    const ROUTES: &[(&str, &str)] = &[
+        ("GET", "/desktop/ui/oauth-grants"),
+        ("POST", "/desktop/ui/oauth-revoke"),
+        ("POST", "/desktop/ui/run-chart-bundle"),
+        ("POST", "/desktop/ui/run-ledger-csv"),
+        ("POST", "/desktop/ui/policy-detail"),
+        ("GET", "/desktop/ui/paper-overview"),
+        ("POST", "/desktop/ui/paper-stop-all"),
+        ("POST", "/desktop/ui/live-ops-bundle"),
+        ("GET", "/desktop/ui/datasets-catalog"),
+        ("POST", "/desktop/ui/storage-prune"),
+        ("POST", "/desktop/ui/resource-delete"),
+        ("GET", "/desktop/ui/policies-overview"),
+    ];
+    let root = Root::new("desktop")?;
+    let owner = DatabaseOwner::open(root.0.clone())?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let stop = tokio_util::sync::CancellationToken::new();
+    let server = tokio::spawn(
+        axum::serve(listener, super::desktop_api::router(owner.handle(), None))
+            .with_graceful_shutdown(stop.clone().cancelled_owned())
+            .into_future(),
+    );
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let mut table = String::new();
+    for (method, path) in ROUTES {
+        let url = format!("http://{address}{path}");
+        let (request, other) = if *method == "GET" {
+            (client.get(&url), client.post(&url))
+        } else {
+            (client.post(&url).body("not json"), client.get(&url))
+        };
+        let status = request.send().await?.status().as_u16();
+        let other_status = other.send().await?.status().as_u16();
+        writeln!(table, "{method} {path} {status} {other_status}")?;
+    }
+    stop.cancel();
+    server.await??;
+    owner.shutdown()?;
+    assert_eq!(
+        format!("{:x}", Sha256::digest(table.as_bytes())),
+        DESKTOP_ROUTES_DIGEST,
+        "{table}"
+    );
+    Ok(())
+}
