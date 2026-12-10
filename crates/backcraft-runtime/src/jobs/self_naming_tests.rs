@@ -23,15 +23,15 @@ fn runtime_log_targets_are_pinned() {
             log_target::INGEST_COLLECTION,
         ],
         [
-            "spot_lab::jobs",
-            "spot_lab::jobs::automation_service",
-            "spot_lab::jobs::coordinator",
-            "spot_lab::jobs::coordinator::schedule_recovery",
-            "spot_lab::jobs::realtime_runtime",
-            "spot_lab::jobs::research_control",
-            "spot_lab::realtime",
-            "spot_lab::realtime::runtime",
-            "spot_lab::ingest::collection",
+            "backcraft::jobs",
+            "backcraft::jobs::automation_service",
+            "backcraft::jobs::coordinator",
+            "backcraft::jobs::coordinator::schedule_recovery",
+            "backcraft::jobs::realtime_runtime",
+            "backcraft::jobs::research_control",
+            "backcraft::realtime",
+            "backcraft::realtime::runtime",
+            "backcraft::ingest::collection",
         ]
     );
 }
@@ -212,8 +212,8 @@ fn capture_a_job_event_target() -> Result<(), Box<dyn std::error::Error>> {
     assert!(
         targets
             .iter()
-            .filter(|target| target.starts_with("spot_lab::"))
-            .all(|target| target.starts_with("spot_lab::storage")
+            .filter(|target| target.starts_with("backcraft::"))
+            .all(|target| target.starts_with("backcraft::storage")
                 || [
                     log_target::JOBS,
                     log_target::AUTOMATION_SERVICE,

@@ -18,11 +18,11 @@ fn storage_names_are_pinned() {
             log_target::PAPER_STORE,
         ],
         [
-            "spot_lab::storage",
-            "spot_lab::storage::owner",
-            "spot_lab::storage::ledger_seal",
-            "spot_lab::storage::ledger_seal::phased",
-            "spot_lab::storage::paper_store",
+            "backcraft::storage",
+            "backcraft::storage::owner",
+            "backcraft::storage::ledger_seal",
+            "backcraft::storage::ledger_seal::phased",
+            "backcraft::storage::paper_store",
         ]
     );
 }

@@ -257,7 +257,7 @@ impl TransportState {
         self.connection_shutdown.cancel();
         let snapshot = self.snapshot();
         tracing::info!(
-            target: "spot_lab::transport",
+            target: "backcraft::transport",
             event = "stop_admission",
             active_connections = snapshot.active_connections,
             active_requests = snapshot.active_requests,
@@ -343,7 +343,7 @@ impl TransportState {
     fn connection_opened(&self) {
         if lock_unpoisoned(&self.log_budget).try_take(Instant::now(), LOG_EVENTS_PER_SECOND) {
             tracing::info!(
-                target: "spot_lab::transport",
+                target: "backcraft::transport",
                 event = "connection_open",
                 active_connections = self.active_connections.load(Ordering::Relaxed),
             );
@@ -353,7 +353,7 @@ impl TransportState {
     fn connection_closed(&self, close_category: &'static str) {
         if lock_unpoisoned(&self.log_budget).try_take(Instant::now(), LOG_EVENTS_PER_SECOND) {
             tracing::info!(
-                target: "spot_lab::transport",
+                target: "backcraft::transport",
                 event = "connection_close",
                 close_category,
                 active_connections = self.active_connections.load(Ordering::Relaxed),
@@ -370,7 +370,7 @@ impl TransportState {
         if lock_unpoisoned(&self.log_budget).try_take(Instant::now(), LOG_EVENTS_PER_SECOND) {
             let snapshot = self.snapshot();
             tracing::warn!(
-                target: "spot_lab::transport",
+                target: "backcraft::transport",
                 event = "transport_rejected",
                 rejection_reason = reason,
                 active_connections = snapshot.active_connections,
@@ -383,7 +383,7 @@ impl TransportState {
         self.timed_out_connections.fetch_add(1, Ordering::Relaxed);
         if lock_unpoisoned(&self.log_budget).try_take(Instant::now(), LOG_EVENTS_PER_SECOND) {
             tracing::warn!(
-                target: "spot_lab::transport",
+                target: "backcraft::transport",
                 event = "connection_timeout",
                 error_category = reason,
             );
@@ -739,7 +739,7 @@ fn record_request(state: &TransportState, observation: RequestObservation<'_>) {
     let snapshot = state.snapshot();
     let elapsed_ms = u64::try_from(observation.elapsed.as_millis()).unwrap_or(u64::MAX);
     tracing::info!(
-        target: "spot_lab::transport",
+        target: "backcraft::transport",
         event = observation.event,
         request_id = %observation.correlation_id.0,
         route_category = observation.route_category,
@@ -785,7 +785,7 @@ impl axum::serve::Listener for BoundedListener {
                 Ok(accepted) => accepted,
                 Err(error) => {
                     tracing::error!(
-                        target: "spot_lab::transport",
+                        target: "backcraft::transport",
                         event = "listener_accept_error",
                         error_category = ?error.kind(),
                     );

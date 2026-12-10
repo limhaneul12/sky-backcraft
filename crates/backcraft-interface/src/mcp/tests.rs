@@ -2094,7 +2094,7 @@ fn paper_query_diagnostics_correlate_and_redact_over_http() -> Result<(), Box<dy
         .with_span_list(false)
         .with_writer(capture.clone())
         .with_filter(tracing_subscriber::filter::filter_fn(|metadata| {
-            metadata.target() == "spot_lab::mcp::paper_query_diagnostics"
+            metadata.target() == "backcraft::mcp::paper_query_diagnostics"
         }));
     let subscriber = tracing_subscriber::registry().with(layer);
 

@@ -651,7 +651,7 @@ async fn load_dashboard(
         Err(error @ LabError::InvalidConfig(_)) => Err(error),
         Err(error) => {
             tracing::warn!(
-                target: "spot_lab::mcp::desktop_liveops",
+                target: "backcraft::mcp::desktop_liveops",
                 event = "desktop_liveops_dashboard_unavailable",
                 %session_id,
                 %error,
@@ -679,7 +679,7 @@ async fn load_baseline(
                 Ok(parsed) => return Some(parsed),
                 Err(error) => {
                     tracing::warn!(
-                        target: "spot_lab::mcp::desktop_liveops",
+                        target: "backcraft::mcp::desktop_liveops",
                         event = "desktop_liveops_baseline_decode_failed",
                         %session_id,
                         %error,
@@ -689,7 +689,7 @@ async fn load_baseline(
             },
             Err(error) => {
                 tracing::warn!(
-                    target: "spot_lab::mcp::desktop_liveops",
+                    target: "backcraft::mcp::desktop_liveops",
                     event = "desktop_liveops_baseline_unavailable",
                     %session_id,
                     %error,
@@ -714,7 +714,7 @@ async fn load_baseline(
         Ok(status) => Some(status),
         Err(error) => {
             tracing::warn!(
-                target: "spot_lab::mcp::desktop_liveops",
+                target: "backcraft::mcp::desktop_liveops",
                 event = "desktop_liveops_baseline_unavailable",
                 session_id = %session_for_log,
                 %error,
@@ -758,7 +758,7 @@ fn load_session_details(
             ),
             Err(error) => {
                 tracing::warn!(
-                    target: "spot_lab::mcp::desktop_liveops",
+                    target: "backcraft::mcp::desktop_liveops",
                     event = "desktop_liveops_decision_analysis_unavailable",
                     %session_id,
                     %error,
@@ -796,7 +796,7 @@ fn project_session_decisions(
         Ok(_) => None,
         Err(error) => {
             tracing::warn!(
-                target: "spot_lab::mcp::desktop_liveops",
+                target: "backcraft::mcp::desktop_liveops",
                 event = "desktop_liveops_decision_totals_failed",
                 %session_id,
                 %error,
@@ -836,7 +836,7 @@ fn project_session_decisions(
             Ok(revision) => revision,
             Err(error) => {
                 tracing::warn!(
-                    target: "spot_lab::mcp::desktop_liveops",
+                    target: "backcraft::mcp::desktop_liveops",
                     event = "desktop_liveops_policy_revision_unavailable",
                     %session_id,
                     %error,

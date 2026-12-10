@@ -596,7 +596,7 @@ impl OAuthState {
             .await?;
         if downgraded_control_grants > 0 {
             tracing::info!(
-                target: "spot_lab::security",
+                target: "backcraft::security",
                 event = "oauth_startup_control_grants_downgraded",
                 downgraded_count = downgraded_control_grants,
             );
@@ -1003,7 +1003,7 @@ impl OAuthState {
         };
 
         tracing::warn!(
-            target: "spot_lab::security",
+            target: "backcraft::security",
             event = "oauth_grants_revoked",
             client_id = ?client_id,
             purge_clients,
@@ -1382,7 +1382,7 @@ impl Grants {
             if self.owner_auth_consecutive_failures >= MAX_CONSECUTIVE_OWNER_AUTH_FAILURES {
                 self.owner_auth_locked_until = Some(now + OWNER_AUTH_LOCKOUT_DURATION);
                 tracing::warn!(
-                    target: "spot_lab::security",
+                    target: "backcraft::security",
                     event = "oauth_owner_code_lockout",
                     consecutive_failures = self.owner_auth_consecutive_failures,
                     lockout_seconds = OWNER_AUTH_LOCKOUT_DURATION.as_secs(),
@@ -1809,7 +1809,7 @@ async fn register(State(state): State<OAuthState>, body: String) -> Response {
             return oauth_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error");
         };
         if !grants.try_take_dcr_slot(Instant::now()) {
-            tracing::warn!(target: "spot_lab::security", event = "oauth_dcr_rate_limited");
+            tracing::warn!(target: "backcraft::security", event = "oauth_dcr_rate_limited");
             return oauth_error_with_retry_after(
                 StatusCode::TOO_MANY_REQUESTS,
                 "too_many_requests",

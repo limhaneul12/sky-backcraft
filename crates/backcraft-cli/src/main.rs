@@ -2788,7 +2788,7 @@ fn apply_public_host_origin_and_desktop_gate(
                         host = ?host,
                         origin = ?origin,
                         path = %path,
-                        target = "spot_lab::security"
+                        target = "backcraft::security"
                     );
                     axum::http::Response::builder()
                         .status(axum::http::StatusCode::FORBIDDEN)

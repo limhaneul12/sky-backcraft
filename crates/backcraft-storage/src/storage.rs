@@ -74,16 +74,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// Log targets of storage events: the module paths those events had while
-/// storage was part of the `spot-lab` crate. They are named here so the
-/// `target` field of storage's JSON log lines does not change when the code
-/// moves to another crate.
+/// Log targets of storage events: `backcraft::` and the module path. They are
+/// named here so the `target` field of storage's JSON log lines does not
+/// change when the code moves to another crate.
 pub(crate) mod log_target {
-    pub(crate) const STORAGE: &str = "spot_lab::storage";
-    pub(crate) const OWNER: &str = "spot_lab::storage::owner";
-    pub(crate) const LEDGER_SEAL: &str = "spot_lab::storage::ledger_seal";
-    pub(crate) const LEDGER_SEAL_PHASED: &str = "spot_lab::storage::ledger_seal::phased";
-    pub(crate) const PAPER_STORE: &str = "spot_lab::storage::paper_store";
+    pub(crate) const STORAGE: &str = "backcraft::storage";
+    pub(crate) const OWNER: &str = "backcraft::storage::owner";
+    pub(crate) const LEDGER_SEAL: &str = "backcraft::storage::ledger_seal";
+    pub(crate) const LEDGER_SEAL_PHASED: &str = "backcraft::storage::ledger_seal::phased";
+    pub(crate) const PAPER_STORE: &str = "backcraft::storage::paper_store";
 }
 
 const DATABASE_FILE: &str = "lab.sqlite";

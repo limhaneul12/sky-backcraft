@@ -47,7 +47,7 @@ impl LifecyclePhase {
 pub fn record_lifecycle_phase(phase: LifecyclePhase, state: &TransportState) {
     let snapshot = state.snapshot();
     tracing::info!(
-        target: "spot_lab::lifecycle",
+        target: "backcraft::lifecycle",
         event = "lifecycle_phase",
         phase = phase.as_str(),
         active_connections = snapshot.active_connections,

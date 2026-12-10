@@ -517,7 +517,7 @@ fn tool_error(error: &LabError) -> Result<CallToolResult, McpError> {
     }
     if matches!(error, LabError::Internal(_)) {
         tracing::warn!(
-            target: "spot_lab::mcp",
+            target: "backcraft::mcp",
             internal_error = %error,
             "redacting internal error at MCP boundary"
         );
@@ -1588,7 +1588,7 @@ fn record_paper_query_entry(
 ) {
     let trace_context = PaperQueryTraceContext::from_request_context(context);
     tracing::info!(
-        target: "spot_lab::mcp::paper_query_diagnostics",
+        target: "backcraft::mcp::paper_query_diagnostics",
         event = "paper_query_entry",
         request_id = trace_context.request_id,
         context_origin = trace_context.origin,
@@ -1614,7 +1614,7 @@ fn record_paper_query_completion(
     let trace_context = PaperQueryTraceContext::from_request_context(context);
     let elapsed_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
     tracing::info!(
-        target: "spot_lab::mcp::paper_query_diagnostics",
+        target: "backcraft::mcp::paper_query_diagnostics",
         event = "paper_query_completion",
         request_id = trace_context.request_id,
         context_origin = trace_context.origin,
