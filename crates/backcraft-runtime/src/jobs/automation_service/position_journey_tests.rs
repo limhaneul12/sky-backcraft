@@ -248,6 +248,18 @@ impl Desk {
         risk: AutomationRiskPolicy,
         minutes: i64,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::open_windowed(label, definition, risk, minutes, (None, None))
+    }
+
+    /// As [`Self::open_with_history`], the session's active window bounded
+    /// at the close of the named slots.
+    fn open_windowed(
+        label: &str,
+        definition: PolicyDefinition,
+        risk: AutomationRiskPolicy,
+        minutes: i64,
+        (from_slot, until_slot): (Option<usize>, Option<usize>),
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
@@ -303,6 +315,8 @@ impl Desk {
                 decision_interval: CandleInterval::M1,
                 mode: AutomationSessionMode::Mock,
                 risk,
+                active_from: from_slot.map(|slot| ts(slots[slot] + 60)),
+                active_until: until_slot.map(|slot| ts(slots[slot] + 60)),
             };
             let frozen = policy.snapshot.clone();
             let session_id = database
@@ -354,6 +368,29 @@ impl Desk {
             )?;
         }
         Ok(())
+    }
+
+    /// Move the window through the store at fixture time `now`, as the
+    /// wall-clock write path would when `now` was the present.
+    fn set_window_at(
+        &self,
+        now: UtcTimestamp,
+        until: Option<UtcTimestamp>,
+    ) -> Result<AutomationSessionView, LabError> {
+        let expected_sequence = self.session()?.sequence;
+        let write = AutomationSessionWrite::SetWindow {
+            request_id: RequestId::new("position-journey-set-window-at")?,
+            session_id: self.session_id.clone(),
+            expected_sequence,
+            active_from: None,
+            active_until: until,
+        };
+        Ok(self
+            .runtime
+            .block_on(self.database.call("test_set_window_at", move |store| {
+                store.automation_write(&write, None, None, now)
+            }))?
+            .session)
     }
 
     fn write(&self, write: AutomationSessionWrite) -> Result<AutomationSessionView, LabError> {
@@ -598,6 +635,175 @@ fn a_reentry_cooldown_holds_the_bar_after_a_stop_and_enters_on_the_next() -> Tes
     assert!(reasons(&intents[1].2).contains(&"HARD_STOP_LOSS_BREACHED".to_owned()));
     assert!(reasons(&intents[2].2).contains(&"REENTRY_COOLDOWN".to_owned()));
     assert_eq!(intents[3].1, "ORDER_RECONCILED", "{intents:?}");
+    desk.finish()
+}
+
+#[test]
+fn no_entry_is_made_before_the_active_window_opens_until_set_window_opens_it() -> TestResult {
+    // The window opens at slot 3's close.
+    let desk = Desk::open_windowed(
+        "window-before",
+        policy(Some(0.005)),
+        risk(100_000, 3_600)?,
+        12,
+        (Some(3), None),
+    )?;
+    let mut bars = vec![flat(desk.slot(0), 10_000), flat(desk.slot(1), 10_000)];
+    desk.serve(&bars);
+    desk.settle()?;
+    assert_eq!(desk.btc()?, Decimal::ZERO);
+    // A flat session before its window is not stopped.
+    let view = desk.session()?;
+    assert_eq!(view.state, AutomationSessionState::Running, "{view:?}");
+
+    // Both bounds omitted: the window is open from the next bar.
+    let view = desk.write(AutomationSessionWrite::SetWindow {
+        request_id: RequestId::new("position-journey-set-window")?,
+        session_id: desk.session_id.clone(),
+        expected_sequence: view.sequence,
+        active_from: None,
+        active_until: None,
+    })?;
+    assert_eq!(view.state, AutomationSessionState::Running, "{view:?}");
+    assert_eq!((view.active_from, view.active_until), (None, None));
+
+    bars.push(flat(desk.slot(2), 10_000));
+    desk.serve(&bars);
+    desk.settle()?;
+    assert_eq!(desk.btc()?, Decimal::from(5));
+
+    let intents = desk.intents()?;
+    let actions: Vec<_> = intents.iter().map(|intent| intent.0.as_str()).collect();
+    assert_eq!(actions, ["HOLD", "BUY"], "{intents:?}");
+    assert!(reasons(&intents[0].2).contains(&"OUTSIDE_ACTIVE_WINDOW".to_owned()));
+    desk.finish()
+}
+
+#[test]
+fn the_stop_loss_still_sells_after_the_window_and_the_flat_session_then_stops() -> TestResult {
+    let desk = Desk::open(
+        "window-stop-loss",
+        policy(Some(0.005)),
+        risk(100_000, 3_600)?,
+    )?;
+    let mut bars = vec![flat(desk.slot(0), 10_000), flat(desk.slot(1), 10_000)];
+    desk.serve(&bars);
+    desk.settle()?;
+    assert_eq!(desk.btc()?, Decimal::from(5));
+    // Then the window is set to end at slot 2's close, while slot 2 is open.
+    desk.set_window_at(ts(desk.slot(2)), Some(ts(desk.slot(2) + 60)))?;
+
+    // Past the window a holder keeps running; the strategy does nothing.
+    bars.push(flat(desk.slot(2), 10_000));
+    desk.serve(&bars);
+    desk.settle()?;
+    let view = desk.session()?;
+    assert_eq!(view.state, AutomationSessionState::Running, "{view:?}");
+    assert_eq!(desk.btc()?, Decimal::from(5));
+
+    // The low breaches the 3% stop (9,700): the exit is still sent.
+    bars.push(Bar {
+        open: desk.slot(3),
+        low: 9_600,
+        close: 9_650,
+    });
+    desk.serve(&bars);
+    desk.settle()?;
+    assert_eq!(desk.btc()?, Decimal::ZERO);
+
+    let intents = desk.intents()?;
+    let actions: Vec<_> = intents.iter().map(|intent| intent.0.as_str()).collect();
+    assert_eq!(actions, ["BUY", "HOLD", "SELL"], "{intents:?}");
+    assert!(reasons(&intents[1].2).contains(&"OUTSIDE_ACTIVE_WINDOW".to_owned()));
+    assert!(reasons(&intents[2].2).contains(&"HARD_STOP_LOSS_BREACHED".to_owned()));
+
+    // Flat past its window, the session ends without another bar.
+    desk.settle()?;
+    let view = desk.session()?;
+    assert_eq!(view.state, AutomationSessionState::Stopped, "{view:?}");
+    desk.finish()
+}
+
+#[test]
+fn a_buy_decided_in_the_window_is_not_sent_once_it_has_closed() -> TestResult {
+    // Slot 1 closes inside the window, which ends at slot 2's close; by the
+    // wall clock that close has already passed when the BUY is admitted.
+    let desk = Desk::open_windowed(
+        "window-late-buy",
+        policy(Some(0.005)),
+        risk(100_000, 3_600)?,
+        12,
+        (None, Some(2)),
+    )?;
+    desk.serve(&[flat(desk.slot(0), 10_000), flat(desk.slot(1), 10_000)]);
+    desk.settle()?;
+    assert_eq!(desk.btc()?, Decimal::ZERO);
+    let intents = desk.intents()?;
+    let (action, state, _, rejection) = &intents[0];
+    assert_eq!((action.as_str(), state.as_str()), ("BUY", "REJECTED"));
+    assert_eq!(rejection.as_deref(), Some("OUTSIDE_ACTIVE_WINDOW"));
+    desk.finish()
+}
+
+#[test]
+fn a_window_requires_a_hard_stop() -> TestResult {
+    let no_stop = AutomationRiskPolicy {
+        hard_stop_loss_bps: None,
+        ..risk(100_000, 3_600)?
+    };
+    let desk = Desk::open("window-no-stop", policy(None), no_stop.clone())?;
+    let view = desk.session()?;
+    let refused = |result: Result<AutomationSessionView, LabError>| matches!(result, Err(LabError::InvalidConfig(reason)) if reason.contains("hard_stop_loss_bps"));
+    let until = Some(UtcTimestamp(
+        chrono::Utc::now() + chrono::Duration::hours(1),
+    ));
+    assert!(refused(desk.write(AutomationSessionWrite::Start {
+        request_id: RequestId::new("window-no-stop-start")?,
+        policy_ref: view.policy_ref.clone(),
+        market: MarketId::parse_upbit("KRW-ETH")?,
+        decision_interval: CandleInterval::M1,
+        mode: AutomationSessionMode::Mock,
+        risk: no_stop,
+        active_from: None,
+        active_until: until,
+    })));
+    assert!(refused(desk.write(AutomationSessionWrite::SetWindow {
+        request_id: RequestId::new("window-no-stop-set")?,
+        session_id: desk.session_id.clone(),
+        expected_sequence: view.sequence,
+        active_from: None,
+        active_until: until,
+    })));
+    // Clearing both bounds needs no stop-loss.
+    let cleared = desk.write(AutomationSessionWrite::SetWindow {
+        request_id: RequestId::new("window-no-stop-clear")?,
+        session_id: desk.session_id.clone(),
+        expected_sequence: view.sequence,
+        active_from: None,
+        active_until: None,
+    })?;
+    assert_eq!(cleared.sequence, view.sequence + 1);
+    desk.finish()
+}
+
+#[test]
+fn a_flat_session_past_its_window_is_stopped() -> TestResult {
+    // The window ends at slot 1's close, the first post-start decision.
+    let desk = Desk::open_windowed(
+        "window-flat-stop",
+        policy(Some(0.005)),
+        risk(100_000, 3_600)?,
+        12,
+        (None, Some(1)),
+    )?;
+    desk.serve(&[flat(desk.slot(0), 10_000), flat(desk.slot(1), 10_000)]);
+    desk.settle()?;
+    assert_eq!(desk.btc()?, Decimal::ZERO);
+    let view = desk.session()?;
+    assert_eq!(view.state, AutomationSessionState::Stopped, "{view:?}");
+    let intents = desk.intents()?;
+    assert_eq!(intents.len(), 1, "{intents:?}");
+    assert!(reasons(&intents[0].2).contains(&"OUTSIDE_ACTIVE_WINDOW".to_owned()));
     desk.finish()
 }
 
@@ -1223,6 +1429,8 @@ async fn start_real_feed_session(
         decision_interval: CandleInterval::M1,
         mode: AutomationSessionMode::Mock,
         risk: risk(100_000, 120)?,
+        active_from: None,
+        active_until: None,
     };
     let frozen = policy.snapshot.clone();
     Ok(database

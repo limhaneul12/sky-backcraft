@@ -160,6 +160,7 @@ fn hourly_observation(open: &str, close_price: i64) -> Result<CandleObservation,
 
 /// A MOCK session whose first account read records its day baseline; it decides one entry, sends it
 /// to the durable mock venue and reconciles the fill and its fee.
+#[allow(clippy::too_many_lines)] // One ordered fixture journey; splitting it hides the sequence.
 fn mock_venue_journey(store: &mut Store) -> Result<(), LabError> {
     let started = at("2026-10-14T00:10:00Z");
     store.automation_seed_mock_venue(started)?;
@@ -179,6 +180,8 @@ fn mock_venue_journey(store: &mut Store) -> Result<(), LabError> {
         decision_interval: CandleInterval::H1,
         mode: AutomationSessionMode::Mock,
         risk: mock_risk()?,
+        active_from: None,
+        active_until: None,
     };
     store.automation_begin_request(&start, Some(MOCK_ACCOUNT), started)?;
     let session = store

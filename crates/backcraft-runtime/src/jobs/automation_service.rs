@@ -247,12 +247,16 @@ impl JobService {
                     continue;
                 }
                 let request_id = automation_request_id(&pending.write).clone();
-                let response =
-                    Box::pin(self.write_automation_session_with_scope(
-                        pending.write,
-                        pending.account_identity,
-                    ))
-                    .await?;
+                let Some(response) = Box::pin(self.replay_pending_lifecycle(
+                    pending.write,
+                    pending.account_identity,
+                    &request_id,
+                ))
+                .await?
+                else {
+                    recovered += 1;
+                    continue;
+                };
                 if matches!(
                     response.receipt.outcome,
                     AutomationCommandOutcome::Denied | AutomationCommandOutcome::Pending
@@ -275,6 +279,35 @@ impl JobService {
         }
 
         self.recover_pending_cancel_requests(true).await
+    }
+
+    /// Replay one pending lifecycle request. A `set_window` that lapsed (or
+    /// no longer fits) while the app was down is durably rejected and yields
+    /// `None`: it must not keep the runtime, and every stop-loss, from starting.
+    async fn replay_pending_lifecycle(
+        &self,
+        write: AutomationSessionWrite,
+        account_identity: Option<String>,
+        request_id: &RequestId,
+    ) -> Result<Option<AutomationSessionCommandResponse>, LabError> {
+        let set_window = matches!(write, AutomationSessionWrite::SetWindow { .. });
+        match Box::pin(self.write_automation_session_with_scope(write, account_identity)).await {
+            Ok(response) => Ok(Some(response)),
+            Err(error)
+                if set_window
+                    && self.read_automation_request(request_id).await?.state
+                        == AutomationRequestReadbackState::Rejected =>
+            {
+                tracing::warn!(
+                    target: crate::log_target::AUTOMATION_SERVICE,
+                    event = "automation_set_window_rejected_on_recovery",
+                    request_id = %request_id,
+                    error = %error
+                );
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Reconcile claimed cancellation requests through identifier GET only.
@@ -2310,7 +2343,77 @@ impl JobService {
             *record = refreshed;
             let _processed = self.process_pending_intents(record).await?;
         }
-        Ok(())
+        self.stop_flat_session_past_window(record).await
+    }
+
+    /// Once the decision cursor reaches `active_until`, a RUNNING session with
+    /// no position, intent or unresolved order ends through the Stop write. A
+    /// session holding a position keeps running so only its stop-loss can
+    /// sell; nothing is sold here.
+    async fn stop_flat_session_past_window(
+        &self,
+        record: &AutomationRuntimeRecord,
+    ) -> Result<(), LabError> {
+        let Some(until) = record.view.active_until else {
+            return Ok(());
+        };
+        if record.view.state != AutomationSessionState::Running
+            || record
+                .view
+                .last_finalized_candle_at
+                .is_none_or(|close| close < until)
+        {
+            return Ok(());
+        }
+        let current = self
+            .load_runtime_record(&record.view.session_id, UtcTimestamp::now())
+            .await?;
+        // Judged again on the re-read: a set_window committed since the
+        // record was loaded must not be overridden by this Stop.
+        if current.view.state != AutomationSessionState::Running
+            || current.view.active_until.is_none_or(|until| {
+                current
+                    .view
+                    .last_finalized_candle_at
+                    .is_none_or(|close| close < until)
+            })
+            || current.view.unresolved_order_count != 0
+            || !self
+                .load_pending_intents(&current.view.session_id)
+                .await?
+                .is_empty()
+        {
+            return Ok(());
+        }
+        let now = UtcTimestamp::now();
+        let position = self
+            .read_account_position(
+                &current.view.session_id,
+                last_checkpoint_mark(&current)?,
+                now,
+            )
+            .await?;
+        // A stale balance is not proof of being flat.
+        if validate_account_position_freshness(
+            &position,
+            now,
+            current.view.risk.max_balance_age_seconds,
+        )
+        .is_err()
+            || position.actual_qty.get() != Decimal::ZERO
+        {
+            return Ok(());
+        }
+        let stop = AutomationSessionWrite::Stop {
+            request_id: RequestId::from_seed(&format!(
+                "active-window-end-stop:{}:{}",
+                current.view.session_id.as_str(),
+                current.view.sequence
+            )),
+            session_id: current.view.session_id.clone(),
+            expected_sequence: current.view.sequence,
+        };
+        self.write_automation_session(stop).await.map(|_| ())
     }
 
     /// A paused session saves every bar and keeps its account read current, so
@@ -2627,6 +2730,19 @@ impl JobService {
                             record.view.risk.reentry_cooldown_bars,
                         );
                 } else {
+                    // Outside the window the strategy neither enters nor
+                    // exits; only the hard stop above still acts.
+                    if !crate::contracts::inside_active_window(
+                        record.view.active_from,
+                        record.view.active_until,
+                        observation.candle.close_time_utc,
+                    ) {
+                        evaluation.constrained_target_weight = position.actual_weight;
+                        evaluation.state_after = evaluation.state_before;
+                        evaluation
+                            .reasons
+                            .push(crate::contracts::ReasonCode::OutsideActiveWindow);
+                    }
                     checkpoint
                         .reentry_cooldown
                         .hold_entry(&mut evaluation, position.actual_weight);
@@ -2813,6 +2929,27 @@ impl JobService {
                 .reject_intent(
                     &intent.intent_id,
                     "INVALID_PENDING_ACTION",
+                    UtcTimestamp::now(),
+                )
+                .await;
+        }
+        // A BUY needs both its decision and now inside the current window:
+        // the window may have moved (set_window), or admission was deferred
+        // past `active_until`. The send claim rechecks now.
+        let now = UtcTimestamp::now();
+        if intent.action == "BUY"
+            && [intent.decision_time, now].into_iter().any(|at| {
+                !crate::contracts::inside_active_window(
+                    record.view.active_from,
+                    record.view.active_until,
+                    at,
+                )
+            })
+        {
+            return self
+                .reject_intent(
+                    &intent.intent_id,
+                    "OUTSIDE_ACTIVE_WINDOW",
                     UtcTimestamp::now(),
                 )
                 .await;
@@ -5120,7 +5257,8 @@ fn automation_request_id(write: &AutomationSessionWrite) -> &RequestId {
         | AutomationSessionWrite::Stop { request_id, .. }
         | AutomationSessionWrite::CancelOrder { request_id, .. }
         | AutomationSessionWrite::RecordBaseline { request_id, .. }
-        | AutomationSessionWrite::AcknowledgeAccountFlow { request_id, .. } => request_id,
+        | AutomationSessionWrite::AcknowledgeAccountFlow { request_id, .. }
+        | AutomationSessionWrite::SetWindow { request_id, .. } => request_id,
     }
 }
 

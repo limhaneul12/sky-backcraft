@@ -1179,6 +1179,8 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
                 max_balance_age_seconds: 3_600,
                 max_feed_age_seconds: 3_600,
             },
+            active_from: None,
+            active_until: None,
         };
         let rejected_write_args = serde_json::to_value(rejected_write)?
             .as_object()

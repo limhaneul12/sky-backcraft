@@ -806,6 +806,8 @@ async fn start_live_session_request(
         decision_interval: CandleInterval::M1,
         mode: AutomationSessionMode::Live,
         risk,
+        active_from: None,
+        active_until: None,
     };
     let start_for_begin = start.clone();
     let start_for_write = start.clone();
@@ -4160,6 +4162,8 @@ async fn a_live_start_is_admitted_while_private_recovery_is_closed_and_never_rep
             decision_interval: CandleInterval::M1,
             mode: AutomationSessionMode::Live,
             risk: live_risk()?,
+            active_from: None,
+            active_until: None,
         })
     };
 

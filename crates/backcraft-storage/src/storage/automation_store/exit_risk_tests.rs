@@ -873,6 +873,74 @@ fn a_contradiction_after_admission_stops_the_entry_at_its_send_claim() -> Result
 
 const LIVE: LiveExecutionPolicy = LiveExecutionPolicy::OperatorEnabled;
 
+/// End the session's window at `until`, written at `now`.
+fn set_window_until(
+    desk: &mut Desk,
+    until: UtcTimestamp,
+    now: UtcTimestamp,
+) -> Result<(), LabError> {
+    let expected_sequence = desk
+        .store
+        .automation_get_session(&desk.session_id, now)?
+        .sequence;
+    let write = AutomationSessionWrite::SetWindow {
+        request_id: RequestId::new("exit-risk-set-window")?,
+        session_id: desk.session_id.clone(),
+        expected_sequence,
+        active_from: None,
+        active_until: Some(until),
+    };
+    desk.store.automation_write(&write, None, None, now)?;
+    Ok(())
+}
+
+#[test]
+fn a_reserved_entry_is_released_at_its_send_claim_once_the_window_has_closed()
+-> Result<(), LabError> {
+    let with_stop = risk(|risk| risk.hard_stop_loss_bps = Some(300))?;
+    let mut desk = Desk::open("window-closed-entry", &with_stop)?;
+    let entry = desk.decide(1, 1_000, "BUY")?;
+    let order = desk.buy(&entry, 10_000, at(1, 2))?;
+    assert_eq!(order.state, AutomationOrderState::Reserved);
+    set_window_until(&mut desk, at(1, 3), at(1, 2))?;
+    let claimed = desk.store.automation_claim_order_for_send(
+        &order.client_identifier,
+        &rules(at(1, 3)),
+        at(1, 3),
+    );
+    assert!(
+        matches!(&claimed, Err(LabError::BlockedEvidence(reason)) if reason == "OUTSIDE_ACTIVE_WINDOW"),
+        "{claimed:?}"
+    );
+    assert_eq!(
+        order_trail(&desk, &order)?,
+        ["REJECTED", "RELEASED", "REJECTED"]
+    );
+    let sent: i64 = desk
+        .store
+        .connection
+        .query_row(
+            "SELECT COUNT(*) FROM automation_mock_venue_orders",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(sql_error)?;
+    assert_eq!(sent, 0, "nothing reached the venue");
+
+    // A closed window never holds an exit back at its claim.
+    let mut exit_desk = Desk::open("window-closed-exit", &with_stop)?;
+    exit_desk.enter()?;
+    let stop = exit_desk.decide(2, 1_000, "SELL")?;
+    let exit = exit_desk.sell(&stop, Decimal::from(90), at(2, 2))?;
+    set_window_until(&mut exit_desk, at(2, 3), at(2, 2))?;
+    assert_eq!(
+        exit_desk.send(&exit, at(2, 3))?.state,
+        AutomationOrderState::Filled
+    );
+    assert_eq!(exit_desk.btc_held()?, Decimal::ZERO);
+    Ok(())
+}
+
 fn live_rules(observed_at: UtcTimestamp) -> VerifiedMarketRules {
     VerifiedMarketRules {
         source_mode: AutomationSessionMode::Live,

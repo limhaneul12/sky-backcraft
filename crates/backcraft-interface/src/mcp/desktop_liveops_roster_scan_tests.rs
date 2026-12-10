@@ -100,6 +100,8 @@ fn start_session_then(
             decision_interval: CandleInterval::H1,
             mode,
             risk: risk(),
+            active_from: None,
+            active_until: None,
         },
         Some(policy.1.clone()),
         Some(account),

@@ -21,7 +21,7 @@ use std::io::Read as _;
 use std::path::PathBuf;
 
 /// `(version, name, SHA-256 of the SQL file)` of every migration, in order.
-const MIGRATION_PINS: [(i64, &str, &str); 29] = [
+const MIGRATION_PINS: [(i64, &str, &str); 30] = [
     (
         1,
         "0001_initial",
@@ -167,21 +167,27 @@ const MIGRATION_PINS: [(i64, &str, &str); 29] = [
         "0029_emergency_clear_and_asset_flows",
         "6dcb1e5224385e259108f407bfd35c981202f317820d6303c0e6f1c480d4767c",
     ),
+    (
+        30,
+        "0030_automation_active_window",
+        "8ad884399730f8f66aee5960a6769bdd2b88ea7dc11fee3ce41f4e3559a3fbdf",
+    ),
 ];
 
 /// Migrations the compatibility fixture was written at.
 const FIXTURE_MIGRATIONS: usize = 28;
 
 /// Tables added after the fixture was written; it upgrades to them empty.
-const TABLES_ADDED_AFTER_FIXTURE: [&str; 3] = [
+const TABLES_ADDED_AFTER_FIXTURE: [&str; 4] = [
     "automation_account_asset_flow_acknowledgements",
     "automation_position_releases",
+    "automation_session_windows",
     "trading_control_emergency_clears",
 ];
 
 /// Digest of the ordered `sqlite_master` dump of a freshly migrated database.
 const FRESH_SCHEMA_DIGEST: &str =
-    "e0d439b140416c074f93f279eaa0c65a6d3e2287aeed6d435f419f988d2c2c8f";
+    "b6930023882dbce13c0104bfa96bb34fb9f8b74b8d28273f35f5325527baf9db";
 
 /// Digest of every row of every table in the compatibility fixture.
 const FIXTURE_ROWS_DIGEST: &str =

@@ -3119,6 +3119,8 @@ mod tests {
             }),
             protection: None,
             releasable_quantity: None,
+            active_from: None,
+            active_until: None,
         }
     }
 
@@ -3897,6 +3899,8 @@ mod tests {
                         decision_interval: CandleInterval::H1,
                         mode: AutomationSessionMode::Mock,
                         risk: risk.clone(),
+                        active_from: None,
+                        active_until: None,
                     },
                     Some(snapshot.clone()),
                     Some("mock:upbit-default".to_owned()),
@@ -3910,6 +3914,8 @@ mod tests {
                         decision_interval: CandleInterval::H1,
                         mode: AutomationSessionMode::Live,
                         risk,
+                        active_from: None,
+                        active_until: None,
                     },
                     Some(snapshot),
                     Some(format!(

@@ -1079,6 +1079,11 @@ fn reason_for_code(code: ReasonCode) -> RecordedDecisionReason {
             "REENTRY_COOLDOWN",
             "손절 후 재진입 대기 기간",
         ),
+        R::OutsideActiveWindow => (
+            RecordedDecisionStage::Constraints,
+            "OUTSIDE_ACTIVE_WINDOW",
+            "세션 시간 창 밖이라 보류",
+        ),
     };
     stage_reason(stage, code_name, label)
 }

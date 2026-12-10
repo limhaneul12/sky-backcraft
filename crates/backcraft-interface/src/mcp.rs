@@ -3548,7 +3548,7 @@ impl LabMcpService {
     }
 
     #[tool(
-        description = "Start a frozen-policy LIVE strategy automation session (MOCK mode is retired; real-time paper trading uses paper_session_write on the desktop or via `backcraft call`), record/verify an account daily starting baseline, acknowledge an exact external KRW or coin flow on a LIVE account (acknowledge_account_flow: fresh account read, confirmation ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW, coins named in expected_asset_deltas; outflows such as a withdrawal or a coin sold outside the app only from the desktop app; every running or flow-fenced LIVE session on the account becomes PAUSED and needs an explicit resume, listed in account_flow_acknowledgement.affected_sessions; sessions holding a position are unprotected while paused, so resume them (or close the position) right after acknowledging), or pause, resume, stop, or cancel an owned automation order",
+        description = "Start a frozen-policy LIVE strategy automation session (MOCK mode is retired; real-time paper trading uses paper_session_write on the desktop or via `backcraft call`), record/verify an account daily starting baseline, acknowledge an exact external KRW or coin flow on a LIVE account (acknowledge_account_flow: fresh account read, confirmation ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW, coins named in expected_asset_deltas; outflows such as a withdrawal or a coin sold outside the app only from the desktop app; every running or flow-fenced LIVE session on the account becomes PAUSED and needs an explicit resume, listed in account_flow_acknowledgement.affected_sessions; sessions holding a position are unprotected while paused, so resume them (or close the position) right after acknowledging), or pause, resume, stop, or cancel an owned automation order. Optional active_from/active_until (UTC) on start, or set_window on any non-stopped session (replaces both; omitted = unbounded; starts or resumes nothing), bound when the strategy acts (setting either bound requires risk hard_stop_loss_bps; clearing both does not): a decision candle closing outside [active_from, active_until) holds with reason OUTSIDE_ACTIVE_WINDOW (no entry, no strategy exit) while the hard stop-loss is still judged, and a buy is sent only while now is inside the window; once past active_until a session with no position and no open order is stopped, one holding a position keeps running and is never force-sold",
         input_schema = tagged_schema::<AutomationSessionWrite>(),
         annotations(
             title = "Strategy Automation Write",
@@ -3575,9 +3575,10 @@ impl LabMcpService {
                     | AutomationSessionWrite::Resume { .. }
                     | AutomationSessionWrite::Stop { .. }
                     | AutomationSessionWrite::AcknowledgeAccountFlow { .. }
+                    | AutomationSessionWrite::SetWindow { .. }
             )
         {
-            return tool_error(&LabError::Conflict("OAuth trading control permits only start, pause, resume, stop and acknowledge_account_flow; order cancellation and baseline changes require Desktop authority".into()));
+            return tool_error(&LabError::Conflict("OAuth trading control permits only start, pause, resume, stop, set_window and acknowledge_account_flow; order cancellation and baseline changes require Desktop authority".into()));
         }
         // An outflow (KRW or coin) lowers the activation loss reference, so
         // only the desktop app may acknowledge one; an inflow can only tighten it.

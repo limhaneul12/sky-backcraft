@@ -581,6 +581,8 @@ mod journey {
                     max_balance_age_seconds: 3_600,
                     max_feed_age_seconds,
                 },
+                active_from: None,
+                active_until: None,
             };
             let frozen = policy.snapshot.clone();
             let session_id = database

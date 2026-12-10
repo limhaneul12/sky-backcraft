@@ -1414,6 +1414,9 @@ export interface AutomationSessionView {
   unresolved_order_count: number;
   fill_count: number;
   recovery_reason: string | null;
+  /** Strategy time window. Each bound is omitted when the session has none. */
+  active_from?: UtcTimestamp;
+  active_until?: UtcTimestamp;
   account_risk?: AutomationAccountRiskProjection | null;
   protection?: PositionProtectionState | null;
   /** LIVE sessions only: net fills minus releases, "0" when none. Omitted when absent. */

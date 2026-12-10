@@ -353,6 +353,8 @@ fn a_policy_source_past_the_bounded_feed_fences_the_session()
                 max_balance_age_seconds: 3_600,
                 max_feed_age_seconds: 3_600,
             },
+            active_from: None,
+            active_until: None,
         };
         let frozen = policy.snapshot.clone();
         let started_at = UtcTimestamp(close - chrono::Duration::seconds(1));
@@ -559,6 +561,8 @@ fn frozen_policy_fills_through_mock_venue_and_restart_does_not_duplicate_it()
                 max_balance_age_seconds: 3_600,
                 max_feed_age_seconds: 3_600,
             },
+            active_from: None,
+            active_until: None,
         };
         assert!(
             service
@@ -595,6 +599,8 @@ fn frozen_policy_fills_through_mock_venue_and_restart_does_not_duplicate_it()
             decision_interval: CandleInterval::M1,
             mode: AutomationSessionMode::Mock,
             risk,
+            active_from: None,
+            active_until: None,
         };
         let start_copy = start_write.clone();
         let frozen = policy.snapshot.clone();
@@ -994,6 +1000,8 @@ fn live_disabled_blocks_private_reads_and_effects_before_adapter_access()
                         max_balance_age_seconds: 3_600,
                         max_feed_age_seconds: 3_600,
                     },
+                    active_from: None,
+                    active_until: None,
                 })
                 .await?;
             assert_eq!(
@@ -1802,6 +1810,8 @@ async fn seed_mock_order_fixture(
         decision_interval: CandleInterval::M1,
         mode: AutomationSessionMode::Mock,
         risk,
+        active_from: None,
+        active_until: None,
     };
     let start_for_store = start_write.clone();
     let frozen_policy = policy.snapshot;

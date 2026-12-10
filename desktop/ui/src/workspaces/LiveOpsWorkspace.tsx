@@ -8,7 +8,7 @@ import type {
   LiveOpsBundleResponse,
   UpbitOrderRecord,
 } from '@/lib/contracts';
-import { makeRequestId } from '@/lib/decimal';
+import { formatClock, formatUtcDetail, makeRequestId } from '@/lib/decimal';
 import { classifyControl } from '@/lib/liveops/controlFreshness';
 import {
   labelOfDecisionAction,
@@ -80,6 +80,16 @@ const LIFECYCLE_ACTION_KO: Record<'pause' | 'resume' | 'stop', string> = {
   resume: '재개',
   stop: '종료',
 };
+
+/** Read-only strategy time window. No bound means no field, and a missing side is not invented. */
+function activeWindowFields({ active_from, active_until }: { active_from?: string; active_until?: string }) {
+  if (!active_from && !active_until) return [];
+  const text = (format: (iso: string) => string) =>
+    [active_from && `${format(active_from)}부터`, active_until && `${format(active_until)}까지`]
+      .filter(Boolean)
+      .join(' ');
+  return [{ label: '전략 시간', value: text(formatClock), title: text(formatUtcDetail), mono: true }];
+}
 
 function isLiveOpsBundle(data: unknown): data is LiveOpsBundleResponse {
   return (
@@ -1061,6 +1071,7 @@ export function LiveOpsWorkspace() {
                     value: `${activeSession.policy_ref.policy_id}@${activeSession.policy_ref.revision_id}`,
                     mono: true,
                   },
+                  ...activeWindowFields(activeSession),
                   { label: '마지막 확정 봉', at: activeSession.last_finalized_candle_at, age: true },
                   { label: '잔고 관측', at: activeSession.last_balance_observed_at },
                 ]}

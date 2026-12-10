@@ -505,6 +505,7 @@ pub enum AutomationAction {
     CancelOrder,
     RecordBaseline,
     AcknowledgeAccountFlow,
+    SetWindow,
 }
 
 /// Literal operator confirmation required by `acknowledge_account_flow`.
@@ -532,6 +533,13 @@ pub enum AutomationSessionWrite {
         decision_interval: CandleInterval,
         mode: AutomationSessionMode,
         risk: AutomationRiskPolicy,
+        /// Decisions on candles closing before this instant hold (UTC).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active_from: Option<UtcTimestamp>,
+        /// Decisions on candles closing at or after this instant hold; once
+        /// past it a session with no position and no open order stops.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active_until: Option<UtcTimestamp>,
     },
     Pause {
         request_id: RequestId,
@@ -579,6 +587,68 @@ pub enum AutomationSessionWrite {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         expected_asset_deltas: Vec<AutomationAccountAssetDelta>,
     },
+    /// Replace both bounds of a non-terminal session's active window; an
+    /// omitted bound is open. It starts or resumes nothing.
+    SetWindow {
+        request_id: RequestId,
+        session_id: AutomationSessionId,
+        expected_sequence: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active_from: Option<UtcTimestamp>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active_until: Option<UtcTimestamp>,
+    },
+}
+
+/// Strategy decisions act only on candles closing in `[from, until)`; an
+/// absent bound is open.
+#[must_use]
+pub fn inside_active_window(
+    from: Option<UtcTimestamp>,
+    until: Option<UtcTimestamp>,
+    close: UtcTimestamp,
+) -> bool {
+    from.is_none_or(|from| from <= close) && until.is_none_or(|until| close < until)
+}
+
+/// # Errors
+/// Rejects a window on a session without `hard_stop_loss_bps` (past the
+/// window only the stop-loss can exit), a bound with a fraction of a second
+/// (stored at whole seconds), `from >= until`, and an `until` that is not
+/// after `now`.
+pub fn validate_active_window(
+    from: Option<UtcTimestamp>,
+    until: Option<UtcTimestamp>,
+    hard_stop_loss_bps: Option<u32>,
+    now: UtcTimestamp,
+) -> Result<(), LabError> {
+    if (from.is_some() || until.is_some()) && hard_stop_loss_bps.is_none() {
+        return Err(LabError::InvalidConfig(
+            "an active window requires risk hard_stop_loss_bps".into(),
+        ));
+    }
+    if [from, until]
+        .into_iter()
+        .flatten()
+        .any(|bound| bound.0.timestamp_subsec_nanos() != 0)
+    {
+        return Err(LabError::InvalidConfig(
+            "active_from and active_until must be whole seconds".into(),
+        ));
+    }
+    if let Some(until) = until {
+        if until <= now {
+            return Err(LabError::InvalidConfig(
+                "active_until must be in the future".into(),
+            ));
+        }
+        if from.is_some_and(|from| from >= until) {
+            return Err(LabError::InvalidConfig(
+                "active_from must be before active_until".into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 impl AutomationSessionWrite {
@@ -794,6 +864,10 @@ pub struct AutomationSessionView {
     /// Present whether or not the review can value the position.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub releasable_quantity: Option<AssetQuantity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_from: Option<UtcTimestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_until: Option<UtcTimestamp>,
 }
 
 /// Complete pricing and stop-loss protection lifecycle state for an open position.

@@ -25,7 +25,11 @@ const METADATA_URL: &str = "https://skybackcraft.store/.well-known/oauth-protect
 /// `automation_session_write` gained the optional `expected_asset_deltas` and
 /// its descriptions name coin flows. Re-pinned for the `trading_control`
 /// description naming emergency clear and position release desktop-only.
-const MCP_SURFACE_DIGEST: &str = "4bf5ca99b9f980131201b33d0fbb704dd10759d35d3cb4e16f63484ca1effda8";
+/// Re-pinned for the session active window: `automation_session_write` gained
+/// optional `active_from`/`active_until` on start, the `set_window` action and
+/// a description of both (a window requires `hard_stop_loss_bps`; a buy is
+/// sent only inside it); the `OUTSIDE_ACTIVE_WINDOW` reason code is new.
+const MCP_SURFACE_DIGEST: &str = "0b1688062b038627eec14fb713f5ea2a4191780d3a6eefdb3ebd71a0f0168ab9";
 
 /// Method and path of every desktop API route, with the status the route and
 /// the other method answer to a request without a valid body.

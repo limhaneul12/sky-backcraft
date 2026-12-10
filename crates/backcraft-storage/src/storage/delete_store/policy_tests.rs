@@ -61,6 +61,8 @@ fn add_mock_automation_reference(store: &mut Store, policy: &PolicyRevision, req
             "max_balance_age_seconds":30, "max_feed_age_seconds":90
         }))
         .expect("mock risk"),
+        active_from: None,
+        active_until: None,
     };
     store
         .automation_write(

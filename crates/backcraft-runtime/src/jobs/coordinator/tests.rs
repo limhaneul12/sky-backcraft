@@ -457,6 +457,8 @@ async fn shared_public_feed_drives_paper_and_mock_from_one_confirmed_candle()
             max_balance_age_seconds: 3_600,
             max_feed_age_seconds: 3_600,
         },
+        active_from: None,
+        active_until: None,
     };
     let policy_snapshot = policy.snapshot;
     let automation_session = database

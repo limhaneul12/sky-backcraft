@@ -384,6 +384,7 @@ impl Store {
         result
     }
 
+    #[allow(clippy::too_many_lines)] // One exhaustive dispatch over every lifecycle command.
     fn automation_apply_write(
         &mut self,
         write: &AutomationSessionWrite,
@@ -402,6 +403,8 @@ impl Store {
                 decision_interval,
                 mode,
                 risk,
+                active_from,
+                active_until,
             } => self.automation_start(
                 request_id,
                 action,
@@ -411,6 +414,7 @@ impl Store {
                 *decision_interval,
                 *mode,
                 risk,
+                (*active_from, *active_until),
                 frozen_policy,
                 account_identity,
                 now,
@@ -476,6 +480,21 @@ impl Store {
                 now,
                 live_execution_policy,
             ),
+            AutomationSessionWrite::SetWindow {
+                request_id,
+                session_id,
+                expected_sequence,
+                active_from,
+                active_until,
+            } => self.automation_set_window(
+                request_id,
+                request_digest,
+                session_id,
+                *expected_sequence,
+                (*active_from, *active_until),
+                now,
+                live_execution_policy,
+            ),
             AutomationSessionWrite::CancelOrder { .. } => Err(LabError::Internal(
                 "automation cancel_order must use the durable effect workflow".into(),
             )),
@@ -496,12 +515,19 @@ impl Store {
         decision_interval: backcraft_contracts::CandleInterval,
         mode: AutomationSessionMode,
         risk: &backcraft_contracts::AutomationRiskPolicy,
+        (active_from, active_until): (Option<UtcTimestamp>, Option<UtcTimestamp>),
         frozen_policy: Option<FrozenPolicyRevision>,
         account_identity: Option<&str>,
         now: UtcTimestamp,
         live_execution_policy: LiveExecutionPolicy,
     ) -> Result<AutomationSessionCommandResponse, LabError> {
         risk.validate_for_mode(mode)?;
+        backcraft_contracts::validate_active_window(
+            active_from,
+            active_until,
+            risk.hard_stop_loss_bps,
+            now,
+        )?;
         if !matches!(market.code().as_str(), "KRW-BTC" | "KRW-ETH" | "KRW-XRP") {
             return Err(LabError::InvalidConfig(
                 "automation currently supports KRW-BTC, KRW-ETH, and KRW-XRP".into(),
@@ -648,6 +674,9 @@ impl Store {
                 ],
             )
             .map_err(sql_error)?;
+        if active_from.is_some() || active_until.is_some() {
+            upsert_window(&transaction, &session_id, active_from, active_until)?;
+        }
         let event_kind = if state == AutomationSessionState::BlockedApproval {
             AutomationEventKind::RecoveryBlocked
         } else {
@@ -853,6 +882,95 @@ impl Store {
         let response = AutomationSessionCommandResponse {
             session: view,
             receipt,
+            order: None,
+            baseline: None,
+            stop_report: None,
+            account_flow_acknowledgement: None,
+        };
+        insert_request(
+            &transaction,
+            request_id,
+            session_id,
+            action,
+            request_digest,
+            &response,
+            now,
+        )?;
+        transaction.commit().map_err(sql_error)?;
+        Ok(response)
+    }
+
+    /// Replace the active window of a non-terminal session under sequence CAS.
+    /// The state is untouched: nothing starts, resumes or stops here.
+    #[allow(clippy::too_many_arguments)] // One CAS command commits the window with its receipt.
+    fn automation_set_window(
+        &mut self,
+        request_id: &RequestId,
+        request_digest: &ContentHash,
+        session_id: &backcraft_contracts::AutomationSessionId,
+        expected_sequence: u64,
+        (active_from, active_until): (Option<UtcTimestamp>, Option<UtcTimestamp>),
+        now: UtcTimestamp,
+        live_execution_policy: LiveExecutionPolicy,
+    ) -> Result<AutomationSessionCommandResponse, LabError> {
+        let action = AutomationAction::SetWindow;
+        let transaction = self.connection.transaction().map_err(sql_error)?;
+        let view = load_view_with_policy(&transaction, session_id, now, live_execution_policy)?
+            .ok_or_else(|| {
+                LabError::InvalidConfig(format!("unknown automation session: {session_id}"))
+            })?;
+        backcraft_contracts::validate_active_window(
+            active_from,
+            active_until,
+            view.risk.hard_stop_loss_bps,
+            now,
+        )?;
+        if view.sequence != expected_sequence {
+            return Err(LabError::Conflict(format!(
+                "automation session sequence conflict for {session_id}: expected {expected_sequence}, current {}",
+                view.sequence
+            )));
+        }
+        if view.state == AutomationSessionState::Stopped {
+            return Err(LabError::Conflict(format!(
+                "cannot set the window of stopped automation session {session_id}"
+            )));
+        }
+        let next_sequence = view.sequence.checked_add(1).ok_or_else(|| {
+            LabError::ResourceLimit("automation session sequence exhausted".into())
+        })?;
+        let updated = transaction
+            .execute(
+                "UPDATE automation_sessions SET sequence=?1,updated_at_utc=?2 \
+                 WHERE session_id=?3 AND sequence=?4",
+                params![
+                    to_sql_u64(next_sequence)?,
+                    now.to_rfc3339(),
+                    session_id.as_str(),
+                    to_sql_u64(expected_sequence)?,
+                ],
+            )
+            .map_err(sql_error)?;
+        if updated != 1 {
+            return Err(LabError::Conflict(
+                "automation session changed during compare-and-swap".into(),
+            ));
+        }
+        upsert_window(&transaction, session_id, active_from, active_until)?;
+        let view = load_view_with_policy(&transaction, session_id, now, live_execution_policy)?
+            .ok_or_else(|| {
+                LabError::DataCorrupt("windowed automation session cannot be read back".into())
+            })?;
+        let response = AutomationSessionCommandResponse {
+            session: view,
+            receipt: AutomationSessionReceipt {
+                request_id: request_id.clone(),
+                action,
+                outcome: AutomationCommandOutcome::Applied,
+                sequence: next_sequence,
+                observed_at_utc: now,
+                reason: None,
+            },
             order: None,
             baseline: None,
             stop_report: None,
@@ -3917,6 +4035,25 @@ impl Store {
                 transaction.commit().map_err(sql_error)?;
                 return Err(LabError::BlockedEvidence(reason.into()));
             }
+            // A reserved entry whose window has closed by now is released,
+            // never sent. Exits are never held back by the window.
+            let (from, until) = session_window(&transaction, &session_id)?;
+            if !backcraft_contracts::inside_active_window(from, until, now) {
+                let reason = "OUTSIDE_ACTIVE_WINDOW";
+                if !reject_reserved_order_in_transaction(
+                    &transaction,
+                    &session_id,
+                    identifier,
+                    reason,
+                    now,
+                )? {
+                    return Err(LabError::Conflict(
+                        "reserved entry changed before its window rejection".into(),
+                    ));
+                }
+                transaction.commit().map_err(sql_error)?;
+                return Err(LabError::BlockedEvidence(reason.into()));
+            }
         }
         let requested_notional = parse_decimal(&row.10)?;
         let reserved_fee = parse_decimal(&row.11)?;
@@ -5234,6 +5371,56 @@ impl Store {
     }
 }
 
+fn upsert_window(
+    connection: &Connection,
+    session_id: &backcraft_contracts::AutomationSessionId,
+    active_from: Option<UtcTimestamp>,
+    active_until: Option<UtcTimestamp>,
+) -> Result<(), LabError> {
+    connection
+        .execute(
+            "INSERT INTO automation_session_windows(session_id,active_from_utc,active_until_utc) \
+             VALUES (?1,?2,?3) ON CONFLICT(session_id) DO UPDATE SET \
+             active_from_utc=excluded.active_from_utc,active_until_utc=excluded.active_until_utc",
+            params![
+                session_id.as_str(),
+                active_from.map(UtcTimestamp::to_rfc3339),
+                active_until.map(UtcTimestamp::to_rfc3339),
+            ],
+        )
+        .map_err(sql_error)?;
+    Ok(())
+}
+
+fn session_window(
+    connection: &Connection,
+    session_id: &backcraft_contracts::AutomationSessionId,
+) -> Result<(Option<UtcTimestamp>, Option<UtcTimestamp>), LabError> {
+    let row = connection
+        .query_row(
+            "SELECT active_from_utc,active_until_utc FROM automation_session_windows \
+             WHERE session_id=?1",
+            [session_id.as_str()],
+            |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(sql_error)?
+        .unwrap_or_default();
+    Ok((
+        row.0
+            .map(|at| UtcTimestamp::parse_rfc3339(&at))
+            .transpose()?,
+        row.1
+            .map(|at| UtcTimestamp::parse_rfc3339(&at))
+            .transpose()?,
+    ))
+}
+
 fn request_action(write: &AutomationSessionWrite) -> (&RequestId, AutomationAction) {
     match write {
         AutomationSessionWrite::Start { request_id, .. } => (request_id, AutomationAction::Start),
@@ -5248,6 +5435,9 @@ fn request_action(write: &AutomationSessionWrite) -> (&RequestId, AutomationActi
         }
         AutomationSessionWrite::AcknowledgeAccountFlow { request_id, .. } => {
             (request_id, AutomationAction::AcknowledgeAccountFlow)
+        }
+        AutomationSessionWrite::SetWindow { request_id, .. } => {
+            (request_id, AutomationAction::SetWindow)
         }
     }
 }
@@ -5280,7 +5470,8 @@ fn lifecycle_session_and_account(
         | AutomationSessionWrite::Stop { session_id, .. }
         | AutomationSessionWrite::CancelOrder { session_id, .. }
         | AutomationSessionWrite::RecordBaseline { session_id, .. }
-        | AutomationSessionWrite::AcknowledgeAccountFlow { session_id, .. } => session_id,
+        | AutomationSessionWrite::AcknowledgeAccountFlow { session_id, .. }
+        | AutomationSessionWrite::SetWindow { session_id, .. } => session_id,
     };
     let account_identity = connection
         .query_row(
@@ -6071,6 +6262,7 @@ fn action_name(action: AutomationAction) -> &'static str {
         AutomationAction::CancelOrder => "CANCEL_ORDER",
         AutomationAction::RecordBaseline => "RECORD_BASELINE",
         AutomationAction::AcknowledgeAccountFlow => "ACKNOWLEDGE_ACCOUNT_FLOW",
+        AutomationAction::SetWindow => "SET_WINDOW",
     }
 }
 
@@ -7242,8 +7434,10 @@ fn load_view_with_policy(
         .query_row(
             "SELECT mode,account_identity,state,sequence,policy_ref_json,market,decision_interval,risk_json, \
                     created_at_utc,updated_at_utc,last_finalized_candle_at_utc, \
-                    last_feed_received_at_utc,last_balance_observed_at_utc,recovery_reason \
-             FROM automation_sessions WHERE session_id=?1",
+                    last_feed_received_at_utc,last_balance_observed_at_utc,recovery_reason, \
+                    active_from_utc,active_until_utc \
+             FROM automation_sessions LEFT JOIN automation_session_windows USING(session_id) \
+             WHERE session_id=?1",
             [session_id.as_str()],
             |row| {
                 Ok((
@@ -7261,6 +7455,8 @@ fn load_view_with_policy(
                     row.get::<_, Option<String>>(11)?,
                     row.get::<_, Option<String>>(12)?,
                     row.get::<_, Option<String>>(13)?,
+                    row.get::<_, Option<String>>(14)?,
+                    row.get::<_, Option<String>>(15)?,
                 ))
             },
         )
@@ -7405,6 +7601,14 @@ fn load_view_with_policy(
         account_risk: Some(account_risk),
         protection,
         releasable_quantity,
+        active_from: row
+            .14
+            .map(|value| UtcTimestamp::parse_rfc3339(&value))
+            .transpose()?,
+        active_until: row
+            .15
+            .map(|value| UtcTimestamp::parse_rfc3339(&value))
+            .transpose()?,
     }))
 }
 

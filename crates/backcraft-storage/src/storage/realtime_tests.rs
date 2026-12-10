@@ -963,6 +963,8 @@ fn active_mtf_automation_contributes_decision_and_source_intervals_in_order() {
             max_balance_age_seconds: 3_600,
             max_feed_age_seconds: 3_600,
         },
+        active_from: None,
+        active_until: None,
     };
     let response = store
         .automation_write(&start, Some(policy), Some("mock:upbit-default".into()), at)

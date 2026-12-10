@@ -60,6 +60,9 @@ pub enum ReasonCode {
     ProtectionTrailingStop,
     /// An entry held back inside the re-entry cooldown after a hard stop.
     ReentryCooldown,
+    /// A strategy entry or exit held because the decision candle closed
+    /// outside the session's active window.
+    OutsideActiveWindow,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

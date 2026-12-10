@@ -37,6 +37,8 @@ fn automation_policy_history_blocks_delete_even_after_stop()
                 "max_open_orders":2, "max_orders_per_interval":1,
                 "max_balance_age_seconds":30, "max_feed_age_seconds":90
             }))?,
+            active_from: None,
+            active_until: None,
         };
         let session = store
             .automation_write(

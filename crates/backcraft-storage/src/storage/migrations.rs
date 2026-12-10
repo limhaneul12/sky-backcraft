@@ -147,6 +147,11 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0029_emergency_clear_and_asset_flows",
         include_str!("migrations/0029_emergency_clear_and_asset_flows.sql"),
     ),
+    (
+        30,
+        "0030_automation_active_window",
+        include_str!("migrations/0030_automation_active_window.sql"),
+    ),
 ];
 
 pub(super) fn apply(connection: &mut Connection) -> Result<(), LabError> {
