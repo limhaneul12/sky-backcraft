@@ -53,12 +53,13 @@ pub fn spot_lab_binary() -> std::ffi::OsString {
 ///
 /// When `SPOT_LAB_E2E_BINARY` is unset.
 pub fn production_binary() -> std::ffi::OsString {
-    std::env::var_os(E2E_BINARY_ENV).unwrap_or_else(|| {
-        panic!(
-            "{E2E_BINARY_ENV} is unset: this test asserts a production refusal and must run \
-             against the production binary; run it through `cargo xtask test`"
-        )
-    })
+    let binary = std::env::var_os(E2E_BINARY_ENV);
+    assert!(
+        binary.is_some(),
+        "{E2E_BINARY_ENV} is unset: this test asserts a production refusal and must run \
+         against the production binary; run it through `cargo xtask test`"
+    );
+    binary.unwrap_or_default()
 }
 
 /// Helper to create a `UtcTimestamp` from Unix epoch seconds.
