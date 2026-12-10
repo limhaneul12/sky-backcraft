@@ -1048,7 +1048,7 @@ impl JobService {
         source: AccountReadSource,
     ) -> Result<(), LabError> {
         let first = self
-            .record_one_account_read(mode, account_identity, source)
+            .record_one_account_read(mode, account_identity, source, false)
             .await?;
         if first
             != (AccountReadOutcome::NotComparable {
@@ -1066,7 +1066,7 @@ impl JobService {
             );
             return Ok(());
         }
-        self.record_one_account_read(mode, account_identity, source)
+        self.record_one_account_read(mode, account_identity, source, true)
             .await
             .map(|_| ())
     }
@@ -1076,6 +1076,7 @@ impl JobService {
         mode: AutomationSessionMode,
         account_identity: &str,
         source: AccountReadSource,
+        own_orders_read_back: bool,
     ) -> Result<AccountReadOutcome, LabError> {
         let requested_at = UtcTimestamp::now();
         let balances = match source {
@@ -1108,6 +1109,7 @@ impl JobService {
                         observed_at,
                         received_at: observed_at,
                         balances: &balances,
+                        own_orders_read_back,
                     },
                     live_execution_policy,
                 )

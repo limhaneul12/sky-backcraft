@@ -148,16 +148,37 @@ impl Fixture {
         seconds: i64,
         balances: &[UpbitAccountBalance],
     ) -> Result<AccountReadOutcome, LabError> {
+        self.read_requested(seconds, seconds, balances, false)
+    }
+
+    /// As [`Self::read`], taken after the in-flight own orders were read back.
+    fn read_after_readback(
+        &mut self,
+        seconds: i64,
+        balances: &[UpbitAccountBalance],
+    ) -> Result<AccountReadOutcome, LabError> {
+        self.read_requested(seconds, seconds, balances, true)
+    }
+
+    /// A read requested at `requested` and answered at `seconds`.
+    fn read_requested(
+        &mut self,
+        requested: i64,
+        seconds: i64,
+        balances: &[UpbitAccountBalance],
+        own_orders_read_back: bool,
+    ) -> Result<AccountReadOutcome, LabError> {
         let at = self.at(seconds);
         let account = self.account.clone();
         self.store.automation_record_account_read_with_policy(
             &AccountReadRequest {
                 account_identity: &account,
                 mode: AutomationSessionMode::Live,
-                requested_at: at,
+                requested_at: self.at(requested),
                 observed_at: at,
                 received_at: at,
                 balances,
+                own_orders_read_back,
             },
             POLICY,
         )
@@ -165,12 +186,17 @@ impl Fixture {
 
     /// Admit an entry and mark it sent with no final venue state yet.
     fn order_in_flight(&mut self, seconds: i64, seed: &str) -> Result<(), LabError> {
+        self.order_in_state(seconds, seed, "OPEN")
+    }
+
+    /// Admit an entry and move it to `state`.
+    fn order_in_state(&mut self, seconds: i64, seed: &str, state: &str) -> Result<(), LabError> {
         let order = self.admit_entry(seconds, seed)?;
         self.store
             .connection
             .execute(
-                "UPDATE automation_orders SET state='OPEN' WHERE client_identifier=?1",
-                [order.client_identifier.as_str()],
+                "UPDATE automation_orders SET state=?1 WHERE client_identifier=?2",
+                params![state, order.client_identifier.as_str()],
             )
             .map_err(sql_error)?;
         Ok(())
@@ -767,14 +793,17 @@ fn review_applies_an_acknowledgement_only_from_its_own_read_onward() -> Result<(
 const SNAPSHOTS: &str = "SELECT COUNT(*) FROM automation_account_snapshots";
 const FLOW_FENCE: &str = "LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION";
 
+/// Up to the balance freshness bound past the last recorded read, a read
+/// taken while an own order is in flight is not judged. Past it the read is
+/// compared: a match is recorded and changes nothing, a difference fences once
+/// the order was read back. (Before, past the bound even a matching read
+/// fenced the session with the account flow reason.)
 #[test]
-fn reads_stay_not_comparable_only_up_to_the_balance_freshness_bound() -> Result<(), LabError> {
+fn reads_are_compared_once_past_the_balance_freshness_bound() -> Result<(), LabError> {
     let mut fixture = Fixture::new("bound", &[krw(100_000)], None)?;
     fixture.order_in_flight(5, "bound-entry")?;
     let bound = i64::from(baseline_test_risk_policy()?.max_balance_age_seconds);
     let snapshots = fixture.count(SNAPSHOTS)?;
-    // Up to the bound past the last recorded read, an in-flight own order
-    // makes a differing read not comparable: nothing is recorded or fenced.
     assert_eq!(
         fixture.read(bound, &[krw(150_000)])?,
         AccountReadOutcome::NotComparable {
@@ -784,18 +813,85 @@ fn reads_stay_not_comparable_only_up_to_the_balance_freshness_bound() -> Result<
     );
     assert_eq!(fixture.view(bound)?.state, AutomationSessionState::Running);
     assert_eq!(fixture.count(SNAPSHOTS)?, snapshots);
-    // Past it, even a matching read fences with the account flow reason.
-    let overdue = fixture.read(bound + 1, &[krw(100_000)]);
+
+    // Past the bound a matching read is recorded and the session runs on.
+    assert_eq!(
+        fixture.read(bound + 1, &[krw(100_000)])?,
+        AccountReadOutcome::Recorded
+    );
+    let running = fixture.view(bound + 1)?;
+    assert_eq!(running.state, AutomationSessionState::Running);
+    assert_eq!(running.recovery_reason, None);
+    assert_eq!(fixture.count(SNAPSHOTS)?, snapshots + 1);
+
+    // Past it again, a difference first asks for the order readback, then
+    // the read taken after it is judged.
+    let overdue = 2 * bound + 2;
+    assert_eq!(
+        fixture.read(overdue, &[krw(150_000)])?,
+        AccountReadOutcome::NotComparable {
+            diverges: true,
+            own_orders_in_flight: true,
+        }
+    );
+    assert_eq!(
+        fixture.view(overdue)?.state,
+        AutomationSessionState::Running
+    );
+    let judged = fixture.read_after_readback(overdue, &[krw(150_000)]);
     assert!(
-        matches!(&overdue, Err(LabError::BlockedEvidence(reason))
-            if reason.starts_with("LIVE_ACCOUNT_FLOW_UNRECONCILED")
-                && reason.contains(&format!("more than {bound} seconds"))),
-        "{overdue:?}"
+        matches!(&judged, Err(LabError::BlockedEvidence(reason))
+            if reason.starts_with("LIVE_ACCOUNT_FLOW_UNRECONCILED")),
+        "{judged:?}"
+    );
+    let fenced = fixture.view(overdue)?;
+    assert_eq!(fenced.state, AutomationSessionState::NeedsReconciliation);
+    assert_eq!(fenced.recovery_reason.as_deref(), Some(FLOW_FENCE));
+    Ok(())
+}
+
+/// An own order the venue never confirms stays in flight longer than the
+/// bound; matching reads keep the session RUNNING throughout.
+#[test]
+fn an_unconfirmed_own_order_past_the_bound_with_matching_reads_keeps_running()
+-> Result<(), LabError> {
+    let mut fixture = Fixture::new("unconfirmed-match", &[krw(100_000)], None)?;
+    fixture.order_in_state(5, "unconfirmed-match-entry", "SUBMITTED_UNKNOWN")?;
+    let bound = i64::from(baseline_test_risk_policy()?.max_balance_age_seconds);
+    for seconds in [10, bound, bound + 1, 2 * bound + 5, 4 * bound] {
+        fixture.read(seconds, &[krw(100_000)])?;
+        let view = fixture.view(seconds)?;
+        assert_eq!(view.state, AutomationSessionState::Running, "at {seconds}");
+        assert_eq!(view.recovery_reason, None, "at {seconds}");
+    }
+    Ok(())
+}
+
+/// The same unconfirmed order past the bound does not hide a genuine
+/// external deposit: once the order was read back the read fences.
+#[test]
+fn an_unconfirmed_own_order_past_the_bound_does_not_hide_a_deposit() -> Result<(), LabError> {
+    let mut fixture = Fixture::new("unconfirmed-deposit", &[krw(100_000)], None)?;
+    fixture.order_in_state(5, "unconfirmed-deposit-entry", "SUBMITTED_UNKNOWN")?;
+    let bound = i64::from(baseline_test_risk_policy()?.max_balance_age_seconds);
+    let deposited = [krw(150_000)];
+    assert!(matches!(
+        fixture.read(bound + 1, &deposited)?,
+        AccountReadOutcome::NotComparable { diverges: true, .. }
+    ));
+    assert_eq!(
+        fixture.view(bound + 1)?.state,
+        AutomationSessionState::Running
+    );
+    let judged = fixture.read_after_readback(bound + 1, &deposited);
+    assert!(
+        matches!(&judged, Err(LabError::BlockedEvidence(reason))
+            if reason.starts_with("LIVE_ACCOUNT_FLOW_UNRECONCILED")),
+        "{judged:?}"
     );
     let fenced = fixture.view(bound + 1)?;
     assert_eq!(fenced.state, AutomationSessionState::NeedsReconciliation);
     assert_eq!(fenced.recovery_reason.as_deref(), Some(FLOW_FENCE));
-    assert_eq!(fixture.count(SNAPSHOTS)?, snapshots);
     Ok(())
 }
 

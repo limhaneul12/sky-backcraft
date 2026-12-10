@@ -2275,6 +2275,7 @@ impl Store {
             observed_at,
             received_at,
             balances,
+            own_orders_read_back: false,
         };
         match self.automation_record_account_read_with_policy(&read, live_execution_policy)? {
             AccountReadOutcome::Recorded => Ok(()),
@@ -2301,12 +2302,14 @@ impl Store {
     /// Not comparable is bounded. Once the account's last recorded read is
     /// older than the smallest `max_balance_age_seconds` of its RUNNING or
     /// PAUSED LIVE sessions (the age at which order admission already refuses
-    /// the balance as stale), the read fences those sessions with the account
-    /// flow reason, whether or not it differs.
+    /// the balance as stale), the read is compared like a comparable one: a
+    /// match is recorded and changes no session, a difference fences. A
+    /// difference while own orders are in flight is judged only on a read
+    /// taken after their readback (`own_orders_read_back`).
     ///
     /// # Errors
     /// As [`Self::automation_record_account_snapshot_with_policy`]; a
-    /// comparable read that diverges, or an overdue one, is
+    /// compared read that diverges is
     /// `BLOCKED_EVIDENCE: LIVE_ACCOUNT_FLOW_UNRECONCILED` after the fence is
     /// committed.
     pub fn automation_record_account_read_with_policy(
@@ -2330,36 +2333,28 @@ impl Store {
         if let Some(cause) =
             account_read_not_comparable(&transaction, request, live_execution_policy)?
         {
-            let Some(bound) = comparable_read_overdue(&transaction, request)? else {
-                let diverges = compare_account_balance_ledger(
-                    &transaction,
-                    request.account_identity,
-                    request.observed_at,
-                    request.balances,
-                    None,
-                )?
-                .first_divergence()
-                .is_some();
-                return Ok(AccountReadOutcome::NotComparable {
-                    diverges,
-                    own_orders_in_flight: cause == NotComparableCause::OwnOrdersInFlight,
-                });
-            };
-            let reason = format!(
-                "account reads stayed not comparable with the ledger for more than {bound} \
-                 seconds: {}",
-                cause.as_str()
-            );
-            persist_account_flow_reconciliation(
+            let diverges = compare_account_balance_ledger(
                 &transaction,
                 request.account_identity,
-                request.received_at,
-                &reason,
-            )?;
-            transaction.commit().map_err(sql_error)?;
-            return Err(LabError::BlockedEvidence(format!(
-                "LIVE_ACCOUNT_FLOW_UNRECONCILED: {reason}"
-            )));
+                request.observed_at,
+                request.balances,
+                None,
+            )?
+            .first_divergence()
+            .is_some();
+            let own_orders_in_flight = cause == NotComparableCause::OwnOrdersInFlight;
+            // Within the bound nothing is judged. Past it the read is
+            // compared like any other, so a real divergence cannot hide;
+            // a difference while own orders are in flight first gets their
+            // readback and one fresh read.
+            if !comparable_read_overdue(&transaction, request)?
+                || (diverges && own_orders_in_flight && !request.own_orders_read_back)
+            {
+                return Ok(AccountReadOutcome::NotComparable {
+                    diverges,
+                    own_orders_in_flight,
+                });
+            }
         }
         let recorded = insert_account_snapshot(&transaction, &read)?;
         match settle_account_snapshot(&transaction, &read, &recorded, live_execution_policy)? {
@@ -7883,6 +7878,10 @@ pub struct AccountReadRequest<'a> {
     pub observed_at: UtcTimestamp,
     pub received_at: UtcTimestamp,
     pub balances: &'a [UpbitAccountBalance],
+    /// The account's in-flight own orders were read back before this read
+    /// was requested (or the attempt failed transiently): a difference past
+    /// the comparability bound is then judged instead of read back again.
+    pub own_orders_read_back: bool,
 }
 
 /// What became of one account read.
@@ -7904,17 +7903,6 @@ pub enum AccountReadOutcome {
 enum NotComparableCause {
     OwnOrdersInFlight,
     OwnEffectAfterRequest,
-}
-
-impl NotComparableCause {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::OwnOrdersInFlight => "own orders stayed in flight",
-            Self::OwnEffectAfterRequest => {
-                "own effects kept landing after the reads were requested"
-            }
-        }
-    }
 }
 
 /// Why a LIVE read under an enabled policy, on an account with a starting
@@ -7965,13 +7953,13 @@ fn account_read_not_comparable(
     Ok(effect_after.then_some(NotComparableCause::OwnEffectAfterRequest))
 }
 
-/// The bound in seconds when the account's last recorded read is older than
-/// the smallest balance freshness limit of the LIVE sessions a fence would
-/// hold; `None` while it is not, or when no such session exists.
+/// Whether the account's last recorded read is older than the smallest
+/// balance freshness limit of the LIVE sessions a fence would hold; never
+/// while no such session exists.
 fn comparable_read_overdue(
     transaction: &Transaction<'_>,
     request: &AccountReadRequest<'_>,
-) -> Result<Option<i64>, LabError> {
+) -> Result<bool, LabError> {
     let bound: Option<i64> = transaction
         .query_row(
             "SELECT MIN(CAST(json_extract(risk_json,'$.max_balance_age_seconds') AS INTEGER)) \
@@ -7982,7 +7970,7 @@ fn comparable_read_overdue(
         )
         .map_err(sql_error)?;
     let Some(bound) = bound else {
-        return Ok(None);
+        return Ok(false);
     };
     let last: Option<String> = transaction
         .query_row(
@@ -7993,13 +7981,12 @@ fn comparable_read_overdue(
         )
         .optional()
         .map_err(sql_error)?;
-    let overdue = match last {
+    Ok(match last {
         Some(last) => {
             (request.observed_at.0 - UtcTimestamp::parse_rfc3339(&last)?.0).num_seconds() > bound
         }
         None => true,
-    };
-    Ok(overdue.then_some(bound))
+    })
 }
 
 struct RecordedAccountSnapshot {
