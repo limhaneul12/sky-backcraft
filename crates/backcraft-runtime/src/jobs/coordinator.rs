@@ -300,6 +300,13 @@ impl JobService {
                         );
                     }
                 } else if let Some(recovery_generation) = recovery_generation {
+                    // Without the cause the operator only sees the stream closed.
+                    tracing::error!(
+                        target: crate::log_target::COORDINATOR,
+                        event = "private_lane_disabled",
+                        stage = "STREAM_EVENT",
+                        error = %error
+                    );
                     disable_private_lane(
                         readiness,
                         recovery_generation,
@@ -340,6 +347,13 @@ impl JobService {
                     );
                 }
             } else if let Some(recovery_generation) = recovery_generation {
+                // Without the cause the operator only sees the stream closed.
+                tracing::error!(
+                    target: crate::log_target::COORDINATOR,
+                    event = "private_lane_disabled",
+                    stage = "BOOTSTRAP",
+                    error = %error
+                );
                 disable_private_lane(
                     readiness,
                     recovery_generation,

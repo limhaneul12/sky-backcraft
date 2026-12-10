@@ -34,8 +34,11 @@ pub struct VenueOrderChance {
 }
 
 /// Venue-neutral constituent trade fill inside an order detail readback.
+///
+/// Fields the venue adds beside these (`smp_type` on a real fill) are ignored:
+/// every economic fact is required here and checked by the order validator, and
+/// refusing the whole fill would leave a held position unmanaged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct VenueOrderTrade {
     pub market: String,
     pub uuid: String,

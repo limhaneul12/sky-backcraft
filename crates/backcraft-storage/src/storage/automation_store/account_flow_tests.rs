@@ -2412,3 +2412,26 @@ fn generate_storage_compatibility_fixture() -> Result<(), LabError> {
         .map_err(|error| LabError::Internal(error.to_string()))?;
     std::fs::write(&output, compressed).map_err(|error| LabError::Internal(error.to_string()))
 }
+
+/// A venue fee with more than eight decimals leaves the ledger
+/// 0.000000005 KRW above the 8-decimal venue balance. That is not an account flow.
+#[test]
+fn venue_rounding_of_krw_is_not_an_account_flow() {
+    let totals = |krw: &str, btc: &str| {
+        std::collections::BTreeMap::from([
+            ("KRW".to_owned(), Decimal::from_str_exact(krw).unwrap()),
+            ("BTC".to_owned(), Decimal::from_str_exact(btc).unwrap()),
+        ])
+    };
+    let rounded = super::AccountLedgerComparison {
+        expected: totals("500000.123456785", "0.00025001"),
+        actual: totals("500000.12345678", "0.00025001"),
+    };
+    assert_eq!(rounded.first_divergence(), None);
+
+    let flows = super::AccountLedgerComparison {
+        expected: totals("500000.123456785", "0.00025001"),
+        actual: totals("500000.11345678", "0.00025000"),
+    };
+    assert_eq!(flows.differing_currencies(), ["BTC", "KRW"]);
+}

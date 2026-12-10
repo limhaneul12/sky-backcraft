@@ -1002,8 +1002,9 @@ mod order_update_tests {
         Ok(())
     }
 
-    /// The first real LIVE fill (2026-12-10): a budget sized from equity times weight
-    /// carried 10 decimals and the venue answered with 8.
+    /// Shaped like a real venue fill, with synthetic values: a budget sized
+    /// from equity times weight came back cut to 8 decimals, and the trade carried a
+    /// field (`smp_type`) this build does not model.
     #[test]
     fn market_buy_accepts_the_budget_the_venue_truncated_to_eight_decimals() -> Result<(), LabError>
     {
@@ -1037,7 +1038,8 @@ mod order_update_tests {
             "trades":[{
                 "market":"KRW-BTC","uuid":"00000000-0000-4000-8000-000000000002",
                 "price":"80000000","volume":"0.00025000","funds":"20000",
-                "trend":"up","created_at":"2026-12-10T16:07:01+09:00","side":"bid"
+                "trend":"up","created_at":"2026-12-10T16:07:01+09:00","side":"bid",
+                "smp_type":"none"
             }]
         }))?;
         let now = UtcTimestamp::parse_rfc3339("2026-12-10T07:07:02Z")?;

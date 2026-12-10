@@ -8558,6 +8558,13 @@ impl AccountLedgerComparison {
 
     fn diverges(&self, currency: &str) -> bool {
         let (expected, actual) = self.totals(currency);
+        if currency == "KRW" {
+            // The venue keeps KRW at 8 decimals and a fee of funds times the rate has more,
+            // so every fill leaves the ledger a fraction of 1e-8 KRW away; no deposit,
+            // withdrawal or trade is that small.
+            // shortcut: a fixed 0.01 KRW covers a million fills of rounding, scale it with the fill count past that.
+            return (expected - actual).abs() >= Decimal::new(1, 2);
+        }
         expected != actual
     }
 
