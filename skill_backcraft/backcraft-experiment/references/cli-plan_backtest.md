@@ -10,7 +10,7 @@ terminal state with `job_control` (`get`). Run `capital_mode:"SHARED_PORTFOLIO"`
 Prerequisites: a `dataset_id` from the terminal output of MCP `dataset_query` or `collect_data`, and
 a policy reference `{policy_id, revision_id, definition_digest}` from `policy_write`/`policy_query`.
 
-Not in the public MCP list. Run with `spot-lab call plan_backtest --request <file | ->`.
+Not in the public MCP list. Run with `backcraft call plan_backtest --request <file | ->`.
 
 ## Request shape
 
@@ -100,7 +100,7 @@ The second policy references KRW-BTC h4 indicators. The dataset holds both KRW-B
 so h4 is aggregated from h1.
 
 ```sh
-spot-lab call plan_backtest --request plan.json > plan-out.json
+backcraft call plan_backtest --request plan.json > plan-out.json
 ```
 
 Response (summary, `spec`·`policy_revisions` omitted):
@@ -122,9 +122,9 @@ Then execute via MCP or CLI:
 
 ```sh
 echo '{"request_id":"skill-run-eth-h1-001","plan_id":"plan-0e11c9eee9232d15423f2b0379fd96a989c0f43da32679ec125b080aee6b5b5f","input_digest":"41b6a0722c23a200ea65b7906907a37495e1a6cb8c23a083907fc0c5c33dfca7"}' \
-  | spot-lab call run_backtests --request -
+  | backcraft call run_backtests --request -
 echo '{"action":"get","job_id":"job-c2130267a4f4925505e86fe10bf59aaa92a7ddae67673a85e253639e19a67915"}' \
-  | spot-lab call job_control --request -
+  | backcraft call job_control --request -
 ```
 
 Actual terminal state: `{"state":"COMPLETED","output":{"kind":"RUN","run_id":"run-607d156c…","completed_models":2,"blocked_models":0}}`.
@@ -190,7 +190,7 @@ the datasets instead.
 
 ## When you need more schema
 
-`spot-lab tool-schema plan_backtest` (13,887 bytes). The tool has no action, so do not use `--action`.
+`backcraft tool-schema plan_backtest` (13,887 bytes). The tool has no action, so do not use `--action`.
 
 ## Safety rules
 

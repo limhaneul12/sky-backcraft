@@ -6,7 +6,7 @@ is running, and each successful collection creates a new dataset (`last_success_
 `dataset_query` and put it into `plan_backtest`. For one-off collection use MCP `collect_data`.
 Schedule-owned collection and recovery jobs are retried by the scheduler, so do not retry/cancel them directly with `job_control`.
 
-Not in the public MCP list. Run with `spot-lab call collection_schedule --request <file | ->`.
+Not in the public MCP list. Run with `backcraft call collection_schedule --request <file | ->`.
 
 ## Action summary
 
@@ -49,7 +49,7 @@ At most 8 active schedules.
 ```
 
 ```sh
-spot-lab call collection_schedule --request schedule.json
+backcraft call collection_schedule --request schedule.json
 ```
 
 Response (summary): `{"id":"schedule-9eeb87b1e61cec45aa0ce50f6e5e68a8ec574f445c4c82d81c5e96b17141ca1b","status":"active","recovery_state":"active","next_action_at":"2026-12-09T03:31:05.137Z","last_success_dataset_id":null,...}`
@@ -60,7 +60,7 @@ Next step: check the first collection result with `get` (the first collection st
 
 ```sh
 echo '{"action":"get","schedule_id":"schedule-9eeb87b1e61cec45aa0ce50f6e5e68a8ec574f445c4c82d81c5e96b17141ca1b"}' \
-  | spot-lab call collection_schedule --request -
+  | backcraft call collection_schedule --request -
 ```
 
 Actual response about 2 seconds later (summary):
@@ -75,7 +75,7 @@ Actual response about 2 seconds later (summary):
 
 ```sh
 echo '{"action":"freshness","schedule_id":"schedule-9eeb87b1e61cec45aa0ce50f6e5e68a8ec574f445c4c82d81c5e96b17141ca1b"}' \
-  | spot-lab call collection_schedule --request -
+  | backcraft call collection_schedule --request -
 ```
 
 A `markets[]` entry (actual): `{"market":"KRW-BTC","state":"fresh","latest_completed_end":"2026-12-09T03:00:00Z","expected_end":"2026-12-09T03:00:00Z","age_seconds":0,"gap_count":0,"consecutive_missing":0,"missing":null,"state_reason":"latest completed boundary covers the expected boundary"}`.
@@ -88,7 +88,7 @@ Do not treat a finished backfill job as recovery complete; re-check `active` and
 
 ```sh
 echo '{"action":"pause","schedule_id":"schedule-9eeb87b1e61cec45aa0ce50f6e5e68a8ec574f445c4c82d81c5e96b17141ca1b"}' \
-  | spot-lab call collection_schedule --request -
+  | backcraft call collection_schedule --request -
 ```
 
 Actual response: `"status":"paused","mutation_outcome":"APPLIED"`. Sending it again to an already paused schedule gives
@@ -107,7 +107,7 @@ If the response was lost, first check durable state with `get`. Do not work arou
 
 ## When you need more schema
 
-`spot-lab tool-schema collection_schedule --action create` (2,392 bytes). Full 3,890 bytes.
+`backcraft tool-schema collection_schedule --action create` (2,392 bytes). Full 3,890 bytes.
 
 ## Safety rules
 

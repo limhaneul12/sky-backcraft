@@ -213,7 +213,7 @@ unclear, do a durable readback with `automation_session_query`. Raw order
 execute/test/cancel and manual baseline changes are not included in OAuth control permission.
 
 The desktop app (Tauri v2 + React 19) is a read-first monitoring and safety switchboard with 4 tabs (`전략 · 백테스트`, `모의투자`, `실투자`, `서버 · 시스템`).
-AI agents (MCP and the `spot-lab` CLI) handle strategy authoring, backtest runs and paper/live session start; the desktop app provides monitoring, pause/resume/stop, cancelling owned open orders, `LIVE SEND` (default OFF) and `E-STOP`.
+AI agents (MCP and the `backcraft` CLI) handle strategy authoring, backtest runs and paper/live session start; the desktop app provides monitoring, pause/resume/stop, cancelling owned open orders, `LIVE SEND` (default OFF) and `E-STOP`.
 `LIVE` start/resume is submitted after confirming the selected frozen strategy and risk limits and does not change the send switch automatically. Button enablement follows the latest server capabilities.
 
 For real records check `upbit_orders_closed`, `upbit_order_get` and the per-session ledger's
@@ -238,7 +238,7 @@ reconciliation, so do not use them as a fallback for pure reads.
 If a new action is absent, distinguish the scope of existing Request/policy reads from the need for a server/schema update.
 Do not create a new operational session because something is missing from the schema. Do not present a past run or paused collector as active paper.
 Session creation and control follow the user's requested scope and the actual `paper_session_write`
-schema. If a tool falls under "Tools run through the CLI" below, call it with `spot-lab call`, not MCP. Use `realtime_status` for realtime collection/feed state,
+schema. If a tool falls under "Tools run through the CLI" below, call it with `backcraft call`, not MCP. Use `realtime_status` for realtime collection/feed state,
 `policy_delete_query`/`policy_delete_write` for policy delete inventory/audit, and
 `result_query(action="equity_chart")` for downsampled chart curves. Keep request identity/sequence and durable readback when the outcome is unknown.
 
@@ -252,14 +252,14 @@ for storage management ../backcraft-maintenance/SKILL.md.
 `portfolio_backtest`, `paper_review_query`, `paper_session_write`, `resource_hard_delete`,
 `resource_delete_preview`, `collection_schedule` are not in this connection's MCP list
 (`lab_status.cli_only_tools`). Run them in a shell on the server's computer with
-`spot-lab call <tool> --request <file | ->`; read schemas with
-`spot-lab tool-schema <tool> --action <name>`. The data root is `--data-root`, else a non-empty `BACKCRAFT_DATA_ROOT`, else `data` if a server runs there (`data/.cli-endpoint.json` exists), else the desktop app's root `~/Library/Application Support/Sky Backcraft/research` if its server runs, so the desktop app needs no flag or variable.
+`backcraft call <tool> --request <file | ->`; read schemas with
+`backcraft tool-schema <tool> --action <name>`. The data root is `--data-root`, else a non-empty `BACKCRAFT_DATA_ROOT`, else `data` if a server runs there (`data/.cli-endpoint.json` exists), else the desktop app's root `~/Library/Application Support/Sky Backcraft/research` if its server runs, so the desktop app needs no flag or variable.
 Success is stdout JSON with exit code 0;
 a tool error is stderr JSON with exit code 1. Per-tool examples are in each skill's
 `references/cli-<tool>.md`. Without a shell, give the command and request JSON to the user or operator and
 ask them to paste the result. Do not pretend to have run it or substitute another MCP tool.
 
-- If `spot-lab` is not on `PATH`, the desktop app's copy is `~/Applications/Sky Backcraft.app/Contents/MacOS/spot-lab`.
+- If `backcraft` is not on `PATH`, the desktop app's copy is `~/Applications/Sky Backcraft.app/Contents/MacOS/backcraft`.
 
 ## Realtime market data and account connection check
 
@@ -294,7 +294,7 @@ Request re-auth only on an actual auth error. The owner checks the auth approval
 directly. A restart can turn sending OFF and a new financial OAuth approval can turn it ON, so
 do not repeat re-auth, enable or Resume to verify reads.
 
-For buy/no-buy reasons read `recorded_decision` from `paper_review_query(action="decision",selection=...)` (CLI `spot-lab call`) or
+For buy/no-buy reasons read `recorded_decision` from `paper_review_query(action="decision",selection=...)` (CLI `backcraft call`) or
 `automation_session_query(action="decision",session_id,intent_id)`.
 Distinguish condition values at the time, TRUE/FALSE/UNKNOWN/NOT_EVALUATED,
 strategy direction, post-constraint direction and orders/fills. If `recorded_decision` is absent or the original

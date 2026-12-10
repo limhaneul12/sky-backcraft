@@ -43,7 +43,7 @@ class PackagePluginTest(unittest.TestCase):
                            and name.endswith(f"/references/cli-{tool}.md")]
                 self.assertEqual(len(matches), 1, tool)
                 self.assertIn(f"`{tool}`", connect)
-            self.assertIn("spot-lab call <tool>", connect)
+            self.assertIn("backcraft call <tool>", connect)
             self.assertNotIn("`evaluations`", connect)
             receipt = json.loads((root / "evidence/package-receipt.json").read_text())
             self.assertTrue(all(not key.startswith(".agents/") for key in receipt["source_hashes"]))

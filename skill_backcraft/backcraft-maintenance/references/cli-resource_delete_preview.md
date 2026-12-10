@@ -8,11 +8,11 @@ step, `resource_hard_delete` (`cli-resource_hard_delete.md`), or of `storage_mai
 Find delete candidates with MCP `history_query`/`dataset_query`/`policy_query` and `storage_maintenance`'s
 `retention_candidates`.
 
-Not in the public MCP list. Run it with `spot-lab call resource_delete_preview --request <file | ->`.
+Not in the public MCP list. Run it with `backcraft call resource_delete_preview --request <file | ->`.
 
 ## Request shape (distinguished by `kind`)
 
-It uses a `kind` tag, not an action. `spot-lab tool-schema resource_delete_preview --action <kind>` narrows the
+It uses a `kind` tag, not an action. `backcraft tool-schema resource_delete_preview --action <kind>` narrows the
 schema to that kind (`--action` selects by the tool's single tag, whatever its name); an unknown value fails
 with `INVALID_CONFIG: tool resource_delete_preview has no kind …; its kinds are: policy, dataset, …`.
 
@@ -42,7 +42,7 @@ Response fields: `resource`, `scope_digest`, `cascade_required`, `blockers[]` (`
 
 ```sh
 echo '{"kind":"schedule","schedule_id":"schedule-85c2e500a931b7eec444ab19375fd5a679ea2ff1f449baaf5011c63470b9ccc6"}' \
-  | spot-lab call resource_delete_preview --request - > preview.json
+  | backcraft call resource_delete_preview --request - > preview.json
 ```
 
 Actual response:
@@ -81,7 +81,7 @@ Once approved, send the whole response to `resource_hard_delete` within 600 s. A
 
 ## When you need more schema
 
-`spot-lab tool-schema resource_delete_preview --action run` (778 bytes; 784 to 792 bytes for the other kinds measured);
+`backcraft tool-schema resource_delete_preview --action run` (778 bytes; 784 to 792 bytes for the other kinds measured);
 without `--action` 4,392 bytes.
 
 ## Safety rules
@@ -89,4 +89,4 @@ without `--action` 4,392 bytes.
 - A preview is not delete approval. Do not delete just because candidates were shown.
 - For policy deletes that need policy-only inventory, audit or a confirmation phrase, there is also the MCP
   `policy_delete_query`/`policy_delete_write` path (policies referenced by active paper or LIVE sessions are blocked).
-- A deleted builtin policy (S1~S5 etc.) is not restored automatically. The operator's `spot-lab reseed-policies` is required.
+- A deleted builtin policy (S1~S5 etc.) is not restored automatically. The operator's `backcraft reseed-policies` is required.

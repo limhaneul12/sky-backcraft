@@ -9,7 +9,7 @@ Prerequisites: candidate policy references (`revisions[].reference` from `policy
 response) and dataset IDs. The template has the same format as `plan_backtest`'s `ExperimentSpec` (backcraft-experiment's
 `references/cli-plan_backtest.md`). Continue with result runs through MCP `result_query`/`export_report`.
 
-Not in the public MCP list. Run with `spot-lab call research_suite --request <file | ->`.
+Not in the public MCP list. Run with `backcraft call research_suite --request <file | ->`.
 
 ## Action summary
 
@@ -51,7 +51,7 @@ Put the whole `spec` from the `cli-plan_backtest.md` example into `template` as 
 ```
 
 ```sh
-spot-lab call research_suite --request suite-plan.json --pretty
+backcraft call research_suite --request suite-plan.json --pretty
 ```
 
 Actual response:
@@ -70,7 +70,7 @@ Next: if only a plan was requested, report here. If running was also requested, 
 
 ```sh
 sed 's/"action": "plan"/"action": "create"/' suite-plan.json > suite-create.json
-spot-lab call research_suite --request suite-create.json
+backcraft call research_suite --request suite-create.json
 ```
 
 The response has `id` (`suite-1c0866f9e9ba4cd9061fe0a0a04566b1c5cbd3028aaf1db713b338aa70892a74`),
@@ -81,7 +81,7 @@ Check progress by calling `get` every few seconds:
 
 ```sh
 echo '{"action":"get","suite_id":"suite-1c0866f9e9ba4cd9061fe0a0a04566b1c5cbd3028aaf1db713b338aa70892a74"}' \
-  | spot-lab call research_suite --request -
+  | backcraft call research_suite --request -
 ```
 
 Completed response (abridged):
@@ -99,7 +99,7 @@ Completed response (abridged):
 
 ```sh
 echo '{"action":"comparisons","suite_id":"suite-1c0866f9e9ba4cd9061fe0a0a04566b1c5cbd3028aaf1db713b338aa70892a74","offset":0,"limit":1}' \
-  | spot-lab call research_suite --request -
+  | backcraft call research_suite --request -
 ```
 
 Actual response (abridged): `"total_count":12,"next_offset":1`, `records[0]`:
@@ -116,7 +116,7 @@ were tried, pass the cumulative trial count (`trial_count`) to `diagnostic_diges
 
 ```sh
 echo '{"action":"pause","suite_id":"suite-b8a6985fc59f3b8b9635a5bac857696b6f19c2d79198a96118e7016b834022d7"}' \
-  | spot-lab call research_suite --request -
+  | backcraft call research_suite --request -
 ```
 
 On a just-created batch suite (4 scenarios) the actual response was `"status":"paused","completed_runs":0,"planned_runs":4`,
@@ -152,7 +152,7 @@ a candidate split or scenario reduction changes selection aggregates. Sending th
 
 ## When you need more schema
 
-`spot-lab tool-schema research_suite --action plan` (15,414 bytes; `create` 15,350). Read actions are
+`backcraft tool-schema research_suite --action plan` (15,414 bytes; `create` 15,350). Read actions are
 about 0.5 KB each; full schema 17,277 bytes.
 
 ## Safety rules

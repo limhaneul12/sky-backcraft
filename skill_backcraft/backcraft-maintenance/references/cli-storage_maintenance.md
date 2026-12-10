@@ -7,8 +7,8 @@ Make delete previews with `resource_delete_preview` (`cli-resource_delete_previe
 `resource_hard_delete` (`cli-resource_hard_delete.md`). This tool's `hard_delete_batch` executes several
 approved previews at once.
 
-Not in the public MCP list. Run it with `spot-lab call storage_maintenance --request <file | ->`. Do not
-confuse it with the direct-open command `spot-lab storage-maintenance --request ...`, used only when no
+Not in the public MCP list. Run it with `backcraft call storage_maintenance --request <file | ->`. Do not
+confuse it with the direct-open command `backcraft storage-maintenance --request ...`, used only when no
 server owns the root.
 
 ## Action summary
@@ -30,7 +30,7 @@ Default limits: SQLite 8 GiB (`sqlite.limit_bytes`), whole data root 16 GiB.
 ## Example 1. `usage`
 
 ```sh
-echo '{"action":"usage"}' | spot-lab call storage_maintenance --request -
+echo '{"action":"usage"}' | backcraft call storage_maintenance --request -
 ```
 
 Actual response (abridged):
@@ -82,7 +82,7 @@ No checkpoint, VACUUM or schema change.
 ## Example 4. `create_backup` and `list_backups`
 
 ```sh
-echo '{"action":"create_backup","request_id":"skill-backup-001"}' | spot-lab call storage_maintenance --request -
+echo '{"action":"create_backup","request_id":"skill-backup-001"}' | backcraft call storage_maintenance --request -
 ```
 
 Actual response: `{"result":"backup","receipt":{"id":"backup-0bed381359f955c189e16ba9e94658a1cdfe70c3f1fa81216c311acbf3c4c667","bytes":15937165,"created_at":"2026-12-09T03:31:45.595784Z","manifest_digest":"cd8f6768…","source_identity_digest":"d646114b…","request_id":"skill-backup-001"}}`.
@@ -92,8 +92,8 @@ Creating a backup is not a client download or a restore verification.
 ## Example 5. `checkpoint` and `compact`
 
 ```sh
-echo '{"action":"checkpoint","mode":"TRUNCATE"}' | spot-lab call storage_maintenance --request -
-echo '{"action":"compact"}' | spot-lab call storage_maintenance --request -
+echo '{"action":"checkpoint","mode":"TRUNCATE"}' | backcraft call storage_maintenance --request -
+echo '{"action":"compact"}' | backcraft call storage_maintenance --request -
 ```
 
 Actual results: checkpoint `outcome` is `{"mode":"TRUNCATE","busy":false,"log_frames":0,"checkpointed_frames":0,"before":{"wal_bytes":6060552,...},"after":{"wal_bytes":0,...}}`.
@@ -120,7 +120,7 @@ If the approved full preview responses (`resource_delete_preview` output) are sa
 
 ```sh
 python3 -c 'import json,sys; json.dump({"action":"hard_delete_batch","requests":[{"preview":json.load(open("p1.json")),"cascade":False},{"preview":json.load(open("p2.json")),"cascade":False}]}, sys.stdout)' \
-  | spot-lab call storage_maintenance --request -
+  | backcraft call storage_maintenance --request -
 ```
 
 Actual response: `{"result":"hard_delete_batch","outcomes":[{"resource":{"kind":"policy","policy_id":"policy-716a4828…"},"deleted_db_rows":3,"deleted_files":0,"deleted_file_bytes":0,"retained_shared_raw_objects":0,"vacuumed":true},{"resource":{"kind":"policy","policy_id":"policy-2529a67e…"},"deleted_db_rows":2,...}]}`.
@@ -133,14 +133,14 @@ means checkpoint, not file shrink. Do not put previews with overlapping scopes i
 - `INVALID_CONFIG: hard-delete batch requires 1..=8 previewed requests`.
 - Preview errors inside a batch are the same as single `resource_hard_delete` (`cli-resource_hard_delete.md`).
 - When another write tool rejects with `STORAGE_PRESSURE`, the hint is
-  `Run explicit \`storage_maintenance\` (WAL checkpoint or bounded cleanup; \`spot-lab call storage_maintenance\` on the server's machine or from the desktop app) to relieve storage pressure before submitting further writes`
-  and the message's remedy is `remedy=run storage_maintenance action=checkpoint mode=TRUNCATE (spot-lab call storage_maintenance on the server's machine or from the desktop app)`
-  or `remedy=storage_maintenance action=compact or explicit hard-delete of finished resources (spot-lab call storage_maintenance / resource_delete_preview on the server's machine or from the desktop app)`.
+  `Run explicit \`storage_maintenance\` (WAL checkpoint or bounded cleanup; \`backcraft call storage_maintenance\` on the server's machine or from the desktop app) to relieve storage pressure before submitting further writes`
+  and the message's remedy is `remedy=run storage_maintenance action=checkpoint mode=TRUNCATE (backcraft call storage_maintenance on the server's machine or from the desktop app)`
+  or `remedy=storage_maintenance action=compact or explicit hard-delete of finished resources (backcraft call storage_maintenance / resource_delete_preview on the server's machine or from the desktop app)`.
   Follow the remedy (wording taken from source; storage pressure was not reproduced while writing this document).
 
 ## When you need more schema
 
-`spot-lab tool-schema storage_maintenance --action <name>`: read/maintenance actions 0.6~0.9 KB each
+`backcraft tool-schema storage_maintenance --action <name>`: read/maintenance actions 0.6~0.9 KB each
 (`growth` 2,628), `hard_delete_batch` 7,137, whole 12,397 bytes.
 
 ## Safety rules

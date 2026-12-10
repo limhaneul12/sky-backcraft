@@ -11,7 +11,7 @@ Read startable intervals, limits and the built-in policy list with MCP `paper_se
 After start, view state and events with MCP `paper_session_query` (`get`/`events`/`review_events`/`request`), and
 stored decision reviews with `paper_review_query` (backcraft-results `references/cli-paper_review_query.md`).
 
-Not in the public MCP list. Run with `spot-lab call paper_session_write --request <file | ->`.
+Not in the public MCP list. Run with `backcraft call paper_session_write --request <file | ->`.
 
 ## Action summary
 
@@ -69,7 +69,7 @@ Not in the public MCP list. Run with `spot-lab call paper_session_write --reques
 ```
 
 ```sh
-spot-lab call paper_session_write --request paper-start.json
+backcraft call paper_session_write --request paper-start.json
 ```
 
 Actual response (summary):
@@ -125,7 +125,7 @@ often. Paper shadow replay rejects such policies, and review audit source-indica
 
 ## When you need more schema
 
-`spot-lab tool-schema paper_session_write --action start` (6,709 bytes). `pause`/`resume`/`stop` are
+`backcraft tool-schema paper_session_write --action start` (6,709 bytes). `pause`/`resume`/`stop` are
 about 0.8 KB each; full 8,131 bytes.
 
 ## Safety rules

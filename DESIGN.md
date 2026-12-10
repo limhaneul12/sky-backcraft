@@ -160,7 +160,7 @@ Long immutable IDs and hashes never crowd primary cards; human strategy names le
 
 ## Layout & Shell Architecture
 
-The Tauri v2 main window opens at **1440×900** with a **1200×780** minimum size (`desktop/src-tauri/tauri.conf.json`) and closes to the macOS menu-bar tray so the background `spot-lab` server continues running until explicitly quit.
+The Tauri v2 main window opens at **1440×900** with a **1200×780** minimum size (`desktop/src-tauri/tauri.conf.json`) and closes to the macOS menu-bar tray so the background `backcraft` server continues running until explicitly quit.
 
 ### Shell Zones
 

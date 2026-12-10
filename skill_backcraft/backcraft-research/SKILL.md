@@ -19,16 +19,16 @@ Do only the requested stages. If only a plan is requested, do not continue to cr
   `policy_selections: [exact references]`, `pit_policy:"STRICT_PIT"`,
   `causal_execution:"DECLARED_POLICY_WARMUP"`).
   Put amounts, weights and bps as decimal strings.
-- To check the model/run event size and limits of a single `ExperimentSpec` before planning, use `preflight_backtest` (`spot-lab call preflight_backtest`, or `spot-lab preflight --request <spec>`, which does the same computation without a server). It is a pure computation that reads or writes no DB, plan or job, and returns `within_limits`, `exceeded_limits`, `segment_mode_guidance`.
+- To check the model/run event size and limits of a single `ExperimentSpec` before planning, use `preflight_backtest` (`backcraft call preflight_backtest`, or `backcraft preflight --request <spec>`, which does the same computation without a server). It is a pure computation that reads or writes no DB, plan or job, and returns `within_limits`, `exceeded_limits`, `segment_mode_guidance`.
 
 ## Tools run through the CLI
 
-- `policy_write`, `plan_backtest`, `preflight_backtest`, used together with this skill's `research_suite` and `portfolio_backtest`, are not in the public MCP list (`lab_status.cli_only_tools`). Run them with the `spot-lab` CLI in a shell on the computer that hosts the server. On a connection where `cli_only_tools` is empty, call them directly over MCP. Call `result_query`, `job_control` etc. over MCP; the same names also work with `spot-lab call`.
-- If `spot-lab` is not on `PATH`, the desktop app's copy is `~/Applications/Sky Backcraft.app/Contents/MacOS/spot-lab`.
-- `spot-lab tools`: prints one line per tool: name, `read`/`write`/`destructive`, summary.
-- `spot-lab tool-schema <tool> [--action <name>]`: input JSON Schema on one line. `research_suite` is about 17 KB, so view only the variant you need, e.g. `--action plan`.
-- `spot-lab call <tool> --request <file | ->`: write the request JSON to a temp file and pass its path, or pass it on stdin with `--request -`. On success it writes one line of result JSON to stdout and exits 0 (`--pretty` indents). A tool error writes JSON to stderr (`{"error","hint","tool"}` or `{"code":-32602,"message",...}`) and exits 1. `admission: rejected` from `plan` is not an error; it is a normal response with exit code 0.
-- The data root is `--data-root`, else a non-empty `BACKCRAFT_DATA_ROOT`, else `data` if a server runs there (`data/.cli-endpoint.json` exists), else the desktop app's root `~/Library/Application Support/Sky Backcraft/research` if its server runs, so the desktop app needs no flag or variable. The CLI finds the running server through `.cli-endpoint.json` in that root. With no server you get `NETWORK_UNAVAILABLE: no running spot-lab server owns data root …`; tell the user. If HTTP proxy variables are set, `NO_PROXY=127.0.0.1` is required.
+- `policy_write`, `plan_backtest`, `preflight_backtest`, used together with this skill's `research_suite` and `portfolio_backtest`, are not in the public MCP list (`lab_status.cli_only_tools`). Run them with the `backcraft` CLI in a shell on the computer that hosts the server. On a connection where `cli_only_tools` is empty, call them directly over MCP. Call `result_query`, `job_control` etc. over MCP; the same names also work with `backcraft call`.
+- If `backcraft` is not on `PATH`, the desktop app's copy is `~/Applications/Sky Backcraft.app/Contents/MacOS/backcraft`.
+- `backcraft tools`: prints one line per tool: name, `read`/`write`/`destructive`, summary.
+- `backcraft tool-schema <tool> [--action <name>]`: input JSON Schema on one line. `research_suite` is about 17 KB, so view only the variant you need, e.g. `--action plan`.
+- `backcraft call <tool> --request <file | ->`: write the request JSON to a temp file and pass its path, or pass it on stdin with `--request -`. On success it writes one line of result JSON to stdout and exits 0 (`--pretty` indents). A tool error writes JSON to stderr (`{"error","hint","tool"}` or `{"code":-32602,"message",...}`) and exits 1. `admission: rejected` from `plan` is not an error; it is a normal response with exit code 0.
+- The data root is `--data-root`, else a non-empty `BACKCRAFT_DATA_ROOT`, else `data` if a server runs there (`data/.cli-endpoint.json` exists), else the desktop app's root `~/Library/Application Support/Sky Backcraft/research` if its server runs, so the desktop app needs no flag or variable. The CLI finds the running server through `.cli-endpoint.json` in that root. With no server you get `NETWORK_UNAVAILABLE: no running backcraft server owns data root …`; tell the user. If HTTP proxy variables are set, `NO_PROXY=127.0.0.1` is required.
 - Read the tool's reference before the first call: [research_suite](references/cli-research_suite.md), [portfolio_backtest](references/cli-portfolio_backtest.md), [policy_write](../backcraft-experiment/references/cli-policy_write.md), [plan_backtest](../backcraft-experiment/references/cli-plan_backtest.md), [preflight_backtest](../backcraft-experiment/references/cli-preflight_backtest.md).
 - An agent without a shell gives the user or operator the exact command and request JSON and asks them to paste the result. Do not pretend to have run it or substitute another MCP tool.
 
@@ -126,8 +126,8 @@ The tuples wire format is `{"kind":"tuples","tuples":[{"entry_length":{"integer"
 - Do not request real orders, account access or private APIs.
 - External Evidence registration through MCP is retired and not offered; do not try to call it.
 - To validate a research strategy against the live market, use `paper_session_write` (Upbit WebSocket realtime + automatic REST backfill on disconnect/restart). **Never start `MOCK` mode in `automation_session_write`** (`automation_session_write` is for real-account `LIVE` only; `MOCK` creation is retired).
-- If a server is running on the same data root, use only `spot-lab call`/`tools`/`tool-schema`, which send requests to that server.
-  Do not run `spot-lab research-suite`, `policy-write`, `storage-maintenance` etc., which open the root directly, and do not
+- If a server is running on the same data root, use only `backcraft call`/`tools`/`tool-schema`, which send requests to that server.
+  Do not run `backcraft research-suite`, `policy-write`, `storage-maintenance` etc., which open the root directly, and do not
   modify SQLite directly.
 - Do not reconfirm a period, market or parameter the user already specified. Ask only for missing required
   inputs (range, market, policy reference, capital, constraints).

@@ -7,7 +7,7 @@ fact as of save time. First read a pinned page with MCP `paper_session_query` `r
 raw events and request receipts belong to MCP `paper_session_query` (`list`/`get`/`events`/`review_events`/`request`).
 This tool has only the six actions below.
 
-Not on the public MCP list. Run it with `spot-lab call paper_review_query --request <file | ->`.
+Not on the public MCP list. Run it with `backcraft call paper_review_query --request <file | ->`.
 
 ## Actions
 
@@ -29,7 +29,7 @@ Not on the public MCP list. Run it with `spot-lab call paper_review_query --requ
 
 ```sh
 echo '{"action":"review_events","session_id":"paper-session-277bfb6ca2da4fefa7ea263e53f67c6949b50b93262604632753bfd35e281f8b","after_sequence":null,"as_of_sequence":null,"limit":3}' \
-  | spot-lab call paper_session_query --request -
+  | backcraft call paper_session_query --request -
 ```
 
 Actual response (summary): `"as_of_sequence":8`, `page.total_count` 8, `page.next_cursor {"sequence":3}`,
@@ -46,7 +46,7 @@ Signal at `sequence` 3: `signal_id` `signal-3b58e16c…`, `outcome` `NO_ACTION`,
 ```
 
 ```sh
-spot-lab call paper_review_query --request decision.json
+backcraft call paper_review_query --request decision.json
 ```
 
 Top-level keys of the actual response: `configuration`, `data_quality`, `event`, `non_entry_observations`,
@@ -164,7 +164,7 @@ PnL of an independent virtual account, not real fills.
 
 ## When you need more schema
 
-`spot-lab tool-schema paper_review_query --action <name>`: `decision` 865, `audit_rules` 868,
+`backcraft tool-schema paper_review_query --action <name>`: `decision` 865, `audit_rules` 868,
 `audit_indicators` 925, `counterfactual` 877, `shadow` 1,909, `compare_contract` 4,552 bytes (whole 8,434).
 
 ## Safety rules

@@ -54,12 +54,12 @@ control services, the public realtime feed, plan preparation and collection)
 depends on contracts, market, engine, research, reporting, paper, upbit and
 storage, and on nothing above it. Its `test-support` feature, again enabled
 only by dev-dependencies, keeps for the binary's tests what they saw while
-the runtime lived in `spot-lab`: MOCK automation mode, the durable mock
+the runtime lived in the binary crate: MOCK automation mode, the durable mock
 venue and its seeding at start, no production public feed, the mock order
 cancellation at stop, the build-identity fallback and
 `LiveOrderControlService::for_tests`. Loopback
 feed fixtures and the other entry points only the runtime's own tests use
-stay `cfg(test)`. The binary's integration tests that spawn `spot-lab` run a
+stay `cfg(test)`. The binary's integration tests that spawn `backcraft` run a
 copy built without these features (`cargo xtask test` passes it in
 `BACKCRAFT_E2E_BINARY`).
 
@@ -69,7 +69,7 @@ subscriber) depends on runtime, storage and every crate below them, and on
 nothing above it. It has no `test-support` feature: its test-only
 constructors stay `cfg(test)`, and it reaches the lower crates' fixtures only
 through dev-dependencies. The CLI endpoint (the `.cli-endpoint.json`
-descriptor and the thin client `spot-lab call`, `tools` and `tool-schema`
+descriptor and the thin client `backcraft call`, `tools` and `tool-schema`
 use) stays with the binary: it is how the binary talks to a running copy of
 itself, and it uses the interface only as a client.
 
@@ -246,7 +246,7 @@ owner is the only writer of those rows, not because of the attribute.
 
 **Build-receipt verification stays with the binary.** It compares the
 embedded receipt with the source, lockfile and toolchain identities that
-`crates/lab/build.rs` emits as compile-time environment variables, which exist
+`crates/backcraft-cli/build.rs` emits as compile-time environment variables, which exist
 only while the binary crate compiles. It belongs to the binary, not the engine.
 
 **Wire-visible identity is explicit.** The MCP server name, the HTTP user
@@ -259,22 +259,25 @@ The job runtime writes that identity into run manifests and compares it during
 export verification; the binary installs it once with
 `jobs::install_build_identity` before any runtime starts, and a runtime started
 without it refuses to start (tests fall back to a fixed test identity). Storage
-and the runtime log every event under an explicit target constant whose value
-is the module path the event had in `spot-lab`, so the `target` field of the
-JSON log lines does not follow the code into another crate; the public
-WebSocket ticket prefix and heartbeat payload are pinned constants too. The
-interface logs under literal `spot_lab::…` targets for the same reason, and
+and the runtime log every event under an explicit target constant,
+`backcraft::` and the module path, so the `target` field of the JSON log lines
+does not follow the code into another crate; the public WebSocket ticket
+prefix and heartbeat payload are pinned constants too. The interface logs
+under literal `backcraft::…` targets for the same reason, and
 reports the package, version, build identity and verification receipt in
 `lab_status` from a `ServerBuild` the binary installs once at start-up with
 `install_server_build`; without it `lab_status` fails closed (the interface's
 own tests fall back to a fixed test build). The MCP `serverInfo` is rmcp's
 own name and version, which no crate move changes.
 
-**The binary is renamed last.** The package `spot-lab` and its folder
-`crates/lab` become `backcraft-cli` with the binary `backcraft`, and the
-`SPOT_LAB_*` environment variables become `BACKCRAFT_*`, in the final stage
-when the binary crate holds only command dispatch. No compatibility alias is
-kept; persisted records that carry the old name remain readable.
+**The binary was renamed last.** The former package `spot-lab` and its
+folder `crates/backcraft-cli` became `backcraft-cli` with the binary `backcraft`, the
+environment variables `BACKCRAFT_*`, and the log targets `backcraft::…`. No
+compatibility alias is kept. Labels already written to data or sent on the
+wire keep their old spelling and stay readable: the engine, strategy,
+export, review, debrief, digest and reproduction schema labels, the CLI
+endpoint schema, the realtime ticket prefix and heartbeat, the Upbit user
+agent, the data root and its file names, and the container volume.
 
 ## What must not change
 
@@ -299,9 +302,9 @@ behaviour. Every stage is accepted only if:
 | 4 | Move control services to the runtime; split planning and collection publish paths | done |
 | 5 | Relocate tests that would create dev-dependency cycles | done |
 | 6 | Extract market, engine, research, reporting, paper, upbit, storage, runtime, interface, one crate per step | done |
-| 7 | Rename the binary crate to `backcraft-cli` / `backcraft` | planned |
+| 7 | Rename the binary crate to `backcraft-cli` / `backcraft` | done |
 
-`crates/lab` now holds the binary (`main.rs`), its build identity
+`crates/backcraft-cli` holds the binary (`main.rs`), its build identity
 (`identity`), receipt verification and the CLI endpoint.
 Its only re-export is `contracts` (`pub use backcraft_contracts as contracts;`);
 every other extracted crate is imported by its own name, so code that still

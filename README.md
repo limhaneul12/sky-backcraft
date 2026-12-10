@@ -87,7 +87,7 @@ observation and safety control**:
   `preflight_backtest`, `research_suite`, `resource_delete_preview`,
   `resource_hard_delete` and `storage_maintenance` are not served on the Local,
   public no-auth, Bearer or OAuth MCP endpoints; an agent on the server's machine
-  runs them with `spot-lab call <tool> --request <file>` (the desktop keeps them).
+  runs them with `backcraft call <tool> --request <file>` (the desktop keeps them).
 - **Human Desktop Workstation (`Tauri v2 + React 19 / TypeScript`)**: Pure read-first
   observer and fail-closed safety switchboard. It contains zero manual policy
   authoring, candle collection, experiment/session launcher, or 2-step delete-token
@@ -274,28 +274,28 @@ SSD; CI may use another build directory.
 ```sh
 export CARGO_TARGET_DIR=/Volumes/256.SSD/RustBuild/sky-backcraft
 
-cargo run -p spot-lab -- probe \
+cargo run -p backcraft-cli -- probe \
   --market KRW-BTC --interval h1 --count 2 --data-root data
 
-cargo run -p spot-lab -- collect \
+cargo run -p backcraft-cli -- collect \
   --request requests/collect.json --data-root data
 
-cargo run -p spot-lab -- plan \
+cargo run -p backcraft-cli -- plan \
   --request requests/plan.json --data-root data
 
-cargo run -p spot-lab -- job \
+cargo run -p backcraft-cli -- job \
   --request requests/job.json --data-root data
 
-cargo run -p spot-lab -- mcp-serve \
+cargo run -p backcraft-cli -- mcp-serve \
   --bind 127.0.0.1 --port 8130 --data-root data
 
-cargo run -p spot-lab -- mcp-selfcheck \
+cargo run -p backcraft-cli -- mcp-selfcheck \
   --url http://127.0.0.1:8130/mcp
 
-cargo run -p spot-lab -- policy-write \
+cargo run -p backcraft-cli -- policy-write \
   --request docs/examples/policy-create-custom.json --data-root data
 
-cargo run -p spot-lab -- policy-query \
+cargo run -p backcraft-cli -- policy-query \
   --request docs/examples/policy-list.json --data-root data
 ```
 
@@ -304,7 +304,7 @@ local `job` submissions and retries retain the process until their current attem
 reaches a terminal state. MCP submissions return durable IDs and are polled with
 the typed job-control tool.
 
-Use `spot-lab call preflight_backtest` or `spot-lab preflight --request spec.json` to
+Use `backcraft call preflight_backtest` or `backcraft preflight --request spec.json` to
 size a proposed run assuming every selected model is eligible. For an independent
 `BACKTEST` job, optional `request.split_at_utc` must be an interior execution-grid
 open. The job keeps one ledger and one terminal accounting step across the split.
@@ -412,7 +412,7 @@ The normal server bind is loopback research use. `--public-no-auth` is reserved 
 an isolated, transient E2E with public, non-sensitive Upbit research data:
 
 ```sh
-cargo run -p spot-lab -- mcp-serve \
+cargo run -p backcraft-cli -- mcp-serve \
   --public-no-auth \
   --bind 0.0.0.0 \
   --data-root /path/to/new-or-marked-isolated-root \
@@ -446,7 +446,7 @@ The implementation defines these fixed ceilings:
 These values describe the source contract. Saturation, shutdown, RSS and public E2E
 claims require executed evidence and remain pending until recorded separately.
 
-Use `storage_maintenance` (via `spot-lab call` or the desktop) with `{"action":"growth"}` to capture storage usage.
+Use `storage_maintenance` (via `backcraft call` or the desktop) with `{"action":"growth"}` to capture storage usage.
 Pass the returned sample as `earlier` in a later growth call against the same
 data root to get signed byte changes and rates in bytes per second. The caller
 keeps the sample. `health_diagnostics` reads WAL counters without checkpointing.
@@ -486,7 +486,7 @@ which covers lifecycle, child runtime, realtime, automation protocols and read
 projections. These native checks use temporary roots and repository fixtures.
 Before publishing a package, `make package` verifies the bundled helper's source,
 lockfile, migrations and restart on a disposable database. The same isolated gate
-can be run with `make verify-helper HELPER=/absolute/path/to/spot-lab`.
+can be run with `make verify-helper HELPER=/absolute/path/to/backcraft`.
 
 Only executed gates are PASS, scoped to the tested source, artifact and platform.
 These checks do not establish deployment, installed-app identity, live-provider

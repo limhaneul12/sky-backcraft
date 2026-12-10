@@ -8,7 +8,7 @@ output via MCP `job_control` (`get`). Read research projections through MCP `res
 `portfolio_summary`/`portfolio_equity`/`portfolio_allocations`/`portfolio_contributions`/
 `regime_timeline`/`regime_summary`.
 
-Not in the public MCP list. Run with `spot-lab call portfolio_backtest --request <file | ->`.
+Not in the public MCP list. Run with `backcraft call portfolio_backtest --request <file | ->`.
 
 ## Action summary
 
@@ -85,14 +85,14 @@ Actual response: `id` `plan-b316c6284031abf77a9f62c5cff73693b232b602706ab049f98a
 ```
 
 ```sh
-spot-lab call portfolio_backtest --request portfolio.json
+backcraft call portfolio_backtest --request portfolio.json
 ```
 
 The response is the job (no wrapper): `{"id":"job-21bd4dcc9aeb9c87453604b0e293e8fbda8b2aab0b5da559f799aa5f813caba8","payload":{"kind":"PORTFOLIO_BACKTEST",...},"attempts":[{"state":{"state":"QUEUED",...}}],...}`.
 
 ```sh
 echo '{"action":"get","job_id":"job-21bd4dcc9aeb9c87453604b0e293e8fbda8b2aab0b5da559f799aa5f813caba8"}' \
-  | spot-lab call job_control --request -
+  | backcraft call job_control --request -
 ```
 
 Terminal state (actual): `{"state":"COMPLETED","output":{"kind":"PORTFOLIO","run_id":"run-00047cfe8f5a0d0a13fc9661608c3dd74a77d2960ab0f95a26c5143dcd4855b0"}}`.
@@ -101,7 +101,7 @@ Terminal state (actual): `{"state":"COMPLETED","output":{"kind":"PORTFOLIO","run
 
 ```sh
 echo '{"action":"get","run_id":"run-00047cfe8f5a0d0a13fc9661608c3dd74a77d2960ab0f95a26c5143dcd4855b0"}' \
-  | spot-lab call portfolio_backtest --request -
+  | backcraft call portfolio_backtest --request -
 ```
 
 Actual response (abridged):
@@ -126,7 +126,7 @@ together. A rejected signal is not a failure but a record of a capital constrain
 
 ```sh
 echo '{"action":"facts","run_id":"run-00047cfe8f5a0d0a13fc9661608c3dd74a77d2960ab0f95a26c5143dcd4855b0","kind":"rejection","offset":0,"limit":2}' \
-  | spot-lab call portfolio_backtest --request -
+  | backcraft call portfolio_backtest --request -
 ```
 
 Actual response: `[{"decision_time":"2026-11-26T02:00:00Z","event_seq":55,"market":"KRW-BTC","reason":"ASSET_WEIGHT_CAP","requested_notional":"3995800.45769997769600000000","side":"BUY","target_weight":"1"}, {...}]`
@@ -147,7 +147,7 @@ history here.
 
 ## When you need more schema
 
-`spot-lab tool-schema portfolio_backtest --action create` (8,502 bytes). Full schema 9,575 bytes.
+`backcraft tool-schema portfolio_backtest --action create` (8,502 bytes). Full schema 9,575 bytes.
 
 ## Safety rules
 

@@ -7,7 +7,7 @@ changed. The response's `reference` (`{policy_id, revision_id, definition_digest
 `policy_selections`, `paper_session_write` `policy_ref`, and `research_suite` templates.
 Query the current head with `policy_query` (`list`/`get`), which is also on MCP.
 
-Not in the public MCP list. Run with `spot-lab call policy_write --request <file | ->`
+Not in the public MCP list. Run with `backcraft call policy_write --request <file | ->`
 (see "Tools run through the CLI" in SKILL.md). The IDs and digests below are values actually received from a throwaway server;
 in your own environment use the values in your responses.
 
@@ -93,7 +93,7 @@ KRW-ETH h1 decisions, KRW-BTC h4 trend filter. Exit rules go first.
 ```
 
 ```sh
-spot-lab call policy_write --request compile.json > compiled.json
+backcraft call policy_write --request compile.json > compiled.json
 ```
 
 Response (`definition` omitted):
@@ -120,7 +120,7 @@ Warnings do not block saving, but most are rule-order mistakes.
 
 ```sh
 python3 -c 'import json,sys; d=json.load(open("compiled.json")); json.dump({"action":"create","request_id":"skill-pw-create-eth-rsi-001","definition":d["definition"]}, sys.stdout)' \
-  | spot-lab call policy_write --request -
+  | backcraft call policy_write --request -
 ```
 
 Response (summary):
@@ -271,11 +271,11 @@ error; `{"code":-32602,"message":...}` means the request did not match the schem
 - `RESOURCE_LIMIT: sweep would produce 400 distinct-candidate upper bound; limit is 32`: `sweep` was
   rejected. `preflight` of the same request returns, with exit code 0, `resource_admissible:false` and the same
   `reject_reason`. Reduce the axes or list candidates explicitly with `tuples`.
-- `spot-lab: CONTRACT_PARSE: ...`: the request file is not JSON (local error before sending to the server).
+- `backcraft: CONTRACT_PARSE: ...`: the request file is not JSON (local error before sending to the server).
 
 ## When you need more schema
 
-`spot-lab tool-schema policy_write --action <name>`. Measured sizes: full 39,712 bytes, `create` 21,753,
+`backcraft tool-schema policy_write --action <name>`. Measured sizes: full 39,712 bytes, `create` 21,753,
 `revise` 21,801, `sweep` 17,312, `preflight` 17,283, `compile_preview` 4,136. Most of the `create`/`revise`
 schema is the canonical AST (`BoolExpr`, `NumericExpr`), so with `compile_preview` you do not need to read it.
 

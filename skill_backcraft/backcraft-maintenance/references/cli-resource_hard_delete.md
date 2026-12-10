@@ -6,7 +6,7 @@ It is rejected if the preview expired (600 s) or the scope changed in between. A
 deleted even with cascade. Handle several with `storage_maintenance`'s `hard_delete_batch` (1~8). Report the result's
 row/file counts and confirm the kept resources are still readable via MCP `result_query`, `dataset_query` etc.
 
-Not in the public MCP list. Run it with `spot-lab call resource_hard_delete --request <file | ->`.
+Not in the public MCP list. Run it with `backcraft call resource_hard_delete --request <file | ->`.
 
 ## Request shape
 
@@ -23,10 +23,10 @@ Not in the public MCP list. Run it with `spot-lab call resource_hard_delete --re
 
 ```sh
 echo '{"kind":"schedule","schedule_id":"schedule-85c2e500a931b7eec444ab19375fd5a679ea2ff1f449baaf5011c63470b9ccc6"}' \
-  | spot-lab call resource_delete_preview --request - > preview.json
+  | backcraft call resource_delete_preview --request - > preview.json
 # After showing preview.json's cascade/blockers to the user and getting approval:
 python3 -c 'import json,sys; json.dump({"preview": json.load(open("preview.json")), "cascade": False}, sys.stdout)' \
-  | spot-lab call resource_hard_delete --request -
+  | backcraft call resource_hard_delete --request -
 ```
 
 Actual response:
@@ -74,7 +74,7 @@ If approval and execution may be far apart, get the preview right before executi
 
 ## When you need more schema
 
-`spot-lab tool-schema resource_hard_delete` (6,663 bytes; it has no tagged variants, so `--action` is refused).
+`backcraft tool-schema resource_hard_delete` (6,663 bytes; it has no tagged variants, so `--action` is refused).
 
 ## Safety rules
 

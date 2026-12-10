@@ -146,7 +146,7 @@ job ID 방식을 유지합니다. Quick Tunnel처럼 SSE를 지원하지 않는 
 확인은 별도로 선택 실행합니다. 이 명령은 임시 DB와 공개 조회만 사용합니다.
 
 ```sh
-cargo test -p spot-lab --test realtime_public_smoke -- --ignored --nocapture
+cargo test -p backcraft-cli --test realtime_public_smoke -- --ignored --nocapture
 ```
 
 실행한 검증과 설치된 앱의 동작 증거는 별도로 기록해야 합니다. 소스 구현이나 로컬

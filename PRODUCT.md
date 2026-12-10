@@ -4,7 +4,7 @@
 
 ## Platform
 
-macOS desktop and menu bar workstation built with **Tauri v2** (`desktop/src-tauri`) and **React 19 / TypeScript** (`desktop/ui`), communicating over an isolated loopback `--desktop-port` listener with the bundled single-authority Rust `spot-lab` backend.
+macOS desktop and menu bar workstation built with **Tauri v2** (`desktop/src-tauri`) and **React 19 / TypeScript** (`desktop/ui`), communicating over an isolated loopback `--desktop-port` listener with the bundled single-authority Rust `backcraft` backend.
 
 ## Users
 
@@ -53,6 +53,6 @@ Sky Backcraft separates **agentic authoring/execution** from **human observation
 
 ## Stack and Ownership
 
-- **Desktop Host (`desktop/src-tauri`)**: Standalone Tauri v2 Rust workspace (`SkyBackcraft` binary) owning `spot-lab` and `cloudflared` child-process lifecycles (`SIGTERM` graceful shutdown), ephemeral loopback `--desktop-port` bootstrap, memory-only 64-hex `SERVICE_DESKTOP_ACCESS_TOKEN` and `BACKCRAFT_OAUTH_OWNER_CODE`, `0600` `config.json`, 2 MiB rotating logs, menu-bar tray integration, and headless `--self-test` verification.
+- **Desktop Host (`desktop/src-tauri`)**: Standalone Tauri v2 Rust workspace (`SkyBackcraft` binary) owning `backcraft` and `cloudflared` child-process lifecycles (`SIGTERM` graceful shutdown), ephemeral loopback `--desktop-port` bootstrap, memory-only 64-hex `SERVICE_DESKTOP_ACCESS_TOKEN` and `BACKCRAFT_OAUTH_OWNER_CODE`, `0600` `config.json`, 2 MiB rotating logs, menu-bar tray integration, and headless `--self-test` verification.
 - **Desktop Frontend (`desktop/ui`)**: React 19 + TypeScript + Vite + Tailwind CSS + `lightweight-charts` + `@tanstack/react-query` / `@tanstack/react-virtual` + `decimal.js` communicating over authenticated loopback `/desktop/mcp`, `/desktop/ui/*`, and `/desktop/realtime/events` SSE.
-- **Backend Authority (`crates/lab`, wire contracts in `crates/backcraft-contracts`, public market data in `crates/backcraft-market`, simulation and policy evaluation in `crates/backcraft-engine`, frozen-input research and portfolio simulation in `crates/backcraft-research`, reviews, exports, export replay and accounting verification in `crates/backcraft-reporting`, paper sessions and their checkpoints in `crates/backcraft-paper`)**: Rust `spot-lab` remains the single authority for MCP tools, SQLite storage (2-tier priority `DatabaseOwner`, `PRAGMA synchronous = FULL`), Upbit public/private WebSocket + REST clients, causal backtest/paper/live engines, control receipts, and independent verification.
+- **Backend Authority (`crates/backcraft-cli`, wire contracts in `crates/backcraft-contracts`, public market data in `crates/backcraft-market`, simulation and policy evaluation in `crates/backcraft-engine`, frozen-input research and portfolio simulation in `crates/backcraft-research`, reviews, exports, export replay and accounting verification in `crates/backcraft-reporting`, paper sessions and their checkpoints in `crates/backcraft-paper`)**: Rust `backcraft` remains the single authority for MCP tools, SQLite storage (2-tier priority `DatabaseOwner`, `PRAGMA synchronous = FULL`), Upbit public/private WebSocket + REST clients, causal backtest/paper/live engines, control receipts, and independent verification.

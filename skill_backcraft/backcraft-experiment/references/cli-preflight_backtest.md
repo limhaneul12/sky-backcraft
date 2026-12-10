@@ -5,8 +5,8 @@ calculation that reads or writes no datasets, policies, plans or jobs (read-only
 dataset or policy references actually exist. Use it to gauge size before planning; if it passes, submit the same `spec`
 to `plan_backtest` (`cli-plan_backtest.md`).
 
-Not in the public MCP list. Run with `spot-lab call preflight_backtest --request <file | ->`.
-An offline command doing the same calculation also exists: `spot-lab preflight --request <spec.json>`. It
+Not in the public MCP list. Run with `backcraft call preflight_backtest --request <file | ->`.
+An offline command doing the same calculation also exists: `backcraft preflight --request <spec.json>`. It
 does not open the data root, so it can be used even while a server is running.
 
 ## Request shape
@@ -19,7 +19,7 @@ complete example, use the `spec` part of `cli-plan_backtest.md` as is.
 Save only the `spec` object of the `cli-plan_backtest.md` example as `spec.json`.
 
 ```sh
-spot-lab call preflight_backtest --request spec.json --pretty
+backcraft call preflight_backtest --request spec.json --pretty
 ```
 
 Actual response:
@@ -55,7 +55,7 @@ Widening `markets` to `["KRW-BTC","KRW-ETH"]` in the same spec actually gave `mo
 ## Same calculation without a server
 
 ```sh
-spot-lab preflight --request spec.json
+backcraft preflight --request spec.json
 ```
 
 It does not open the data root, so it works with no server and also while a server owns the root. The actual output
@@ -81,7 +81,7 @@ into independent runs restarts each run's cash and policy state (`segment_mode_g
 
 If the event limit is exceeded at the plan or execution stage, the error body's `hint.minimal_fix_hint` ends with the
 following sentence (text from the source; this path was not reproduced directly while writing this document):
-`validate sizing with \`preflight_backtest\` (\`spot-lab call preflight_backtest\` on the server's machine or from the desktop app) before submitting.`
+`validate sizing with \`preflight_backtest\` (\`backcraft call preflight_backtest\` on the server's machine or from the desktop app) before submitting.`
 It means even MCP-only agents should run this tool via the CLI.
 
 ## Common errors
@@ -94,4 +94,4 @@ It means even MCP-only agents should run this tool via the CLI.
 
 ## When you need more schema
 
-`spot-lab tool-schema preflight_backtest` (14,900 bytes). This tool has no action.
+`backcraft tool-schema preflight_backtest` (14,900 bytes). This tool has no action.
