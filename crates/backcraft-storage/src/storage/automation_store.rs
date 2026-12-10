@@ -7359,7 +7359,10 @@ fn load_view_with_policy(
                 )
                 .ok()
                 .map(|bar| bar.candle.close);
-                Some(episode.protection(risk.hard_stop_loss_bps, mark)?)
+                let mut protection = episode.protection(risk.hard_stop_loss_bps, mark)?;
+                // No stop is evaluated unless the session is running.
+                protection.protection_active &= state == AutomationSessionState::Running;
+                Some(protection)
             }
             Err(LabError::Conflict(_)) => None,
             Err(error) => return Err(error),

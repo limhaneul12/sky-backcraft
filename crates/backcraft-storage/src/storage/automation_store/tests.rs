@@ -1086,6 +1086,10 @@ fn debrief_equity_reads_exact_opening_and_ignores_later_fills() -> Result<(), La
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one ledger scenario read at each stage"
+)]
 fn protection_uses_opening_decision_mark_without_arming_user_inventory() -> Result<(), LabError> {
     let now = UtcTimestamp::parse_rfc3339("2026-10-14T01:00:00Z")?;
     let market = MarketId::parse_upbit("KRW-BTC")?;
@@ -1165,6 +1169,37 @@ fn protection_uses_opening_decision_mark_without_arming_user_inventory() -> Resu
                 (strategy_qty, user_qty),
                 (Some(Decimal::ONE), Some(Decimal::ZERO))
             );
+
+            store
+                .connection
+                .execute(
+                    "UPDATE automation_sessions SET risk_json=json_set(risk_json,'$.hard_stop_loss_bps',500) WHERE session_id=?1",
+                    [session.as_str()],
+                )
+                .map_err(sql_error)?;
+            let view = |store: &Store| store.automation_get_session(session, observed_at);
+            let armed = view(store)?.protection.expect("running protection");
+            assert!(armed.protection_active);
+            store
+                .connection
+                .execute(
+                    "UPDATE automation_sessions SET state='PAUSED' WHERE session_id=?1",
+                    [session.as_str()],
+                )
+                .map_err(sql_error)?;
+            let paused = view(store)?.protection.expect("paused protection");
+            assert!(!paused.protection_active);
+            assert_eq!(
+                paused.stop_loss_trigger_price,
+                armed.stop_loss_trigger_price
+            );
+            store
+                .connection
+                .execute(
+                    "UPDATE automation_sessions SET state='RUNNING' WHERE session_id=?1",
+                    [session.as_str()],
+                )
+                .map_err(sql_error)?;
             Ok(())
         },
     )
