@@ -565,22 +565,7 @@ impl Store {
             return Err(RefusalReasonCode::EmergencyNotLatched
                 .blocked("the emergency latch is not set; there is nothing to clear"));
         };
-        let unresolved: bool = transaction
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM automation_orders \
-                   WHERE state NOT IN ('FILLED','CANCELLED','REJECTED')) \
-                 OR EXISTS(SELECT 1 FROM automation_risk_reservations WHERE state='ACTIVE') \
-                 OR EXISTS(SELECT 1 FROM automation_intents WHERE state='PENDING')",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(sql_error)?;
-        if unresolved {
-            return Err(RefusalReasonCode::OpenOrReservedOrders.conflict(
-                "an own order is unresolved in the ledger, reserved, or an order intent is \
-                 pending; resolve it before clearing the emergency latch",
-            ));
-        }
+        refuse_unresolved_own_orders(&transaction)?;
         let sequence = current
             .sequence
             .checked_add(1)
@@ -609,19 +594,7 @@ impl Store {
                 "trading control state changed during compare-and-swap".into(),
             ));
         }
-        let live = read_live_order_control_snapshot(&transaction)?;
-        let live_order_sequence = live.sequence.checked_add(1).ok_or_else(|| {
-            LabError::ResourceLimit("live-order control sequence exhausted".into())
-        })?;
-        update_live_order_control_state(
-            &transaction,
-            &live.boot_epoch,
-            live_order_sequence,
-            false,
-            live.available,
-            observed_at_utc,
-            live.sequence,
-        )?;
+        let live_order_sequence = turn_live_order_sending_off(&transaction, observed_at_utc)?;
         let receipt = EmergencyStopClearReceipt {
             request_id: request_id.to_owned(),
             expected_sequence,
@@ -736,6 +709,51 @@ fn read_receipt(
                 "stored trading control receipt is invalid JSON: {error}"
             ))
         })
+}
+
+/// Refuse an emergency clear while any own order is unresolved in the
+/// ledger, a risk reservation is active or an order intent is pending.
+fn refuse_unresolved_own_orders(connection: &Connection) -> Result<(), LabError> {
+    let unresolved: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM automation_orders \
+               WHERE state NOT IN ('FILLED','CANCELLED','REJECTED')) \
+             OR EXISTS(SELECT 1 FROM automation_risk_reservations WHERE state='ACTIVE') \
+             OR EXISTS(SELECT 1 FROM automation_intents WHERE state='PENDING')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(sql_error)?;
+    if unresolved {
+        return Err(RefusalReasonCode::OpenOrReservedOrders.conflict(
+            "an own order is unresolved in the ledger, reserved, or an order intent is \
+             pending; resolve it before clearing the emergency latch",
+        ));
+    }
+    Ok(())
+}
+
+/// Turn live order sending OFF and advance its sequence, so an enable
+/// prepared before is stale. Returns the new sequence.
+fn turn_live_order_sending_off(
+    transaction: &Transaction<'_>,
+    at_utc: &str,
+) -> Result<u64, LabError> {
+    let live = read_live_order_control_snapshot(transaction)?;
+    let sequence = live
+        .sequence
+        .checked_add(1)
+        .ok_or_else(|| LabError::ResourceLimit("live-order control sequence exhausted".into()))?;
+    update_live_order_control_state(
+        transaction,
+        &live.boot_epoch,
+        sequence,
+        false,
+        live.available,
+        at_utc,
+        live.sequence,
+    )?;
+    Ok(sequence)
 }
 
 fn read_emergency_clear(

@@ -395,3 +395,185 @@ fn isolated_mock_control_exercises_approval_and_transitions()
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
+
+fn refusal_code<T>(
+    result: Result<T, crate::contracts::LabError>,
+) -> Option<crate::contracts::RefusalReasonCode> {
+    result
+        .err()
+        .and_then(|error| error.actionable_hint().reason_code)
+}
+
+/// The operator clears a latched emergency stop: refused while not latched or
+/// on a stale sequence; cleared, trading stays PAUSED with admission blocked
+/// and live sending OFF, with a durable receipt; a restart keeps it so; a new
+/// emergency stop latches again.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one journey covers the clear's refusals, effect, restart and re-latch"
+)]
+fn an_operator_clear_leaves_trading_paused_with_sending_off_across_a_restart()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::contracts::RefusalReasonCode;
+    use crate::control_services::{
+        ApprovalEvidence, LiveOrderControlService, OperatorApprovalIssuer,
+    };
+    use backcraft_upbit::upbit::control::EmergencyStopClearRequest;
+    use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
+    use backcraft_upbit::upbit::live_order_control::{
+        LiveOrderControlAction, LiveOrderControlRequest, LiveOrderSendGate,
+    };
+    let approval = || {
+        OperatorApprovalIssuer::claim().map(|issuer| issuer.approve(ApprovalEvidence::DesktopGate))
+    };
+    let clear = |request_id: &str, expected_sequence: u64| EmergencyStopClearRequest {
+        request_id: request_id.into(),
+        expected_sequence,
+        reason: "venue checked by hand".into(),
+    };
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "spot-lab-control-clear-{}-{nonce}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&root)?;
+    let owner = backcraft_storage::storage::owner::DatabaseOwner::open_with_live_order_control(
+        root.clone(),
+        true,
+    )?;
+    let (gate, gate_control) = LiveOrderSendGate::new_disabled();
+    let gate_control = std::sync::Arc::new(gate_control);
+    let live_orders = LiveOrderControlService::new(
+        owner.handle(),
+        LiveExecutionPolicy::OperatorEnabled,
+        Some(std::sync::Arc::clone(&gate_control)),
+        ExchangeReadMode::Mock,
+    );
+    let (risk, risk_control) = RiskGuard::new(RiskConfig::default());
+    let service = TradingControlService::isolated_mock_enabled(
+        owner.handle(),
+        std::sync::Arc::new(risk_control),
+        "trusted-test-approval".into(),
+    )
+    .with_live_order_send_control(std::sync::Arc::clone(&gate_control));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        service
+            .execute(control_request(
+                TradingControlAction::Start,
+                "clear-start",
+                0,
+                Some("trusted-test-approval"),
+            ))
+            .await?;
+        assert_eq!(
+            refusal_code(
+                service
+                    .clear_emergency_stop(clear("clear-unlatched", 1), approval()?)
+                    .await
+            ),
+            Some(RefusalReasonCode::EmergencyNotLatched)
+        );
+        let latched = service
+            .execute(control_request(
+                TradingControlAction::EmergencyStop,
+                "clear-emergency",
+                1,
+                None,
+            ))
+            .await?;
+        assert!(latched.emergency_latched && risk.is_emergency_stopped());
+        let status = live_orders
+            .execute(LiveOrderControlRequest {
+                action: LiveOrderControlAction::Status,
+                request_id: None,
+                expected_sequence: None,
+                expected_epoch: None,
+                confirmation: None,
+            })
+            .await?;
+        let enabled = live_orders
+            .execute(LiveOrderControlRequest {
+                action: LiveOrderControlAction::Enable,
+                request_id: Some("clear-send-enable".into()),
+                expected_sequence: Some(status.sequence),
+                expected_epoch: Some(status.boot_epoch),
+                confirmation: Some("ENABLE_LIVE_ORDER_SENDING".into()),
+            })
+            .await?;
+        assert!(enabled.live_trading_enabled && gate.is_enabled());
+
+        assert_eq!(
+            refusal_code(
+                service
+                    .clear_emergency_stop(clear("clear-stale", 1), approval()?)
+                    .await
+            ),
+            Some(RefusalReasonCode::TradingControlSequenceConflict)
+        );
+        assert!(risk.is_emergency_stopped() && gate.is_enabled());
+
+        let cleared = service
+            .clear_emergency_stop(clear("clear-latch", latched.sequence), approval()?)
+            .await?;
+        assert!(!cleared.replayed);
+        assert_eq!(cleared.status.state, TradingControlState::Paused);
+        assert!(cleared.status.order_admission_blocked && !cleared.status.emergency_latched);
+        assert_eq!(cleared.receipt.reason, "venue checked by hand");
+        assert_eq!(cleared.receipt.approval_evidence, "OPERATOR_APPROVAL");
+        assert!(!risk.is_emergency_stopped());
+        assert!(risk.with_order_admission(|| Ok(())).is_err());
+        assert!(!gate.is_enabled());
+        let durable_send = owner
+            .handle()
+            .call("clear-send-readback", |store| {
+                store.live_order_control_snapshot()
+            })
+            .await?;
+        assert!(!durable_send.live_trading_enabled);
+
+        let replayed = service
+            .clear_emergency_stop(clear("clear-latch", latched.sequence), approval()?)
+            .await?;
+        assert!(replayed.replayed);
+        assert_eq!(replayed.receipt, cleared.receipt);
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })?;
+    owner.shutdown()?;
+
+    let reopened = backcraft_storage::storage::owner::DatabaseOwner::open(root.clone())?;
+    let (reopened_risk, reopened_risk_control) = RiskGuard::new(RiskConfig::default());
+    let reopened_service = TradingControlService::isolated_mock_enabled(
+        reopened.handle(),
+        std::sync::Arc::new(reopened_risk_control),
+        "trusted-test-approval".into(),
+    );
+    runtime.block_on(async {
+        reopened_service.synchronize_from_storage().await?;
+        let status = reopened_service.execute(control_status_request()).await?;
+        assert_eq!(status.state, TradingControlState::Paused);
+        assert!(status.order_admission_blocked && !status.emergency_latched);
+        assert!(!reopened_risk.is_emergency_stopped());
+        assert!(reopened_risk.with_order_admission(|| Ok(())).is_err());
+
+        let again = reopened_service
+            .execute(control_request(
+                TradingControlAction::EmergencyStop,
+                "clear-emergency-again",
+                status.sequence,
+                None,
+            ))
+            .await?;
+        assert_eq!(again.state, TradingControlState::EmergencyStopActive);
+        assert!(again.emergency_latched && reopened_risk.is_emergency_stopped());
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })?;
+    reopened.shutdown()?;
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
