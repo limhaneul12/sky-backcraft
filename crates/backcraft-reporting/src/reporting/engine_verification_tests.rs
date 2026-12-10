@@ -1136,3 +1136,63 @@ fn a_rule_exit_is_named_in_new_exports_and_older_exports_still_verify() {
         .expect("an earlier v4 export still verifies");
     std::fs::remove_dir_all(root).expect("remove temp export");
 }
+
+#[test]
+fn stop_before_the_last_bar_then_same_instant_reentry_passes_verify_run() {
+    use backcraft_contracts::{IntrabarPathPolicy, PositionProtectionPolicy, ValidationStatus};
+
+    // h1 bars, buy-and-hold, hard stop 500 bp (entry 100 -> trigger 95).
+    // bar0 enters at 100; bar1 trades down to 90, so the stop fills at 95 and
+    // is accounted at bar1 close (02:00). The 02:00 decision re-enters and the
+    // re-entry fills at bar2 open (also 02:00).
+    let (mut plan, mut dataset, admission, run_id, _) = buy_and_hold_fixture();
+    plan.spec.range =
+        UtcRange::new(time("2025-01-02T00:00:00Z"), time("2025-01-02T03:00:00Z")).expect("range");
+    plan.spec.market_rules.valid_range = plan.spec.range;
+    plan.spec.protection = Some(PositionProtectionPolicy {
+        hard_stop_loss_bps: Some(500),
+        take_profit_bps: None,
+        trailing_stop_bps: None,
+        intrabar_path: IntrabarPathPolicy::PessimisticFirst,
+    });
+    dataset.observations = vec![
+        ohlc_observation("prior", "2025-01-01T23:00:00Z", "100", "100", "100", "100"),
+        ohlc_observation("bar0", "2025-01-02T00:00:00Z", "100", "101", "99", "100"),
+        ohlc_observation("bar1", "2025-01-02T01:00:00Z", "100", "100", "90", "92"),
+        ohlc_observation("bar2", "2025-01-02T02:00:00Z", "92", "93", "91", "92"),
+    ];
+    dataset.manifest.request.range = plan.spec.range;
+    dataset.manifest.request.warmup_bars = 1;
+    dataset.manifest.coverage =
+        UtcRange::new(time("2025-01-01T23:00:00Z"), time("2025-01-02T03:00:00Z"))
+            .expect("coverage");
+    finalize_canonical_dataset(&mut dataset, "stop-then-reentry");
+    plan.spec.dataset_ids = vec![dataset.manifest.id.clone()];
+    plan.dataset_digests = vec![(
+        dataset.manifest.id.clone(),
+        dataset.manifest.semantic_digest.clone(),
+    )];
+    refresh_plan_digests(&mut plan);
+
+    let ledger = run_model(
+        &plan,
+        std::slice::from_ref(&dataset),
+        None,
+        &run_id,
+        &admission,
+        1,
+        &|| false,
+    )
+    .expect("stop and re-entry backtest succeeds");
+    let sides: Vec<Side> = ledger.fills.iter().map(|fill| fill.side).collect();
+    assert_eq!(sides, vec![Side::Buy, Side::Sell, Side::Buy]);
+
+    let bundle = build_verified_bundle(plan, dataset, ledger, run_id);
+    let report = crate::reporting::verify_run(&bundle);
+    assert_eq!(
+        report.status,
+        ValidationStatus::Pass,
+        "verify_run failed: {:?}",
+        report.findings
+    );
+}

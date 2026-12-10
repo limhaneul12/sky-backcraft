@@ -1597,7 +1597,16 @@ impl<'a> Verifier<'a> {
         }
         if signal_time_sequences
             .range((fill_time, 0, "")..(fill_time, fill.context.event_seq, ""))
-            .any(|(_, _, candidate_id)| *candidate_id != signal.signal_id.as_str())
+            .any(|(_, candidate_seq, candidate_id)| {
+                // A protection exit decided at this instant before this fill's
+                // own decision cannot see this fill; its own fill is held to
+                // this rule separately.
+                let earlier_protection_exit = *candidate_seq < signal.context.event_seq
+                    && signals
+                        .get(candidate_id)
+                        .is_some_and(|candidate| is_protection_signal(candidate));
+                *candidate_id != signal.signal_id.as_str() && !earlier_protection_exit
+            })
         {
             self.finding(format!(
                 "{} fill {} does not precede a same-time later decision",
