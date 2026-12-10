@@ -435,15 +435,26 @@ fn live_service(
     venue_state: Arc<Mutex<SyntheticVenueState>>,
     risk_guard: backcraft_upbit::upbit::risk::RiskGuard,
 ) -> TestResult<JobService> {
+    live_service_with_upbit(
+        database,
+        root,
+        venue_state,
+        risk_guard,
+        backcraft_market::market_data::UpbitClient::synthetic_local("http://127.0.0.1:1")?,
+    )
+}
+
+/// As [`live_service`], with `upbit` serving public candles.
+fn live_service_with_upbit(
+    database: DatabaseHandle,
+    root: PathBuf,
+    venue_state: Arc<Mutex<SyntheticVenueState>>,
+    risk_guard: backcraft_upbit::upbit::risk::RiskGuard,
+    upbit: backcraft_market::market_data::UpbitClient,
+) -> TestResult<JobService> {
     let mock_venue = crate::jobs::mock_venue::PersistentMockVenue::new(database.clone());
     let adapter: Arc<dyn VenueAdapter> = Arc::new(SyntheticLiveVenue::new(venue_state));
-    let mut service = make_service_with_live_override(
-        database,
-        backcraft_market::market_data::UpbitClient::synthetic_local("http://127.0.0.1:1")?,
-        mock_venue,
-        root,
-        adapter,
-    );
+    let mut service = make_service_with_live_override(database, upbit, mock_venue, root, adapter);
     let inner =
         Arc::get_mut(&mut service.inner).expect("test service is unique before its first clone");
     inner.automation_live_venue = UpbitPrivateClient::loopback_fixture(
@@ -726,13 +737,30 @@ async fn start_live_session_fixture_for_account(
     started_at: UtcTimestamp,
     account_identity: &str,
 ) -> TestResult<(AutomationSessionId, AutomationSessionWrite)> {
+    start_live_session_fixture_with_risk(
+        database,
+        policy,
+        started_at,
+        account_identity,
+        live_risk()?,
+    )
+    .await
+}
+
+async fn start_live_session_fixture_with_risk(
+    database: &DatabaseHandle,
+    policy: &FrozenPolicyRevision,
+    started_at: UtcTimestamp,
+    account_identity: &str,
+    risk: crate::contracts::AutomationRiskPolicy,
+) -> TestResult<(AutomationSessionId, AutomationSessionWrite)> {
     let start = AutomationSessionWrite::Start {
         request_id: RequestId::new("synthetic-live-session-start")?,
         policy_ref: policy.reference.clone(),
         market: MarketId::parse_upbit(MARKET)?,
         decision_interval: CandleInterval::M1,
         mode: AutomationSessionMode::Live,
-        risk: live_risk()?,
+        risk,
     };
     let start_for_begin = start.clone();
     let start_for_write = start.clone();
@@ -3262,6 +3290,213 @@ async fn an_account_read_tolerates_only_a_transient_order_readback_failure() -> 
         AutomationSessionState::Running
     );
     fixture.finish()
+}
+
+/// A genuine external sale of the coin while our own buy is still in flight
+/// is not taken for our fill: it fences once the order is reconciled.
+#[tokio::test]
+async fn external_coin_sale_during_an_open_own_order_fences_after_the_order_is_reconciled()
+-> TestResult {
+    let fixture = live_order_in_flight().await?;
+    // The first readback books half the order; it stays in flight.
+    let partial = fixture
+        .service
+        .process_due_automation_sessions(UtcTimestamp::now())
+        .await;
+    let ledger = read_ledger(&fixture.service, &fixture.session_id).await?;
+    assert_eq!(
+        ledger["orders"][0]["state"], "PARTIALLY_FILLED",
+        "{partial:?}"
+    );
+    {
+        let mut state = fixture
+            .venue_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sold = state.base_free / Decimal::from(2);
+        state.base_free -= sold;
+        state.quote_free += Decimal::from(1_000);
+    }
+    // In flight: the differing read is not judged; its readback books the
+    // rest of the order. The fresh read after it is judged only once no own
+    // effect is newer than its request.
+    let read = fixture
+        .service
+        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+        .await;
+    let ledger = read_ledger(&fixture.service, &fixture.session_id).await?;
+    assert_eq!(ledger["orders"][0]["state"], "FILLED", "{read:?}");
+    if read.is_ok() {
+        assert_eq!(
+            fixture.session().await?.state,
+            AutomationSessionState::Running
+        );
+        past_the_recorded_second().await;
+        let read = fixture
+            .service
+            .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+            .await;
+        assert!(is_flow_fence(&read), "{read:?}");
+    } else {
+        assert!(is_flow_fence(&read), "{read:?}");
+    }
+    let fenced = fixture.session().await?;
+    assert_eq!(fenced.state, AutomationSessionState::NeedsReconciliation);
+    assert_eq!(fenced.recovery_reason.as_deref(), Some(FLOW_FENCE));
+    fixture.finish()
+}
+
+/// One served M1 candle at `close` whose low and close are `low`.
+fn candle_json(close: UtcTimestamp, low: i64) -> serde_json::Value {
+    let open = close.0 - chrono::Duration::minutes(1);
+    serde_json::json!({
+        "market": MARKET,
+        "candle_date_time_utc": open.format("%Y-%m-%dT%H:%M:%S").to_string(),
+        "opening_price": 10000,
+        "high_price": 10000,
+        "low_price": low,
+        "trade_price": low,
+        "candle_acc_trade_volume": 1,
+        "candle_acc_trade_price": 10000
+    })
+}
+
+/// An own order that turns terminal in a tick makes that tick's decision
+/// read not comparable (requested in the fill's recorded second), so the
+/// bar's position read fails and the bar is not decided. The next pass
+/// redoes the bar, and a hard-stop breach in it is still acted on.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one LIVE journey from entry fill through a skipped bar to its redone stop exit"
+)]
+async fn a_bar_skipped_after_an_own_fill_in_the_same_second_is_redone_and_its_stop_acted_on()
+-> TestResult {
+    use axum::http::StatusCode;
+
+    let root = TestRoot::new()?;
+    let owner = DatabaseOwner::open(root.0.clone())?;
+    let database = owner.handle();
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
+        backcraft_upbit::upbit::risk::RiskConfig::default(),
+    );
+    let control = start_live_control(database.clone(), Arc::new(risk_guard_control)).await?;
+    // The entry fills during the stop bar, which closes at the next minute:
+    // leave room for the entry to fill before that boundary.
+    if UtcTimestamp::now().0.timestamp().rem_euclid(60) > 45 {
+        tokio::time::sleep(std::time::Duration::from_secs(16)).await;
+    }
+    let entry_close = first_post_start_close(UtcTimestamp::now()).1;
+    let stop_close = UtcTimestamp(entry_close.0 + chrono::Duration::minutes(1));
+    let started_at = UtcTimestamp(entry_close.0 - chrono::Duration::seconds(30));
+    // Newest first, as Upbit serves it: the bar after the entry trades
+    // through the 9,700 stop of a 10,000 entry.
+    let candles = serde_json::json!([
+        candle_json(stop_close, 9_000),
+        candle_json(entry_close, 10_000)
+    ])
+    .to_string();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let app = axum::Router::new().fallback(move || {
+        let body = candles.clone();
+        async move {
+            (
+                StatusCode::OK,
+                [("Remaining-Req", "group=candle; min=1800; sec=59")],
+                body,
+            )
+        }
+    });
+    let (stop_http, stopped_http) = tokio::sync::oneshot::channel();
+    let http_server = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = stopped_http.await;
+            })
+            .await
+    });
+    let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
+    let service = live_service_with_upbit(
+        database.clone(),
+        root.0.clone(),
+        venue_state.clone(),
+        risk_guard,
+        backcraft_market::market_data::UpbitClient::synthetic_local(&format!("http://{address}"))?,
+    )?;
+    let policy = create_policy(&database, started_at).await?;
+    let mut risk = live_risk()?;
+    risk.hard_stop_loss_bps = Some(300);
+    let (session_id, _) =
+        start_live_session_fixture_with_risk(&database, &policy, started_at, LIVE_ACCOUNT_ID, risk)
+            .await?;
+    service
+        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+        .await?;
+    seed_causal_live_buy(&database, &policy, &session_id, entry_close).await?;
+    let entry_cursor = read_session(&service, &session_id)
+        .await?
+        .last_finalized_candle_at;
+
+    // Send the entry, then the first readback books half of it.
+    for _ in 0..2 {
+        let _ = service
+            .process_due_automation_sessions(UtcTimestamp::now())
+            .await;
+    }
+    assert_eq!(venue_state_counts(&venue_state), (1, 1));
+
+    // Once the stop bar has closed, early in a second, the readback books
+    // the rest: the order is FILLED and this tick's account reads are
+    // requested in the fill's second.
+    let until_stop_close = (stop_close.0 - UtcTimestamp::now().0)
+        .to_std()
+        .unwrap_or_default();
+    tokio::time::sleep(until_stop_close).await;
+    past_the_recorded_second().await;
+    let skipped = service
+        .process_due_automation_sessions(UtcTimestamp::now())
+        .await;
+    let ledger = read_ledger(&service, &session_id).await?;
+    assert_eq!(ledger["orders"][0]["state"], "FILLED", "{skipped:?}");
+    let waiting = read_session(&service, &session_id).await?;
+    assert_eq!(waiting.state, AutomationSessionState::Running);
+    assert_eq!(
+        waiting.last_finalized_candle_at, entry_cursor,
+        "the bar waits for a comparable account read"
+    );
+
+    // The next pass reads comparably, redoes the bar and acts on the stop.
+    past_the_recorded_second().await;
+    let redone = service
+        .process_due_automation_sessions(UtcTimestamp::now())
+        .await;
+    let session = read_session(&service, &session_id).await?;
+    assert_eq!(
+        session.last_finalized_candle_at,
+        Some(stop_close),
+        "{redone:?}"
+    );
+    let session_for_read = session_id.clone();
+    let intents = database
+        .call("test_read_skipped_bar_intents", move |store| {
+            store.automation_test_intent_outcomes(&session_for_read)
+        })
+        .await?;
+    let (action, _, evaluation, _) = intents.last().ok_or("the redone bar was decided")?;
+    assert_eq!(action, "SELL", "{intents:?}");
+    assert!(
+        evaluation["hard_stop_loss_breached"].is_object(),
+        "{evaluation}"
+    );
+
+    let _ = stop_http.send(());
+    http_server.await??;
+    drop(service);
+    drop(control);
+    owner.shutdown()?;
+    drop(root);
+    Ok(())
 }
 
 #[tokio::test]
