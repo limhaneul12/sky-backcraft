@@ -620,6 +620,9 @@ describe('cancelCopy.ts & labels.ts — strict capabilities.can_cancel_order gat
     expect(labelOfSessionMode('LIVE', false)).toBe('LIVE · 전송 OFF');
     expect(labelOfSessionMode('LIVE', true)).toBe('LIVE · 전송 ON');
     expect(labelOfOrderState('SUBMITTED_UNKNOWN')).toBe('전송 미확정');
+    // A filled market buy is reported as cancelled by the venue.
+    expect(labelOfOrderState('CANCELLED', '0.00027015')).toBe('체결 · 잔량 취소');
+    expect(labelOfOrderState('CANCELLED', '0.00000000')).toBe('취소됨');
     expect(labelOfOrderSide('BID')).toBe('매수');
     expect(labelOfOrderSide('ASK')).toBe('매도');
     expect(labelOfRole('ENTRY_QUOTA')).toBe('진입 한도');

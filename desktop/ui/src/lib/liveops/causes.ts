@@ -192,8 +192,9 @@ const RULES: readonly Rule[] = [
     key: 'data',
     rank: 5,
     match: (code) =>
-      code.startsWith('FINALIZED_FEED_NOT_FRESH') || code === 'DATA_NOT_READY' || code === 'DATA_BLOCKED_OR_STALE',
-    examples: ['FINALIZED_FEED_NOT_FRESH:Stale', 'DATA_NOT_READY', 'DATA_BLOCKED_OR_STALE'],
+      code.startsWith('FINALIZED_FEED_NOT_FRESH') ||
+      ['LIVE_ACTIVATION_FEED_NOT_FRESH', 'DATA_NOT_READY', 'DATA_BLOCKED_OR_STALE'].includes(code),
+    examples: ['FINALIZED_FEED_NOT_FRESH:Stale', 'LIVE_ACTIVATION_FEED_NOT_FRESH', 'DATA_NOT_READY', 'DATA_BLOCKED_OR_STALE'],
     remedy: () => remedy('wait-server', '시세 연결과 확정 봉이 갱신되면 풀립니다'),
   },
   {

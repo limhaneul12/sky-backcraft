@@ -42,7 +42,7 @@ function OrderRecords({
                   </button>
                 </td>
                 <td className="px-2">{labelOfOrderSide(record.side)}</td>
-                <td className="px-2">{labelOfOrderState(record.state)}</td>
+                <td className="px-2">{labelOfOrderState(record.state, record.executed_volume)}</td>
                 <td className="px-2 text-right whitespace-nowrap">
                   <MoneyValue value={record.price} />
                 </td>

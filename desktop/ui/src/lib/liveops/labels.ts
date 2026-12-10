@@ -71,7 +71,9 @@ export function labelOfSessionMode(
   return 'LIVE · 전송 미확인';
 }
 
-export function labelOfOrderState(state: AutomationOrderState | string): string {
+export function labelOfOrderState(state: AutomationOrderState | string, executedVolume?: string | null): string {
+  // A filled market buy comes back from the venue as `cancel`: only the unspent remainder was cancelled.
+  if ((state === 'CANCELLED' || state === 'cancel') && /[1-9]/.test(executedVolume ?? '')) return '체결 · 잔량 취소';
   switch (state) {
     case 'RESERVED':
       return '예약됨';
@@ -259,7 +261,7 @@ export function labelOfConditionTraceCapture(capture: string | null | undefined)
 
 /** The Korean label of a backend block code, or `null` when this build does not know the code. */
 export function knownBlockCodeLabel(code: string): string | null {
-  if (code.startsWith('FINALIZED_FEED_NOT_FRESH')) {
+  if (code.startsWith('FINALIZED_FEED_NOT_FRESH') || code === 'LIVE_ACTIVATION_FEED_NOT_FRESH') {
     return '확정 시세 지연';
   }
   if (code.startsWith('BALANCE_SNAPSHOT_NOT_FRESH')) {

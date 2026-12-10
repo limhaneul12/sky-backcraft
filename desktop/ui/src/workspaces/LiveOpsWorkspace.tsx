@@ -840,7 +840,7 @@ export function LiveOpsWorkspace() {
     inspectEvidence(
       {
         kind: '세션 주문',
-        title: `${order.market} · ${labelOfOrderSide(order.side)} (${labelOfOrderState(order.state)})`,
+        title: `${order.market} · ${labelOfOrderSide(order.side)} (${labelOfOrderState(order.state, order.executed_volume)})`,
         immutableIds: [
           { label: 'client_identifier', value: order.client_identifier },
           { label: 'intent_id', value: order.intent_id },
@@ -858,7 +858,7 @@ export function LiveOpsWorkspace() {
     inspectEvidence(
       {
         kind: '거래소 주문 조회',
-        title: `${record.market} · ${labelOfOrderSide(record.side)} (${labelOfOrderState(record.state)})`,
+        title: `${record.market} · ${labelOfOrderSide(record.side)} (${labelOfOrderState(record.state, record.executed_volume)})`,
         immutableIds: [
           { label: 'uuid', value: record.uuid },
           ...(record.identifier ? [{ label: 'identifier', value: record.identifier }] : []),

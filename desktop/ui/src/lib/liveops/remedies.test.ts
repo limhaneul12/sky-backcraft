@@ -42,6 +42,7 @@ const GAP_HEADS = [
   'PROVIDER_ABSENCE_EVIDENCE_OVER_LIMIT',
   'PROVIDER_ABSENCE_EVIDENCE_FUTURE_DATED',
   'PROVIDER_ABSENCE_CONFIRMATION_TIMEOUT',
+  'SOURCE_COVERAGE_GAP',
 ] as const;
 
 /** Cause ladder: raw block code to kind. */
@@ -62,6 +63,7 @@ const LADDER: Record<string, RemedyKind> = {
   PRIVATE_ACCOUNT_RECOVERY_REQUIRED: 'wait-server',
   'BALANCE_SNAPSHOT_NOT_FRESH:Stale': 'wait-server',
   'FINALIZED_FEED_NOT_FRESH:Stale': 'wait-server',
+  LIVE_ACTIVATION_FEED_NOT_FRESH: 'wait-server',
   DATA_NOT_READY: 'wait-server',
   DATA_BLOCKED_OR_STALE: 'wait-server',
   ...Object.fromEntries(GAP_HEADS.map((head) => [`RECOVERY:${head}`, 'operator:new-session' as RemedyKind])),

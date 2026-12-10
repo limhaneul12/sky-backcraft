@@ -84,7 +84,7 @@ export function OrdersTab({
           <tbody>
             {orders.map((order) => {
               const cell = cancelCellView({ mode, capabilities, orderState: order.state, realtimeStatus });
-              const stateLabel = labelOfOrderState(order.state);
+              const stateLabel = labelOfOrderState(order.state, order.executed_volume);
               return (
                 <tr key={order.client_identifier} className={BLOTTER_ROW}>
                   <td className="px-3 whitespace-nowrap">
