@@ -813,6 +813,31 @@ fn decision_analysis_result(
     Ok(result)
 }
 
+/// Compact JSON, the encoding storage budgets the chart by; pretty printing a
+/// chart at that budget exceeds the transport cap.
+fn equity_chart_result(
+    result: Result<backcraft_storage::storage::EquityChartProjection, LabError>,
+) -> Result<CallToolResult, McpError> {
+    let chart = match result {
+        Ok(chart) => chart,
+        Err(error) => return tool_error(&error),
+    };
+    let text = serde_json::to_string(&chart)
+        .map_err(|_| McpError::internal_error("serialize equity chart", None))?;
+    let result = CallToolResult::success(vec![ContentBlock::text(text)]);
+    let encoded = serde_json::to_vec(&result)
+        .map_err(|_| McpError::internal_error("serialize equity chart result", None))?;
+    if encoded.len()
+        > crate::transport::MAX_RESPONSE_BYTES - ledger_page_budget::ENVELOPE_RESERVE_BYTES
+    {
+        return tool_error(&LabError::ResourceLimit(
+            "equity chart encoded response exceeds the wire byte budget; request fewer max_points"
+                .into(),
+        ));
+    }
+    Ok(result)
+}
+
 fn decision_analysis_summary_result(
     result: Result<serde_json::Value, LabError>,
     request_id: &rmcp::model::RequestId,
@@ -2666,7 +2691,7 @@ impl LabMcpService {
                         store.equity_chart_projection(&run_id, &model_id, max_points)
                     })
                     .await;
-                result_or_error(result)
+                equity_chart_result(result)
             }
             ResultQueryParams::DiagnosticDigest {
                 run_id,
