@@ -6204,7 +6204,7 @@ fn set_automation_recovery(
                THEN ?1 || ': after ' || recovery_reason ELSE ?1 END,\
              updated_at_utc=?2 \
              WHERE session_id=?3 AND (state='RUNNING' OR (state='NEEDS_RECONCILIATION' \
-               AND recovery_reason IN ('PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK','LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION')))",
+               AND recovery_reason='PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK'))",
             params![reason, now.to_rfc3339(), session_id.as_str()],
         )
         .map_err(sql_error)?;
@@ -6889,6 +6889,16 @@ fn latest_account_market_mark_with_time(
         )));
     }
     Ok(observation)
+}
+
+/// What the account's fills and releases on `market` still attribute to
+/// its sessions, whatever the venue now holds.
+fn account_market_strategy_quantity(
+    connection: &Connection,
+    account_identity: &str,
+    market: &MarketId,
+) -> Result<Decimal, LabError> {
+    Ok(account_market_episode(connection, account_identity, market, Decimal::MAX)?.strategy_qty)
 }
 
 #[expect(
