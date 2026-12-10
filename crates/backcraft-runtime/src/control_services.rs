@@ -19,5 +19,5 @@ pub(crate) use deletion::hard_delete_batch;
 pub use deletion::{DeletionService, PolicyDeleteWriteOutcome};
 pub use exchange::ExchangeControlServices;
 pub use live_order::LiveOrderControlService;
-pub use operator_approval::{ApprovalEvidence, OperatorApproval, OperatorApprovalIssuer};
+pub use operator_approval::{OperatorApproval, OperatorApprovalIssuer};
 pub use trading::TradingControlService;

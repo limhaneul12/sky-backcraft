@@ -14,29 +14,10 @@ use crate::contracts::LabError;
 #[cfg(not(any(test, feature = "test-support")))]
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Which check the interface's verifier passed before it issued an approval.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ApprovalEvidence {
-    /// The request passed the desktop listener's Host and bearer-token gate
-    /// and reached the desktop exposure.
-    DesktopGate,
-    /// The request carried an OAuth grant with `trading:control`, on a server
-    /// with remote trading enabled.
-    OAuthTradingControl,
-}
-
 /// One operator approval, consumed by the command it approves.
 #[derive(Debug)]
 pub struct OperatorApproval {
-    evidence: ApprovalEvidence,
-}
-
-impl OperatorApproval {
-    /// The check the verifier passed.
-    #[must_use]
-    pub const fn evidence(&self) -> ApprovalEvidence {
-        self.evidence
-    }
+    _issued: (),
 }
 
 /// The only maker of [`OperatorApproval`]s in a production process.
@@ -67,9 +48,9 @@ impl OperatorApprovalIssuer {
         Ok(Self { _claimed: () })
     }
 
-    /// Issue one approval. Call only after the check `evidence` names passed.
+    /// Issue one approval. Call only after the request's evidence was checked.
     #[must_use]
-    pub const fn approve(&self, evidence: ApprovalEvidence) -> OperatorApproval {
-        OperatorApproval { evidence }
+    pub const fn approve(&self) -> OperatorApproval {
+        OperatorApproval { _issued: () }
     }
 }

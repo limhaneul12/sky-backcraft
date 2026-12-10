@@ -658,8 +658,7 @@ mod tests {
     }
 
     fn operator_approval() -> Result<OperatorApproval, LabError> {
-        Ok(super::super::OperatorApprovalIssuer::claim()?
-            .approve(super::super::ApprovalEvidence::DesktopGate))
+        Ok(super::super::OperatorApprovalIssuer::claim()?.approve())
     }
 
     #[test]

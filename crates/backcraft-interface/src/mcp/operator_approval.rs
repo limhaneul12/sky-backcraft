@@ -13,9 +13,7 @@
 
 use super::McpExposure;
 use crate::oauth::OAuthPermissions;
-use backcraft_runtime::control_services::{
-    ApprovalEvidence, OperatorApproval, OperatorApprovalIssuer,
-};
+use backcraft_runtime::control_services::{OperatorApproval, OperatorApprovalIssuer};
 use rmcp::RoleServer;
 use rmcp::service::RequestContext;
 use std::sync::Arc;
@@ -58,23 +56,17 @@ impl OperatorApprover {
     ) -> Option<OperatorApproval> {
         let issuer = self.issuer.as_ref()?;
         let request = context.extensions.get::<axum::http::request::Parts>()?;
-        let evidence = match exposure {
-            McpExposure::Desktop
-                if request.extensions.get::<DesktopGateAttestation>().is_some() =>
-            {
-                ApprovalEvidence::DesktopGate
-            }
-            McpExposure::OAuth
-                if remote_trading_enabled
+        let evidence_holds = match exposure {
+            McpExposure::Desktop => request.extensions.get::<DesktopGateAttestation>().is_some(),
+            McpExposure::OAuth => {
+                remote_trading_enabled
                     && request
                         .extensions
                         .get::<OAuthPermissions>()
-                        .is_some_and(|grant| grant.can_control_trading()) =>
-            {
-                ApprovalEvidence::OAuthTradingControl
+                        .is_some_and(|grant| grant.can_control_trading())
             }
-            _ => return None,
+            _ => false,
         };
-        Some(issuer.approve(evidence))
+        evidence_holds.then(|| issuer.approve())
     }
 }

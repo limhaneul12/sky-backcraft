@@ -1011,8 +1011,7 @@ async fn start_live_control(
                 expected_sequence: Some(current.sequence),
                 approval_token: None,
             },
-            crate::control_services::OperatorApprovalIssuer::claim()?
-                .approve(crate::control_services::ApprovalEvidence::DesktopGate),
+            crate::control_services::OperatorApprovalIssuer::claim()?.approve(),
         )
         .await?;
     assert!(started.live_trading_enabled);
