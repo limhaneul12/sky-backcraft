@@ -148,7 +148,7 @@ impl DeletionService {
 
 /// The owner-thread work of a previewed batch, for callers that run it inside
 /// their own admission gate (the job runner's storage maintenance).
-pub fn hard_delete_batch(
+pub(crate) fn hard_delete_batch(
     requests: Vec<HardDeleteRequest>,
 ) -> impl FnOnce(&mut Store) -> Result<Vec<DeleteOutcome>, LabError> + Send + 'static {
     move |store| store.execute_hard_delete_batch(&requests, UtcTimestamp::now())

@@ -14,7 +14,8 @@ mod trading;
 #[cfg(test)]
 mod trading_journey_tests;
 
-pub use deletion::{DeletionService, PolicyDeleteWriteOutcome, hard_delete_batch};
+pub(crate) use deletion::hard_delete_batch;
+pub use deletion::{DeletionService, PolicyDeleteWriteOutcome};
 pub use exchange::ExchangeControlServices;
 pub use live_order::LiveOrderControlService;
 pub use trading::TradingControlService;
