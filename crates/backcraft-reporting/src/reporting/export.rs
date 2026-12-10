@@ -17,7 +17,9 @@ pub mod reproduction;
 const REVIEW_FILE: &str = "review.json";
 const LEDGER_FILE: &str = "ledger.json.gz";
 const MANIFEST_FILE: &str = "manifest.json";
-const EXPORT_SCHEMA_VERSION: &str = "spot-lab-export-v4";
+/// V5 reviews name the policy rule that fired each episode exit.
+const EXPORT_SCHEMA_VERSION: &str = "backcraft-export-v5";
+const LEGACY_EXPORT_SCHEMA_V4: &str = "spot-lab-export-v4";
 const LEGACY_EXPORT_SCHEMA_V3: &str = "spot-lab-export-v3";
 const LEGACY_EXPORT_SCHEMA_V1: &str = "spot-lab-export-v1";
 const LEGACY_EXPORT_SCHEMA_V2: &str = "spot-lab-export-v2";
@@ -252,6 +254,7 @@ pub fn read_export_package(directory: &Path) -> Result<ReadExportResult, LabErro
         LEGACY_EXPORT_SCHEMA_V1,
         LEGACY_EXPORT_SCHEMA_V2,
         LEGACY_EXPORT_SCHEMA_V3,
+        LEGACY_EXPORT_SCHEMA_V4,
         EXPORT_SCHEMA_VERSION,
     ]
     .contains(&schema_version)
@@ -314,9 +317,19 @@ fn verify_review_projection(
 ) -> Result<(), LabError> {
     if matches!(
         manifest.schema_version.as_str(),
-        EXPORT_SCHEMA_VERSION | LEGACY_EXPORT_SCHEMA_V3
+        EXPORT_SCHEMA_VERSION | LEGACY_EXPORT_SCHEMA_V4 | LEGACY_EXPORT_SCHEMA_V3
     ) {
-        let expected = build_review(bundle)?;
+        let mut expected = build_review(bundle)?;
+        if manifest.schema_version != EXPORT_SCHEMA_VERSION {
+            // Reviews written before v5 never carried exit rule ids.
+            for episode in expected
+                .models
+                .iter_mut()
+                .flat_map(|model| model.episode_summaries.iter_mut())
+            {
+                episode.exit_details.strategy_exit_rule_id = None;
+            }
+        }
         if ContentHash::of_value(review)? != ContentHash::of_value(&expected)? {
             return Err(LabError::InputHashMismatch(
                 "export review differs from deterministic ledger projection".into(),
@@ -543,13 +556,17 @@ fn exact_artifact<'a>(
             "manifest contains missing, duplicate, or unknown artifact paths".into(),
         ));
     }
-    if manifest.schema_version == EXPORT_SCHEMA_VERSION
-        && artifact.id
-            != ArtifactId::for_file(
-                &manifest.run_id,
-                &catalog_path(&manifest.run_id, &manifest.scope, path),
-                &artifact.sha256,
-            )
+    let identity_path = match manifest.schema_version.as_str() {
+        EXPORT_SCHEMA_VERSION => Some(catalog_path(&manifest.run_id, &manifest.scope, path)),
+        LEGACY_EXPORT_SCHEMA_V4 => Some(legacy_v4_catalog_path(
+            &manifest.run_id,
+            &manifest.scope,
+            path,
+        )),
+        _ => None,
+    };
+    if let Some(identity_path) = identity_path
+        && artifact.id != ArtifactId::for_file(&manifest.run_id, &identity_path, &artifact.sha256)
     {
         return Err(LabError::InputHashMismatch(
             "manifest artifact retrieval identity mismatch".into(),
@@ -655,7 +672,10 @@ fn verify_manifest_dependencies(
         manifest.policy_revisions.is_empty() && policy_revisions.is_empty()
     } else if matches!(
         schema_version,
-        LEGACY_EXPORT_SCHEMA_V2 | LEGACY_EXPORT_SCHEMA_V3 | EXPORT_SCHEMA_VERSION
+        LEGACY_EXPORT_SCHEMA_V2
+            | LEGACY_EXPORT_SCHEMA_V3
+            | LEGACY_EXPORT_SCHEMA_V4
+            | EXPORT_SCHEMA_VERSION
     ) {
         manifest.policy_revisions == policy_revisions
     } else {
@@ -684,7 +704,7 @@ fn valid_presentation_units(manifest: &ExportManifest) -> bool {
         manifest.raw_fill_price_cost_unit.is_none() && manifest.review_price_cost_unit.is_none()
     } else if matches!(
         schema_version,
-        LEGACY_EXPORT_SCHEMA_V3 | EXPORT_SCHEMA_VERSION
+        LEGACY_EXPORT_SCHEMA_V3 | LEGACY_EXPORT_SCHEMA_V4 | EXPORT_SCHEMA_VERSION
     ) {
         manifest.raw_fill_price_cost_unit
             == Some(backcraft_contracts::PriceCostAttributionUnit::KrwPerBaseUnit)
@@ -776,11 +796,15 @@ fn export_name(bundle: &RunBundle, scope: &ExportScope) -> String {
 }
 
 fn export_directory_name(run_id: &backcraft_contracts::RunId, scope: &ExportScope) -> String {
+    format!("{}-v5", directory_stem(run_id, scope))
+}
+
+fn directory_stem(run_id: &backcraft_contracts::RunId, scope: &ExportScope) -> String {
     let suffix = match scope {
         ExportScope::Full => "full",
         ExportScope::Asset { asset } => asset.code(),
     };
-    format!("{run_id}-{suffix}-export-v4")
+    format!("{run_id}-{suffix}-export")
 }
 
 fn catalog_path(
@@ -792,6 +816,15 @@ fn catalog_path(
         "exports/{}/{file_name}",
         export_directory_name(run_id, scope)
     )
+}
+
+/// The catalog path a v4 package's artifact ids were derived from.
+pub(super) fn legacy_v4_catalog_path(
+    run_id: &backcraft_contracts::RunId,
+    scope: &ExportScope,
+    file_name: &str,
+) -> String {
+    format!("exports/{}-v4/{file_name}", directory_stem(run_id, scope))
 }
 
 fn create_file(path: &Path) -> Result<File, LabError> {

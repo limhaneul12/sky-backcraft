@@ -105,24 +105,22 @@ pub fn episode_exit_details(
             "episode closing fill/order/signal links or execution result mismatch".into(),
         ));
     }
-    let (strategy_exit_reasons, strategy_exit_rule_ids) = if fill.artificial_terminal_exit {
-        (Vec::new(), Vec::new())
+    let (strategy_exit_reasons, strategy_exit_rule_id) = if fill.artificial_terminal_exit {
+        (Vec::new(), None)
     } else {
         (
             signal.reasons.clone(),
             signal
                 .policy_trace
                 .as_ref()
-                .and_then(|trace| trace.matched_rule_id.clone())
-                .into_iter()
-                .collect(),
+                .and_then(|trace| trace.matched_rule_id.clone()),
         )
     };
     Ok(EpisodeExitDetails {
         execution_result: Some(expected_execution),
         closing_signal_id: Some(signal.signal_id.clone()),
         strategy_exit_reasons,
-        strategy_exit_rule_ids,
+        strategy_exit_rule_id,
     })
 }
 

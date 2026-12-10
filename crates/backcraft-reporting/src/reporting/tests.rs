@@ -34,42 +34,6 @@ fn f07_hand_accounting_fixture_passes_exact_independent_verification() {
 }
 
 #[test]
-fn an_exit_names_the_rule_its_closing_decision_matched_unless_liquidated() {
-    let bundle = fixture();
-    let model = &bundle.models[0];
-    let mut episode = model.episodes[0].clone();
-    let mut fill = model.fills[1].clone();
-    let order = model
-        .orders
-        .iter()
-        .find(|order| order.order_id == fill.order_id)
-        .expect("closing order");
-    let mut signal = model
-        .signals
-        .iter()
-        .find(|signal| signal.signal_id == order.parent_signal_id)
-        .expect("closing signal")
-        .clone();
-    signal.policy_trace = Some(backcraft_contracts::PolicyTrace {
-        matched_rule_id: Some("trend_exit".into()),
-        state_before: Vec::new(),
-        state_after: Vec::new(),
-        evidence: None,
-        condition_trace: None,
-        source_provenance: None,
-    });
-    let details = super::episode_exit_details(&episode, Some((&fill, order, &signal)))
-        .expect("rule exit details");
-    assert_eq!(details.strategy_exit_rule_ids, ["trend_exit"]);
-
-    episode.exit_reason = Some(ReasonCode::ArtificialTerminalExit);
-    fill.artificial_terminal_exit = true;
-    let liquidated = super::episode_exit_details(&episode, Some((&fill, order, &signal)))
-        .expect("liquidation exit details");
-    assert!(liquidated.strategy_exit_rule_ids.is_empty());
-}
-
-#[test]
 fn price_cost_units_and_linked_episode_exit_reasons_are_explicit() {
     let bundle = fixture();
     let mut example = bundle.models[0].fills[0].clone();
@@ -450,12 +414,13 @@ fn export_review_and_reproduction_bytes_are_pinned_for_fixed_inputs() {
         .iter()
         .map(|artifact| (artifact.relative_path.as_str(), artifact.sha256.as_str()))
         .collect();
-    // The digests below were re-pinned only for the engine v3 label the run carries.
+    // Re-pinned for the engine v3 label the run carries, and the artifact and
+    // reproduction digests again for the v5 export manifest; the review is unchanged.
     assert_eq!(
         ContentHash::of_value(&artifacts)
             .expect("artifact digest")
             .as_str(),
-        "cf93f57f5038e2f8f315a6f029c16109e3082ce28eded96359246fe8a37a3f26"
+        "71e1db3b05c719923a01a9ab3efe9d36424ad8f1b8698e7a7ee75f3d9f48efc6"
     );
     let review_bytes = fs::read(export.directory.join("review.json")).expect("review bytes");
     assert_eq!(
@@ -475,7 +440,7 @@ fn export_review_and_reproduction_bytes_are_pinned_for_fixed_inputs() {
     let withheld_bytes = serde_json::to_vec(&withheld).expect("serialize evidence");
     assert_eq!(
         ContentHash::of_bytes(&withheld_bytes).as_str(),
-        "15c629e1481b76084b4d7d6c6d5347d381c2c3f87a90d802d89473172b67d7ff"
+        "6b7a5312f500888cc00efc59182976859f179cf9a3f2f82b0bbb6631f15381c3"
     );
     let withheld = serde_json::to_value(withheld).expect("evidence value");
     assert_eq!(
@@ -911,7 +876,7 @@ fn export_is_deterministic_bounded_and_rejects_trailing_gzip_bytes() {
         assert_eq!(published.bytes, reference.bytes);
     }
     let stale_staging = root.join(format!(
-        ".{}-full-export-v4.attempt-{}",
+        ".{}-full-export-v5.attempt-{}",
         bundle.manifest.run_id, bundle.manifest.attempt_id
     ));
     fs::create_dir(&stale_staging).expect("create stale staging fixture");
@@ -1059,7 +1024,7 @@ fn export_is_deterministic_bounded_and_rejects_trailing_gzip_bytes() {
         .expect("review artifact");
     current_review_ref.bytes = u64::try_from(original_review.len()).expect("review length");
     current_review_ref.sha256 = ContentHash::of_bytes(&original_review);
-    versioned_manifest.schema_version = "spot-lab-export-v4".into();
+    versioned_manifest.schema_version = "backcraft-export-v5".into();
     fs::write(
         &manifest_path,
         serde_json::to_vec(&versioned_manifest).expect("serialize current manifest"),
@@ -1158,7 +1123,7 @@ fn export_is_deterministic_bounded_and_rejects_trailing_gzip_bytes() {
     let staging_only_root = unique_temp_root();
     fs::create_dir(&staging_only_root).expect("create staging-only root");
     let staging_only = staging_only_root.join(format!(
-        ".{}-full-export-v4.attempt-{}",
+        ".{}-full-export-v5.attempt-{}",
         bundle.manifest.run_id, bundle.manifest.attempt_id
     ));
     fs::create_dir(&staging_only).expect("create staging-only fixture");

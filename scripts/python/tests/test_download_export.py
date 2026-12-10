@@ -12,7 +12,7 @@ from unittest.mock import patch
 receiver = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'download-export.py'), run_name='receiver')
 
 
-def fixture(version='spot-lab-export-v4'):
+def fixture(version='backcraft-export-v5'):
     run = 'run-fixture'
     data = {'artifact-review': b'{"review":true}', 'artifact-ledger': gzip.compress(b'{"ledger":true}', mtime=0)}
     descriptors = []
@@ -27,7 +27,7 @@ def fixture(version='spot-lab-export-v4'):
                 'uncompressed_sha256': hashlib.sha256(decoded).hexdigest() if decoded else None,
                 'retrieval': {'tool_name': 'artifact_query', 'read_arguments': {'action': 'read'}}}
         descriptors.append(desc)
-        refs.append({'id': artifact_id if version.endswith('v4') else 'package-local-' + artifact_id,
+        refs.append({'id': artifact_id if version.endswith(('v4', 'v5')) else 'package-local-' + artifact_id,
                      'run_id': run, 'relative_path': name, **{k: desc[k] for k in (
                          'media_type', 'bytes', 'sha256', 'complete', 'uncompressed_bytes', 'uncompressed_sha256')}})
     manifest = {'schema_version': version, 'run_id': run, 'scope': {'kind': 'FULL'}, 'artifacts': refs}

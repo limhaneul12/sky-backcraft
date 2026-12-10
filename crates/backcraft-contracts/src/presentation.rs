@@ -23,10 +23,10 @@ pub struct EpisodeExitDetails {
     pub closing_signal_id: Option<SignalId>,
     pub strategy_exit_reasons: Vec<ReasonCode>,
     /// The policy rule that fired the closing signal, from that decision's
-    /// own trace. Empty when no rule did: built-in strategies, protection
+    /// own trace. Absent when no rule did: built-in strategies, protection
     /// exits, the policy fallback and end-of-run liquidation.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub strategy_exit_rule_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy_exit_rule_id: Option<String>,
 }
 
 /// Canonical MCP and OAuth connection diagnostic error codes per PROJECT.md.

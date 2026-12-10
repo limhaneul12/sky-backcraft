@@ -1070,3 +1070,69 @@ fn passive_limit_executes_symmetric_buy_and_sell_with_maker_fees_and_passes_veri
         report.findings
     );
 }
+
+#[test]
+fn a_rule_exit_is_named_in_new_exports_and_older_exports_still_verify() {
+    let (_, dataset) = build_scalp_latency_observations_and_dataset();
+    let plan = build_scalp_latency_plan(&dataset);
+    let run_id = RunId::from_seed("run-scalp-exit-rule-export");
+    let ledger = run_model(
+        &plan,
+        std::slice::from_ref(&dataset),
+        None,
+        &run_id,
+        &plan.admissions[0],
+        1,
+        &|| false,
+    )
+    .expect("run_model succeeds");
+    let bundle = build_verified_bundle(plan, dataset, ledger, run_id);
+    let root = std::env::temp_dir().join(format!(
+        "backcraft-exit-rule-export-{}-{}",
+        std::process::id(),
+        bundle.manifest.run_id
+    ));
+    std::fs::create_dir_all(&root).expect("temp root");
+    let export = crate::reporting::export_run(&bundle, &root, None).expect("export");
+    let review_path = export.directory.join("review.json");
+    let mut review: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&review_path).expect("read review")).expect("review");
+    let exit = &mut review["models"][0]["episode_summaries"][0]["exit_details"];
+    assert_eq!(exit["strategy_exit_rule_id"], "tp_exit");
+    crate::reporting::read_export_package(&export.directory).expect("a new export verifies");
+
+    // The same package as the v4 writer wrote it: no rule id in the review.
+    exit.as_object_mut()
+        .expect("exit details")
+        .remove("strategy_exit_rule_id");
+    let legacy_review = serde_json::to_vec(&review).expect("encode v4 review");
+    std::fs::write(&review_path, &legacy_review).expect("write v4 review");
+    let manifest_path = export.directory.join("manifest.json");
+    let mut manifest: crate::reporting::ExportManifest =
+        serde_json::from_slice(&std::fs::read(&manifest_path).expect("read manifest"))
+            .expect("manifest");
+    manifest.schema_version = "spot-lab-export-v4".into();
+    for artifact in &mut manifest.artifacts {
+        if artifact.relative_path == "review.json" {
+            artifact.bytes = u64::try_from(legacy_review.len()).expect("review length");
+            artifact.sha256 = ContentHash::of_bytes(&legacy_review);
+        }
+        artifact.id = backcraft_contracts::ArtifactId::for_file(
+            &artifact.run_id,
+            &super::export::legacy_v4_catalog_path(
+                &manifest.run_id,
+                &manifest.scope,
+                &artifact.relative_path,
+            ),
+            &artifact.sha256,
+        );
+    }
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_vec(&manifest).expect("encode v4 manifest"),
+    )
+    .expect("write v4 manifest");
+    crate::reporting::read_export_package(&export.directory)
+        .expect("an earlier v4 export still verifies");
+    std::fs::remove_dir_all(root).expect("remove temp export");
+}

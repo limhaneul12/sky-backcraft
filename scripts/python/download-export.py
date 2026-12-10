@@ -166,7 +166,7 @@ def receive_export(client, artifacts, destination, payload):
     if manifest["scope"] != expected_scope:
         raise ValueError("received manifest scope differs from export job")
     version = manifest["schema_version"]
-    if version == "spot-lab-export-v4":
+    if version in ("spot-lab-export-v4", "backcraft-export-v5"):
         refs = manifest["artifacts"]
         if len(refs) != 2 or {r["relative_path"] for r in refs} != {"review.json", "ledger.json.gz"}:
             raise ValueError("invalid manifest reference set")
@@ -186,7 +186,7 @@ def receive_export(client, artifacts, destination, payload):
     # Historical bytes remain receivable, but their package-local IDs are not public lookup IDs.
     files.extend(receive(client, a, destination) for a in artifacts if a["file_name"] != "manifest.json")
     return {"run_id": manifest["run_id"], "scope": manifest["scope"], "manifest_references_followed": False,
-            "warning": "Legacy manifest IDs are package-local. Received via explicit job metadata; create a new export for corrected v4 references.",
+            "warning": "Legacy manifest IDs are package-local. Received via explicit job metadata; create a new export for corrected v4 or later references.",
             "files": files}
 
 
