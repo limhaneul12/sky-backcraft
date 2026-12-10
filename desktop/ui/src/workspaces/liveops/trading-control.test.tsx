@@ -84,12 +84,12 @@ describe('the 거래 제어 block', () => {
     expect(onOpen).toHaveBeenCalledWith('resume');
   });
 
-  it('with the emergency latch set offers nothing and says there is no way to clear it here', () => {
+  it('with the emergency latch set offers nothing and says where it is cleared', () => {
     render(<TradingControlBlock read={readOf(statusOf('EMERGENCY_STOP_ACTIVE'))} onOpen={() => {}} />);
     for (const action of ['start', 'resume', 'pause'] as const) {
       expect(within(screen.getByTestId(`control-row-${action}`)).getByRole('button')).toHaveProperty('disabled', true);
     }
-    expect(screen.getByTestId('control-reason-all')).toHaveTextContent('해제하는 방법이 없습니다');
+    expect(screen.getByTestId('control-reason-all')).toHaveTextContent('창에서 사유를 적어 해제할 수 있습니다');
     expect(screen.getByTestId('control-reason-all').getAttribute('data-code')).toBe('EMERGENCY_LATCHED');
   });
 

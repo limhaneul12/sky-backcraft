@@ -22,6 +22,8 @@ export type RemedyKind =
   | 'operator:resume-trading-control'
   /** The external deposit or withdrawal is acknowledged (KRW only), then the session resumed. */
   | 'operator:acknowledge-flow'
+  /** The session is stopped, then its position claim is released, in that order. */
+  | 'operator:release-position'
   /** The value is a server start-up setting. */
   | 'operator:server-setting'
   /** A new session takes over the position; this one cannot be resumed. */
@@ -35,11 +37,16 @@ export interface Remedy {
   description: string | null;
 }
 
+/** What is true of the emergency latch, stated wherever a block says it is set. */
+export const EMERGENCY_CLEAR_FACT =
+  '긴급 정지는 "긴급 정지" 창에서 사유를 적어 해제할 수 있습니다. 해제해도 거래 제어는 일시정지, 실주문 전송은 꺼진 채로 남습니다';
+
 /** Kinds that name a step affecting the session, trading control or the position. */
 export const MARKET_AFFECTING_KINDS: ReadonlySet<RemedyKind> = new Set<RemedyKind>([
   'operator:resume-session',
   'operator:resume-trading-control',
   'operator:acknowledge-flow',
+  'operator:release-position',
   'operator:server-setting',
   'operator:new-session',
   'exchange-manual',
@@ -58,7 +65,9 @@ const KIND_SENTENCE: Record<RemedyKind, string | null> = {
   'operator:resume-trading-control':
     '거래 제어가 실행 중이 아니면 실투자 화면의 "거래 제어" 블록에서 시작하거나 재개해야 합니다. 그 블록은 방금 읽은 상태가 허용할 때만 조작을 제공합니다',
   'operator:acknowledge-flow':
-    '원화 입금·출금 차이만 인정할 수 있습니다. 풀린 뒤에도 세션은 직접 재개해야 합니다',
+    '원화와 코인의 외부 변동은 인정할 수 있습니다. 풀린 뒤에도 세션은 직접 재개해야 합니다',
+  'operator:release-position':
+    '그 세션을 먼저 종료한 뒤, 그 세션의 보유 기록을 해제해야 합니다. 해제는 아무것도 팔지 않고, 되돌릴 수 없습니다',
   'operator:server-setting':
     '이 값은 서버 시작 설정(--live-order-control)이고 서버를 다시 시작해야 바뀝니다. 패키지 앱은 OAuth 인증이며 시스템 · 저장소의 "Trading MCP 노출"이 켜져 있을 때만 이 설정으로 서버를 시작합니다',
   'operator:new-session':
@@ -76,7 +85,8 @@ const KIND_SHORT: Record<RemedyKind, string | null> = {
   'wait-server': '서버가 조건을 확인하면 풀립니다',
   'operator:resume-session': '세션을 직접 재개해야 합니다',
   'operator:resume-trading-control': '"거래 제어" 블록에서 거래 제어를 시작하거나 재개해야 합니다',
-  'operator:acknowledge-flow': '원화 입금·출금은 인정할 수 있습니다 (코인 수량 차이는 이 앱에서 풀 수 없음)',
+  'operator:acknowledge-flow': '원화와 코인의 외부 변동은 인정할 수 있습니다',
+  'operator:release-position': '세션을 종료한 뒤 그 세션의 보유 기록을 해제해야 합니다',
   'operator:server-setting': '서버 시작 설정이 바뀌어야 합니다',
   'operator:new-session': '재개할 수 없어 중지한 뒤 새 세션이 필요합니다',
   'exchange-manual': '보유 포지션은 업비트에서 직접 처리해야 합니다',

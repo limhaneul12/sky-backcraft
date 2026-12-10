@@ -106,15 +106,15 @@ function ReconciliationLine({
     {accountFlow ? (
       <dl data-testid="acknowledged-flow" className="px-3 pb-1.5 flex flex-wrap gap-x-5 gap-y-0.5 text-caption">
         <div className="flex gap-1.5">
-          <dt className="text-[var(--meta)]">인정한 입금</dt>
+          <dt className="text-[var(--meta)]">인정한 유입 (입금 + 들어온 코인의 평가액)</dt>
           <dd className="num">{formatPrice(accountFlow.acknowledged_deposits_krw, { masked: balanceMasked })}</dd>
         </div>
         <div className="flex gap-1.5">
-          <dt className="text-[var(--meta)]">인정한 출금</dt>
+          <dt className="text-[var(--meta)]">인정한 유출 (출금 + 나간 코인의 평가액)</dt>
           <dd className="num">{formatPrice(accountFlow.acknowledged_withdrawals_krw, { masked: balanceMasked })}</dd>
         </div>
         <div className="flex gap-1.5">
-          <dt className="text-[var(--meta)]">순입출금</dt>
+          <dt className="text-[var(--meta)]">순 인정 변동 (원화 환산)</dt>
           <dd className="num">{formatPrice(accountFlow.acknowledged_flow_krw, { masked: balanceMasked })}</dd>
         </div>
         <div className="flex gap-1.5">
@@ -133,7 +133,7 @@ export interface AccountReconcileTabProps {
   reconciliation?: BalanceReconciliationView | null;
   /** Acknowledged deposits and withdrawals; absent when the projection has none. */
   accountFlow?: AutomationExternalAccountFlowProjection | null;
-  /** The "acknowledge deposit/withdrawal" entry for an unexplained difference. */
+  /** The "acknowledge external flow" entry for an unexplained difference. */
   accountFlowAction?: ReactNode;
   /** Nothing is read until the operator presses [지금 조회]. */
   onQuery: () => void;

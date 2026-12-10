@@ -228,9 +228,9 @@ describe('AccountReconcileTab reconciliation line', () => {
       { unmasked: true },
     );
     const flow = screen.getByTestId('acknowledged-flow');
-    expect(within(flow).getByText('인정한 입금').nextSibling).toHaveTextContent('₩500,000');
-    expect(within(flow).getByText('인정한 출금').nextSibling).toHaveTextContent('₩200,000');
-    expect(within(flow).getByText('순입출금').nextSibling).toHaveTextContent('₩300,000');
+    expect(within(flow).getByText('인정한 유입 (입금 + 들어온 코인의 평가액)').nextSibling).toHaveTextContent('₩500,000');
+    expect(within(flow).getByText('인정한 유출 (출금 + 나간 코인의 평가액)').nextSibling).toHaveTextContent('₩200,000');
+    expect(within(flow).getByText('순 인정 변동 (원화 환산)').nextSibling).toHaveTextContent('₩300,000');
     expect(within(flow).getByText('인정 횟수').nextSibling).toHaveTextContent('3건');
   });
 

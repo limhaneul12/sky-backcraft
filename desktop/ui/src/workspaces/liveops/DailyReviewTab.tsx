@@ -16,7 +16,9 @@ import {
   labelOfDebriefCompleteness,
   labelOfDebriefUnavailable,
   labelOfRegimeStatus,
+  labelOfReviewMetricUnavailable,
 } from '@/lib/liveops/labels';
+import { releasesOf } from '@/lib/liveops/operatorCommands';
 import { MoneyValue } from '@/components/ui/Primitives';
 import { QueryState } from '@/components/ui/QueryState';
 import { StatusGlyph } from '@/components/ui/StatusGlyph';
@@ -45,6 +47,54 @@ function Money({ label, value, pnl = false }: { label: string; value: DecimalStr
       <dd className="text-right whitespace-nowrap">
         <MoneyValue value={value} decimals={pnl ? 2 : 0} signed={pnl} colored={pnl} />
       </dd>
+    </div>
+  );
+}
+
+/**
+ * Total PnL of the session as the review reports it. A released position has no sale price, so the
+ * server gives no total and says why; it is shown as unavailable with that reason, never as 0, and
+ * each release is listed (the app sold nothing).
+ */
+function TotalPnlAndReleases({ review }: { review: AutomationOperationalDashboard['review'] | undefined }) {
+  const metric = review?.cumulative_net_pnl_krw;
+  const releases = releasesOf(review);
+  if (!metric || (metric.value !== null && releases.length === 0)) return null;
+  const reason = metric.value === null ? labelOfReviewMetricUnavailable(metric.unavailable_reason ?? '') : null;
+  return (
+    <div data-testid="session-total-pnl" className="mt-1 space-y-0.5">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-[var(--muted-foreground)]">총 손익 (복기 기준)</span>
+        <span className="text-right whitespace-nowrap">
+          {metric.value === null ? (
+            <span data-testid="total-pnl-unavailable" className="font-semibold">
+              산출 불가
+            </span>
+          ) : (
+            <MoneyValue value={metric.value} decimals={2} signed colored />
+          )}
+        </span>
+      </div>
+      {reason ? (
+        <p className="text-caption">
+          <StatusGlyph kind="warn" label={reason.label} />
+          {metric.unavailable_reason ? (
+            <code className="num ml-2 text-[var(--meta)] select-all">{metric.unavailable_reason}</code>
+          ) : null}
+        </p>
+      ) : null}
+      {releases.length > 0 ? (
+        <ul data-testid="position-releases" className="text-caption space-y-0.5">
+          {releases.map((release) => (
+            <li key={release.request_id} className="flex flex-wrap gap-x-2">
+              <span className="num font-semibold">{release.quantity}</span>
+              <span>보유 기록 해제 · 앱이 판매하지 않음</span>
+              <span className="num text-[var(--meta)]">{formatClock(release.released_at_utc)} (KST)</span>
+              <span className="break-words">사유: {release.reason}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
     </div>
   );
 }
@@ -171,6 +221,7 @@ export function DailyReviewTab({
   debrief,
   receipt,
   regime,
+  review,
 }: {
   mode: AutomationSessionMode;
   kstDate: string;
@@ -184,6 +235,7 @@ export function DailyReviewTab({
   debrief: AutomationDailyDebrief | null;
   receipt: AlexandriaDebriefReceipt | null;
   regime?: AutomationOperationalDashboard['market_regime'];
+  review?: AutomationOperationalDashboard['review'];
 }) {
   const regimeLabel = regime?.observation?.label ?? regime?.observation?.regime;
   return (
@@ -231,6 +283,7 @@ export function DailyReviewTab({
               </dd>
             </div>
           </dl>
+          <TotalPnlAndReleases review={review} />
         </Column>
 
         <Column title="계좌 전체 자산 (별도 출처)">

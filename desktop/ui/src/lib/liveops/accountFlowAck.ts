@@ -1,16 +1,20 @@
 import Decimal from 'decimal.js';
 import type {
+  AutomationAccountAssetDelta,
+  AutomationAcknowledgedAssetFlow,
   AutomationAccountFlowAcknowledgementView,
   AutomationAccountFlowAffectedSession,
   AutomationExternalAccountFlowProjection,
 } from '@/lib/contracts';
-import { remedy, renderRemedy, type Remedy } from './remedy';
+import { EMERGENCY_CLEAR_FACT, remedy, renderRemedy, type Remedy } from './remedy';
 
 /**
  * Acknowledging an external deposit or withdrawal on a LIVE account (backend action
  * `acknowledge_account_flow`). Everything here is presentation of the projection and of the
  * server's own refusal: the server re-reads the venue and decides. No money is computed
- * beyond one exact decimal sum on strings the projection gave.
+ * beyond one exact decimal sum on strings the projection gave. Coin differences are sent back as
+ * the exact strings the preview carried (`expected_asset_deltas`); they are validated here, never
+ * parsed into the request.
  */
 
 export const ACK_CONFIRMATION = 'ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW' as const;
@@ -27,14 +31,22 @@ export const ACK_PROJECTION_MAX_AGE_MS = 30_000;
  */
 const BLOCKED_REASONS: Record<string, Remedy> = {
   NON_KRW_CURRENCY_DIFFERS: remedy(
-    'none',
-    '원화 외 자산(코인)의 수량도 장부와 다릅니다. 이 앱 밖에서 코인 수량이 바뀐 것은 이 앱에서 인정하거나 맞출 수 없고, 이후 읽은 값이 장부와 다시 맞을 때만 풀립니다',
+    'refresh',
+    '원화 외 자산(코인)의 수량 차이가 있는데 요청에 담기지 않았습니다. 이 앱과 서버 버전이 맞지 않을 수 있습니다',
   ),
-  NO_KRW_DIFFERENCE: remedy('none', '원화 차이가 없습니다. 인정할 입출금이 없습니다'),
+  NON_KRW_POSITION_SHORTFALL: remedy(
+    'operator:release-position',
+    '거래소에 있는 코인이 세션들이 장부에 가진 포지션보다 적습니다 (앱 밖에서 일부를 팔았거나 옮긴 경우)',
+  ),
+  ASSET_MARK_UNAVAILABLE: remedy(
+    'refresh',
+    '이 코인의 확정 시세가 아직 없어 원화로 평가할 수 없습니다. 다음 확정 봉이 들어온 뒤 다시 읽으면 인정할 수 있습니다',
+  ),
+  NO_KRW_DIFFERENCE: remedy('none', '인정할 차이가 없습니다'),
   OPEN_OR_RESERVED_ORDERS: remedy('wait-server', '미체결·예약된 주문이 있습니다. 주문이 모두 끝난 뒤 인정할 수 있습니다'),
   EMERGENCY_LATCHED: remedy(
     'exchange-manual',
-    '긴급 정지가 걸려 있어 인정할 수 없습니다. 이 버전에는 긴급 정지를 해제하는 방법이 없고, 걸려 있는 동안 이 서버는 어떤 주문도 보내지 않습니다',
+    `긴급 정지가 걸려 있어 인정할 수 없습니다. ${EMERGENCY_CLEAR_FACT}`,
   ),
   ACTIVATION_REFERENCE_NOT_VERIFIED: remedy(
     'wait-server',
@@ -76,7 +88,16 @@ export type AckOffer =
   | { kind: 'no_amount' }
   /** Freshness cannot be judged (no balance-age bound on the session): fail closed. */
   | { kind: 'unverifiable'; reason: string }
-  | { kind: 'ready'; direction: AckDirection; delta: string; readAgeMs: number | null };
+  | {
+      kind: 'ready';
+      /** The sign of the KRW difference; `null` when only coins differ. */
+      direction: AckDirection | null;
+      /** The KRW difference as the server's string; "0" when only coins differ (what the request must carry). */
+      delta: string;
+      /** Every differing coin, the server's strings, in the server's order. */
+      assetDeltas: readonly AutomationAccountAssetDelta[];
+      readAgeMs: number | null;
+    };
 
 export interface AckOfferInput {
   flow: AutomationExternalAccountFlowProjection | null | undefined;
@@ -101,6 +122,19 @@ function directionOf(delta: string): AckDirection | null {
   }
 }
 
+function isUsableDecimal(text: string): boolean {
+  try {
+    return new Decimal(text).isFinite();
+  } catch {
+    return false;
+  }
+}
+
+/** Cash out or any coin out: it lowers the loss reference, so a second statement is required. */
+export function hasOutflow(direction: AckDirection | null, assetDeltas: readonly AutomationAccountAssetDelta[]): boolean {
+  return direction === 'withdrawal' || assetDeltas.some((asset) => new Decimal(asset.delta).isNegative());
+}
+
 export function deriveAckOffer(input: AckOfferInput): AckOffer {
   if (input.mode !== undefined && input.mode !== 'LIVE') return { kind: 'none' };
   const unexplained = input.flow?.unexplained;
@@ -109,9 +143,15 @@ export function deriveAckOffer(input: AckOfferInput): AckOffer {
   if (unexplained.acknowledgeable !== true) {
     return { kind: 'blocked', reasons: describeBlockedReasons(unexplained.blocked_reasons ?? []) };
   }
-  const delta = unexplained.delta_krw ?? null;
-  const direction = delta === null ? null : directionOf(delta);
-  if (delta === null || direction === null) return { kind: 'no_amount' };
+  const assetDeltas = unexplained.asset_deltas ?? [];
+  const krw = unexplained.delta_krw ?? null;
+  const direction = krw === null ? null : directionOf(krw);
+  // Coins only: the server's KRW difference is absent and the request carries "0".
+  const delta = krw ?? '0';
+  const usable =
+    isUsableDecimal(delta) &&
+    assetDeltas.every((asset) => asset.currency !== '' && isUsableDecimal(asset.delta) && !new Decimal(asset.delta).isZero());
+  if (!usable || (direction === null && assetDeltas.length === 0)) return { kind: 'no_amount' };
   const observedMs = Date.parse(unexplained.observed_at_utc);
   const readAgeMs = Number.isNaN(observedMs) ? null : Math.max(0, input.nowMs - observedMs);
   const projectionAgeMs = input.receivedAtMs === null ? null : Math.max(0, input.nowMs - input.receivedAtMs);
@@ -126,7 +166,7 @@ export function deriveAckOffer(input: AckOfferInput): AckOffer {
     projectionAgeMs > ACK_PROJECTION_MAX_AGE_MS ||
     readAgeMs === null ||
     readAgeMs > balanceBoundMs;
-  return stale ? { kind: 'stale', readAgeMs, direction } : { kind: 'ready', direction, delta, readAgeMs };
+  return stale ? { kind: 'stale', readAgeMs, direction } : { kind: 'ready', direction, delta, assetDeltas, readAgeMs };
 }
 
 /** The server's `delta_krw` without its sign, as the exact string the operator must type. */
@@ -170,7 +210,7 @@ export interface AckRefusal {
   text: string;
   /** The typed step behind `text`; `remedies.test.ts` pins its kind per code. */
   remedy: Remedy;
-  /** The endpoint's own message, shown only while the amount is visible (it may echo a value). */
+  /** The endpoint's own message, shown only while the amounts are visible (it may echo a value). */
   detail?: string;
   /** Reading the account again and reopening can fix it. */
   refreshable: boolean;
@@ -183,7 +223,7 @@ export interface AckRefusal {
   certainty: 'none_changed' | 'unconfirmed' | 'not_sent';
 }
 
-const REFUSALS: ReadonlyArray<{ code: string; remedy: Remedy; refreshable: boolean }> = [
+const REFUSALS: ReadonlyArray<{ code: string; remedy: Remedy; refreshable: boolean; showsServerMessage?: boolean }> = [
   {
     code: 'ACCOUNT_FLOW_DELTA_MISMATCH',
     remedy: remedy(
@@ -200,8 +240,26 @@ const REFUSALS: ReadonlyArray<{ code: string; remedy: Remedy; refreshable: boole
   {
     code: 'NON_KRW_CURRENCY_DIFFERS',
     remedy: remedy(
-      'none',
-      '원화 외 자산(코인)의 수량도 달라서 인정할 수 없습니다. 이 앱 밖에서 코인 수량이 바뀐 것은 이 앱에서 맞출 수 없고, 이후 읽은 값이 장부와 다시 맞을 때만 풀립니다',
+      'refresh',
+      '원화 외 자산(코인)의 수량 차이가 요청에 담기지 않아 인정할 수 없습니다. 화면이 서버와 맞지 않으니 새로 불러온 뒤 다시 여세요',
+    ),
+    refreshable: true,
+  },
+  {
+    // The server's message names the sessions and the shortfall; it is shown as detail.
+    code: 'NON_KRW_POSITION_SHORTFALL',
+    remedy: remedy(
+      'operator:release-position',
+      '거래소에 있는 코인이 세션들이 장부에 가진 포지션보다 적어 인정할 수 없습니다',
+    ),
+    refreshable: true,
+    showsServerMessage: true,
+  },
+  {
+    code: 'ASSET_MARK_UNAVAILABLE',
+    remedy: remedy(
+      'refresh',
+      '이 코인의 확정 시세가 아직 없어 원화로 평가할 수 없습니다. 다음 확정 봉이 들어온 뒤 다시 읽으면 인정할 수 있습니다',
     ),
     refreshable: true,
   },
@@ -211,12 +269,10 @@ const REFUSALS: ReadonlyArray<{ code: string; remedy: Remedy; refreshable: boole
     refreshable: true,
   },
   {
-    // The server's own sentence for this code says to clear the latch; no such path exists in this
-    // version, so that sentence is never echoed.
     code: 'EMERGENCY_LATCHED',
     remedy: remedy(
       'exchange-manual',
-      '긴급 정지가 걸려 있어 인정할 수 없습니다. 이 버전에는 긴급 정지를 해제하는 방법이 없고, 걸려 있는 동안 이 서버는 어떤 주문도 보내지 않습니다',
+      `긴급 정지가 걸려 있어 인정할 수 없습니다. ${EMERGENCY_CLEAR_FACT}`,
     ),
     refreshable: false,
   },
@@ -309,7 +365,12 @@ export function classifyAckFailure(error: unknown): AckFailure {
   }
   for (const entry of REFUSALS) {
     if (errorCode === entry.code || haystack.includes(entry.code)) {
-      return refused({ code: entry.code, step: entry.remedy, refreshable: entry.refreshable });
+      return refused({
+        code: entry.code,
+        step: entry.remedy,
+        refreshable: entry.refreshable,
+        ...(entry.showsServerMessage ? { detail: error.message } : {}),
+      });
     }
   }
   if (/sequence conflict/i.test(haystack)) {
@@ -368,7 +429,12 @@ export interface AckLiveView {
  * sending. Returns the reason the request must not leave, or `null` when it may.
  */
 export function ackNotSendableReason(
-  request: { sessionId: string; expectedSequence: number; expectedDeltaKrw: string },
+  request: {
+    sessionId: string;
+    expectedSequence: number;
+    expectedDeltaKrw: string;
+    expectedAssetDeltas?: readonly AutomationAccountAssetDelta[];
+  },
   current: AckLiveView,
 ): string | null {
   if (current.sessionId !== request.sessionId) return '그 사이 선택된 세션이 바뀌었습니다';
@@ -377,6 +443,11 @@ export function ackNotSendableReason(
   }
   if (current.sequence !== request.expectedSequence) return '그 사이 세션이 바뀌었습니다';
   if (current.offer.delta !== request.expectedDeltaKrw) return '그 사이 계좌의 입출금 차이 금액이 바뀌었습니다';
+  const now = current.offer.assetDeltas;
+  const sent = request.expectedAssetDeltas ?? [];
+  if (now.length !== sent.length || now.some((asset, i) => asset.currency !== sent[i]?.currency || asset.delta !== sent[i]?.delta)) {
+    return '그 사이 계좌의 코인 수량 차이가 바뀌었습니다';
+  }
   return null;
 }
 
@@ -474,6 +545,7 @@ export async function resumeAfterFreshRoster(deps: ResumeDeps, sessionId: string
 export interface AckReceipt {
   outcome: 'APPLIED' | 'REPLAYED' | string;
   amountKrw: string;
+  assetFlows: AutomationAcknowledgedAssetFlow[];
   acknowledgedAtUtc: string;
   snapshotSequence: number;
   affected: AutomationAccountFlowAffectedSession[];
@@ -489,6 +561,7 @@ export function parseAckResponse(raw: unknown): AckReceipt | null {
   return {
     outcome: receipt?.outcome ?? 'APPLIED',
     amountKrw: ack.amount_krw,
+    assetFlows: ack.asset_flows ?? [],
     acknowledgedAtUtc: ack.acknowledged_at_utc,
     snapshotSequence: ack.snapshot_sequence,
     affected: ack.affected_sessions ?? [],

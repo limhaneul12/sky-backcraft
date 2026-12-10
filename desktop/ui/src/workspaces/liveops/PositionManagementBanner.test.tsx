@@ -189,7 +189,7 @@ describe('PositionManagementBanner', () => {
     it.each([
       [
         'LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION',
-        ['원화 입금·출금은 인정할 수 있습니다 (코인 수량 차이는 이 앱에서 풀 수 없음)'],
+        ['원화와 코인의 외부 변동은 인정할 수 있습니다'],
         ['기다리'],
       ],
       [

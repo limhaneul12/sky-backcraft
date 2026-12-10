@@ -18,6 +18,7 @@ export function ConfirmDialog({
   confirmLabel,
   cancelLabel = '취소',
   busy = false,
+  confirmDisabled = false,
   error,
   onConfirm,
   onClose,
@@ -35,6 +36,8 @@ export function ConfirmDialog({
   confirmLabel: string;
   cancelLabel?: string;
   busy?: boolean;
+  /** Keeps the confirm button off until the operator has supplied what the action needs. */
+  confirmDisabled?: boolean;
   error?: string | null;
   onConfirm: () => void;
   onClose: () => void;
@@ -75,7 +78,7 @@ export function ConfirmDialog({
           <button
             type="button"
             onClick={onConfirm}
-            disabled={busy}
+            disabled={busy || confirmDisabled}
             className="h-8 px-3 rounded bg-[var(--fault-solid)] text-white font-semibold hover:brightness-110 disabled:opacity-40"
           >
             {busy ? '처리 중…' : confirmLabel}

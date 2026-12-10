@@ -6,6 +6,10 @@ import { labelOfSessionState, labelOfTradingControlState } from '@/lib/liveops/l
 import { liveHeldPositions } from '@/lib/liveops/positionManagement';
 import { invalidateControlReads, sessionListQuery, tradingControlStatusQuery } from '@/lib/liveops/queries';
 import { useWorkbench } from '@/state/workbench';
+import type { EmergencyStopClearResponse } from '@/lib/contracts';
+import { clearOffered, EMERGENCY_CLEAR_REFUSALS } from '@/lib/liveops/operatorCommands';
+import { OperatorCommandDialog } from './OperatorCommandDialog';
+import { useControlSnapshot } from './GlobalAuthorityBanner';
 import { ErrorBanner, ModalShell, StatusBadge } from './ui/Primitives';
 import { StatusGlyph } from './ui/StatusGlyph';
 
@@ -20,6 +24,10 @@ export function EmergencyStopModal() {
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [clearOpen, setClearOpen] = useState(false);
+  // The receipt of a clear made from this window; the state shown after it is the re-read, not the receipt.
+  const [cleared, setCleared] = useState<EmergencyStopClearResponse | null>(null);
+  const control = useControlSnapshot();
 
   const statusQuery = useQuery(tradingControlStatusQuery(client, { enabled: estopModalOpen }));
   const sessionsQuery = useQuery(sessionListQuery(client, { enabled: estopModalOpen }));
@@ -34,6 +42,8 @@ export function EmergencyStopModal() {
   useEffect(() => {
     if (!estopModalOpen) {
       setErrorMsg(null);
+      setCleared(null);
+      setClearOpen(false);
       return;
     }
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
@@ -46,6 +56,25 @@ export function EmergencyStopModal() {
   const remainingSec = Math.max(0, SNAPSHOT_TTL_SECONDS - elapsedSec);
   const snapshotFresh = Boolean(status) && remainingSec > 0;
   const alreadyLatched = status?.emergency_latched === true;
+  const canClear = clearOffered(status) && !authExpired;
+
+  // Re-read at the moment of sending: the dialog may have been open for a while, and the clear is
+  // a compare-and-set on the trading-control sequence.
+  const prepareClear = async () => {
+    const fresh = await client!.tradingControl({ action: 'status' });
+    void refetch();
+    if (!clearOffered(fresh)) {
+      return { ok: false as const, text: '방금 읽은 상태에서 긴급 정지가 걸려 있지 않아 보내지 않았습니다. 서버에는 아무것도 보내지 않았습니다' };
+    }
+    return { ok: true as const, body: { expected_sequence: fresh.sequence } };
+  };
+  const finishClear = async (response: EmergencyStopClearResponse) => {
+    setClearOpen(false);
+    setCleared(response);
+    await invalidateControlReads(queryClient);
+    void refetch();
+    pushToast('긴급 정지를 해제했습니다. 거래 제어는 일시정지, 실주문 전송은 꺼진 상태입니다.', 'ok');
+  };
 
   // An answer without a session array is as unreadable as a failed read: never "no positions".
   const sessionItems = sessionsQuery.data?.items;
@@ -104,6 +133,7 @@ export function EmergencyStopModal() {
   };
 
   return (
+    <>
     <ModalShell
       open={estopModalOpen}
       onClose={() => setEstopModalOpen(false)}
@@ -126,13 +156,32 @@ export function EmergencyStopModal() {
             </p>
           ) : null}
 
+          {cleared && !alreadyLatched ? (
+            <div data-testid="estop-cleared" className="p-3 rounded border border-[var(--border)] bg-[var(--background)] space-y-1">
+              <StatusGlyph kind="ok" label="긴급 정지를 해제했습니다 · 서버를 다시 읽은 값" className="font-semibold" />
+              <dl className="text-caption num space-y-0.5">
+                <div className="flex justify-between gap-3">
+                  <dt className="font-sans text-[var(--muted-foreground)]">거래 제어</dt>
+                  <dd>{status ? labelOfTradingControlState(status.state) : '—'}</dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt className="font-sans text-[var(--muted-foreground)]">실주문 전송</dt>
+                  <dd>{control.liveSendEnabled === null ? '확인하지 못함' : control.liveSendEnabled ? '켜짐' : '꺼짐'}</dd>
+                </div>
+              </dl>
+              <p className="text-caption text-[var(--muted-foreground)]">
+                거래 제어를 시작·재개하는 것과 실주문 전송을 켜는 것은 각각 따로 해야 합니다.
+              </p>
+            </div>
+          ) : null}
+
           {/* The consequence is the first thing read, before any control. */}
           <div
             data-testid="estop-consequences"
             className="p-3 rounded border border-[var(--error)] bg-[var(--err-tint)] space-y-1.5"
           >
             <p className="text-body font-semibold text-[var(--foreground)]">
-              <StatusGlyph kind="error" label="되돌릴 수 없습니다 · 이 버전에는 긴급 정지를 해제하는 방법이 없습니다" />
+              <StatusGlyph kind="error" label="되돌릴 수 없습니다 · 걸린 뒤에는 이 창에서 사유를 적어야만 해제할 수 있습니다" />
             </p>
             <ul className="text-body leading-relaxed list-disc pl-5 space-y-1 break-keep">
               <li>
@@ -226,6 +275,22 @@ export function EmergencyStopModal() {
             </div>
           </div>
 
+          {canClear ? (
+            <div data-testid="estop-clear" className="p-3 rounded border border-[var(--border)] space-y-1.5">
+              <p className="text-caption text-[var(--muted-foreground)]">
+                긴급 정지는 사유를 적고 확인하면 해제할 수 있습니다. 해제해도 거래 제어는 일시정지, 실주문 전송은 꺼진 채로 남습니다.
+              </p>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setClearOpen(true)}
+                className="h-8 px-4 rounded border border-[var(--border-strong)] bg-[var(--card)] font-semibold hover:border-[var(--primary)] disabled:opacity-40"
+              >
+                긴급 정지 해제…
+              </button>
+            </div>
+          ) : null}
+
           <div className="flex items-center gap-2">
             <button
               ref={cancelRef}
@@ -248,5 +313,28 @@ export function EmergencyStopModal() {
         </div>
       )}
     </ModalShell>
+      {clearOpen && client ? (
+        <OperatorCommandDialog
+          title="긴급 정지 해제"
+          description="걸려 있는 긴급 정지를 해제합니다."
+          irreversible="해제 뒤 거래 제어는 일시정지, 실주문 전송은 꺼진 상태입니다. 거래 제어 시작·재개와 실주문 전송 켜기는 각각 따로 해야 합니다."
+          confirmLabel="긴급 정지 해제"
+          idPrefix="estop-clear"
+          refusals={EMERGENCY_CLEAR_REFUSALS}
+          facts={
+            <ul className="text-body list-disc pl-5 space-y-1 break-keep">
+              <li>긴급 정지가 해제됩니다.</li>
+              <li>거래 제어는 <strong>일시정지</strong> 상태가 됩니다. 시작·재개는 따로 해야 합니다.</li>
+              <li>실주문 전송은 <strong>꺼진</strong> 상태가 됩니다. 켜는 것도 따로 해야 합니다.</li>
+              <li>미체결·예약된 주문이 있으면 서버가 해제를 거절합니다.</li>
+            </ul>
+          }
+          prepare={prepareClear}
+          send={(body) => client.clearEmergencyStop(body)}
+          onDone={(response) => void finishClear(response)}
+          onClose={() => setClearOpen(false)}
+        />
+      ) : null}
+    </>
   );
 }

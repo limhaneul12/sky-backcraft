@@ -4,7 +4,7 @@ import type {
   LiveOpsBundleResponse,
 } from '@/lib/contracts';
 import { decimalSign } from '@/lib/decimal';
-import { remedy, renderRemedy, type Remedy } from './remedy';
+import { EMERGENCY_CLEAR_FACT, remedy, renderRemedy, type Remedy } from './remedy';
 
 /**
  * "Is the open position being managed right now, and if not, why."
@@ -596,7 +596,7 @@ export function recoveryRemedy(code: string | null, context: RecoveryContext = {
     case 'LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION':
       return remedy(
         'operator:acknowledge-flow',
-        '코인 수량 차이는 이 앱에서 풀 수 없고, 이후 읽은 값이 장부와 다시 맞을 때만 풀립니다',
+        '계좌 잔고(원화 또는 코인)가 장부와 다릅니다',
       );
     case 'LIVE_TRADING_DISABLED':
       return remedy('operator:server-setting', '이 세션은 재개할 수 없습니다. 서버가 실주문 실행을 허용하지 않아 멈췄습니다');
@@ -744,7 +744,7 @@ const REASON_COPY: Record<ManagementReasonCode, ReasonEntry> = {
     sentence: '긴급 정지가 걸려 있습니다',
     remedy: remedy(
       'exchange-manual',
-      '이 버전에는 긴급 정지를 해제하는 방법이 없습니다. 걸려 있는 동안 이 서버는 청산·손절을 포함해 어떤 주문도 보내지 않습니다. 전송 스위치나 거래 제어로는 풀리지 않습니다',
+      `${EMERGENCY_CLEAR_FACT}. 걸려 있는 동안 이 서버는 청산·손절을 포함해 어떤 주문도 보내지 않습니다. 전송 스위치나 거래 제어로는 풀리지 않습니다`,
     ),
   }),
   LIVE_GRANT_INACTIVE: () => ({

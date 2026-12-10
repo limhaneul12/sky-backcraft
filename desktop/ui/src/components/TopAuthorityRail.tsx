@@ -192,7 +192,7 @@ export function TopAuthorityRail() {
           type="button"
           disabled={authExpired}
           onClick={() => setEstopModalOpen(true)}
-          title="긴급 정지 (⇧⌘.): 되돌릴 수 없음 · 이 버전에는 해제 방법이 없고, 걸리면 이 서버는 청산·손절을 포함해 어떤 주문도 보내지 않습니다"
+          title="긴급 정지 (⇧⌘.): 되돌릴 수 없음 · 걸리면 이 서버는 청산·손절을 포함해 어떤 주문도 보내지 않습니다"
           className="h-7 px-2 rounded border-2 border-[var(--authority-estop-bg)] bg-[var(--card)] text-caption font-semibold flex items-center gap-1 whitespace-nowrap disabled:opacity-60"
         >
           <OctagonAlert className="w-3.5 h-3.5" strokeWidth={1.75} />

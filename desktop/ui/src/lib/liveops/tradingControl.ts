@@ -1,6 +1,6 @@
 import type { TradingControlStatus } from '@/lib/contracts';
 import { CONTROL_STALE_MS } from './controlFreshness';
-import { remedy, renderRemedy, type Remedy } from './remedy';
+import { EMERGENCY_CLEAR_FACT, remedy, renderRemedy, type Remedy } from './remedy';
 
 /**
  * The account-wide trading-control permit: start (from STANDBY), resume (from PAUSED) and pause
@@ -100,7 +100,7 @@ const ACCEPTED: Record<'STANDBY' | 'RUNNING' | 'PAUSED', ControlAction> = {
 export const ROSTER_UNVERIFIED_REASON =
   '실행 중인 LIVE 세션 목록을 최신으로 읽지 못했습니다 (읽는 중·실패·오래됨). 영향받는 세션을 보여줄 수 없어, 시작·재개는 세션 목록을 새로 불러온 뒤에만 할 수 있습니다';
 export const EMERGENCY_UNAVAILABLE =
-  '긴급 정지가 걸려 있어 서버가 받아들이지 않습니다. 이 버전에는 긴급 정지를 해제하는 방법이 없습니다';
+  `긴급 정지가 걸려 있어 서버가 받아들이지 않습니다. ${EMERGENCY_CLEAR_FACT}`;
 export const POLICY_OFF_UNAVAILABLE =
   '이 서버 프로세스에서는 실주문 실행이 허용되어 있지 않습니다 (서버 시작 설정 --live-order-control). 이 상태에서는 시작·재개를 서버가 거절하고, 일시정지가 받아들여지는지는 읽은 값으로 알 수 없습니다';
 

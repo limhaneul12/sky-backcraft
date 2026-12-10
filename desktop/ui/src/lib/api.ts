@@ -14,7 +14,9 @@ import type {
   DecisionAnalysisDecisionDetail,
   DecisionAnalysisDecisionRow,
   DecisionAnalysisOverviewResponse,
+  AutomationPositionRelease,
   DeletePreview,
+  EmergencyStopClearResponse,
   DeleteResource,
   DirectResourceDeleteOutcome,
   LiveOpsBundleResponse,
@@ -348,9 +350,17 @@ export class McpDesktopClient {
     });
     const text = await response.text();
     if (!response.ok) {
+      // The operator commands name their refusal in the JSON body (`error.reason_code`).
+      let payload: unknown;
+      try {
+        payload = text.trim() ? JSON.parse(text) : undefined;
+      } catch {
+        payload = undefined;
+      }
       throw new McpToolError(`Desktop API ${path} failed (${response.status}): ${text || response.statusText}`, {
         code: 'DESKTOP_HTTP_ERROR',
         httpStatus: response.status,
+        payload,
       });
     }
     return (text.trim() ? JSON.parse(text) : undefined) as T;
@@ -465,6 +475,30 @@ export class McpDesktopClient {
   fetchPoliciesOverview(signal?: AbortSignal): Promise<PolicyOverviewPage> {
     return this.desktopHttp<PolicyOverviewPage>('/desktop/ui/policies-overview', {
       method: 'GET',
+      signal,
+    });
+  }
+
+  /** Desktop-only operator command: clears a latched emergency stop (trading control stays PAUSED, sending OFF). */
+  clearEmergencyStop(
+    body: { request_id: string; expected_sequence: number; reason: string },
+    signal?: AbortSignal,
+  ): Promise<EmergencyStopClearResponse> {
+    return this.desktopHttp<EmergencyStopClearResponse>('/desktop/ui/emergency-stop-clear', {
+      method: 'POST',
+      body,
+      signal,
+    });
+  }
+
+  /** Desktop-only operator command: releases a STOPPED LIVE session's position claim; nothing is sold. */
+  releasePosition(
+    body: { request_id: string; session_id: string; expected_quantity: string; reason: string },
+    signal?: AbortSignal,
+  ): Promise<AutomationPositionRelease> {
+    return this.desktopHttp<AutomationPositionRelease>('/desktop/ui/position-release', {
+      method: 'POST',
+      body,
       signal,
     });
   }
@@ -848,6 +882,8 @@ export class McpDesktopClient {
           expected_sequence: number;
           expected_delta_krw: string;
           confirmation: 'ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW';
+          /** The preview's `asset_deltas`, strings unchanged. */
+          expected_asset_deltas?: Array<{ currency: string; delta: string }>;
         },
   ) {
     return this.callTool<Record<string, unknown>>('automation_session_write', args);

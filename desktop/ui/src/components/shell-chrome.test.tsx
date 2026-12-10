@@ -151,7 +151,7 @@ describe('global strip priority', () => {
     const stopped = renderShell(<GlobalAuthorityBanner />, { client: latched });
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('긴급 정지 걸림'));
     expect(strip(stopped.container)).toHaveTextContent('청산·손절을 포함해 어떤 주문도 보내지 않습니다');
-    expect(strip(stopped.container)).toHaveTextContent('이 버전에는 해제 방법이 없습니다');
+    expect(strip(stopped.container)).toHaveTextContent('긴급 정지 창에서 해제할 수 있습니다');
     expect(strip(stopped.container)).toHaveTextContent('미체결 주문은 취소되지 않습니다');
     expect(strip(stopped.container)).toHaveTextContent('업비트에서 직접 처리해야 합니다');
     stopped.unmount();
@@ -239,7 +239,7 @@ describe('emergency stop dialog and shortcuts', () => {
     expect(dialog.querySelector('input, textarea, select')).toBeNull();
     const consequences = screen.getByTestId('estop-consequences');
     expect(consequences).toHaveTextContent('되돌릴 수 없습니다');
-    expect(consequences).toHaveTextContent('이 버전에는 긴급 정지를 해제하는 방법이 없습니다');
+    expect(consequences).toHaveTextContent('이 창에서 사유를 적어야만 해제할 수 있습니다');
     expect(consequences).toHaveTextContent('모든 LIVE 거래가 멈춘 채로 남습니다');
     expect(consequences).toHaveTextContent('청산·손절을 포함해 어떤 주문도 나가지 않습니다');
     expect(consequences).toHaveTextContent('포지션은 업비트에서 직접 처리해야 합니다');

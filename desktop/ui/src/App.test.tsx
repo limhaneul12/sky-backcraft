@@ -316,7 +316,7 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
     // 2. 긴급 정지 모달: 결과(되돌릴 수 없음, 모든 주문 중지, 포지션은 직접 처리)를 먼저 보여 주고, 확인은 한 번
     fireEvent.click(screen.getByRole('button', { name: /긴급 정지/ }));
     await waitFor(() =>
-      expect(screen.getByTestId('estop-consequences')).toHaveTextContent('이 버전에는 긴급 정지를 해제하는 방법이 없습니다'),
+      expect(screen.getByTestId('estop-consequences')).toHaveTextContent('이 창에서 사유를 적어야만 해제할 수 있습니다'),
     );
     expect(screen.getByRole('button', { name: '취소' })).toHaveFocus();
     expect(screen.queryByRole('checkbox')).toBeNull();

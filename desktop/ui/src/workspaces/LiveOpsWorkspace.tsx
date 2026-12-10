@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { RefreshCw, ShieldCheck } from 'lucide-react';
 import type {
+  AutomationAccountAssetDelta,
   AutomationExternalAccountFlowProjection,
   AutomationOrderView,
   LiveOpsBundleResponse,
@@ -27,6 +28,7 @@ import {
   controlInputsFromBundle,
   derivePositionManagement,
 } from '@/lib/liveops/positionManagement';
+import { deriveReleaseOffer } from '@/lib/liveops/operatorCommands';
 import { adaptGateModel } from '@/lib/liveops/readiness';
 import { adaptRoster, withResolvedSend } from '@/lib/liveops/roster';
 import { sendEvidence, sendValueOf, switchValueNote } from '@/lib/liveops/sendState';
@@ -68,6 +70,7 @@ import { DecisionsTab, decisionKey } from './liveops/DecisionsTab';
 import { OrdersTab } from './liveops/OrdersTab';
 import { PositionManagementBanner } from './liveops/PositionManagementBanner';
 import { PositionProtectionCard } from './liveops/PositionProtectionCard';
+import { PositionReleaseEntry } from './liveops/PositionRelease';
 import { ReadinessGate } from './liveops/ReadinessGate';
 import { SessionHeader } from './liveops/SessionHeader';
 import { SessionRoster } from './liveops/SessionRoster';
@@ -117,7 +120,8 @@ export function LiveOpsWorkspace() {
     expectedSequence: number;
     flow: AutomationExternalAccountFlowProjection;
     delta: string;
-    direction: AckDirection;
+    direction: AckDirection | null;
+    assetDeltas: readonly AutomationAccountAssetDelta[];
   } | null>(null);
 
   // The trading-control permit dialog is opened on the status read the operator was looking at; it
@@ -479,10 +483,28 @@ export function LiveOpsWorkspace() {
     sessionId: activeSession?.session_id ?? null,
     sequence: activeSession?.sequence ?? null,
   };
+  // Sessions on this account that trade a coin the account differs in: where a shortfall is fixed.
+  const differingCoins = new Set((accountFlow?.unexplained?.asset_deltas ?? []).map((asset) => asset.currency));
+  const shortfallSessions = (bundle?.roster ?? [])
+    .filter(
+      (row) =>
+        activeSession !== null &&
+        row.session.account_identity === activeSession.account_identity &&
+        row.session.mode === 'LIVE' &&
+        differingCoins.has(row.session.market.split('-')[1] ?? ''),
+    )
+    .map((row) => ({
+      sessionId: row.session.session_id,
+      market: row.session.market,
+      state: row.session.state,
+      recoveryReason: row.session.recovery_reason ?? null,
+    }));
   const accountFlowAction = (
     <AccountFlowAckEntry
       offer={ackOffer}
       refreshing={bundleQuery.isFetching}
+      shortfallSessions={shortfallSessions}
+      onSelectSession={handleSelectSession}
       onRefresh={() => void bundleQuery.refetch()}
       onOpen={() => {
         if (ackOffer.kind !== 'ready' || !activeSession || !accountFlow) return;
@@ -492,6 +514,7 @@ export function LiveOpsWorkspace() {
           flow: accountFlow,
           delta: ackOffer.delta,
           direction: ackOffer.direction,
+          assetDeltas: ackOffer.assetDeltas,
         });
       }}
     />
@@ -513,6 +536,12 @@ export function LiveOpsWorkspace() {
       state: row.session.state,
       recoveryReason: row.session.recovery_reason ?? null,
     }));
+
+  // Only the dashboard of the session on screen speaks for its quantity.
+  const releaseOffer = deriveReleaseOffer(
+    activeSession,
+    dashboard?.session.session_id === activeSession?.session_id ? dashboard : null,
+  );
 
   const handleLifecycle = async (action: 'pause' | 'resume' | 'stop') => {
     if (!activeSession) return;
@@ -567,6 +596,7 @@ export function LiveOpsWorkspace() {
     sessionId: string;
     expectedSequence: number;
     expectedDeltaKrw: string;
+    expectedAssetDeltas: readonly AutomationAccountAssetDelta[];
   }) => {
     const blocked = ackNotSendableReason(request, ackLive.current);
     if (blocked) throw new AckNotSentError(blocked);
@@ -579,6 +609,8 @@ export function LiveOpsWorkspace() {
         expected_sequence: request.expectedSequence,
         expected_delta_krw: request.expectedDeltaKrw,
         confirmation: ACK_CONFIRMATION,
+        // The preview's strings, unchanged.
+        expected_asset_deltas: request.expectedAssetDeltas.map(({ currency, delta }) => ({ currency, delta })),
       });
     } catch (error) {
       // A refusal or an unknown outcome: show what the server holds now, then let the dialog report.
@@ -1059,6 +1091,34 @@ export function LiveOpsWorkspace() {
               />
             ) : null}
 
+            {releaseOffer && activeSession ? (
+              <PositionReleaseEntry
+                client={client}
+                sessionId={activeSession.session_id}
+                market={activeSession.market}
+                quantity={releaseOffer.quantity}
+                masked={balanceMasked}
+                onReleased={(release) => {
+                  void invalidateLiveState();
+                  inspectEvidence({
+                    kind: '보유 기록 해제',
+                    title: `${release.market} 보유 기록 해제 · 판매하지 않음`,
+                    immutableIds: [
+                      { label: 'request_id', value: release.request_id },
+                      { label: 'session_id', value: release.session_id },
+                    ],
+                    rawJson: release,
+                  });
+                  pushToast(
+                    release.replayed
+                      ? '이미 해제된 요청입니다 (서버가 중복을 걸러냈습니다).'
+                      : `${release.market} 보유 기록을 해제했습니다. 앱은 아무것도 팔지 않았습니다.`,
+                    'ok',
+                  );
+                }}
+              />
+            ) : null}
+
             <ReadinessGate
               model={gateModel}
               accountFlow={accountFlow}
@@ -1124,6 +1184,7 @@ export function LiveOpsWorkspace() {
                   debrief={debrief}
                   receipt={alexReceipt}
                   regime={dashboard?.market_regime}
+                  review={dashboard?.review}
                 />
               ) : null}
 
@@ -1183,6 +1244,7 @@ export function LiveOpsWorkspace() {
           flow={ackTarget.flow}
           delta={ackTarget.delta}
           direction={ackTarget.direction}
+          assetDeltas={ackTarget.assetDeltas}
           sessionsOnAccount={sessionsOnAccount}
           globallyMasked={balanceMasked}
           onSubmit={submitAccountFlowAck}

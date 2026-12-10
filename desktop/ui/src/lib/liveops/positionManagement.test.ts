@@ -529,10 +529,10 @@ describe('operator copy', () => {
     expect(first!.restore).toContain('켜기만으로는');
   });
 
-  it('says the emergency stop cannot be cleared in this version and that no order leaves while it is set', () => {
+  it('says where the emergency stop is cleared and that no order leaves while it is set', () => {
     const [first] = copy(heldSession(), { emergencyLatched: true });
     expect(first!.remedy.kind).toBe('exchange-manual');
-    expect(first!.restore).toContain('이 버전에는 긴급 정지를 해제하는 방법이 없습니다');
+    expect(first!.restore).toContain('창에서 사유를 적어 해제할 수 있습니다');
     expect(first!.restore).toContain('청산·손절을 포함해 어떤 주문도 보내지 않습니다');
     expect(first!.restore).toContain('업비트에서 직접');
     expect(first!.restore).not.toMatch(/이 앱에서 해제할 수 없습니다|새 세션/);

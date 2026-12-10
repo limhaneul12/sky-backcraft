@@ -80,7 +80,7 @@ describe('trading-control availability mirrors the server transition table', () 
         expect(offer.available, `${state} ${action}`).toBe(false);
         if (!offer.available) {
           expect(offer.code).toBe('EMERGENCY_LATCHED');
-          expect(offer.reason).toContain('해제하는 방법이 없습니다');
+          expect(offer.reason).toContain('창에서 사유를 적어 해제할 수 있습니다');
         }
       }
     }

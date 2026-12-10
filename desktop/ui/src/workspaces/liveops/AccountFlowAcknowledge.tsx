@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AutomationExternalAccountFlowProjection } from '@/lib/contracts';
+import type { AutomationAccountAssetDelta, AutomationExternalAccountFlowProjection } from '@/lib/contracts';
 import { formatClock, formatPrice, makeRequestId } from '@/lib/decimal';
 import {
   AckNotSentError,
   classifyAckFailure,
   expectedAmountText,
+  hasOutflow,
   isAcceptableAmountInput,
   parseAckResponse,
   previewAckEffect,
@@ -24,17 +25,29 @@ import { StatusGlyph } from '@/components/ui/StatusGlyph';
 
 const DIRECTION_WORD: Record<AckDirection, string> = { deposit: '입금', withdrawal: '출금' };
 
+/** Coins in the difference make "입금/출금" wrong: a coin bought by hand is cash out and coin in. */
+function flowWord(direction: AckDirection | null, withCoins: boolean): string {
+  if (withCoins) return '외부 변동(원화·코인)';
+  return direction === null ? '외부 변동' : DIRECTION_WORD[direction];
+}
+
 /** What the entry points (the ladder row and the reconciliation tab) show instead of a bare button. */
 export function AccountFlowAckEntry({
   offer,
   onOpen,
   onRefresh,
   refreshing = false,
+  shortfallSessions = [],
+  onSelectSession,
 }: {
   offer: AckOffer;
   onOpen: () => void;
   onRefresh: () => void;
   refreshing?: boolean;
+  /** LIVE sessions on this account that trade a coin which differs, for the shortfall remedy. */
+  shortfallSessions?: readonly AckSessionRow[];
+  /** Goes to that session's own screen, where it is stopped and its position released. */
+  onSelectSession?: (sessionId: string) => void;
 }) {
   if (offer.kind === 'none') return null;
   const age = (ms: number | null) => (ms === null ? '읽은 시각 미확인' : `계좌를 읽은 지 ${formatAge(Math.floor(ms / 1000))}`);
@@ -50,6 +63,35 @@ export function AccountFlowAckEntry({
             </li>
           ))}
         </ul>
+        {offer.reasons.some((reason) => reason.code === 'NON_KRW_POSITION_SHORTFALL') ? (
+          <div data-testid="ack-shortfall-sessions" className="pl-4 space-y-0.5">
+            <p className="text-[var(--muted-foreground)]">
+              이 계좌에서 같은 코인을 거래하는 LIVE 세션입니다. 부족분을 가진 세션을 중지한 뒤 그 세션의 보유 기록을 해제하세요.
+            </p>
+            {shortfallSessions.length === 0 ? (
+              <p className="text-[var(--meta)]">현재 세션 목록에서 해당하는 세션을 찾지 못했습니다.</p>
+            ) : (
+              <ul className="space-y-0.5">
+                {shortfallSessions.map((row) => (
+                  <li key={row.sessionId} className="flex flex-wrap items-center gap-x-2">
+                    <span className="num">{row.market}</span>
+                    <span className="num select-all text-[var(--meta)]">{row.sessionId}</span>
+                    <span>{labelOfSessionState(row.state)}</span>
+                    {onSelectSession ? (
+                      <button
+                        type="button"
+                        onClick={() => onSelectSession(row.sessionId)}
+                        className="h-6 px-2 rounded border border-[var(--border-strong)] hover:border-[var(--primary)]"
+                      >
+                        세션 보기
+                      </button>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ) : null}
       </div>
     );
   }
@@ -89,7 +131,7 @@ export function AccountFlowAckEntry({
         onClick={onOpen}
         className="h-6 px-2 rounded border border-[var(--error)] text-[var(--error-text)] font-semibold hover:bg-[var(--err-tint)]"
       >
-        {DIRECTION_WORD[offer.direction]} 인정…
+        {flowWord(offer.direction, offer.assetDeltas.length > 0)} 인정…
       </button>
       <span className="text-[var(--meta)]">{age(offer.readAgeMs)}</span>
     </div>
@@ -116,9 +158,12 @@ export interface AccountFlowAckDialogProps {
   sessionId: string;
   expectedSequence: number;
   flow: AutomationExternalAccountFlowProjection;
-  /** From the same projection: signed, exact. */
+  /** From the same projection: signed, exact. "0" when only coins differ. */
   delta: string;
-  direction: AckDirection;
+  /** The sign of the KRW difference; `null` when only coins differ. */
+  direction: AckDirection | null;
+  /** Every differing coin, the server's strings; sent back unchanged. */
+  assetDeltas?: readonly AutomationAccountAssetDelta[];
   /** Current roster rows on this account, only to preview which sessions will pause. */
   sessionsOnAccount: readonly AckSessionRow[];
   /** The global privacy setting; the amount is shown here only after an explicit reveal. */
@@ -129,6 +174,7 @@ export interface AccountFlowAckDialogProps {
     sessionId: string;
     expectedSequence: number;
     expectedDeltaKrw: string;
+    expectedAssetDeltas: readonly AutomationAccountAssetDelta[];
   }) => Promise<unknown>;
   /** Resumes one session through the existing resume flow; resolves to an error sentence or null. */
   onResume: (sessionId: string) => Promise<string | null>;
@@ -150,6 +196,7 @@ export function AccountFlowAckDialog({
   flow,
   delta,
   direction,
+  assetDeltas = [],
   sessionsOnAccount,
   globallyMasked,
   onSubmit,
@@ -179,10 +226,14 @@ export function AccountFlowAckDialog({
   const absText = amountVisible ? formatPrice(abs).replace('₩', '') : '••••••';
   const adjusted = flow.adjusted_reference_equity_krw ?? null;
   const after = referenceAfter(adjusted, delta);
-  const amountOk = typedAmountMatches(typed, delta);
-  const withdrawal = direction === 'withdrawal';
+  const hasKrw = direction !== null;
+  const hasAssets = assetDeltas.length > 0;
+  // The typed KRW amount guards a KRW difference; coins alone are guarded by the statement below.
+  const amountOk = !hasKrw || typedAmountMatches(typed, delta);
+  const outflow = hasOutflow(direction, assetDeltas);
+  const needsStatement = outflow || hasAssets;
   const canConfirm =
-    amountVisible && amountOk && (!withdrawal || selfWithdrawn) && (phase.kind === 'review' || phase.kind === 'unknown');
+    amountVisible && amountOk && (!needsStatement || selfWithdrawn) && (phase.kind === 'review' || phase.kind === 'unknown');
 
   useEffect(() => {
     if (phase.kind === 'done' || phase.kind === 'refused') doneRef.current?.focus();
@@ -193,7 +244,13 @@ export function AccountFlowAckDialog({
     sending.current = true;
     setPhase({ kind: 'submitting' });
     try {
-      const raw = await onSubmit({ requestId, sessionId, expectedSequence, expectedDeltaKrw: delta });
+      const raw = await onSubmit({
+        requestId,
+        sessionId,
+        expectedSequence,
+        expectedDeltaKrw: delta,
+        expectedAssetDeltas: assetDeltas,
+      });
       const receipt = parseAckResponse(raw);
       if (receipt) setPhase({ kind: 'done', receipt });
       else
@@ -225,7 +282,7 @@ export function AccountFlowAckDialog({
     }
   };
 
-  const confirmLabel = `${DIRECTION_WORD[direction]} ${absText}원 인정`;
+  const confirmLabel = hasAssets ? `${flowWord(direction, true)} 인정` : `${flowWord(direction, false)} ${absText}원 인정`;
   const closable = phase.kind !== 'submitting';
 
   const runResume = async () => {
@@ -274,12 +331,20 @@ export function AccountFlowAckDialog({
             <>
               <dl className="space-y-1.5">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                  <dt className="text-[var(--meta)] w-28 shrink-0">관측된 차이</dt>
+                  <dt className="text-[var(--meta)] w-28 shrink-0">{hasAssets ? '원화 차이' : '관측된 차이'}</dt>
                   <dd className="flex flex-wrap items-center gap-x-3">
-                    <span className="font-semibold">{DIRECTION_WORD[direction]}</span>
-                    <span data-testid="ack-amount" className="num num-lg font-semibold">
-                      {signedText}
-                    </span>
+                    {hasKrw ? (
+                      <>
+                        <span className="font-semibold">{DIRECTION_WORD[direction]}</span>
+                        <span data-testid="ack-amount" className="num num-lg font-semibold">
+                          {signedText}
+                        </span>
+                      </>
+                    ) : (
+                      <span data-testid="ack-amount" className="text-[var(--muted-foreground)]">
+                        원화 차이 없음 (요청에는 0을 보냅니다)
+                      </span>
+                    )}
                     {globallyMasked ? (
                       <button
                         type="button"
@@ -291,10 +356,30 @@ export function AccountFlowAckDialog({
                     ) : null}
                   </dd>
                 </div>
+                {hasAssets ? (
+                  <div className="flex gap-x-3">
+                    <dt className="text-[var(--meta)] w-28 shrink-0">코인 수량 차이</dt>
+                    <dd data-testid="ack-asset-deltas">
+                      <ul className="space-y-0.5">
+                        {assetDeltas.map((asset) => (
+                          <li key={asset.currency} className="num">
+                            <span className="font-semibold">{asset.currency}</span>{' '}
+                            <span data-testid={`ack-asset-${asset.currency}`}>{amountVisible ? asset.delta : '••••••'}</span>
+                          </li>
+                        ))}
+                      </ul>
+                      <p className="text-caption text-[var(--meta)]">
+                        거래소가 가진 수량에서 장부 수량을 뺀 값입니다 (서버 값). 원화 평가는 인정 시점의 확정 시세로 서버가 정합니다.
+                      </p>
+                    </dd>
+                  </div>
+                ) : null}
                 <div className="flex gap-x-3">
                   <dt className="text-[var(--meta)] w-28 shrink-0">손실 기준 평가액</dt>
                   <dd data-testid="ack-reference" className="space-y-0.5">
-                    {adjusted === null || after === null ? (
+                    {hasAssets ? (
+                      <span>코인의 원화 평가액은 인정 뒤 서버 응답으로만 보여 줍니다 · 인정 후 값은 계산하지 않습니다</span>
+                    ) : adjusted === null || after === null ? (
                       <span>기준 평가액을 확인하지 못했습니다 · 인정 후 값을 보여줄 수 없습니다</span>
                     ) : (
                       <>
@@ -316,9 +401,11 @@ export function AccountFlowAckDialog({
               </dl>
 
               <p className="text-[var(--muted-foreground)]">
-                {withdrawal
-                  ? '출금을 인정하면 손실 기준 평가액이 낮아집니다. 앱 밖에서 거래해 생긴 손실도 똑같이 잔고 감소로 보이므로, 이 금액이 손실이라면 인정하는 순간 활성화 손실 한도가 그 손실을 가리게 됩니다.'
-                  : '입금을 인정하면 손실 기준 평가액이 높아집니다. 손실 한도를 느슨하게 만들지 않고 더 엄격하게만 만듭니다.'}
+                {hasAssets
+                  ? '코인을 앱 밖에서 사고판 경우 원화는 나가고 코인은 들어오는 식으로 함께 바뀝니다. 인정하면 원화와 코인의 평가액 합계만큼 손실 기준 평가액이 바뀌고, 그 일부가 손실이라면 활성화 손실 한도가 그 손실을 가릴 수 있습니다.'
+                  : outflow
+                    ? '출금을 인정하면 손실 기준 평가액이 낮아집니다. 앱 밖에서 거래해 생긴 손실도 똑같이 잔고 감소로 보이므로, 이 금액이 손실이라면 인정하는 순간 활성화 손실 한도가 그 손실을 가리게 됩니다.'
+                    : '입금을 인정하면 손실 기준 평가액이 높아집니다. 손실 한도를 느슨하게 만들지 않고 더 엄격하게만 만듭니다.'}
               </p>
 
               <div data-testid="ack-sessions" className="space-y-0.5">
@@ -345,6 +432,7 @@ export function AccountFlowAckDialog({
                 )}
               </div>
 
+              {hasKrw ? (
               <div className="space-y-1">
                 <label htmlFor="ack-typed" className="block font-semibold">
                   금액을 숫자로 입력하세요 (부호 제외 · 원)
@@ -390,8 +478,9 @@ export function AccountFlowAckDialog({
                   ) : null}
                 </div>
               </div>
+              ) : null}
 
-              {withdrawal ? (
+              {needsStatement ? (
                 <label className="flex items-start gap-2 rounded border border-[var(--error)] px-3 py-2">
                   <input
                     type="checkbox"
@@ -400,7 +489,11 @@ export function AccountFlowAckDialog({
                     onChange={(event) => setSelfWithdrawn(event.target.checked)}
                     className="mt-0.5"
                   />
-                  <span className="font-semibold">이 금액은 내가 직접 출금한 것이며, 앱 밖에서의 매매 손실이 아닙니다</span>
+                  <span className="font-semibold">
+                    {hasAssets
+                      ? '이 변동은 내가 직접 입출금하거나 앱 밖에서 사고판 것이며, 앱 밖에서의 매매 손실이 아닙니다'
+                      : '이 금액은 내가 직접 출금한 것이며, 앱 밖에서의 매매 손실이 아닙니다'}
+                  </span>
                 </label>
               ) : null}
 
@@ -536,13 +629,41 @@ function DonePanel({
       <p>
         <StatusGlyph
           kind="ok"
-          label={replayed ? '이미 인정된 요청입니다 (서버가 중복을 걸러냈습니다)' : '서버가 입출금을 인정했습니다'}
+          label={
+            replayed
+              ? '이미 인정된 요청입니다 (서버가 중복을 걸러냈습니다)'
+              : receipt.assetFlows.length > 0
+                ? '서버가 외부 변동을 인정했습니다'
+                : '서버가 입출금을 인정했습니다'
+          }
           className="font-semibold"
         />{' '}
         <span className="num text-[var(--meta)]">
-          {amountVisible ? formatPrice(receipt.amountKrw) : '••••••'} · {formatClock(receipt.acknowledgedAtUtc)} (KST)
+          원화 {amountVisible ? formatPrice(receipt.amountKrw) : '••••••'} · {formatClock(receipt.acknowledgedAtUtc)} (KST)
         </span>
       </p>
+      {receipt.assetFlows.length > 0 ? (
+        <table data-testid="ack-asset-flows" className="w-full text-left text-caption">
+          <thead className="text-[var(--meta)]">
+            <tr>
+              <th className="font-medium py-1">코인</th>
+              <th className="font-medium text-right">수량</th>
+              <th className="font-medium text-right">적용 시세 (원)</th>
+              <th className="font-medium text-right">원화 평가액</th>
+            </tr>
+          </thead>
+          <tbody className="num">
+            {receipt.assetFlows.map((flow) => (
+              <tr key={flow.currency} className="border-t border-[var(--border)]">
+                <td className="py-1">{flow.currency}</td>
+                <td className="text-right">{amountVisible ? flow.quantity : '••••••'}</td>
+                <td className="text-right">{amountVisible ? formatPrice(flow.mark_price_krw) : '••••••'}</td>
+                <td className="text-right">{amountVisible ? formatPrice(flow.value_krw) : '••••••'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : null}
       {holding.length > 0 ? (
         <div
           role="alert"

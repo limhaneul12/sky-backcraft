@@ -205,7 +205,9 @@ const UNEVALUATED: Array<{ key: string; over: Partial<PositionManagement>; kind:
 const ACK_REFUSALS: Record<string, RemedyKind> = {
   ACCOUNT_FLOW_DELTA_MISMATCH: 'refresh',
   NO_KRW_DIFFERENCE: 'none',
-  NON_KRW_CURRENCY_DIFFERS: 'none',
+  NON_KRW_CURRENCY_DIFFERS: 'refresh',
+  NON_KRW_POSITION_SHORTFALL: 'operator:release-position',
+  ASSET_MARK_UNAVAILABLE: 'refresh',
   OPEN_OR_RESERVED_ORDERS: 'wait-server',
   EMERGENCY_LATCHED: 'exchange-manual',
   LIVE_TRADING_DISABLED: 'operator:server-setting',
@@ -214,7 +216,9 @@ const ACK_REFUSALS: Record<string, RemedyKind> = {
 };
 
 const ACK_BLOCKED: Record<string, RemedyKind> = {
-  NON_KRW_CURRENCY_DIFFERS: 'none',
+  NON_KRW_CURRENCY_DIFFERS: 'refresh',
+  NON_KRW_POSITION_SHORTFALL: 'operator:release-position',
+  ASSET_MARK_UNAVAILABLE: 'refresh',
   NO_KRW_DIFFERENCE: 'none',
   OPEN_OR_RESERVED_ORDERS: 'wait-server',
   EMERGENCY_LATCHED: 'exchange-manual',
@@ -407,13 +411,13 @@ describe('texts are rendered from the remedy and promise only what the backend d
     }
   });
 
-  it('never says the emergency stop can be cleared, here or elsewhere', () => {
+  it('says where the emergency stop is cleared, and never tells the operator to clear it as a step', () => {
     for (const row of printed) {
       expect(row.text, row.key).not.toMatch(/해제하세요|해제한 뒤|해제할 수 없습니다|풀리기 전/);
     }
     const latched = printed.filter((row) => /긴급 정지가 걸려|긴급 정지는/.test(row.text));
     expect(latched.length).toBeGreaterThan(0);
-    for (const row of latched) expect(row.text, row.key).toMatch(/해제하는 방법이 없/);
+    for (const row of latched) expect(row.text, row.key).toMatch(/"긴급 정지" 창에서 사유를 적어 해제할 수 있/);
   });
 
   it('says plainly that no order, exits and stop-losses included, leaves while the latch is set', () => {
@@ -452,17 +456,21 @@ describe('texts are rendered from the remedy and promise only what the backend d
     expect(knownBlockCodeLabel('LIVE_TRADING_DISABLED') ?? '').not.toMatch(/켜세요|세요/);
   });
 
-  it('never suggests acknowledging or waiting for a coin-quantity difference', () => {
-    for (const key of ['ack-blocked:NON_KRW_CURRENCY_DIFFERS', 'ack-refusal:NON_KRW_CURRENCY_DIFFERS']) {
+  it('names the two steps of a position shortfall in order, and a missing coin price as a wait for the next candle', () => {
+    for (const key of ['ack-blocked:NON_KRW_POSITION_SHORTFALL', 'ack-refusal:NON_KRW_POSITION_SHORTFALL']) {
       const row = printed.find((candidate) => candidate.key === key)!;
-      expect(row.remedy.kind, key).toBe('none');
-      expect(row.text, key).toMatch(/이 앱에서/);
-      expect(row.text, key).toMatch(/장부와 다시 맞을 때만/);
+      expect(row.remedy.kind, key).toBe('operator:release-position');
+      expect(row.text, key).toMatch(/먼저 종료한 뒤.*보유 기록을 해제/);
+      expect(row.text, key).toMatch(/아무것도 팔지 않고/);
+    }
+    for (const key of ['ack-blocked:ASSET_MARK_UNAVAILABLE', 'ack-refusal:ASSET_MARK_UNAVAILABLE']) {
+      const row = printed.find((candidate) => candidate.key === key)!;
+      expect(row.text, key).toMatch(/확정 시세가 아직 없어/);
+      expect(row.text, key).toMatch(/다음 확정 봉/);
     }
     for (const key of ['ladder:LIVE_ACCOUNT_FLOW_UNRECONCILED', 'reason:SESSION_RECOVERY(flow)']) {
       const row = printed.find((candidate) => candidate.key === key)!;
-      expect(row.text, key).toMatch(/코인/);
-      expect(row.text, key).toMatch(/이 앱에서 풀 수 없/);
+      expect(row.text, key).toMatch(/원화 또는 코인/);
     }
   });
 

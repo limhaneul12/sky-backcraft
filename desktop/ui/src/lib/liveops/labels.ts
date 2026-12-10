@@ -366,6 +366,17 @@ const DEBRIEF_UNAVAILABLE_KO: Record<string, string> = {
   NO_MATCHING_ALEXANDRIA_RECEIPT: '해당 일자의 복기 영수증이 없습니다',
 };
 
+/** Why the review's total PnL has no value. A code this build does not know is printed as itself. */
+export function labelOfReviewMetricUnavailable(code: string): { label: string; known: boolean } {
+  if (code === 'POSITION_RELEASED_UNPRICED') {
+    return {
+      label: '보유 기록을 해제한 수량은 앱이 팔지 않아 판매 가격이 없습니다. 그래서 총 손익을 산출할 수 없습니다',
+      known: true,
+    };
+  }
+  return { label: code, known: false };
+}
+
 export function labelOfDebriefUnavailable(code: string): { label: string; known: boolean } {
   const label = DEBRIEF_UNAVAILABLE_KO[code];
   return label ? { label, known: true } : { label: code, known: false };

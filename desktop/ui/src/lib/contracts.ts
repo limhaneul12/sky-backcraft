@@ -193,6 +193,41 @@ export interface TradingControlReceipt {
   denied_code?: string | null;
 }
 
+/** Response of `POST /desktop/ui/emergency-stop-clear`. */
+export interface EmergencyStopClearResponse {
+  status: TradingControlStatus;
+  receipt: {
+    request_id: string;
+    expected_sequence: number;
+    sequence: number;
+    reason: string;
+    approval_evidence: string;
+    live_order_sequence: number;
+    cleared_at_utc: UtcTimestamp;
+  };
+  replayed: boolean;
+}
+
+/** Response of `POST /desktop/ui/position-release`. */
+export interface AutomationPositionRelease {
+  request_id: string;
+  session_id: string;
+  market: string;
+  quantity: DecimalString;
+  reason: string;
+  approval_evidence: string;
+  released_at_utc: UtcTimestamp;
+  replayed: boolean;
+}
+
+/** Quantity the operator released after a sale outside the app: no fill, no price. */
+export interface AutomationReviewPositionRelease {
+  request_id: string;
+  quantity: DecimalString;
+  released_at_utc: UtcTimestamp;
+  reason: string;
+}
+
 export interface TradingControlStatus {
   exchange_read_mode: ExchangeReadMode;
   live_trading_enabled: boolean;
@@ -1277,15 +1312,33 @@ export interface AutomationMockAssumptions {
   fill_model: string;
 }
 
+/** One currency's exact external difference, in that currency's own units; sent back unchanged. */
+export interface AutomationAccountAssetDelta {
+  currency: string;
+  delta: DecimalString;
+}
+
+/** One acknowledged non-KRW flow and its KRW value at the finalized mark the server used. */
+export interface AutomationAcknowledgedAssetFlow {
+  currency: string;
+  quantity: DecimalString;
+  mark_price_krw: DecimalString;
+  value_krw: DecimalString;
+}
+
 export interface AutomationUnexplainedAccountFlow {
   snapshot_sequence: number;
   observed_at_utc: UtcTimestamp;
   differing_currencies: string[];
+  /** Null when only coins differ; the request then sends "0". */
   delta_krw: DecimalString | null;
+  /** Omitted when empty. */
+  asset_deltas?: AutomationAccountAssetDelta[];
   acknowledgeable: boolean;
   blocked_reasons: string[];
 }
 
+/** Totals are in KRW: cash at par, coins at their acknowledgement mark. */
 export interface AutomationExternalAccountFlowProjection {
   acknowledged_flow_krw: DecimalString;
   acknowledged_deposits_krw: DecimalString;
@@ -1314,6 +1367,8 @@ export interface AutomationAccountFlowAcknowledgementView {
   snapshot_sequence: number;
   control_sequence: number;
   acknowledged_at_utc: UtcTimestamp;
+  /** Omitted when empty. The acknowledged coin flows; `amount_krw` is the KRW cash flow only. */
+  asset_flows?: AutomationAcknowledgedAssetFlow[];
   /** Omitted when empty. A paused or held session holding a position has no stop-loss management until resumed. */
   affected_sessions?: AutomationAccountFlowAffectedSession[];
 }
@@ -1462,6 +1517,8 @@ export interface AutomationOperationalDashboard {
     strategy_quantity: DecimalString | null;
     strategy_cost_krw: DecimalString | null;
     cumulative_net_pnl_krw: { value: DecimalString | null; unit: string; unavailable_reason: string | null };
+    /** Not in the operational review the backend sends today; read when present. */
+    position_releases?: AutomationReviewPositionRelease[];
     max_drawdown_ratio: { value: DecimalString | null; unit: string; unavailable_reason: string | null };
   } | null;
   review_limit_reached: boolean;

@@ -2,7 +2,7 @@ import type { EntryBlockCategory, AutomationExternalAccountFlowProjection } from
 import { formatKrw } from '@/lib/decimal';
 import { knownBlockCodeLabel, labelOfBlockReason } from './labels';
 import { describeRecoveryReason, recoveryRemedy } from './positionManagement';
-import { remedy, renderRemedy, type Remedy } from './remedy';
+import { EMERGENCY_CLEAR_FACT, remedy, renderRemedy, type Remedy } from './remedy';
 
 /**
  * The cause ladder: the backend's flat list of admission block codes, put in the order an
@@ -81,7 +81,7 @@ const RULES: readonly Rule[] = [
     remedy: () =>
       remedy(
         'exchange-manual',
-        '이 버전에는 긴급 정지를 해제하는 방법이 없습니다. 걸려 있는 동안 이 서버는 청산·손절을 포함해 어떤 주문도 보내지 않습니다',
+        `${EMERGENCY_CLEAR_FACT}. 걸려 있는 동안 이 서버는 청산·손절을 포함해 어떤 주문도 보내지 않습니다`,
       ),
   },
   {
@@ -141,7 +141,7 @@ const RULES: readonly Rule[] = [
     remedy: () =>
       remedy(
         'operator:acknowledge-flow',
-        '코인 수량 차이는 이 앱에서 풀 수 없고, 이후 읽은 값이 장부와 다시 맞을 때만 풀립니다 (거래소에서 직접 사고판 경우도 계좌 전체의 차이로 모든 LIVE 세션을 멈춥니다)',
+        '계좌 잔고(원화 또는 코인)가 장부와 다릅니다. 거래소에서 직접 사고판 경우도 계좌 전체의 차이로 모든 LIVE 세션을 멈춥니다',
       ),
   },
   {
