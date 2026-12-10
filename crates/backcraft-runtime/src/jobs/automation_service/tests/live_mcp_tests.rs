@@ -85,6 +85,9 @@ struct SyntheticOrder {
     funds: Decimal,
     fee: Decimal,
     created_at: UtcTimestamp,
+    /// When the venue traded the second half (the first trades at
+    /// `created_at`).
+    second_trade_at: UtcTimestamp,
     partial_applied: bool,
     full_applied: bool,
 }
@@ -105,6 +108,10 @@ struct SyntheticVenueState {
     held_account_read: Option<HeldAccountRead>,
     /// The adapter reports itself as a MOCK venue.
     reports_mock: bool,
+    /// The venue's clock for a submitted order and its first trade; the
+    /// second trade is then stamped when it is read back. Unset, both trades
+    /// carry the local submit time.
+    venue_order_at: Option<UtcTimestamp>,
 }
 
 #[derive(Clone, Copy)]
@@ -138,6 +145,7 @@ impl SyntheticVenueState {
             order: None,
             held_account_read: None,
             reports_mock: false,
+            venue_order_at: None,
         }
     }
 }
@@ -262,6 +270,7 @@ impl VenueAdapter for SyntheticLiveVenue {
                     "synthetic LIVE fixture received a duplicate submit".into(),
                 ));
             }
+            let created_at = state.venue_order_at.unwrap_or_else(UtcTimestamp::now);
             state.order = Some(SyntheticOrder {
                 identifier: request.client_identifier.as_str().into(),
                 market: request.market.code().clone(),
@@ -270,7 +279,8 @@ impl VenueAdapter for SyntheticLiveVenue {
                 volume,
                 funds,
                 fee,
-                created_at: UtcTimestamp::now(),
+                created_at,
+                second_trade_at: created_at,
                 partial_applied: false,
                 full_applied: false,
             });
@@ -319,6 +329,9 @@ impl VenueAdapter for SyntheticLiveVenue {
                 if !order.full_applied {
                     apply_synthetic_fill(&mut state, &order);
                     order.full_applied = true;
+                    if state.venue_order_at.is_some() {
+                        order.second_trade_at = UtcTimestamp::now();
+                    }
                 }
                 synthetic_order_detail(&order, false)
             } else {
@@ -370,6 +383,11 @@ fn apply_synthetic_fill(state: &mut SyntheticVenueState, order: &SyntheticOrder)
 fn synthetic_trade(order: &SyntheticOrder, suffix: &str) -> serde_json::Value {
     let volume = order.volume / Decimal::from(2);
     let funds = order.funds / Decimal::from(2);
+    let traded_at = if suffix == "1" {
+        order.created_at
+    } else {
+        order.second_trade_at
+    };
     serde_json::json!({
         "market": order.market,
         "uuid": format!("synthetic-live-trade-{suffix}"),
@@ -377,7 +395,7 @@ fn synthetic_trade(order: &SyntheticOrder, suffix: &str) -> serde_json::Value {
         "volume": volume.to_string(),
         "funds": funds.to_string(),
         "trend": "even",
-        "created_at": order.created_at.to_rfc3339(),
+        "created_at": traded_at.to_rfc3339(),
         "side": "bid"
     })
 }
@@ -3364,7 +3382,9 @@ fn candle_json(close: UtcTimestamp, low: i64) -> serde_json::Value {
 /// An own order that turns terminal in a tick makes that tick's decision
 /// read not comparable (requested in the fill's recorded second), so the
 /// bar's position read fails and the bar is not decided. The next pass
-/// redoes the bar, and a hard-stop breach in it is still acted on.
+/// redoes the bar, and a hard-stop breach in it is still acted on. The read
+/// and reconcile clock is pinned for that tick, so the same second holds by
+/// construction rather than by how fast the pass runs.
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
@@ -3381,13 +3401,23 @@ async fn a_bar_skipped_after_an_own_fill_in_the_same_second_is_redone_and_its_st
         backcraft_upbit::upbit::risk::RiskConfig::default(),
     );
     let control = start_live_control(database.clone(), Arc::new(risk_guard_control)).await?;
-    // The entry fills during the stop bar, which closes at the next minute:
-    // leave room for the entry to fill before that boundary.
-    if UtcTimestamp::now().0.timestamp().rem_euclid(60) > 45 {
-        tokio::time::sleep(std::time::Duration::from_secs(16)).await;
+    // Keep the whole journey on one UTC day: only in the first three minutes
+    // of a day does this wait.
+    let into_day = UtcTimestamp::now().0.timestamp().rem_euclid(86_400);
+    if into_day < 180 {
+        tokio::time::sleep(std::time::Duration::from_secs(
+            u64::try_from(180 - into_day).unwrap_or(180),
+        ))
+        .await;
     }
-    let entry_close = first_post_start_close(UtcTimestamp::now()).1;
-    let stop_close = UtcTimestamp(entry_close.0 + chrono::Duration::minutes(1));
+    // Both bars have already closed. The venue's clock puts the entry's
+    // trades inside the stop bar (after the baseline the account read below
+    // is pinned to), so no minute boundary is awaited.
+    let stop_close = first_post_start_close(UtcTimestamp(
+        UtcTimestamp::now().0 - chrono::Duration::seconds(5),
+    ))
+    .1;
+    let entry_close = UtcTimestamp(stop_close.0 - chrono::Duration::minutes(1));
     let started_at = UtcTimestamp(entry_close.0 - chrono::Duration::seconds(30));
     // Newest first, as Upbit serves it: the bar after the entry trades
     // through the 9,700 stop of a 10,000 entry.
@@ -3417,6 +3447,10 @@ async fn a_bar_skipped_after_an_own_fill_in_the_same_second_is_redone_and_its_st
             .await
     });
     let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
+    venue_state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .venue_order_at = Some(UtcTimestamp(entry_close.0 + chrono::Duration::seconds(30)));
     let service = live_service_with_upbit(
         database.clone(),
         root.0.clone(),
@@ -3430,9 +3464,14 @@ async fn a_bar_skipped_after_an_own_fill_in_the_same_second_is_redone_and_its_st
     let (session_id, _) =
         start_live_session_fixture_with_risk(&database, &policy, started_at, LIVE_ACCOUNT_ID, risk)
             .await?;
-    service
-        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
-        .await?;
+    {
+        let _baseline_read = crate::jobs::automation_service::pinned_read_and_reconcile_clock::pin(
+            UtcTimestamp(entry_close.0 + chrono::Duration::seconds(10)),
+        );
+        service
+            .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+            .await?;
+    }
     seed_causal_live_buy(&database, &policy, &session_id, entry_close).await?;
     let entry_cursor = read_session(&service, &session_id)
         .await?
@@ -3446,17 +3485,20 @@ async fn a_bar_skipped_after_an_own_fill_in_the_same_second_is_redone_and_its_st
     }
     assert_eq!(venue_state_counts(&venue_state), (1, 1));
 
-    // Once the stop bar has closed, early in a second, the readback books
-    // the rest: the order is FILLED and this tick's account reads are
-    // requested in the fill's second.
-    let until_stop_close = (stop_close.0 - UtcTimestamp::now().0)
-        .to_std()
-        .unwrap_or_default();
-    tokio::time::sleep(until_stop_close).await;
+    // In a later second than the last recorded account read, the readback
+    // books the rest: the order is FILLED, its second trade newer than that
+    // read. With the clock pinned for this pass, the fill is recorded in the
+    // second this tick's account reads are requested in.
     past_the_recorded_second().await;
+    let pinned_second = UtcTimestamp::now().0.timestamp();
+    let pinned =
+        crate::jobs::automation_service::pinned_read_and_reconcile_clock::pin(UtcTimestamp(
+            chrono::DateTime::from_timestamp(pinned_second, 0).ok_or("pinned second in range")?,
+        ));
     let skipped = service
         .process_due_automation_sessions(UtcTimestamp::now())
         .await;
+    drop(pinned);
     let ledger = read_ledger(&service, &session_id).await?;
     assert_eq!(ledger["orders"][0]["state"], "FILLED", "{skipped:?}");
     let waiting = read_session(&service, &session_id).await?;

@@ -46,6 +46,46 @@ const AUTOMATION_RECONCILIATION_REASON: &str =
     "PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK";
 const AUTOMATION_LIVE_DISABLED_REASON: &str = "LIVE_TRADING_DISABLED";
 
+/// The clock that stamps an account read (its request and its observation)
+/// and an order reconciliation. Outside tests it is the wall clock.
+fn read_and_reconcile_clock() -> UtcTimestamp {
+    #[cfg(test)]
+    if let Some(pinned) = pinned_read_and_reconcile_clock::get() {
+        return pinned;
+    }
+    UtcTimestamp::now()
+}
+
+/// Test seam: pins [`read_and_reconcile_clock`] on the current thread, so the
+/// effects a single pass records share one second by construction.
+#[cfg(test)]
+pub(crate) mod pinned_read_and_reconcile_clock {
+    use crate::contracts::UtcTimestamp;
+    use std::cell::Cell;
+
+    thread_local! {
+        static PINNED: Cell<Option<UtcTimestamp>> = const { Cell::new(None) };
+    }
+
+    pub(crate) fn get() -> Option<UtcTimestamp> {
+        PINNED.with(Cell::get)
+    }
+
+    /// Pins the clock at `at` until the returned guard drops.
+    pub(crate) fn pin(at: UtcTimestamp) -> Pinned {
+        PINNED.with(|pinned| pinned.set(Some(at)));
+        Pinned
+    }
+
+    pub(crate) struct Pinned;
+
+    impl Drop for Pinned {
+        fn drop(&mut self) {
+            PINNED.with(|pinned| pinned.set(None));
+        }
+    }
+}
+
 fn auto_rollover_request_id(account_identity: &str, day_utc: &str) -> Result<RequestId, LabError> {
     let account_segment = account_identity
         .strip_prefix("live:upbit:")
@@ -1088,7 +1128,7 @@ impl JobService {
         source: AccountReadSource,
         own_orders_read_back: bool,
     ) -> Result<AccountReadOutcome, LabError> {
-        let requested_at = UtcTimestamp::now();
+        let requested_at = read_and_reconcile_clock();
         let balances = match source {
             AccountReadSource::Venue => to_upbit_balances(
                 self.automation_venue(mode)
@@ -1105,7 +1145,7 @@ impl JobService {
         };
         // Private account responses do not carry an authoritative historical
         // as-of clock; bind the local observation to when the response arrived.
-        let observed_at = UtcTimestamp::now();
+        let observed_at = read_and_reconcile_clock();
         let identity = account_identity.to_owned();
         let live_execution_policy = self.live_execution_policy();
         self.inner
@@ -3397,7 +3437,7 @@ impl JobService {
     ) -> Result<(), LabError> {
         let detail: UpbitOrderDetail = detail.into();
         let id = identifier.clone();
-        let now = UtcTimestamp::now();
+        let now = read_and_reconcile_clock();
         match self
             .inner
             .database
