@@ -1,4 +1,4 @@
-use super::{AutomationAccountPosition, plan_order};
+use super::{AutomationAccountPosition, plan_order, response_from_readback};
 use crate::contracts::venue::{
     VenueAccountBalance, VenueClientError, VenueOrderChance, VenueOrderDetail,
 };
@@ -3112,5 +3112,85 @@ fn live_midnight_baseline_rollover_watchdog_rolls_over_exact_ledger_and_fails_cl
     std::fs::remove_dir_all(root)?;
     outcome?;
     closed?;
+    Ok(())
+}
+
+/// A rejected request replays from its readback with the same answer the
+/// store's own replay gives: a plain conflict without a reason code, even when
+/// the stored text looks like `CATEGORY: CODE`. Only an acknowledgement, the
+/// one command whose first answer is a classified refusal, keeps its code.
+#[test]
+fn a_rejected_readback_keeps_a_reason_code_only_for_an_acknowledgement()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::contracts::{
+        AutomationRequestReadbackState, AutomationSessionId, AutomationSessionRequestReadback,
+        LabError, RefusalReasonCode, SignedAmount,
+    };
+    let request_id = RequestId::new("automation-rejected-readback")?;
+    let session_id = AutomationSessionId::new("automation-rejected-readback-session")?;
+    let readback = |reason: &str| AutomationSessionRequestReadback {
+        request_id: request_id.clone(),
+        state: AutomationRequestReadbackState::Rejected,
+        response: None,
+        reason: Some(reason.to_owned()),
+    };
+    let lifecycle = [
+        AutomationSessionWrite::Pause {
+            request_id: request_id.clone(),
+            session_id: session_id.clone(),
+            expected_sequence: 1,
+        },
+        AutomationSessionWrite::Resume {
+            request_id: request_id.clone(),
+            session_id: session_id.clone(),
+            expected_sequence: 1,
+        },
+        AutomationSessionWrite::Stop {
+            request_id: request_id.clone(),
+            session_id: session_id.clone(),
+            expected_sequence: 1,
+        },
+        AutomationSessionWrite::CancelOrder {
+            request_id: request_id.clone(),
+            session_id: session_id.clone(),
+            expected_sequence: 1,
+            client_identifier: AutomationOrderIdentifier::new("auto-rejected-readback")?,
+        },
+    ];
+    for stored in [
+        "BLOCKED_EVIDENCE: LIVE_TRADING_DISABLED",
+        "CONFLICT: SESSION_CHANGED: session moved",
+    ] {
+        for write in &lifecycle {
+            let Err(replayed) = response_from_readback(readback(stored), write) else {
+                return Err(format!("{stored}: a rejected readback replayed as applied").into());
+            };
+            assert!(
+                matches!(&replayed, LabError::Conflict(message) if message == stored),
+                "{stored}: {replayed:?}"
+            );
+            assert_eq!(replayed.actionable_hint().reason_code, None);
+        }
+    }
+    let acknowledgement = AutomationSessionWrite::AcknowledgeAccountFlow {
+        request_id: request_id.clone(),
+        session_id,
+        expected_sequence: 1,
+        expected_delta_krw: SignedAmount::new(Decimal::from(250_000))?,
+        confirmation: "ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW".to_owned(),
+    };
+    let refusal = RefusalReasonCode::LiveTradingDisabled.blocked_bare();
+    let Err(replayed) = response_from_readback(readback(&refusal.to_string()), &acknowledgement)
+    else {
+        return Err("a rejected acknowledgement replayed as applied".into());
+    };
+    assert_eq!(
+        replayed.to_string(),
+        LabError::Conflict(refusal.to_string()).to_string()
+    );
+    assert_eq!(
+        replayed.actionable_hint().reason_code,
+        Some(RefusalReasonCode::LiveTradingDisabled)
+    );
     Ok(())
 }

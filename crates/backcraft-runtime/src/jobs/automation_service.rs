@@ -1284,7 +1284,7 @@ impl JobService {
             Ok(readback) => readback,
             Err(error @ LabError::OutcomeUnknown(_)) => {
                 let readback = self.read_automation_request(&request_id).await?;
-                if let Some(response) = response_from_readback(readback.clone())? {
+                if let Some(response) = response_from_readback(readback.clone(), &write)? {
                     return self.replay_automation_write(&write, response).await;
                 }
                 if readback.state == AutomationRequestReadbackState::NotRecorded {
@@ -1294,7 +1294,7 @@ impl JobService {
             }
             Err(error) => return Err(error),
         };
-        if let Some(response) = response_from_readback(begin.clone())? {
+        if let Some(response) = response_from_readback(begin.clone(), &write)? {
             return self.replay_automation_write(&write, response).await;
         }
         if begin.state == AutomationRequestReadbackState::NotRecorded {
@@ -1379,7 +1379,7 @@ impl JobService {
             }
             Err(error @ LabError::OutcomeUnknown(_)) => {
                 let readback = self.read_automation_request(&request_id).await?;
-                if let Some(response) = response_from_readback(readback.clone())? {
+                if let Some(response) = response_from_readback(readback.clone(), &write)? {
                     return self.replay_automation_write(&write, response).await;
                 }
                 if readback.state == AutomationRequestReadbackState::Pending {
@@ -1713,7 +1713,7 @@ impl JobService {
         match result {
             Err(error @ LabError::OutcomeUnknown(_)) => {
                 let readback = self.read_automation_request(&request_id).await?;
-                if let Some(response) = response_from_readback(readback)? {
+                if let Some(response) = response_from_readback(readback, &write)? {
                     return self.replay_automation_write(&write, response).await;
                 }
                 Err(error)
@@ -1780,7 +1780,7 @@ impl JobService {
             Ok(preparation) => preparation,
             Err(error) => {
                 let readback = self.read_automation_request(&request_id).await?;
-                if let Some(response) = response_from_readback(readback.clone())? {
+                if let Some(response) = response_from_readback(readback.clone(), &write)? {
                     return Ok(replayed_automation_response(response));
                 }
                 if readback.state == AutomationRequestReadbackState::Pending
@@ -1906,7 +1906,7 @@ impl JobService {
             Ok(response) => Ok(response),
             Err(error @ LabError::OutcomeUnknown(_)) => {
                 let readback = self.read_automation_request(request_id_ref(&write)).await?;
-                if let Some(response) = response_from_readback(readback.clone())? {
+                if let Some(response) = response_from_readback(readback.clone(), &write)? {
                     return Ok(response);
                 }
                 if let Some(response) = readback.response {
@@ -4956,18 +4956,31 @@ fn request_id_ref(write: &AutomationSessionWrite) -> &RequestId {
     automation_request_id(write)
 }
 
+/// Replay a request from its durable readback. Only an account-flow
+/// acknowledgement answers with a classified refusal, so only its stored
+/// rejection is read back with a reason code; any other command's rejection
+/// replays as the plain conflict the store's own replay returns, whatever its
+/// text looks like.
 fn response_from_readback(
     readback: AutomationSessionRequestReadback,
+    write: &AutomationSessionWrite,
 ) -> Result<Option<AutomationSessionCommandResponse>, LabError> {
     match readback.state {
         AutomationRequestReadbackState::Applied => readback.response.map(Some).ok_or_else(|| {
             LabError::DataCorrupt("applied automation request omitted response".into())
         }),
-        AutomationRequestReadbackState::Rejected => Err(LabError::replayed_rejection(
-            readback
+        AutomationRequestReadbackState::Rejected => {
+            let reason = readback
                 .reason
-                .unwrap_or_else(|| "automation request was rejected".into()),
-        )),
+                .unwrap_or_else(|| "automation request was rejected".into());
+            Err(
+                if matches!(write, AutomationSessionWrite::AcknowledgeAccountFlow { .. }) {
+                    LabError::replayed_rejection(reason)
+                } else {
+                    LabError::Conflict(reason)
+                },
+            )
+        }
         AutomationRequestReadbackState::Pending => Ok(None),
         AutomationRequestReadbackState::NotRecorded => {
             Err(LabError::OutcomeUnknown(readback.reason.unwrap_or_else(
