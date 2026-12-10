@@ -27,7 +27,7 @@ services:
     security_opt:
       - no-new-privileges:true
     networks:
-      - spot-lab
+      - backcraft
 
   ci:
     build:
@@ -52,7 +52,7 @@ services:
   # PUBLIC_DOMAIN. No tunnel containers run inside this compose project.
 
 networks:
-  spot-lab:
+  backcraft:
     driver: bridge
 
 volumes:

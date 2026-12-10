@@ -1,6 +1,6 @@
-"""Locate a running spot-lab server's loopback CLI endpoint for test harnesses.
+"""Locate a running backcraft server's loopback CLI endpoint for test harnesses.
 
-`spot-lab mcp-serve` (every exposure except --public-no-auth) publishes
+`backcraft mcp-serve` (every exposure except --public-no-auth) publishes
 `<data-root>/.cli-endpoint.json`: a 0600 file naming its 127.0.0.1-only CLI
 listener and a per-process bearer token. The authoring and maintenance tools
 that the Local/Bearer/OAuth MCP endpoints no longer serve are reached by sending

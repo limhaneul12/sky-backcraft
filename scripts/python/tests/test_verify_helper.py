@@ -126,7 +126,7 @@ class HelperGateTests(unittest.TestCase):
                 pass
 
         with tempfile.TemporaryDirectory() as directory:
-            binary = Path(directory) / "spot-lab"
+            binary = Path(directory) / "backcraft"
             binary.write_bytes(b"test helper")
             binary.chmod(binary.stat().st_mode | 0o111)
             with patch.object(verifier, "IsolatedServer", Server), patch.object(

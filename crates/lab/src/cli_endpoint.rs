@@ -239,7 +239,7 @@ impl fmt::Debug for CliEndpoint {
 fn no_server(data_root: &Path, reason: &str) -> LabError {
     let root = data_root.display();
     LabError::NetworkUnavailable(format!(
-        "no running spot-lab server owns data root {root} ({reason}); start one with `spot-lab mcp-serve --data-root {root}`"
+        "no running backcraft server owns data root {root} ({reason}); start one with `backcraft mcp-serve --data-root {root}`"
     ))
 }
 

@@ -1,4 +1,4 @@
-"""The harness reads the CLI endpoint descriptor exactly as strictly as spot-lab."""
+"""The harness reads the CLI endpoint descriptor exactly as strictly as backcraft."""
 
 import http.server
 import json

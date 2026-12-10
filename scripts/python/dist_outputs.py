@@ -53,7 +53,7 @@ def check_running(paths):
 def verify_launch_copies(installed_app, launch_apps):
     """Reject obsolete launch paths without opening the research database."""
     installed_app = Path(installed_app)
-    components = ("Contents/MacOS/spot-lab", "Contents/MacOS/SkyBackcraft", "Contents/Info.plist")
+    components = ("Contents/MacOS/backcraft", "Contents/MacOS/SkyBackcraft", "Contents/Info.plist")
     for relative in components:
         if not (installed_app / relative).is_file():
             raise ValueError(f"Incomplete installed app: {installed_app / relative}")

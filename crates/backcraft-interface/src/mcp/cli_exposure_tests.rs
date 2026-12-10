@@ -244,7 +244,7 @@ fn authoring_tools_are_removed_from_public_exposures_only() {
 
 /// Over the MCP protocol: each public exposure neither lists nor routes the
 /// authoring tools (rmcp's `tool not found`) and its instructions point at
-/// `spot-lab call`; Desktop and Cli list them and dispatch to their handlers.
+/// `backcraft call`; Desktop and Cli list them and dispatch to their handlers.
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
@@ -296,7 +296,7 @@ async fn authoring_tools_are_unlisted_and_unroutable_on_public_exposures()
                     .and_then(|info| info.instructions.clone())
                     .unwrap_or_default();
                 assert_eq!(
-                    instructions.contains("spot-lab call <tool> --request <file>"),
+                    instructions.contains("backcraft call <tool> --request <file>"),
                     public,
                     "{exposure:?} instructions: {instructions}"
                 );

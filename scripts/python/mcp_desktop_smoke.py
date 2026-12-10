@@ -48,7 +48,7 @@ def smoke(url, token=None):
     if called.get("isError"):
         raise RuntimeError("lab_status returned a tool error")
     status = json.loads(next(c["text"] for c in called["content"] if c["type"] == "text"))
-    if status["lab"] != "upbit-spot-lab" or not status["jobs"]["runner_available"]:
+    if status["lab"] != "sky-backcraft" or not status["jobs"]["runner_available"]:
         raise RuntimeError("unexpected lab identity or unavailable runner")
     invalid, _ = request(url, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
                          token=token, extra_headers={"Host": "untrusted.invalid"})

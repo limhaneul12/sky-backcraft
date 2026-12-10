@@ -7,6 +7,10 @@ publish = false
 [lints]
 workspace = true
 
+[[bin]]
+name = "backcraft"
+path = "src/main.rs"
+
 [dependencies]
 axum = { workspace = true }
 backcraft-contracts = { workspace = true }

@@ -125,7 +125,7 @@ fn client_refuses_unsafe_or_foreign_endpoint_files() -> Result<(), Box<dyn std::
     assert!(matches!(missing, LabError::NetworkUnavailable(_)));
     let message = missing.to_string();
     assert!(message.contains(&root.0.display().to_string()));
-    assert!(message.contains("spot-lab mcp-serve --data-root"));
+    assert!(message.contains("backcraft mcp-serve --data-root"));
 
     write_mode(&root.descriptor(), &good, 0o600)?;
     assert!(CliEndpoint::load(&root.0).is_ok());

@@ -588,7 +588,7 @@ fn check() -> Result<(), String> {
 }
 
 /// The environment variable through which the binary-spawning integration
-/// tests receive the production `spot-lab` binary.
+/// tests receive the production `backcraft` binary.
 const E2E_BINARY_ENV: &str = "BACKCRAFT_E2E_BINARY";
 
 fn test() -> Result<(), String> {
@@ -602,8 +602,8 @@ fn test() -> Result<(), String> {
     status(&mut command, "cargo test")
 }
 
-/// Build `spot-lab` with its normal dependency features only and copy it
-/// aside. `cargo test` rebuilds `<target>/debug/spot-lab` with the
+/// Build `backcraft` with its normal dependency features only and copy it
+/// aside. `cargo test` rebuilds `<target>/debug/backcraft` with the
 /// dev-dependency `test-support` features unified in; the integration tests
 /// that spawn the binary run the copy instead, so they exercise the
 /// production refusals.
@@ -616,38 +616,38 @@ fn build_production_binary(root: &Path) -> Result<PathBuf, String> {
             "--package",
             "spot-lab",
             "--bin",
-            "spot-lab",
+            "backcraft",
             "--message-format=json-render-diagnostics",
         ])
         .stderr(std::process::Stdio::inherit())
         .current_dir(root);
     let output = command
         .output()
-        .map_err(|error| format!("failed to execute cargo build --bin spot-lab: {error}"))?;
-    require_success(output.status, "cargo build --bin spot-lab")?;
+        .map_err(|error| format!("failed to execute cargo build --bin backcraft: {error}"))?;
+    require_success(output.status, "cargo build --bin backcraft")?;
     let mut built = None;
     for line in String::from_utf8_lossy(&output.stdout).lines() {
         let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
         if message["reason"] == "compiler-artifact"
-            && message["target"]["name"] == "spot-lab"
+            && message["target"]["name"] == "backcraft"
             && let Some(executable) = message["executable"].as_str()
         {
             built = Some(PathBuf::from(executable));
         }
     }
-    let built = built.ok_or("cargo build --bin spot-lab reported no executable")?;
+    let built = built.ok_or("cargo build --bin backcraft reported no executable")?;
     let directory = built
         .parent()
-        .ok_or("spot-lab executable has no parent directory")?
+        .ok_or("backcraft executable has no parent directory")?
         .join("production-e2e");
     std::fs::create_dir_all(&directory)
         .map_err(|error| format!("create {}: {error}", directory.display()))?;
     let copy = directory.join(
         built
             .file_name()
-            .ok_or("spot-lab executable has no file name")?,
+            .ok_or("backcraft executable has no file name")?,
     );
     std::fs::copy(&built, &copy)
         .map_err(|error| format!("copy {} to {}: {error}", built.display(), copy.display()))?;

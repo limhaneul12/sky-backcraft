@@ -18,7 +18,9 @@ const METADATA_URL: &str = "https://skybackcraft.store/.well-known/oauth-protect
 
 /// The `initialize` result (server info, protocol version, capabilities,
 /// instructions) and the tool list with schemas of every exposure.
-const MCP_SURFACE_DIGEST: &str = "c386be4bd2d1b50a1cfa8622fc0ccee53f5454f165f9fdabe295cb48715d9d8f";
+/// Re-pinned for the binary rename: the only change was 35 mentions of
+/// `spot-lab call|tools|tool-schema` becoming `backcraft …`.
+const MCP_SURFACE_DIGEST: &str = "8e877d5591ef107bfdeec0c2b315914bf4cdea4e855a36a403abe220b22581bb";
 
 /// Method and path of every desktop API route, with the status the route and
 /// the other method answer to a request without a valid body.

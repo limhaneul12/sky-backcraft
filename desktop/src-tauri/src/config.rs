@@ -54,7 +54,7 @@ fn default_balance_privacy_masked() -> bool {
 ///
 /// By invariant, live order sending is NEVER a persisted configuration field;
 /// live order emission is strictly an explicit runtime gate managed inside
-/// `spot-lab` (`live_order_control`).
+/// `backcraft` (`live_order_control`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfiguration {
@@ -109,7 +109,7 @@ impl AppConfiguration {
     }
 
     /// Returns `true` when any network, authentication, or trading exposure
-    /// parameter changed, requiring a `spot-lab` restart.
+    /// parameter changed, requiring a `backcraft` restart.
     pub fn network_or_exposure_changed(&self, other: &Self) -> bool {
         self.domain != other.domain
             || self.port != other.port

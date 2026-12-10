@@ -1,5 +1,5 @@
 //! End-to-end contract for the loopback CLI endpoint: a real `mcp-serve` process
-//! on a temporary data root driven by the built `spot-lab` thin-client commands.
+//! on a temporary data root driven by the built `backcraft` thin-client commands.
 
 use std::error::Error;
 use std::io::{Read as _, Write as _};
@@ -15,7 +15,7 @@ type TestResult = Result<(), Box<dyn Error>>;
 /// `BACKCRAFT_E2E_BINARY`, else the one Cargo built for this test run (which has
 /// the dev-dependency `test-support` features unified in).
 fn bin() -> std::ffi::OsString {
-    std::env::var_os(E2E_BINARY_ENV).unwrap_or_else(|| env!("CARGO_BIN_EXE_spot-lab").into())
+    std::env::var_os(E2E_BINARY_ENV).unwrap_or_else(|| env!("CARGO_BIN_EXE_backcraft").into())
 }
 
 const E2E_BINARY_ENV: &str = "BACKCRAFT_E2E_BINARY";
@@ -547,7 +547,7 @@ fn cli_commands_drive_a_running_server_through_the_loopback_endpoint() -> TestRe
         .as_str()
         .unwrap_or_default();
     assert!(
-        instructions.contains("spot-lab call <tool> --request <file>"),
+        instructions.contains("backcraft call <tool> --request <file>"),
         "{instructions}"
     );
     let (listed_status, listed) = http_post(
@@ -715,11 +715,11 @@ fn cli_commands_drive_a_running_server_through_the_loopback_endpoint() -> TestRe
     assert!(stopped.stdout.is_empty());
     let message = text(&stopped.stderr);
     assert!(
-        message.contains("no running spot-lab server owns data root"),
+        message.contains("no running backcraft server owns data root"),
         "{message}"
     );
     assert!(
-        message.contains("spot-lab mcp-serve --data-root"),
+        message.contains("backcraft mcp-serve --data-root"),
         "{message}"
     );
     assert_eq!(message.trim().lines().count(), 1, "{message}");
@@ -739,7 +739,7 @@ fn stale_or_missing_endpoint_reports_one_line_without_touching_storage() -> Test
     let message = text(&missing.stderr);
     assert!(message.contains(&root.display().to_string()), "{message}");
     assert!(
-        message.contains("spot-lab mcp-serve --data-root"),
+        message.contains("backcraft mcp-serve --data-root"),
         "{message}"
     );
     assert_eq!(message.trim().lines().count(), 1, "{message}");
@@ -764,7 +764,7 @@ fn stale_or_missing_endpoint_reports_one_line_without_touching_storage() -> Test
     assert!(stale.stdout.is_empty());
     let message = text(&stale.stderr);
     assert!(
-        message.contains("no running spot-lab server owns data root"),
+        message.contains("no running backcraft server owns data root"),
         "{message}"
     );
     assert!(message.contains("stale"), "{message}");
@@ -836,12 +836,12 @@ fn public_no_auth_server_never_publishes_a_cli_endpoint() -> TestResult {
     assert!(!root.join(DESCRIPTOR).exists());
     let tools = cli(&root, &["tools"], None)?;
     assert_eq!(tools.status.code(), Some(1));
-    assert!(text(&tools.stderr).contains("no running spot-lab server owns data root"));
+    assert!(text(&tools.stderr).contains("no running backcraft server owns data root"));
     server.stop_gracefully("-TERM")?;
     Ok(())
 }
 
-/// Output written after the reader closed (`spot-lab tools | head`) ends the
+/// Output written after the reader closed (`backcraft tools | head`) ends the
 /// command with status 0 and nothing on stderr.
 #[test]
 fn closed_output_reader_is_a_silent_normal_end() -> TestResult {

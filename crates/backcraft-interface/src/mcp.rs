@@ -98,7 +98,7 @@ const CLI_TOOL_NAMES: &[&str] = &[
     "verify_run",
 ];
 /// Authoring and maintenance tools served only to the native desktop and the
-/// loopback CLI endpoint (`spot-lab call`); every other exposure removes them
+/// loopback CLI endpoint (`backcraft call`); every other exposure removes them
 /// from the router, so they are neither listed nor callable there.
 const CLI_ONLY_TOOL_NAMES: &[&str] = &[
     "collection_schedule",
@@ -1635,7 +1635,7 @@ pub enum McpExposure {
     PublicNoAuth,
     Bearer,
     OAuth,
-    /// Loopback-only listener for the local `spot-lab call` thin client.
+    /// Loopback-only listener for the local `backcraft call` thin client.
     Cli,
 }
 
@@ -1968,7 +1968,7 @@ impl LabMcpService {
             &[]
         };
         let status = serde_json::json!({
-            "lab": "upbit-spot-lab",
+            "lab": "sky-backcraft",
             "package": build.package,
             "version": build.version,
             "code_revision": (build.identity.git_revision != "unknown")
@@ -2032,7 +2032,7 @@ impl LabMcpService {
                 "reachable_via": if self.exposure.public_no_auth() {
                     "none"
                 } else if removes_cli_only_tools(self.exposure) {
-                    "spot-lab call"
+                    "backcraft call"
                 } else {
                     "mcp"
                 },
@@ -2397,7 +2397,7 @@ impl LabMcpService {
     }
 
     #[tool(
-        description = "Delete only explicitly confirmed USER policies whose current policy and owned-revision scope is unreferenced; every submitted item is revalidated and durably read back. Each item echoes a resource_delete_preview taken on the desktop or via `spot-lab call`",
+        description = "Delete only explicitly confirmed USER policies whose current policy and owned-revision scope is unreferenced; every submitted item is revalidated and durably read back. Each item echoes a resource_delete_preview taken on the desktop or via `backcraft call`",
         input_schema = tagged_schema::<PolicyDeleteWriteRequest>(),
         annotations(
             title = "Policy Delete Write",
@@ -2533,7 +2533,7 @@ impl LabMcpService {
     }
 
     #[tool(
-        description = "Submit a durable backtest job for a frozen plan and exact input digest; plans come from plan_backtest on the desktop or via `spot-lab call`",
+        description = "Submit a durable backtest job for a frozen plan and exact input digest; plans come from plan_backtest on the desktop or via `backcraft call`",
         input_schema = rmcp::handler::server::common::schema_for_type::<RunRequest>(),
         annotations(
             title = "Run Backtests",
@@ -3523,7 +3523,7 @@ impl LabMcpService {
     }
 
     #[tool(
-        description = "Start a frozen-policy LIVE strategy automation session (MOCK mode is retired; real-time paper trading uses paper_session_write on the desktop or via `spot-lab call`), record/verify an account daily starting baseline, acknowledge an exact external KRW deposit/withdrawal on a LIVE account (acknowledge_account_flow: fresh account read, confirmation ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW; withdrawals only from the desktop app; every running or flow-fenced LIVE session on the account becomes PAUSED and needs an explicit resume, listed in account_flow_acknowledgement.affected_sessions; sessions holding a position are unprotected while paused, so resume them (or close the position) right after acknowledging), or pause, resume, stop, or cancel an owned automation order",
+        description = "Start a frozen-policy LIVE strategy automation session (MOCK mode is retired; real-time paper trading uses paper_session_write on the desktop or via `backcraft call`), record/verify an account daily starting baseline, acknowledge an exact external KRW deposit/withdrawal on a LIVE account (acknowledge_account_flow: fresh account read, confirmation ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW; withdrawals only from the desktop app; every running or flow-fenced LIVE session on the account becomes PAUSED and needs an explicit resume, listed in account_flow_acknowledgement.affected_sessions; sessions holding a position are unprotected while paused, so resume them (or close the position) right after acknowledging), or pause, resume, stop, or cancel an owned automation order",
         input_schema = tagged_schema::<AutomationSessionWrite>(),
         annotations(
             title = "Strategy Automation Write",
@@ -3573,7 +3573,7 @@ impl LabMcpService {
             }
         ) {
             return tool_error(&LabError::InvalidConfig(
-                "MOCK automation mode is retired; use paper_session_write (desktop or `spot-lab call`) for real-time WebSocket + REST-backfill paper trading, and automation_session_write(mode=LIVE) for live Upbit execution".into(),
+                "MOCK automation mode is retired; use paper_session_write (desktop or `backcraft call`) for real-time WebSocket + REST-backfill paper trading, and automation_session_write(mode=LIVE) for live Upbit execution".into(),
             ));
         }
         if let AutomationSessionWrite::Resume { session_id, .. } = &write {
@@ -3978,11 +3978,11 @@ fn server_instructions(exposure: McpExposure, base: &str) -> String {
     let tools = CLI_ONLY_TOOL_NAMES.join(", ");
     if exposure.public_no_auth() {
         format!(
-            "{base} Authoring and maintenance tools ({tools}) are not served on this public no-auth exposure; a server started without --public-no-auth runs them with `spot-lab call <tool> --request <file>` on its own machine, listed by `spot-lab tools` and described by `spot-lab tool-schema <tool>`."
+            "{base} Authoring and maintenance tools ({tools}) are not served on this public no-auth exposure; a server started without --public-no-auth runs them with `backcraft call <tool> --request <file>` on its own machine, listed by `backcraft tools` and described by `backcraft tool-schema <tool>`."
         )
     } else {
         format!(
-            "{base} Authoring and maintenance tools ({tools}) are not served over this MCP endpoint: run them with `spot-lab call <tool> --request <file>` on the machine that runs this server, list them with `spot-lab tools` and show a schema with `spot-lab tool-schema <tool>`."
+            "{base} Authoring and maintenance tools ({tools}) are not served over this MCP endpoint: run them with `backcraft call <tool> --request <file>` on the machine that runs this server, list them with `backcraft tools` and show a schema with `backcraft tool-schema <tool>`."
         )
     }
 }

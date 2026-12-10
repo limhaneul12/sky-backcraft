@@ -22,7 +22,7 @@ WORKSPACE = Path(__file__).resolve().parents[2]
 SMOKE = "mcp::closure_tests::real_http_mcp_closes_research_runtime_contracts"
 COMMANDS = {
     "canonical_ci": "cargo xtask ci",
-    "public_schema": "spot-lab schemas + TCP tools/list consistency",
+    "public_schema": "backcraft schemas + TCP tools/list consistency",
     "critical_smoke": f"cargo test -p backcraft-interface --lib {SMOKE}",
 }
 SCHEMAS = {
@@ -172,8 +172,8 @@ def main():
     source = current_source_digest()
     print("Running canonical CI", flush=True)
     run(["cargo", "xtask", "ci"], evidence / "canonical-ci.log", environment)
-    run(["cargo", "build", "--locked", "--bin", "spot-lab"], evidence / "build-unverified.log", environment)
-    binary = target / "debug" / "spot-lab"
+    run(["cargo", "build", "--locked", "--bin", "backcraft"], evidence / "build-unverified.log", environment)
+    binary = target / "debug" / "backcraft"
     with tempfile.TemporaryDirectory(prefix="sky-backcraft-schemas-") as temporary:
         schema_root = Path(temporary)
         run([str(binary), "schemas", "--out", str(schema_root)], evidence / "schema-generation.log", environment)
@@ -208,7 +208,7 @@ def main():
     (evidence / "verification-receipt.json").write_text(compact_receipt + "\n")
     environment["SKY_BACKCRAFT_VERIFICATION_RECEIPT"] = compact_receipt
     print("Building receipt-bearing artifact and checking its actual MCP status", flush=True)
-    run(["cargo", "build", "--locked", "--bin", "spot-lab"], evidence / "build-verified.log", environment)
+    run(["cargo", "build", "--locked", "--bin", "backcraft"], evidence / "build-verified.log", environment)
     final = inspect_binary(binary, evidence)
     if final["implementation_status"] != "VERIFIED" or final["verification_receipt"] != receipt:
         raise RuntimeError("final artifact did not validate the executed gate receipt")

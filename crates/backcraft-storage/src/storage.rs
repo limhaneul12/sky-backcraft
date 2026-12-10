@@ -3334,14 +3334,14 @@ pub fn classify_storage_pressure(
     }
     if wal_bytes > WAL_PRESSURE_BYTES {
         return Err(LabError::StoragePressure(format!(
-            "WAL_STORAGE_PRESSURE: wal_bytes={wal_bytes} limit={WAL_PRESSURE_BYTES}              remedy=run storage_maintenance action=checkpoint mode=TRUNCATE (spot-lab call storage_maintenance on the server's machine or from the desktop app)"
+            "WAL_STORAGE_PRESSURE: wal_bytes={wal_bytes} limit={WAL_PRESSURE_BYTES}              remedy=run storage_maintenance action=checkpoint mode=TRUNCATE (backcraft call storage_maintenance on the server's machine or from the desktop app)"
         )));
     }
     let effective = allocated_bytes.saturating_add(wal_bytes);
     let percent = effective.saturating_mul(100) / limit_bytes;
     if percent >= DB_HARD_PRESSURE_PERCENT {
         return Err(LabError::StoragePressure(format!(
-            "DB_STORAGE_PRESSURE: effective_bytes={effective} (main={allocated_bytes} wal={wal_bytes})              limit={limit_bytes} utilization={percent}%              remedy=storage_maintenance action=compact or explicit hard-delete of finished resources (spot-lab call storage_maintenance / resource_delete_preview on the server's machine or from the desktop app)"
+            "DB_STORAGE_PRESSURE: effective_bytes={effective} (main={allocated_bytes} wal={wal_bytes})              limit={limit_bytes} utilization={percent}%              remedy=storage_maintenance action=compact or explicit hard-delete of finished resources (backcraft call storage_maintenance / resource_delete_preview on the server's machine or from the desktop app)"
         )));
     }
     if percent >= DB_SOFT_PRESSURE_PERCENT {
@@ -3351,7 +3351,7 @@ pub fn classify_storage_pressure(
             effective_bytes = effective,
             limit_bytes = limit_bytes,
             utilization_percent = percent,
-            remedy = "plan storage_maintenance action=compact (spot-lab call storage_maintenance)"
+            remedy = "plan storage_maintenance action=compact (backcraft call storage_maintenance)"
         );
     }
     Ok(())

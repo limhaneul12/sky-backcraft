@@ -26,7 +26,7 @@ fn main() {
         Some("call" | "tools" | "tool-schema")
     );
     if !thin_client && let Err(error) = backcraft_interface::observability::init_json_stderr() {
-        eprintln!("spot-lab: initialize logging: {error}");
+        eprintln!("backcraft: initialize logging: {error}");
         std::process::exit(1);
     }
     // Both pinned Reqwest versions use the existing Ring provider. RMCP's
@@ -42,7 +42,7 @@ fn main() {
         )
         .and_then(|()| dispatch(&args));
     if let Err(error) = outcome {
-        eprintln!("spot-lab: {error}");
+        eprintln!("backcraft: {error}");
         std::process::exit(1);
     }
 }
@@ -1447,7 +1447,7 @@ fn run_cli_client_command(args: &[String]) -> Result<(), LabError> {
         && let Some(desktop) = shadowed_desktop_root(local, desktop.as_deref())
     {
         eprintln!(
-            "spot-lab: both {} and the desktop app's data root {} have a CLI endpoint; using {}. Pass --data-root or set {CLI_DATA_ROOT_ENV} to choose.",
+            "backcraft: both {} and the desktop app's data root {} have a CLI endpoint; using {}. Pass --data-root or set {CLI_DATA_ROOT_ENV} to choose.",
             local.display(),
             desktop.display(),
             local.display()
@@ -1486,7 +1486,7 @@ fn run_cli_client_command(args: &[String]) -> Result<(), LabError> {
                 .find(|listed| listed.name == tool)
                 .ok_or_else(|| {
                     LabError::InvalidConfig(format!(
-                        "tool {tool} is not available through the CLI endpoint; run `spot-lab tools` to list them"
+                        "tool {tool} is not available through the CLI endpoint; run `backcraft tools` to list them"
                     ))
                 })?;
             let schema = match flag_value(options, "--action") {
@@ -1506,7 +1506,7 @@ fn run_cli_client_command(args: &[String]) -> Result<(), LabError> {
     }
 }
 
-/// Environment fallback for the thin-client data root, so repeated `spot-lab call`
+/// Environment fallback for the thin-client data root, so repeated `backcraft call`
 /// invocations need not repeat a long `--data-root` path.
 const CLI_DATA_ROOT_ENV: &str = "BACKCRAFT_DATA_ROOT";
 
@@ -1538,7 +1538,7 @@ fn cli_data_root(
         Some(desktop) => {
             let local = local.display();
             Err(LabError::NetworkUnavailable(format!(
-                "no running spot-lab server owns data root {local} or the desktop app's data root {} (neither has {ENDPOINT_FILE_NAME}); start the desktop app or `spot-lab mcp-serve --data-root {local}`, or pass --data-root or set {CLI_DATA_ROOT_ENV} to a running server's data root",
+                "no running backcraft server owns data root {local} or the desktop app's data root {} (neither has {ENDPOINT_FILE_NAME}); start the desktop app or `backcraft mcp-serve --data-root {local}`, or pass --data-root or set {CLI_DATA_ROOT_ENV} to a running server's data root",
                 desktop.display()
             )))
         }
@@ -1625,7 +1625,7 @@ fn runtime() -> Result<tokio::runtime::Runtime, LabError> {
 
 fn print_help() {
     println!(
-        "spot-lab <probe|collect|derive-dataset|preflight|daily-debrief|daily-debrief-receipt|plan|job|job-control|evidence-register|verify-export|replay-export|metrics-review|reproduction-package|shadow-compare|backup|restore|mcp-serve|mcp-selfcheck|call|tools|tool-schema|schemas>"
+        "backcraft <probe|collect|derive-dataset|preflight|daily-debrief|daily-debrief-receipt|plan|job|job-control|evidence-register|verify-export|replay-export|metrics-review|reproduction-package|shadow-compare|backup|restore|mcp-serve|mcp-selfcheck|call|tools|tool-schema|schemas>"
     );
     println!(
         "  call <tool> --request <json-or-toml-file | -> [--data-root data] [--pretty] # '-' reads JSON from stdin; one-line result JSON on stdout"
@@ -4573,7 +4573,7 @@ mod tests {
             "{message}"
         );
         assert!(
-            message.contains("no running spot-lab server owns data root"),
+            message.contains("no running backcraft server owns data root"),
             "{message}"
         );
         assert!(message.contains(&local.display().to_string()), "{message}");

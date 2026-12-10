@@ -906,7 +906,7 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             let expected_reachable_via = match exposure {
                 McpExposure::PublicNoAuth => "none",
                 McpExposure::Desktop | McpExposure::Cli => "mcp",
-                McpExposure::Local | McpExposure::Bearer | McpExposure::OAuth => "spot-lab call",
+                McpExposure::Local | McpExposure::Bearer | McpExposure::OAuth => "backcraft call",
             };
             assert_eq!(status["deletion"]["reachable_via"], expected_reachable_via);
             let expected_cli_only: &[&str] =

@@ -2323,7 +2323,7 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
       expect(within(oauthRow).getByText('데이터 루트')).toBeInTheDocument();
       expect(within(oauthRow).getByTestId('system-data-root-value')).toHaveAttribute('title', oauthRoot);
       expect(within(oauthRow).getByTestId('system-data-root-helper')).toHaveTextContent(
-        'spot-lab CLI가 이 경로를 자동으로 사용합니다 (BACKCRAFT_DATA_ROOT로 바꿀 수 있음)',
+        'backcraft CLI가 이 경로를 자동으로 사용합니다 (BACKCRAFT_DATA_ROOT로 바꿀 수 있음)',
       );
       fireEvent.click(within(oauthRow).getByRole('button', { name: '데이터 루트 경로 복사' }));
       await waitFor(() => expect(writeText).toHaveBeenCalledWith(oauthRoot));

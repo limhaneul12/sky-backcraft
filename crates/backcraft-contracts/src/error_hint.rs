@@ -468,7 +468,7 @@ const HINT_DATA_CORRUPT: HintTemplate = HintTemplate {
     error_code: "DATA_CORRUPT",
     retryable: false,
     offending_field: None,
-    guidance: "Do not retry blindly; audit persisted records with `verify_run` or `storage_maintenance` (run with `spot-lab call storage_maintenance` on the server's machine or from the desktop app) and re-collect or restore from a verified backup",
+    guidance: "Do not retry blindly; audit persisted records with `verify_run` or `storage_maintenance` (run with `backcraft call storage_maintenance` on the server's machine or from the desktop app) and re-collect or restore from a verified backup",
 };
 const HINT_CANCELLED: HintTemplate = HintTemplate {
     error_code: "CANCELLED",
@@ -553,7 +553,7 @@ fn storage_pressure_hint(message: &str) -> ActionableErrorHint {
         error_code: "STORAGE_PRESSURE",
         retryable: false,
         offending_field: Some(field),
-        guidance: "Run explicit `storage_maintenance` (WAL checkpoint or bounded cleanup; `spot-lab call storage_maintenance` on the server's machine or from the desktop app) to relieve storage pressure before submitting further writes",
+        guidance: "Run explicit `storage_maintenance` (WAL checkpoint or bounded cleanup; `backcraft call storage_maintenance` on the server's machine or from the desktop app) to relieve storage pressure before submitting further writes",
     }
     .instantiate(message)
 }
@@ -732,7 +732,7 @@ fn request_limit_hint(report: &LimitReport) -> ActionableErrorHint {
         requested: Some(format!("{item_code}={}", exceeded.requested)),
         allowed: Some(format!("{item_code}={}", exceeded.allowed)),
         minimal_fix_hint: format!(
-            "{item_code} exceeded by {} (requested {}, allowed {}). Reduce via: {reductions}; validate sizing with `preflight_backtest` (`spot-lab call preflight_backtest` on the server's machine or from the desktop app) before submitting.",
+            "{item_code} exceeded by {} (requested {}, allowed {}). Reduce via: {reductions}; validate sizing with `preflight_backtest` (`backcraft call preflight_backtest` on the server's machine or from the desktop app) before submitting.",
             exceeded.excess, exceeded.requested, exceeded.allowed
         ),
         reason_code: None,
@@ -772,7 +772,7 @@ mod tests {
         );
         assert!(
             hint.minimal_fix_hint
-                .contains("`spot-lab call preflight_backtest` on the server's machine")
+                .contains("`backcraft call preflight_backtest` on the server's machine")
         );
 
         let round_trip: ActionableErrorHint = serde_json::from_str(&serde_json::to_string(&hint)?)?;

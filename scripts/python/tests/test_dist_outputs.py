@@ -23,7 +23,7 @@ class DistributionTests(unittest.TestCase):
         self.app = self.root / "staged" / APP_NAME
         (self.app / "Contents/MacOS").mkdir(parents=True)
         (self.app / "Contents/MacOS/SkyBackcraft").write_text("new app")
-        (self.app / "Contents/MacOS/spot-lab").write_text("new helper")
+        (self.app / "Contents/MacOS/backcraft").write_text("new helper")
         (self.app / "Contents/Info.plist").write_text("bundle identity")
         self.plugin = self.root / "staged" / PLUGIN_NAME
         self.plugin.write_bytes(b"new plugin")
@@ -65,7 +65,7 @@ class DistributionTests(unittest.TestCase):
 
     def test_running_app_is_preserved_but_plugin_only_update_is_allowed(self):
         self.publish()
-        running = str(self.dist / APP_NAME / "Contents/MacOS/spot-lab") + "\n"
+        running = str(self.dist / APP_NAME / "Contents/MacOS/backcraft") + "\n"
         with patch("dist_outputs.subprocess.check_output", return_value=running):
             with self.assertRaisesRegex(ValueError, "running"):
                 self.publish()
@@ -96,7 +96,7 @@ class DistributionTests(unittest.TestCase):
     def test_new_install_cannot_pass_with_a_stale_launchable_dist_copy(self):
         self.publish()
         launch_app = self.dist / APP_NAME
-        for relative in ["Contents/MacOS/spot-lab", "Contents/MacOS/SkyBackcraft", "Contents/Info.plist"]:
+        for relative in ["Contents/MacOS/backcraft", "Contents/MacOS/SkyBackcraft", "Contents/Info.plist"]:
             with self.subTest(component=relative):
                 installed_file = self.app / relative
                 previous = installed_file.read_bytes()
@@ -109,7 +109,7 @@ class DistributionTests(unittest.TestCase):
 
     def test_install_gate_requires_complete_install_but_allows_retired_launch_path(self):
         verify_launch_copies(self.app, [self.dist / APP_NAME])
-        (self.app / "Contents/MacOS/spot-lab").unlink()
+        (self.app / "Contents/MacOS/backcraft").unlink()
         with self.assertRaisesRegex(ValueError, "Incomplete installed app"):
             verify_launch_copies(self.app, [self.dist / APP_NAME])
 

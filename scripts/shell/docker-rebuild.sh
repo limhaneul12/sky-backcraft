@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the spot-lab image and (re)create the app container.
+# Build the backcraft image and (re)create the app container.
 #
 # Public exposure is operator-managed: set PUBLIC_DOMAIN to the hostname your
 # own Cloudflare tunnel (or equivalent) routes to this container's local port.

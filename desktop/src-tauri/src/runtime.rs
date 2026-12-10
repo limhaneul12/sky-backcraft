@@ -434,7 +434,7 @@ impl RuntimeManager {
                 }
             }
         } else {
-            // If an explicit tunnel token is supplied via env, manage cloudflared alongside spot-lab.
+            // If an explicit tunnel token is supplied via env, manage cloudflared alongside backcraft.
             if let Ok(token) = std::env::var(ENV_CLOUDFLARED_TUNNEL_TOKEN)
                 && !token.trim().is_empty()
                 && let Err(err) = self.start_named_tunnel_locked(token.trim(), generation)
@@ -506,7 +506,7 @@ impl RuntimeManager {
             Ok(child) => child,
             Err(err) => {
                 let host_err = HostError::Runtime(format!(
-                    "spot-lab 프로세스를 시작하지 못했습니다 ({}): {err}",
+                    "backcraft 프로세스를 시작하지 못했습니다 ({}): {err}",
                     helper_bin.display()
                 ));
                 self.stop_locked(Some(host_err.to_string()));
@@ -532,7 +532,7 @@ impl RuntimeManager {
             }
         }
         self.append_log_line(&format!(
-            "spot-lab 시작: pid={pid}, public=127.0.0.1:{}, desktop=127.0.0.1:{desktop_port}, host={effective_host}",
+            "backcraft 시작: pid={pid}, public=127.0.0.1:{}, desktop=127.0.0.1:{desktop_port}, host={effective_host}",
             config.port
         ));
         self.notify_status();
@@ -969,7 +969,7 @@ impl RuntimeManager {
                 Err(err) => err.to_string(),
             };
             let message = match role {
-                ChildRole::Backend => format!("spot-lab이 예기치 않게 종료되었습니다 ({detail})."),
+                ChildRole::Backend => format!("backcraft가 예기치 않게 종료되었습니다 ({detail})."),
                 ChildRole::Tunnel => format!("cloudflared 터널이 종료되었습니다 ({detail})."),
             };
             self.stop_locked(Some(message));
@@ -1029,16 +1029,16 @@ impl Drop for RuntimeManager {
     }
 }
 
-/// Resolves the `spot-lab` helper binary:
+/// Resolves the `backcraft` helper binary:
 /// 1. `SKY_BACKCRAFT_HELPER_BIN` environment variable (fail-closed if set to an invalid path).
-/// 2. Sibling executable `<current_exe_dir>/spot-lab` (`Contents/MacOS/spot-lab`).
+/// 2. Sibling executable `<current_exe_dir>/backcraft` (`Contents/MacOS/backcraft`).
 pub fn resolve_spot_lab_binary() -> Result<PathBuf, HostError> {
     if let Some(raw) = std::env::var_os(ENV_HELPER_BIN) {
         let path = PathBuf::from(raw);
         if !path.as_os_str().is_empty() {
             return verify_executable(&path).map_err(|err| {
                 HostError::Runtime(format!(
-                    "{ENV_HELPER_BIN} 경로에서 실행 가능한 spot-lab을 찾을 수 없습니다 ({}): {err}",
+                    "{ENV_HELPER_BIN} 경로에서 실행 가능한 backcraft를 찾을 수 없습니다 ({}): {err}",
                     path.display()
                 ))
             });
@@ -1051,11 +1051,11 @@ pub fn resolve_spot_lab_binary() -> Result<PathBuf, HostError> {
     let sibling = current_exe
         .parent()
         .ok_or_else(|| HostError::Runtime("실행 파일의 부모 디렉터리가 없습니다.".to_string()))?
-        .join("spot-lab");
+        .join("backcraft");
 
     verify_executable(&sibling).map_err(|_| {
         HostError::Runtime(format!(
-            "앱 번들에서 spot-lab 실행 파일을 찾지 못했습니다 ({}). {ENV_HELPER_BIN} 또는 번들 구성을 확인하세요.",
+            "앱 번들에서 backcraft 실행 파일을 찾지 못했습니다 ({}). {ENV_HELPER_BIN} 또는 번들 구성을 확인하세요.",
             sibling.display()
         ))
     })
@@ -1124,7 +1124,7 @@ fn verify_executable(path: &Path) -> Result<PathBuf, HostError> {
 }
 
 /// Allocates an ephemeral loopback port (`127.0.0.1:0`) and releases the listener
-/// immediately so `spot-lab` can bind it via `--desktop-port`.
+/// immediately so `backcraft` can bind it via `--desktop-port`.
 pub fn allocate_loopback_port() -> Result<u16, HostError> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|err| {
         HostError::Runtime(format!("루프백 임시 포트를 할당하지 못했습니다: {err}"))
@@ -1164,7 +1164,7 @@ pub fn ensure_port_available(port: u16) -> Result<(), HostError> {
     Ok(())
 }
 
-/// Builds the exact `spot-lab mcp-serve` CLI argument list.
+/// Builds the exact `backcraft mcp-serve` CLI argument list.
 ///
 /// Invariants:
 /// - Always binds loopback `127.0.0.1` on both `--port` and `--desktop-port`.
@@ -1704,7 +1704,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempdir().expect("tempdir");
-        let fake_helper = dir.path().join("fake-spot-lab.sh");
+        let fake_helper = dir.path().join("fake-backcraft.sh");
         let marker = dir.path().join("sigterm.marker");
         let script = format!(
             "#!/bin/sh\n\
@@ -1765,7 +1765,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempdir().expect("tempdir");
-        let fake_helper = dir.path().join("fake-spot-lab-shutdown.sh");
+        let fake_helper = dir.path().join("fake-backcraft-shutdown.sh");
         let marker = dir.path().join("shutdown-sigterm.marker");
         let script = format!(
             "#!/bin/sh\n\

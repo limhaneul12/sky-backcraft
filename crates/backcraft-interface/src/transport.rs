@@ -38,7 +38,7 @@ pub const MAX_INFLIGHT_REQUESTS: usize = 8;
 pub const MAX_REQUESTS_PER_SECOND: u64 = 20;
 pub const MAX_DESKTOP_INFLIGHT_REQUESTS: usize = 32;
 pub const MAX_DESKTOP_REQUESTS_PER_SECOND: u64 = 200;
-/// One `spot-lab call|tools|tool-schema` invocation costs at least three requests
+/// One `backcraft call|tools|tool-schema` invocation costs at least three requests
 /// (initialize, initialized, one list/call). A sequential shell loop is bounded by
 /// process start plus initialize at roughly 50 invocations/s, i.e. ~150 requests/s.
 pub const MAX_CLI_REQUESTS_PER_SECOND: u64 = 200;

@@ -11,5 +11,5 @@ if [ -n "${PUBLIC_DOMAIN:-}" ]; then
   set -- "$@" --public-no-auth --allow-host "$PUBLIC_DOMAIN"
 fi
 
-exec /usr/local/bin/spot-lab "$@"
+exec /usr/local/bin/backcraft "$@"
 

@@ -1,4 +1,4 @@
-//! Hermetic tests at the spot-lab crate and CLI boundaries.
+//! Hermetic tests at the backcraft crate and CLI boundaries.
 
 #[path = "e2e/harness.rs"]
 mod harness;

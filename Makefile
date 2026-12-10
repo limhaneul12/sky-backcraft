@@ -1,5 +1,5 @@
 SHELL := /bin/sh
-HELPER ?= $(if $(CARGO_TARGET_DIR),$(CARGO_TARGET_DIR),target)/debug/spot-lab
+HELPER ?= $(if $(CARGO_TARGET_DIR),$(CARGO_TARGET_DIR),target)/debug/backcraft
 
 .PHONY: ci ci-cold check scripts-check hooks hooks-run rebuild package verify-install native-check verify-helper
 
@@ -29,7 +29,7 @@ ci ci-cold:
 check:
 	cargo xtask ci
 	$(MAKE) scripts-check
-	cargo build --locked --bin spot-lab
+	cargo build --locked --bin backcraft
 	$(MAKE) verify-helper
 
 scripts-check:

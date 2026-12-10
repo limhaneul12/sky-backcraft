@@ -38,7 +38,7 @@ else
 fi
 
 mkdir -p "$OUTPUT_DIRECTORY"
-CARGO_TARGET_DIR="$TARGET_DIRECTORY" cargo build --locked --manifest-path "$REPOSITORY_ROOT/Cargo.toml" --release --bin spot-lab
+CARGO_TARGET_DIR="$TARGET_DIRECTORY" cargo build --locked --manifest-path "$REPOSITORY_ROOT/Cargo.toml" --release --bin backcraft
 verify_build_volume
 (
   cd "$REPOSITORY_ROOT/desktop/ui"
@@ -64,12 +64,12 @@ if [ -f "$REPOSITORY_ROOT/desktop/src-tauri/icons/icon.icns" ]; then
 fi
 
 cp "$TARGET_DIRECTORY/desktop/release/SkyBackcraft" "$CONTENTS/MacOS/SkyBackcraft"
-cp "$TARGET_DIRECTORY/release/spot-lab" "$CONTENTS/MacOS/spot-lab"
-chmod 755 "$CONTENTS/MacOS/SkyBackcraft" "$CONTENTS/MacOS/spot-lab"
+cp "$TARGET_DIRECTORY/release/backcraft" "$CONTENTS/MacOS/backcraft"
+chmod 755 "$CONTENTS/MacOS/SkyBackcraft" "$CONTENTS/MacOS/backcraft"
 printf 'APPL????' > "$CONTENTS/PkgInfo"
 # Keep the Rust linker's nested executable signature intact. Deep signing
 # rewrites it and can prevent macOS from starting the helper before Rust main.
-codesign --verify --strict "$CONTENTS/MacOS/spot-lab"
+codesign --verify --strict "$CONTENTS/MacOS/backcraft"
 if xattr -p com.apple.quarantine "$STAGING_PATH" >/dev/null 2>&1; then
   xattr -dr com.apple.quarantine "$STAGING_PATH"
 fi
@@ -86,14 +86,14 @@ PY
 }
 verify_bundle "$STAGING_PATH"
 python3 "$REPOSITORY_ROOT/scripts/python/verify_helper.py" \
-  --binary "$CONTENTS/MacOS/spot-lab" --expected-binary "$TARGET_DIRECTORY/release/spot-lab"
+  --binary "$CONTENTS/MacOS/backcraft" --expected-binary "$TARGET_DIRECTORY/release/backcraft"
 ARCHIVE_PATH="$STAGING_DIRECTORY/SkyBackcraft-macos.zip"
 ditto -c -k --sequesterRsrc --keepParent "$STAGING_PATH" "$ARCHIVE_PATH"
 ditto -x -k "$ARCHIVE_PATH" "$STAGING_DIRECTORY/unpacked"
 verify_bundle "$STAGING_DIRECTORY/unpacked/Sky Backcraft.app"
 python3 "$REPOSITORY_ROOT/scripts/python/verify_helper.py" \
-  --binary "$STAGING_DIRECTORY/unpacked/Sky Backcraft.app/Contents/MacOS/spot-lab" \
-  --expected-binary "$TARGET_DIRECTORY/release/spot-lab"
+  --binary "$STAGING_DIRECTORY/unpacked/Sky Backcraft.app/Contents/MacOS/backcraft" \
+  --expected-binary "$TARGET_DIRECTORY/release/backcraft"
 # Validate both deliverables before replacing either preceding output. The app
 # archive is temporary verification material, not a retained dist artifact.
 MCP_URL=$(python3 - "$REPOSITORY_ROOT/plugin-marketplace/plugins/sky-backcraft/mcp.json" <<'PY'

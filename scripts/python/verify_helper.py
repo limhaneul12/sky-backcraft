@@ -148,7 +148,7 @@ def verify_helper(binary, expected_binary=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", required=True, type=Path, help="packaged spot-lab helper")
+    parser.add_argument("--binary", required=True, type=Path, help="packaged backcraft helper")
     parser.add_argument("--expected-binary", type=Path, help="release helper identity bytes")
     args = parser.parse_args(argv)
     try:

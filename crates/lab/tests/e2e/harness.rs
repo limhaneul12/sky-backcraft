@@ -41,7 +41,7 @@ const E2E_BINARY_ENV: &str = "BACKCRAFT_E2E_BINARY";
 /// `BACKCRAFT_E2E_BINARY`, else the one Cargo built for this test run (which has
 /// the dev-dependency `test-support` features unified in).
 pub fn spot_lab_binary() -> std::ffi::OsString {
-    std::env::var_os(E2E_BINARY_ENV).unwrap_or_else(|| env!("CARGO_BIN_EXE_spot-lab").into())
+    std::env::var_os(E2E_BINARY_ENV).unwrap_or_else(|| env!("CARGO_BIN_EXE_backcraft").into())
 }
 
 /// The production build, for tests that assert a refusal. The binary Cargo

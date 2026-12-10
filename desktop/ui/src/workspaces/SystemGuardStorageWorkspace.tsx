@@ -661,7 +661,7 @@ export function SystemGuardStorageWorkspace() {
     bootstrap?.authMode === 'none'
       ? '공개(no-auth) 모드에서는 CLI 통로가 열리지 않습니다'
       : bootstrap?.authMode === 'oauth'
-        ? 'spot-lab CLI가 이 경로를 자동으로 사용합니다 (BACKCRAFT_DATA_ROOT로 바꿀 수 있음)'
+        ? 'backcraft CLI가 이 경로를 자동으로 사용합니다 (BACKCRAFT_DATA_ROOT로 바꿀 수 있음)'
         : null;
 
   return (

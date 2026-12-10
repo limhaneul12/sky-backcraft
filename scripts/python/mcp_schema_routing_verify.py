@@ -2,7 +2,7 @@
 """Validate real tools/list and a synthetic host account envelope, without trading.
 
 Run: uv run --with jsonschema==4.26.0 python scripts/python/mcp_schema_routing_verify.py
-     --binary /absolute/path/to/spot-lab --out /absolute/evidence/directory
+     --binary /absolute/path/to/backcraft --out /absolute/evidence/directory
 
 Uses fresh loopback servers, empty temporary storage and MOCK desktop access only.
 The host envelope is a regression model, not a captured ChatGPT schema or router.

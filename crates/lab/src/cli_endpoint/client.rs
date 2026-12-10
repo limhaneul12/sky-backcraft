@@ -127,7 +127,7 @@ pub fn action_schema(
         .unwrap_or(("oneOf", &[][..]));
     let Some(discriminator) = discriminator(variants) else {
         return Err(LabError::InvalidConfig(format!(
-            "tool {tool} has no action variants (no oneOf/anyOf variants share one tag property); run `spot-lab tool-schema {tool}` without --action"
+            "tool {tool} has no action variants (no oneOf/anyOf variants share one tag property); run `backcraft tool-schema {tool}` without --action"
         )));
     };
     let variants = variants
@@ -352,12 +352,12 @@ fn transport_failure(operation: &str, detail: &str, endpoint: &CliEndpoint) -> L
     if rejected_as_too_many_requests(detail) {
         let limits = backcraft_interface::transport::TransportLimits::cli_loopback();
         return LabError::RateLimited(format!(
-            "the spot-lab server owning data root {root} refused {operation}: the CLI endpoint request limit ({} requests/second, {} in flight) was reached; retry shortly",
+            "the backcraft server owning data root {root} refused {operation}: the CLI endpoint request limit ({} requests/second, {} in flight) was reached; retry shortly",
             limits.max_requests_per_second, limits.max_inflight_requests
         ));
     }
     LabError::NetworkUnavailable(format!(
-        "the spot-lab server owning data root {root} did not complete {operation}: {}",
+        "the backcraft server owning data root {root} did not complete {operation}: {}",
         redact(detail, endpoint)
     ))
 }
@@ -478,7 +478,10 @@ mod tests {
             )),
             "{message}"
         );
-        assert!(!message.contains("no running spot-lab server"), "{message}");
+        assert!(
+            !message.contains("no running backcraft server"),
+            "{message}"
+        );
         assert!(!message.contains(&token));
         Ok(())
     }
