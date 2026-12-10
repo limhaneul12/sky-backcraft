@@ -34,6 +34,42 @@ fn f07_hand_accounting_fixture_passes_exact_independent_verification() {
 }
 
 #[test]
+fn an_exit_names_the_rule_its_closing_decision_matched_unless_liquidated() {
+    let bundle = fixture();
+    let model = &bundle.models[0];
+    let mut episode = model.episodes[0].clone();
+    let mut fill = model.fills[1].clone();
+    let order = model
+        .orders
+        .iter()
+        .find(|order| order.order_id == fill.order_id)
+        .expect("closing order");
+    let mut signal = model
+        .signals
+        .iter()
+        .find(|signal| signal.signal_id == order.parent_signal_id)
+        .expect("closing signal")
+        .clone();
+    signal.policy_trace = Some(backcraft_contracts::PolicyTrace {
+        matched_rule_id: Some("trend_exit".into()),
+        state_before: Vec::new(),
+        state_after: Vec::new(),
+        evidence: None,
+        condition_trace: None,
+        source_provenance: None,
+    });
+    let details = super::episode_exit_details(&episode, Some((&fill, order, &signal)))
+        .expect("rule exit details");
+    assert_eq!(details.strategy_exit_rule_ids, ["trend_exit"]);
+
+    episode.exit_reason = Some(ReasonCode::ArtificialTerminalExit);
+    fill.artificial_terminal_exit = true;
+    let liquidated = super::episode_exit_details(&episode, Some((&fill, order, &signal)))
+        .expect("liquidation exit details");
+    assert!(liquidated.strategy_exit_rule_ids.is_empty());
+}
+
+#[test]
 fn price_cost_units_and_linked_episode_exit_reasons_are_explicit() {
     let bundle = fixture();
     let mut example = bundle.models[0].fills[0].clone();
