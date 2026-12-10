@@ -1715,11 +1715,12 @@ fn same_market_checkpoint_json_is_byte_stable_without_external_source_cursors()
     );
 
     // Pinned from the stored-row encoding (`serde_json::to_string` + `of_bytes`)
-    // before external source cursors existed.
+    // before external source cursors existed; re-pinned only for the engine v3
+    // label the checkpoint carries.
     let json = serde_json::to_string(&checkpoint)?;
     assert_eq!(
         ContentHash::of_bytes(json.as_bytes()).as_str(),
-        "a93f747f3a80fafd104829c870cc1cb3bb9d7cea4531c095d55750a95a0896d4"
+        "61c5830c1a9f7ee303021d18f551d51210b7f50f53efaeae96f62b06dec19919"
     );
     assert!(!json.contains("external_source_cursors"));
     let reparsed: PaperMarketCheckpoint = serde_json::from_str(&json)?;

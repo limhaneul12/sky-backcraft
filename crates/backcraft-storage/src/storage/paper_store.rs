@@ -281,8 +281,12 @@ impl Store {
             return Ok(());
         }
         let checkpoint_rows =
-            match load_session_checkpoint_rows(&self.connection, &session.session_id) {
+            match load_session_checkpoint_rows(&self.connection, &session.session_id, false) {
                 Ok(rows) => rows,
+                Err(LabError::Conflict(_)) => {
+                    set_unavailable_paper_verification(session, "ENGINE_VERSION_CHANGED");
+                    return Ok(());
+                }
                 Err(LabError::DataCorrupt(_)) => {
                     set_failed_paper_verification(session, "CHECKPOINT_ROW_CORRUPT");
                     return Ok(());
@@ -1090,7 +1094,16 @@ impl Store {
             )));
         }
         let prior_state = session_view.state;
-        let mut checkpoints = load_session_checkpoints(&transaction, session_id)?;
+        // Stopping only cancels pending orders and keeps each checkpoint's own
+        // engine label, so a session another engine wrote can still be stopped.
+        let mut checkpoints = load_session_checkpoint_rows(
+            &transaction,
+            session_id,
+            action == PaperSessionCommandAction::Stop,
+        )?
+        .into_iter()
+        .map(|(_, _, checkpoint)| checkpoint)
+        .collect::<Vec<_>>();
 
         let mut cancelled_order_events = Vec::new();
         let mut recovery_failure: Option<String> = None;
@@ -1600,7 +1613,7 @@ impl Store {
                     session_view,
                     expected_sequence,
                     None,
-                    &format!("checkpoint integrity failure: {err}"),
+                    &checkpoint_load_failure_detail(err),
                     now,
                 )?;
                 self.project_paper_verification(&mut recovery_view)?;
@@ -1787,7 +1800,7 @@ impl Store {
                     session_view,
                     expected_sequence,
                     None,
-                    &format!("checkpoint integrity failure: {err}"),
+                    &checkpoint_load_failure_detail(err),
                     now,
                 )?;
                 return Ok(true);
@@ -2635,9 +2648,30 @@ fn all_raw_objects_exist(
     Ok(true)
 }
 
+/// The refusal for a session whose checkpoints another engine version wrote.
+/// Its history stays readable and it can be stopped or deleted; continuing it
+/// would mix two engines' behaviour in one ledger. The only `Conflict` the
+/// checkpoint loaders return.
+pub(super) fn other_engine_refusal(found: &str) -> LabError {
+    LabError::Conflict(format!(
+        "ENGINE_VERSION_CHANGED: paper session was produced by engine {found} and cannot continue \
+         under engine {ENGINE_VERSION}; stop or delete it"
+    ))
+}
+
+/// The recovery detail of a session whose checkpoints cannot be loaded: the
+/// engine refusal as it stands, anything else as an integrity failure.
+fn checkpoint_load_failure_detail(error: LabError) -> String {
+    match error {
+        LabError::Conflict(refusal) => refusal,
+        error => format!("checkpoint integrity failure: {error}"),
+    }
+}
+
 fn load_session_checkpoint_rows(
     connection: &rusqlite::Connection,
     session_id: &PaperSessionId,
+    accept_other_engine: bool,
 ) -> Result<Vec<StoredCheckpointRow>, LabError> {
     let mut statement = connection
         .prepare(
@@ -2666,10 +2700,8 @@ fn load_session_checkpoint_rows(
                 "unsupported paper checkpoint schema version: {schema_version}"
             )));
         }
-        if engine_version != ENGINE_VERSION {
-            return Err(LabError::DataCorrupt(format!(
-                "paper checkpoint engine version mismatch: expected {ENGINE_VERSION}, found {engine_version}"
-            )));
+        if engine_version != ENGINE_VERSION && !accept_other_engine {
+            return Err(other_engine_refusal(&engine_version));
         }
         if ContentHash::of_bytes(json.as_bytes()).as_str() != expected_digest {
             return Err(LabError::DataCorrupt(
@@ -2693,7 +2725,7 @@ fn load_session_checkpoints(
     connection: &rusqlite::Connection,
     session_id: &PaperSessionId,
 ) -> Result<Vec<PaperMarketCheckpoint>, LabError> {
-    Ok(load_session_checkpoint_rows(connection, session_id)?
+    Ok(load_session_checkpoint_rows(connection, session_id, false)?
         .into_iter()
         .map(|(_, _, checkpoint)| checkpoint)
         .collect())

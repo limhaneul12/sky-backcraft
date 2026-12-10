@@ -1349,6 +1349,13 @@ impl EngineState {
             fill.cost_provenance = provenance;
         }
         let Some(request) = decision.fill else {
+            if decision.target_met {
+                // The held position already meets the target within the
+                // market's quantity resolution: nothing to order, nothing
+                // rejected.
+                self.signals[signal_index].outcome = SignalOutcome::NoAction;
+                return Ok(None);
+            }
             self.push_rejected_order(
                 signal_index,
                 decision_bar.candle.close_time_utc,
@@ -1466,6 +1473,7 @@ impl EngineState {
             ExecutionDecision {
                 fill: None,
                 reason: ReasonCode::RuleBlocked,
+                target_met: false,
             }
         };
         self.record_execution(
@@ -1698,6 +1706,7 @@ impl EngineState {
         let decision = ExecutionDecision {
             fill: Some(fill),
             reason: ReasonCode::MarketFilled,
+            target_met: false,
         };
         self.last_target = zero;
         self.record_execution(
@@ -3006,6 +3015,8 @@ fn blocked_ledger(
     }
 }
 
+#[cfg(test)]
+mod held_target_tests;
 #[cfg(test)]
 mod identity_tests;
 #[cfg(any(test, feature = "test-support"))]

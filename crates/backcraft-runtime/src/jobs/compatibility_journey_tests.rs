@@ -1171,7 +1171,8 @@ fn the_journey_fixture_reads_back_through_the_production_readers() -> Result<(),
     assert_eq!(rows_digest(&after)?, rows);
     drop(after);
 
-    // The paused paper session resumes from its stored checkpoint.
+    // An earlier engine wrote the paused paper session's checkpoint: it
+    // cannot resume under this one, and it can still be stopped.
     let resume_at = at("2025-01-04T00:00:00Z");
     let mut store = Store::open(&root.0)?;
     let paper_id = store
@@ -1180,17 +1181,32 @@ fn the_journey_fixture_reads_back_through_the_production_readers() -> Result<(),
         .ok_or_else(|| LabError::DataCorrupt("paper start receipt is missing".into()))?
         .session_id;
     let paused = store.paper_get_session(&paper_id, resume_at)?;
-    let resumed = store.paper_write(
+    let refused = store.paper_write(
         &PaperSessionWrite::Resume {
             request_id: request("journey-paper-resume"),
+            session_id: paper_id.clone(),
+            expected_sequence: paused.session.sequence,
+        },
+        resume_at,
+    );
+    assert!(
+        matches!(&refused, Err(LabError::Conflict(reason))
+            if reason.starts_with("ENGINE_VERSION_CHANGED")
+                && reason.contains("spot-lab-engine-v2-policy-state")
+                && reason.contains(backcraft_contracts::ENGINE_VERSION)),
+        "{refused:?}"
+    );
+    let stopped = store.paper_write(
+        &PaperSessionWrite::Stop {
+            request_id: request("journey-paper-stop"),
             session_id: paper_id,
             expected_sequence: paused.session.sequence,
         },
         resume_at,
     )?;
     assert_eq!(
-        resumed.session.state,
-        crate::contracts::PaperSessionState::Running
+        stopped.session.state,
+        crate::contracts::PaperSessionState::Stopped
     );
     store.close()
 }

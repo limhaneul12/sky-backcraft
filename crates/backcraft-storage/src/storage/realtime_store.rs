@@ -341,7 +341,14 @@ impl Store {
             if !is_running && !is_gap_observer {
                 continue;
             }
-            let session_checkpoints = load_realtime_paper_checkpoints(&self.connection, &view)?;
+            let session_checkpoints = match load_realtime_paper_checkpoints(&self.connection, &view)
+            {
+                Ok(session_checkpoints) => session_checkpoints,
+                // Another engine wrote it: it observes nothing, and paper
+                // reconciliation holds it with the refusal.
+                Err(LabError::Conflict(_)) => continue,
+                Err(error) => return Err(error),
+            };
             checkpoints.push((sql_session_id, session_checkpoints));
         }
         Ok(checkpoints)
@@ -692,8 +699,10 @@ fn load_realtime_paper_checkpoints(
     let mut checkpoints = Vec::new();
     for row in rows {
         let (schema, engine, expected_digest, json) = row.map_err(sql_error)?;
+        if engine != ENGINE_VERSION {
+            return Err(super::paper_store::other_engine_refusal(&engine));
+        }
         if schema != PAPER_CHECKPOINT_SCHEMA_VERSION
-            || engine != ENGINE_VERSION
             || ContentHash::of_bytes(json.as_bytes()).as_str() != expected_digest
         {
             return Err(LabError::DataCorrupt(

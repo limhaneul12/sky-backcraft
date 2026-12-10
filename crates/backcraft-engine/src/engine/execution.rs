@@ -28,6 +28,10 @@ pub struct PlannedFill {
 pub struct ExecutionDecision {
     pub fill: Option<PlannedFill>,
     pub reason: ReasonCode,
+    /// A request planner found the held position already at its target: no
+    /// delta at the planning price, or a delta below one quantity step.
+    /// Such a decision is not an order. Always false when `fill` is present.
+    pub target_met: bool,
 }
 
 /// Plan the market order that moves the position toward a target weight.
@@ -54,7 +58,7 @@ pub fn plan_market_request(
     )?;
     let target_value = checked_mul(equity_at_reference, target.get(), "target value")?;
     if target_value == position_at_reference {
-        return Ok(no_fill(ReasonCode::NoAction));
+        return Ok(target_met(ReasonCode::NoAction));
     }
     let side = if target_value > position_at_reference {
         Side::Buy
@@ -98,10 +102,13 @@ pub fn plan_market_request(
         }
     };
     if desired_notional <= Decimal::ZERO {
-        return Ok(no_fill(ReasonCode::NoAction));
+        return Ok(target_met(ReasonCode::NoAction));
     }
 
     let desired_qty = checked_div(desired_notional, price.get(), "target quantity")?;
+    if delta_below_step(account, desired_qty, rules)? {
+        return Ok(target_met(ReasonCode::QuantityRoundedToZero));
+    }
     let cash_limited_qty = match side {
         Side::Buy => {
             let per_unit_debit = checked_mul(
@@ -147,6 +154,7 @@ pub fn plan_market_request(
             cost_provenance: None,
         }),
         reason,
+        target_met: false,
     })
 }
 
@@ -226,6 +234,7 @@ pub fn plan_market_arrival(
             cost_provenance: None,
         }),
         reason,
+        target_met: false,
     })
 }
 
@@ -258,7 +267,7 @@ pub(super) fn plan_passive_buy_request(
         "passive buy target gap",
     )?;
     if numerator <= Decimal::ZERO {
-        return Ok(no_fill(ReasonCode::NoAction));
+        return Ok(target_met(ReasonCode::NoAction));
     }
     let denominator = checked_add(
         Decimal::ONE,
@@ -267,6 +276,9 @@ pub(super) fn plan_passive_buy_request(
     )?;
     let desired_notional = checked_div(numerator, denominator, "passive target notional")?;
     let desired_qty = checked_div(desired_notional, limit, "passive target quantity")?;
+    if delta_below_step(account, desired_qty, rules)? {
+        return Ok(target_met(ReasonCode::QuantityRoundedToZero));
+    }
     let per_unit_debit = checked_mul(
         limit,
         checked_add(Decimal::ONE, fee_rate, "passive fee multiplier")?,
@@ -301,6 +313,7 @@ pub(super) fn plan_passive_buy_request(
             cost_provenance: None,
         }),
         reason: ReasonCode::MarketFilled,
+        target_met: false,
     })
 }
 
@@ -375,6 +388,7 @@ pub(super) fn plan_passive_arrival(
         } else {
             ReasonCode::MarketFilled
         },
+        target_met: false,
     })
 }
 
@@ -411,7 +425,7 @@ pub(super) fn plan_passive_sell_request(
         "passive sell target gap",
     )?;
     if numerator <= Decimal::ZERO {
-        return Ok(no_fill(ReasonCode::NoAction));
+        return Ok(target_met(ReasonCode::NoAction));
     }
     let denominator = checked_sub(
         Decimal::ONE,
@@ -420,6 +434,9 @@ pub(super) fn plan_passive_sell_request(
     )?;
     let desired_notional = checked_div(numerator, denominator, "passive sell target notional")?;
     let desired_qty = checked_div(desired_notional, limit, "passive sell target quantity")?;
+    if delta_below_step(account, desired_qty, rules)? {
+        return Ok(target_met(ReasonCode::QuantityRoundedToZero));
+    }
     let qty = floor_to_step(desired_qty.min(account.qty()), rules.quantity_step.get())?;
     if qty.is_zero() {
         return Ok(no_fill(ReasonCode::QuantityRoundedToZero));
@@ -447,6 +464,7 @@ pub(super) fn plan_passive_sell_request(
             cost_provenance: None,
         }),
         reason: ReasonCode::MarketFilled,
+        target_met: false,
     })
 }
 
@@ -506,6 +524,7 @@ pub(super) fn plan_passive_sell_arrival(
             cost_provenance: request.cost_provenance.clone(),
         }),
         reason,
+        target_met: false,
     })
 }
 
@@ -602,5 +621,31 @@ pub fn bps_rate(bps: BasisPoints) -> Result<Decimal, LabError> {
 }
 
 fn no_fill(reason: ReasonCode) -> ExecutionDecision {
-    ExecutionDecision { fill: None, reason }
+    ExecutionDecision {
+        fill: None,
+        reason,
+        target_met: false,
+    }
+}
+
+fn target_met(reason: ReasonCode) -> ExecutionDecision {
+    ExecutionDecision {
+        fill: None,
+        reason,
+        target_met: true,
+    }
+}
+
+/// The held position is at its target within quantity resolution: the whole
+/// wanted change, before any cash or volume cap, is less than one quantity
+/// step. A first entry (nothing held) is never at its target this way.
+fn delta_below_step(
+    account: &Account,
+    desired_qty: Decimal,
+    rules: &MarketRuleSnapshot,
+) -> Result<bool, LabError> {
+    Ok(
+        !account.qty().is_zero()
+            && floor_to_step(desired_qty, rules.quantity_step.get())?.is_zero(),
+    )
 }

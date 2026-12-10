@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub const SCHEMA_VERSION: &str = "1.0";
-pub const ENGINE_VERSION: &str = "spot-lab-engine-v2-policy-state";
+pub const ENGINE_VERSION: &str = "backcraft-engine-v3-policy-state";
 pub const INDICATOR_VERSION: &str = "ema-sma-seed-rsi-wilder-sample-vol-v1";
 pub const ROUNDING_VERSION: &str = "decimal-checked-tick-qty-floor-reconciliation-1e-8-v2";
 /// Maximum aggregate equity reconciliation residual; ledger amounts are never adjusted.

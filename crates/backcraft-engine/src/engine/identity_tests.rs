@@ -11,7 +11,7 @@ use backcraft_contracts::{ENGINE_VERSION, INDICATOR_VERSION, POLICY_SCHEMA_VERSI
 
 #[test]
 fn persisted_engine_labels_are_pinned() {
-    assert_eq!(ENGINE_VERSION, "spot-lab-engine-v2-policy-state");
+    assert_eq!(ENGINE_VERSION, "backcraft-engine-v3-policy-state");
     assert_eq!(INDICATOR_VERSION, "ema-sma-seed-rsi-wilder-sample-vol-v1");
     assert_eq!(POLICY_SCHEMA_VERSION, "1.0");
     assert_eq!(STRATEGY_VERSION, "spot-lab-strategy-v1");

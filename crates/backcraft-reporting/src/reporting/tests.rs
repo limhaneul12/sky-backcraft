@@ -414,22 +414,23 @@ fn export_review_and_reproduction_bytes_are_pinned_for_fixed_inputs() {
         .iter()
         .map(|artifact| (artifact.relative_path.as_str(), artifact.sha256.as_str()))
         .collect();
+    // The digests below were re-pinned only for the engine v3 label the run carries.
     assert_eq!(
         ContentHash::of_value(&artifacts)
             .expect("artifact digest")
             .as_str(),
-        "c3f6d8c8a744f222f9484e7dd7745af93d103b6c2f1d55aad4347becdf8e1d47"
+        "cf93f57f5038e2f8f315a6f029c16109e3082ce28eded96359246fe8a37a3f26"
     );
     let review_bytes = fs::read(export.directory.join("review.json")).expect("review bytes");
     assert_eq!(
         ContentHash::of_bytes(&review_bytes).as_str(),
-        "8e9c8c219c750d4babd75d3d121628890e6b25df4bf28e8d740253866a3cdd26"
+        "782917e078434a60d351d7ec367449c4f257124c8404ee43f8fa655f33e414dc"
     );
     assert_eq!(
         ContentHash::of_value(&build_review(&bundle).expect("review"))
             .expect("review digest")
             .as_str(),
-        "8e9c8c219c750d4babd75d3d121628890e6b25df4bf28e8d740253866a3cdd26"
+        "782917e078434a60d351d7ec367449c4f257124c8404ee43f8fa655f33e414dc"
     );
 
     let withheld =
@@ -438,7 +439,7 @@ fn export_review_and_reproduction_bytes_are_pinned_for_fixed_inputs() {
     let withheld_bytes = serde_json::to_vec(&withheld).expect("serialize evidence");
     assert_eq!(
         ContentHash::of_bytes(&withheld_bytes).as_str(),
-        "cf41f8fff06f85cc5719e6caf64de33c1b37181f6ddb5d7791e1e6db549d048e"
+        "15c629e1481b76084b4d7d6c6d5347d381c2c3f87a90d802d89473172b67d7ff"
     );
     let withheld = serde_json::to_value(withheld).expect("evidence value");
     assert_eq!(

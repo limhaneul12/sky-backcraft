@@ -684,17 +684,20 @@ fn causal_schema_is_exact_and_legacy_serialization_stays_omitted() {
         &|| false,
     )
     .expect("v2 replay executes");
+    // Both re-pinned for engine v3: the replay carries the engine label. The
+    // v1 ledger is otherwise unchanged; in the v2 one the second decision
+    // already met its target and no longer records a zero-quantity rejection.
     assert_eq!(
         ContentHash::of_value(&v1_replay)
             .expect("v1 replay digest")
             .to_string(),
-        "2b2ce4fec6467c186dcb60e2ee09fedb85f785a2508d16595d445b2a3dcb6e4a"
+        "3e6ad2dc46242c4b409e04bcf33523b776bd3ac4ec55f3a9bb2f46705d3f54b4"
     );
     assert_eq!(
         ContentHash::of_value(&v2_replay)
             .expect("v2 replay digest")
             .to_string(),
-        "b1f531071dab53900a3fe281f1189996c8e67628b785c1ee40ef72e331e3fdcd"
+        "059643fe7b2e481cc47e77d8fbdd46233be270ad4cfd68be88e79dfe11d9400c"
     );
 
     v2_plan.spec.schema_version = "3.0".into();

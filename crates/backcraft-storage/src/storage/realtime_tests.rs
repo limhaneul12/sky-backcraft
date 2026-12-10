@@ -1041,7 +1041,7 @@ fn active_paper_observer_errors_keep_view_before_checkpoint_order() {
     store
         .connection
         .execute(
-            "UPDATE paper_market_checkpoints SET engine_version='future-engine' WHERE session_id=?1",
+            "UPDATE paper_market_checkpoints SET checkpoint_digest='sha256:corrupt' WHERE session_id=?1",
             [running.session_id.as_str()],
         )
         .expect("corrupt active checkpoint after view");
@@ -1551,4 +1551,152 @@ fn stored_session_above_the_pre_start_bound_defers_with_a_warning_without_blocki
     ] {
         assert!(text.contains(expected), "{expected} missing from {text}");
     }
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one journey proves feed skip, a single held record, readable history, refused resume and stop"
+)]
+fn a_running_session_from_an_earlier_engine_is_held_once_and_stays_stoppable() {
+    const EARLIER_ENGINE: &str = "spot-lab-engine-v2-policy-state";
+    let root = TempRoot::new("feed-earlier-engine");
+    let mut store = Store::open(&root.0).expect("open isolated paper database");
+    let at = realtime_fixture_time("2025-01-01T00:01:00Z");
+    let policy = write_feed_observer_policy(
+        &mut store,
+        "feed-earlier-engine-policy",
+        "feed_earlier_engine_fixture",
+        None,
+        None,
+        realtime_fixture_time("2025-01-01T00:00:00Z"),
+    );
+    let btc = MarketId::parse_upbit("KRW-BTC").expect("BTC market");
+    let eth = MarketId::parse_upbit("KRW-ETH").expect("ETH market");
+    let earlier = start_observer_session(
+        &mut store,
+        &policy.reference,
+        "earlier-engine",
+        btc.clone(),
+        CandleInterval::M1,
+        at,
+    )
+    .session_id;
+    let current = start_observer_session(
+        &mut store,
+        &policy.reference,
+        "current-engine",
+        eth.clone(),
+        CandleInterval::M1,
+        at,
+    )
+    .session_id;
+    rewrite_paper_checkpoint(&store, &earlier, |checkpoint| {
+        checkpoint.engine_version = EARLIER_ENGINE.into();
+    });
+    store
+        .connection
+        .execute(
+            "UPDATE paper_market_checkpoints SET engine_version=?1 WHERE session_id=?2",
+            rusqlite::params![EARLIER_ENGINE, earlier.as_str()],
+        )
+        .expect("label the checkpoint with the earlier engine");
+
+    // Start-up: the feed observes only the current session, and
+    // reconciliation holds the earlier one, once, with the refusal.
+    assert_eq!(
+        store
+            .active_realtime_market_requirements()
+            .expect("feed requirements"),
+        BTreeSet::from([(eth, CandleInterval::M1)])
+    );
+    store
+        .reconcile_running_paper_sessions(&[], at)
+        .expect("reconcile");
+    let held = store.paper_get_session(&earlier, at).expect("get").session;
+    assert_eq!(held.state, PaperSessionState::RecoveryRequired);
+    assert_eq!(held.recovery_cause, None);
+    let detail = held.recovery_detail.clone().unwrap_or_default();
+    assert!(
+        detail.starts_with("ENGINE_VERSION_CHANGED")
+            && detail.contains(EARLIER_ENGINE)
+            && detail.contains(backcraft_contracts::ENGINE_VERSION),
+        "{detail}"
+    );
+    store
+        .reconcile_running_paper_sessions(&[], at)
+        .expect("reconcile again");
+    assert_eq!(
+        store
+            .paper_get_session(&earlier, at)
+            .expect("get")
+            .session
+            .sequence,
+        held.sequence
+    );
+    assert_eq!(
+        store
+            .paper_get_session(&current, at)
+            .expect("get")
+            .session
+            .state,
+        PaperSessionState::Running
+    );
+    assert_eq!(
+        store
+            .paper_list_events(&earlier, None, 100)
+            .expect("history")
+            .total_count,
+        held.event_count
+    );
+
+    let refused = store.paper_write(
+        &PaperSessionWrite::Resume {
+            request_id: RequestId::new("resume-earlier-engine").expect("request id"),
+            session_id: earlier.clone(),
+            expected_sequence: held.sequence,
+        },
+        at,
+    );
+    assert!(
+        matches!(&refused, Err(LabError::Conflict(reason)) if reason == &detail),
+        "{refused:?}"
+    );
+    let stopped = store
+        .paper_write(
+            &PaperSessionWrite::Stop {
+                request_id: RequestId::new("stop-earlier-engine").expect("request id"),
+                session_id: earlier.clone(),
+                expected_sequence: held.sequence,
+            },
+            at,
+        )
+        .expect("stop");
+    assert_eq!(stopped.session.state, PaperSessionState::Stopped);
+    assert_eq!(
+        stored_paper_checkpoint(&store, &earlier).engine_version,
+        EARLIER_ENGINE
+    );
+}
+
+/// Automation sessions, intents, decisions and activation references carry
+/// no engine label, so an engine version change never holds a MOCK or LIVE
+/// session or its exits. Only paper sessions store one.
+#[test]
+fn only_paper_sessions_store_an_engine_label() {
+    let root = TempRoot::new("engine-label-tables");
+    let store = Store::open(&root.0).expect("open isolated database");
+    let mut statement = store
+        .connection
+        .prepare(
+            "SELECT m.name FROM sqlite_master m, pragma_table_info(m.name) c \
+             WHERE m.type='table' AND c.name='engine_version' ORDER BY m.name",
+        )
+        .expect("prepare");
+    let tables = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .expect("query")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("rows");
+    assert_eq!(tables, ["paper_market_checkpoints", "paper_sessions"]);
 }
