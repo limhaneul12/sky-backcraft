@@ -254,6 +254,22 @@ impl Store {
         })
     }
 
+    /// As [`Self::automation_reject_request`], deriving the digest the request
+    /// was admitted with: a start's digest also binds its account.
+    ///
+    /// # Errors
+    /// As [`Self::automation_reject_request`].
+    pub fn automation_reject_lifecycle_request(
+        &mut self,
+        write: &AutomationSessionWrite,
+        account_identity: Option<&str>,
+        reason: &str,
+    ) -> Result<(), LabError> {
+        let (request_id, _) = request_action(write);
+        let digest = request_digest(write, account_identity)?;
+        self.automation_reject_request(request_id, &digest, reason)
+    }
+
     /// # Errors
     /// Propagates SQLite and decoding failures, and rejects a request that conflicts with or is not
     /// admitted by the durable state.

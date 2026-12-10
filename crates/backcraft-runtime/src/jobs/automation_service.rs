@@ -224,6 +224,28 @@ impl JobService {
                         "automation lifecycle recovery stopped before admission".into(),
                     ));
                 }
+                if matches!(
+                    pending.write,
+                    AutomationSessionWrite::Start {
+                        mode: AutomationSessionMode::Live,
+                        ..
+                    }
+                ) {
+                    // The caller was told it failed, and trading is paused after
+                    // a restart: drop it instead of opening a session late.
+                    self.inner
+                        .database
+                        .call("automation_reject_stale_live_start", move |store| {
+                            store.automation_reject_lifecycle_request(
+                                &pending.write,
+                                pending.account_identity.as_deref(),
+                                "LIVE_START_NOT_APPLIED_BEFORE_RESTART",
+                            )
+                        })
+                        .await?;
+                    recovered += 1;
+                    continue;
+                }
                 let request_id = automation_request_id(&pending.write).clone();
                 let response =
                     Box::pin(self.write_automation_session_with_scope(
@@ -1350,23 +1372,9 @@ impl JobService {
             return Box::pin(self.acknowledge_account_flow(write)).await;
         }
 
-        if matches!(
-            &write,
-            AutomationSessionWrite::Start {
-                mode: AutomationSessionMode::Live,
-                ..
-            }
-        ) && automation_mode_enabled(AutomationSessionMode::Live, self.live_execution_policy())
-            && !super::realtime_runtime::live_private_readiness_is_open(
-                self,
-                AutomationSessionMode::Live,
-            )
-        {
-            let error = LabError::BlockedEvidence("PRIVATE_ACCOUNT_RECOVERY_REQUIRED".into());
-            self.reject_pending_lifecycle_request(&write, &error)
-                .await?;
-            return Err(error);
-        }
+        // A start is admitted while private recovery is closed: a hand sale is
+        // acknowledged from a new session's candles, so refusing it deadlocks.
+        // Every order path checks readiness itself.
 
         let frozen_policy_result = match &write {
             AutomationSessionWrite::Start { policy_ref, .. } => {
@@ -1786,14 +1794,25 @@ impl JobService {
         write: &AutomationSessionWrite,
         error: &LabError,
     ) -> Result<(), LabError> {
-        let request_id = automation_request_id(write).clone();
-        let digest = ContentHash::of_value(write)?;
+        let account_identity = match write {
+            AutomationSessionWrite::Start { mode, .. } => {
+                Some(self.automation_venue(*mode).account_identity())
+            }
+            _ => None,
+        };
+        let write = write.clone();
         let reason = bounded_reason(&error.to_string());
         self.inner
             .database
             .call(
                 "automation_reject_unapplied_lifecycle_request",
-                move |store| store.automation_reject_request(&request_id, &digest, &reason),
+                move |store| {
+                    store.automation_reject_lifecycle_request(
+                        &write,
+                        account_identity.as_deref(),
+                        &reason,
+                    )
+                },
             )
             .await
     }

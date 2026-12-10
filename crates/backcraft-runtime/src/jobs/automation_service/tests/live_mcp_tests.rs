@@ -4125,3 +4125,64 @@ async fn an_order_readback_fence_saves_new_bars_and_clears_once_the_order_is_rea
     owner.shutdown()?;
     Ok(())
 }
+
+/// A hand sale is acknowledged from a new session's candles, while the account
+/// difference keeps private recovery closed. Refusing that start deadlocked the
+/// account, and the refusal was not recorded, so a restart replayed it.
+#[tokio::test]
+async fn a_live_start_is_admitted_while_private_recovery_is_closed_and_never_replayed() -> TestResult
+{
+    let root = TestRoot::new()?;
+    let owner = DatabaseOwner::open(root.0.clone())?;
+    let database = owner.handle();
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
+        backcraft_upbit::upbit::risk::RiskConfig::default(),
+    );
+    let control = start_live_control(database.clone(), Arc::new(risk_guard_control)).await?;
+    let service = live_service(
+        database.clone(),
+        root.0.clone(),
+        Arc::new(Mutex::new(SyntheticVenueState::new())),
+        risk_guard,
+    )?;
+    let policy = create_policy(&database, UtcTimestamp::now()).await?;
+    let start = |request_id: &str| -> TestResult<AutomationSessionWrite> {
+        Ok(AutomationSessionWrite::Start {
+            request_id: RequestId::new(request_id)?,
+            policy_ref: policy.reference.clone(),
+            market: MarketId::parse_upbit(MARKET)?,
+            decision_interval: CandleInterval::M1,
+            mode: AutomationSessionMode::Live,
+            risk: live_risk()?,
+        })
+    };
+
+    // Admitted before a restart but never applied.
+    let stale = start("synthetic-stale-start")?;
+    let account = service
+        .automation_venue(AutomationSessionMode::Live)
+        .account_identity();
+    database
+        .call("test_admit_unapplied_start", move |store| {
+            store.automation_begin_request(&stale, Some(&account), UtcTimestamp::now())
+        })
+        .await?;
+    service.recover_pending_automation_requests().await?;
+    let pending = database
+        .call("test_pending_after_recovery", |store| {
+            store.automation_pending_lifecycle_requests(10)
+        })
+        .await?;
+    assert!(pending.is_empty());
+
+    let started = service
+        .write_automation_session(start("synthetic-start-during-recovery")?)
+        .await?;
+    assert_eq!(started.session.state, AutomationSessionState::Running);
+
+    drop(service);
+    drop(control);
+    drop(database);
+    owner.shutdown()?;
+    Ok(())
+}
