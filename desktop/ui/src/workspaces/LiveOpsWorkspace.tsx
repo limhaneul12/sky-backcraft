@@ -115,6 +115,7 @@ export function LiveOpsWorkspace() {
   const [busy, setBusy] = useState(false);
   const [unknownRequestId, setUnknownRequestId] = useState<string | null>(null);
   // The dialog is opened with a snapshot of the projection it was opened from and never re-reads it.
+  const [releaseOpen, setReleaseOpen] = useState<{ sessionId: string; market: string; quantity: string } | null>(null);
   const [ackTarget, setAckTarget] = useState<{
     sessionId: string;
     expectedSequence: number;
@@ -537,7 +538,11 @@ export function LiveOpsWorkspace() {
       recoveryReason: row.session.recovery_reason ?? null,
     }));
 
-  const releaseOffer = deriveReleaseOffer(activeSession);
+  const offeredRelease = deriveReleaseOffer(activeSession);
+  // Kept while its dialog is open: the release itself zeroes the quantity that offered it.
+  const releaseOffer = releaseOpen ?? (offeredRelease && activeSession
+    ? { sessionId: activeSession.session_id, market: activeSession.market, quantity: offeredRelease.quantity }
+    : null);
 
   const handleLifecycle = async (action: 'pause' | 'resume' | 'stop') => {
     if (!activeSession) return;
@@ -1087,13 +1092,15 @@ export function LiveOpsWorkspace() {
               />
             ) : null}
 
-            {releaseOffer && activeSession ? (
+            {releaseOffer ? (
               <PositionReleaseEntry
                 client={client}
-                sessionId={activeSession.session_id}
-                market={activeSession.market}
+                sessionId={releaseOffer.sessionId}
+                market={releaseOffer.market}
                 quantity={releaseOffer.quantity}
                 masked={balanceMasked}
+                open={releaseOpen !== null}
+                onOpenChange={(next) => setReleaseOpen(next ? releaseOffer : null)}
                 onReleased={(release) => {
                   void invalidateLiveState();
                   inspectEvidence({

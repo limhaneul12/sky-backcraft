@@ -16,6 +16,8 @@ export function PositionReleaseEntry({
   market,
   quantity,
   masked,
+  open,
+  onOpenChange,
   onReleased,
 }: {
   client: McpDesktopClient;
@@ -24,9 +26,11 @@ export function PositionReleaseEntry({
   /** The server's own string for the session's remaining quantity. */
   quantity: string;
   masked: boolean;
+  /** Held by the parent, so the dialog outlives the offer: a release zeroes the quantity that offered it. */
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   onReleased: (release: AutomationPositionRelease) => void;
 }) {
-  const [open, setOpen] = useState(false);
   const [revealed, setRevealed] = useState(false);
   const shown = !masked || revealed ? quantity : '••••••';
   return (
@@ -49,7 +53,7 @@ export function PositionReleaseEntry({
       ) : null}
       <button
         type="button"
-        onClick={() => setOpen(true)}
+        onClick={() => onOpenChange(true)}
         className="h-6 px-2 rounded border border-[var(--error)] text-[var(--error-text)] font-semibold hover:bg-[var(--err-tint)]"
       >
         보유 기록 해제…
@@ -93,11 +97,8 @@ export function PositionReleaseEntry({
               <p className="break-words">{release.note}</p>
             </div>
           )}
-          onDone={(release) => {
-            setOpen(false);
-            onReleased(release);
-          }}
-          onClose={() => setOpen(false)}
+          onDone={onReleased}
+          onClose={() => onOpenChange(false)}
         />
       ) : null}
     </section>

@@ -47,7 +47,7 @@ export function OperatorCommandDialog<B extends object, R>({
   prepare: () => Promise<Prepared<B>>;
   send: (body: B & { request_id: string; reason: string }) => Promise<R>;
   onDone: (response: R) => void;
-  /** When given, a success stays on screen as this content and `onDone` runs when it is closed. */
+  /** When given, a success stays on screen as this content until the operator closes it. `onDone` runs at once. */
   renderDone?: (response: R) => ReactNode;
   onClose: () => void;
 }) {
@@ -75,8 +75,9 @@ export function OperatorCommandDialog<B extends object, R>({
       }
       try {
         const response = await send(frozen.current);
+        // The side effects run now; a success view, if any, only waits to be read and closed.
+        onDone(response);
         if (renderDone) setDone({ response });
-        else onDone(response);
       } catch (error) {
         const failure = classifyCommandFailure(error, refusals);
         if (failure.kind === 'refused') {
@@ -98,13 +99,13 @@ export function OperatorCommandDialog<B extends object, R>({
 
   if (done && renderDone) {
     return (
-      <ModalShell open title={title} onClose={() => onDone(done.response)}>
+      <ModalShell open title={title} onClose={onClose}>
         <div className="space-y-3 text-body">
           {renderDone(done.response)}
           <div className="flex justify-end">
             <button
               type="button"
-              onClick={() => onDone(done.response)}
+              onClick={onClose}
               className="h-8 px-3 rounded border border-[var(--border-control)] bg-[var(--card)] hover:border-[var(--primary)]"
             >
               닫기

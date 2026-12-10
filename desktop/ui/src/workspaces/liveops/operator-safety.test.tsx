@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { McpToolError, type McpDesktopClient } from '@/lib/api';
 import type { AutomationAccountAssetDelta, AutomationExternalAccountFlowProjection } from '@/lib/contracts';
@@ -10,6 +11,8 @@ import { WorkbenchProvider, type WorkbenchContextValue } from '@/state/workbench
 import { AccountFlowAckDialog } from './AccountFlowAcknowledge';
 import { DailyReviewTab } from './DailyReviewTab';
 import { PositionReleaseEntry } from './PositionRelease';
+import { LiveOpsWorkspace } from '../LiveOpsWorkspace';
+import { heldSession } from '@/lib/liveops/positionManagement.fixture';
 
 /**
  * Guards for the three operator actions that move or release real positions: the clear sends the
@@ -249,9 +252,22 @@ describe('position release', () => {
   function mountRelease(release: ReturnType<typeof vi.fn>, quantity = '0.00050000') {
     const onReleased = vi.fn();
     const client = { releasePosition: release } as unknown as McpDesktopClient;
-    render(
-      <PositionReleaseEntry client={client} sessionId="sess-9" market="KRW-BTC" quantity={quantity} masked={false} onReleased={onReleased} />,
-    );
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      return (
+        <PositionReleaseEntry
+          client={client}
+          sessionId="sess-9"
+          market="KRW-BTC"
+          quantity={quantity}
+          masked={false}
+          open={open}
+          onOpenChange={setOpen}
+          onReleased={onReleased}
+        />
+      );
+    }
+    render(<Harness />);
     fireEvent.click(screen.getByRole('button', { name: '보유 기록 해제…' }));
     return onReleased;
   }
@@ -269,7 +285,7 @@ describe('position release', () => {
     writeReason('업비트 앱에서 직접 팔았습니다');
     fireEvent.click(confirm());
     expect(await screen.findByTestId('release-done')).toHaveTextContent('NOTE-FROM-SERVER');
-    expect(onReleased).not.toHaveBeenCalled();
+    expect(onReleased).toHaveBeenCalledTimes(1);
     fireEvent.click(within(screen.getByTestId('release-done').parentElement!).getByText('닫기', { selector: 'button' }));
     expect(onReleased).toHaveBeenCalledTimes(1);
     expect(release).toHaveBeenCalledWith({
@@ -278,6 +294,68 @@ describe('position release', () => {
       expected_quantity: '0.00050000',
       reason: '업비트 앱에서 직접 팔았습니다',
     });
+  });
+
+  it('keeps the success view and records the release once when the next read no longer offers it', async () => {
+    const session = (releasable: string) => ({ ...heldSession({ state: 'STOPPED' as never, releasable_quantity: releasable }), session_id: 'sess-9' });
+    const row = (releasable: string) => ({
+      session: session(releasable),
+      strategy_name: 'S',
+      sort_rank: 1,
+      status_view: { glyph: 'ok', state_label: '중지', mode_glyph: 'live', mode_label: 'LIVE', combined_label: 'LIVE', stop_only: true, has_row_warning: false, has_error: false },
+    });
+    const bundle = (releasable: string) => ({
+      server_kst_date: '2026-12-10',
+      server_utc_date: '2026-12-10',
+      live_send_enabled: false,
+      emergency_latched: false,
+      trading_control: null,
+      live_order_control: null,
+      roster: [row(releasable)],
+      active_session: session(releasable),
+      active_strategy_name: 'S',
+      dashboard: null,
+      gate_model: null,
+      orders: [],
+      fills: [],
+      baseline: null,
+      decision_totals: null,
+      decisions: [],
+      selected_decision: null,
+    });
+    let releasable = '0.00050000';
+    const release = vi.fn(async () => ({ request_id: 'r', session_id: 'sess-9', market: 'KRW-BTC', quantity: '0.00050000', note: 'NOTE-FROM-SERVER', replayed: false }));
+    const client = {
+      getBaseUrl: () => 'http://127.0.0.1:1',
+      fetchLiveOpsBundle: vi.fn(async () => bundle(releasable)),
+      tradingControl: vi.fn(async () => ({ state: 'RUNNING', sequence: 1, observed_at_utc: new Date().toISOString(), emergency_latched: false })),
+      liveOrderControl: vi.fn(async () => ({ live_trading_enabled: false, sequence: 1, observed_at_utc: new Date().toISOString(), emergency_latched: false })),
+      automationSessionList: vi.fn(async () => ({ items: [], returned_count: 0, total_count: 0 })),
+      releasePosition: release,
+    } as unknown as McpDesktopClient;
+    const inspectEvidence = vi.fn();
+    overrides.current = { client, inspectEvidence } as Partial<WorkbenchContextValue>;
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <WorkbenchProvider disableAutoBootstrap>
+          <LiveOpsWorkspace />
+        </WorkbenchProvider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: '보유 기록 해제…' }));
+    fireEvent.change(screen.getByLabelText(/사유/), { target: { value: '직접 매도' } });
+    fireEvent.click(screen.getByRole('button', { name: '보유 기록 해제' }));
+    expect(await screen.findByTestId('release-done')).toHaveTextContent('NOTE-FROM-SERVER');
+    // The next read: the session holds nothing, so nothing offers the release any more.
+    releasable = '0';
+    const reads = (client.fetchLiveOpsBundle as ReturnType<typeof vi.fn>).mock.calls.length;
+    await queryClient.invalidateQueries();
+    await waitFor(() => expect((client.fetchLiveOpsBundle as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(reads));
+    expect(screen.getByTestId('release-done')).toHaveTextContent('NOTE-FROM-SERVER');
+    expect(inspectEvidence).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(screen.getByTestId('release-done').parentElement!).getByText('닫기', { selector: 'button' }));
+    await waitFor(() => expect(screen.queryByTestId('position-release-entry')).toBeNull());
   });
 
   it('shows a refusal in plain words and leaves the screen as it was', async () => {
