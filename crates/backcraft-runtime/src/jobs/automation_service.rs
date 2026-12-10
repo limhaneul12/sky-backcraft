@@ -1040,7 +1040,9 @@ impl JobService {
     /// Read the account through `source` and record the read under the
     /// storage comparability rule. A LIVE read that differs from the ledger
     /// while own orders are in flight is not comparable yet: those orders are
-    /// read back first, then one fresh read is recorded the same way.
+    /// read back first, then one fresh read is recorded the same way. A
+    /// transient venue failure of that readback still takes the fresh read;
+    /// any other failure propagates.
     async fn record_account_read(
         &self,
         mode: AutomationSessionMode,
@@ -1058,13 +1060,21 @@ impl JobService {
         {
             return Ok(());
         }
-        if let Err(error) = self.readback_account_orders(mode, account_identity).await {
-            tracing::warn!(
+        // Only a transient venue failure is tolerated: the fresh read below is
+        // then still not comparable within the bound and is judged past it.
+        // Corrupt responses, scope violations and storage failures propagate.
+        match self.readback_account_orders(mode, account_identity).await {
+            Ok(()) => {}
+            Err(
+                error @ (LabError::NetworkUnavailable(_)
+                | LabError::RateLimited(_)
+                | LabError::TemporarilyBlocked(_)),
+            ) => tracing::warn!(
                 event = "automation_account_read_order_readback_failed",
                 error = %error,
-                disposition = "READ_STAYS_NOT_COMPARABLE"
-            );
-            return Ok(());
+                disposition = "READ_JUDGED_ONLY_PAST_THE_BOUND"
+            ),
+            Err(error) => return Err(error),
         }
         self.record_one_account_read(mode, account_identity, source, true)
             .await

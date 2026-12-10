@@ -99,10 +99,20 @@ struct SyntheticVenueState {
     private_not_ready_count: usize,
     hide_order_readbacks: bool,
     failing_account_reads: usize,
+    /// Every order readback fails this way while set.
+    failing_order_readbacks: Option<OrderReadbackFailure>,
     order: Option<SyntheticOrder>,
     held_account_read: Option<HeldAccountRead>,
     /// The adapter reports itself as a MOCK venue.
     reports_mock: bool,
+}
+
+#[derive(Clone, Copy)]
+enum OrderReadbackFailure {
+    /// The venue cannot be reached.
+    Network,
+    /// The venue answers with a body that does not parse.
+    CorruptResponse,
 }
 
 /// One account read that computes its balances, reports that, and returns
@@ -124,6 +134,7 @@ impl SyntheticVenueState {
             private_not_ready_count: 0,
             hide_order_readbacks: false,
             failing_account_reads: 0,
+            failing_order_readbacks: None,
             order: None,
             held_account_read: None,
             reports_mock: false,
@@ -279,6 +290,19 @@ impl VenueAdapter for SyntheticLiveVenue {
             let mut state = state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match state.failing_order_readbacks {
+                Some(OrderReadbackFailure::Network) => {
+                    return Err(VenueClientError::Network(
+                        "synthetic order readback unreachable".into(),
+                    ));
+                }
+                Some(OrderReadbackFailure::CorruptResponse) => {
+                    return Err(VenueClientError::Json(
+                        "synthetic order readback body does not parse".into(),
+                    ));
+                }
+                None => {}
+            }
             if state.hide_order_readbacks {
                 state.lookup_count += 1;
                 return Ok(None);
@@ -3193,6 +3217,50 @@ async fn external_coin_sale_fences() -> TestResult {
     let fenced = fixture.session().await?;
     assert_eq!(fenced.state, AutomationSessionState::NeedsReconciliation);
     assert_eq!(fenced.recovery_reason.as_deref(), Some(FLOW_FENCE));
+    fixture.finish()
+}
+
+/// The order readback a differing account read triggers tolerates only a
+/// transient venue failure; a corrupt venue response propagates. (Before,
+/// every readback failure was logged and the read answered Ok.)
+#[tokio::test]
+async fn an_account_read_tolerates_only_a_transient_order_readback_failure() -> TestResult {
+    let fixture = live_order_in_flight().await?;
+    let fail_readbacks = |failure| {
+        let mut state = fixture
+            .venue_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.failing_order_readbacks = Some(failure);
+    };
+    fixture
+        .venue_state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .quote_free += Decimal::from(250_000);
+    fail_readbacks(OrderReadbackFailure::Network);
+    fixture
+        .service
+        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+        .await?;
+    assert_eq!(
+        fixture.session().await?.state,
+        AutomationSessionState::Running
+    );
+
+    fail_readbacks(OrderReadbackFailure::CorruptResponse);
+    let read = fixture
+        .service
+        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+        .await;
+    assert!(
+        matches!(read, Err(crate::contracts::LabError::DataCorrupt(_))),
+        "{read:?}"
+    );
+    assert_eq!(
+        fixture.session().await?.state,
+        AutomationSessionState::Running
+    );
     fixture.finish()
 }
 
