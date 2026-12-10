@@ -151,7 +151,7 @@ const flowWith = (
     snapshot_sequence: 7,
     observed_at_utc: '2026-12-10T02:59:50Z',
     differing_currencies: ['BTC'],
-    delta_krw: null,
+    delta_krw: '0',
     acknowledgeable: true,
     blocked_reasons: [],
     ...unexplained,
@@ -167,13 +167,17 @@ describe('acknowledgement with coin differences', () => {
   const offerOf = (flow: AutomationExternalAccountFlowProjection) =>
     deriveAckOffer({ flow, receivedAtMs: NOW - 1_000, readFailed: false, nowMs: NOW, maxBalanceAgeSeconds: 120, mode: 'LIVE' });
 
-  it('offers a coin-only difference, carries the server strings untouched and sends 0 for the KRW part', () => {
+  it('offers a coin-only difference and carries the preview strings untouched, KRW part included', () => {
     const offer = offerOf(flowWith({ asset_deltas: assets }));
     expect(offer.kind).toBe('ready');
     if (offer.kind !== 'ready') return;
     expect(offer.delta).toBe('0');
     expect(offer.direction).toBeNull();
     expect(offer.assetDeltas.map((asset) => asset.delta)).toEqual(['-0.00050000', '1E-8']);
+  });
+
+  it('does not offer a preview without its KRW difference', () => {
+    expect(offerOf(flowWith({ delta_krw: null, asset_deltas: assets })).kind).toBe('no_amount');
   });
 
   it('does not offer a coin difference it cannot read', () => {
@@ -260,7 +264,7 @@ describe('position release', () => {
   const confirm = () => screen.getByRole('button', { name: /^(같은 요청으로 다시 시도 · )?보유 기록 해제$/ });
 
   it('says what it does, needs a reason and sends the quantity string as the server gave it', async () => {
-    const release = vi.fn(async () => ({ request_id: 'r', session_id: 'sess-9', market: 'KRW-BTC', quantity: '0.0005', replayed: false }));
+    const release = vi.fn(async () => ({ request_id: 'r', session_id: 'sess-9', market: 'KRW-BTC', quantity: '0.0005', note: 'NOTE-FROM-SERVER', replayed: false }));
     const onReleased = mountRelease(release);
     const dialog = screen.getByRole('dialog');
     expect(dialog).toHaveTextContent('아무것도 팔지 않습니다');
@@ -269,7 +273,10 @@ describe('position release', () => {
     expect(confirm()).toBeDisabled();
     writeReason('업비트 앱에서 직접 팔았습니다');
     fireEvent.click(confirm());
-    await waitFor(() => expect(onReleased).toHaveBeenCalledTimes(1));
+    expect(await screen.findByTestId('release-done')).toHaveTextContent('NOTE-FROM-SERVER');
+    expect(onReleased).not.toHaveBeenCalled();
+    fireEvent.click(within(screen.getByTestId('release-done').parentElement!).getByText('닫기', { selector: 'button' }));
+    expect(onReleased).toHaveBeenCalledTimes(1);
     expect(release).toHaveBeenCalledWith({
       request_id: expect.stringMatching(/^position-release-/),
       session_id: 'sess-9',

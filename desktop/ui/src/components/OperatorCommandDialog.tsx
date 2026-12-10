@@ -2,6 +2,7 @@ import { useRef, useState, type ReactNode } from 'react';
 import { makeRequestId } from '@/lib/decimal';
 import { classifyCommandFailure } from '@/lib/liveops/operatorCommands';
 import { ConfirmDialog } from './ui/ConfirmDialog';
+import { ModalShell } from './ui/Primitives';
 import { StatusGlyph } from './ui/StatusGlyph';
 
 type Prepared<B> = { ok: true; body: B } | { ok: false; text: string };
@@ -31,6 +32,7 @@ export function OperatorCommandDialog<B extends object, R>({
   prepare,
   send,
   onDone,
+  renderDone,
   onClose,
 }: {
   title: string;
@@ -45,8 +47,11 @@ export function OperatorCommandDialog<B extends object, R>({
   prepare: () => Promise<Prepared<B>>;
   send: (body: B & { request_id: string; reason: string }) => Promise<R>;
   onDone: (response: R) => void;
+  /** When given, a success stays on screen as this content and `onDone` runs when it is closed. */
+  renderDone?: (response: R) => ReactNode;
   onClose: () => void;
 }) {
+  const [done, setDone] = useState<{ response: R } | null>(null);
   const [requestId, setRequestId] = useState(() => makeRequestId(idPrefix));
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
@@ -69,7 +74,9 @@ export function OperatorCommandDialog<B extends object, R>({
         frozen.current = { ...prepared.body, request_id: requestId, reason: trimmed };
       }
       try {
-        onDone(await send(frozen.current));
+        const response = await send(frozen.current);
+        if (renderDone) setDone({ response });
+        else onDone(response);
       } catch (error) {
         const failure = classifyCommandFailure(error, refusals);
         if (failure.kind === 'refused') {
@@ -88,6 +95,25 @@ export function OperatorCommandDialog<B extends object, R>({
       setBusy(false);
     }
   };
+
+  if (done && renderDone) {
+    return (
+      <ModalShell open title={title} onClose={() => onDone(done.response)}>
+        <div className="space-y-3 text-body">
+          {renderDone(done.response)}
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => onDone(done.response)}
+              className="h-8 px-3 rounded border border-[var(--border-control)] bg-[var(--card)] hover:border-[var(--primary)]"
+            >
+              닫기
+            </button>
+          </div>
+        </div>
+      </ModalShell>
+    );
+  }
 
   return (
     <ConfirmDialog

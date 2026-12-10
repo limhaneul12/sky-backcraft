@@ -87,6 +87,12 @@ export function PositionReleaseEntry({
           }
           prepare={async () => ({ ok: true as const, body: { session_id: sessionId, expected_quantity: quantity } })}
           send={(body) => client.releasePosition(body)}
+          renderDone={(release) => (
+            <div data-testid="release-done" className="space-y-1">
+              <StatusGlyph kind="ok" label="서버가 보유 기록을 해제했습니다 · 앱은 아무것도 팔지 않았습니다" className="font-semibold" />
+              <p className="break-words">{release.note}</p>
+            </div>
+          )}
           onDone={(release) => {
             setOpen(false);
             onReleased(release);

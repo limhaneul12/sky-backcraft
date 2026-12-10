@@ -342,7 +342,7 @@ export function AccountFlowAckDialog({
                       </>
                     ) : (
                       <span data-testid="ack-amount" className="text-[var(--muted-foreground)]">
-                        원화 차이 없음 (요청에는 0을 보냅니다)
+                        원화 차이 없음 (서버 값 {delta})
                       </span>
                     )}
                     {globallyMasked ? (

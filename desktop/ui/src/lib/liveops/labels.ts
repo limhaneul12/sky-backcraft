@@ -363,6 +363,7 @@ const DEBRIEF_UNAVAILABLE_KO: Record<string, string> = {
   SESSION_BOUNDARY_MARK_MISSING: '일자 경계 시점의 시세가 없어 평가하지 못했습니다',
   SESSION_BOUNDARY_MARK_MISMATCH: '일자 경계 시점의 시세가 경계와 맞지 않습니다',
   ASSET_VALUATION_MISMATCH: '자산 평가 단위가 맞지 않아 합산하지 못했습니다',
+  POSITION_RELEASED_UNPRICED: '보유 기록을 해제한 수량은 앱이 팔지 않아 판매 가격이 없습니다. 그래서 그 손익을 산출할 수 없습니다',
   NO_MATCHING_ALEXANDRIA_RECEIPT: '해당 일자의 복기 영수증이 없습니다',
 };
 

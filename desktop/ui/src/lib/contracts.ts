@@ -217,6 +217,8 @@ export interface AutomationPositionRelease {
   reason: string;
   approval_evidence: string;
   released_at_utc: UtcTimestamp;
+  /** The server's fixed sentence on what a release means for the coins. */
+  note: string;
   replayed: boolean;
 }
 
@@ -1330,7 +1332,7 @@ export interface AutomationUnexplainedAccountFlow {
   snapshot_sequence: number;
   observed_at_utc: UtcTimestamp;
   differing_currencies: string[];
-  /** Null when only coins differ; the request then sends "0". */
+  /** "0" when only coins differ. Null means the preview is incomplete: nothing is offered. */
   delta_krw: DecimalString | null;
   /** Omitted when empty. */
   asset_deltas?: AutomationAccountAssetDelta[];
@@ -1517,7 +1519,7 @@ export interface AutomationOperationalDashboard {
     strategy_quantity: DecimalString | null;
     strategy_cost_krw: DecimalString | null;
     cumulative_net_pnl_krw: { value: DecimalString | null; unit: string; unavailable_reason: string | null };
-    /** Not in the operational review the backend sends today; read when present. */
+    /** Omitted when there is none. */
     position_releases?: AutomationReviewPositionRelease[];
     max_drawdown_ratio: { value: DecimalString | null; unit: string; unavailable_reason: string | null };
   } | null;

@@ -92,7 +92,7 @@ export type AckOffer =
       kind: 'ready';
       /** The sign of the KRW difference; `null` when only coins differ. */
       direction: AckDirection | null;
-      /** The KRW difference as the server's string; "0" when only coins differ (what the request must carry). */
+      /** The KRW difference exactly as the preview gave it ("0" when only coins differ). */
       delta: string;
       /** Every differing coin, the server's strings, in the server's order. */
       assetDeltas: readonly AutomationAccountAssetDelta[];
@@ -146,12 +146,13 @@ export function deriveAckOffer(input: AckOfferInput): AckOffer {
   const assetDeltas = unexplained.asset_deltas ?? [];
   const krw = unexplained.delta_krw ?? null;
   const direction = krw === null ? null : directionOf(krw);
-  // Coins only: the server's KRW difference is absent and the request carries "0".
-  const delta = krw ?? '0';
+  // A preview without its KRW difference is incomplete: the UI does not supply one.
+  const delta = krw;
   const usable =
+    delta !== null &&
     isUsableDecimal(delta) &&
     assetDeltas.every((asset) => asset.currency !== '' && isUsableDecimal(asset.delta) && !new Decimal(asset.delta).isZero());
-  if (!usable || (direction === null && assetDeltas.length === 0)) return { kind: 'no_amount' };
+  if (!usable || delta === null || (direction === null && assetDeltas.length === 0)) return { kind: 'no_amount' };
   const observedMs = Date.parse(unexplained.observed_at_utc);
   const readAgeMs = Number.isNaN(observedMs) ? null : Math.max(0, input.nowMs - observedMs);
   const projectionAgeMs = input.receivedAtMs === null ? null : Math.max(0, input.nowMs - input.receivedAtMs);

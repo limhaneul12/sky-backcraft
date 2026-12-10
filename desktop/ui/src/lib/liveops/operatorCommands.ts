@@ -57,6 +57,8 @@ export const POSITION_RELEASE_REFUSALS: Readonly<Record<string, string>> = {
   EMERGENCY_LATCHED: '긴급 정지가 걸려 있어 해제할 수 없습니다. 먼저 긴급 정지를 해제하세요',
   OPEN_OR_RESERVED_ORDERS:
     '미체결·예약된 주문이 있어 해제할 수 없습니다. 업비트에서 주문이 모두 끝난 것을 확인한 뒤 다시 시도하세요',
+  RELEASE_EXCEEDS_ACCOUNT_POSITION:
+    '이 계좌에는 세션들의 기록이 가진 수량만큼의 코인이 남아 있지 않습니다 (같은 마켓의 다른 세션이 이미 팔았습니다). 남은 수량을 넘어서는 해제는 할 수 없습니다',
   NO_POSITION_TO_RELEASE: '이 세션에 해제할 보유 기록이 없습니다. 이미 해제되었을 수 있으니 화면을 새로 불러오세요',
   POSITION_RELEASE_QUANTITY_MISMATCH:
     '서버가 센 이 세션의 보유 수량이 화면의 수량과 다릅니다. 화면을 새로 불러온 뒤 수량을 다시 확인하세요',
