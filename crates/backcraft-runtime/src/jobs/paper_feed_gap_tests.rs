@@ -687,11 +687,13 @@ fn paper_feed_gap_resume_is_explicit_idempotent_nonretroactive_and_restart_safe(
         };
         let same_one = retry_write.clone();
         let same_two = retry_write.clone();
-        let (same_result_one, same_result_two, distinct_result) = tokio::join!(
+        // The same-RequestId pair races; the distinct request runs after it
+        // settles, so it always meets the sequence the winner committed.
+        let (same_result_one, same_result_two) = tokio::join!(
             service.paper_session_write(same_one),
             service.paper_session_write(same_two),
-            service.paper_session_write(distinct_write),
         );
+        let distinct_result = service.paper_session_write(distinct_write).await;
         let same_results = [&same_result_one, &same_result_two];
         let applied_count = same_results
             .iter()
