@@ -74,7 +74,7 @@ function bundleOf(server: Server) {
             ? {
                 state: server.bundleOrder.enabled ? 'ON' : 'OFF',
                 source: server.readiness ? 'SESSION_READINESS' : 'LIVE_ORDER_CONTROL',
-                observed_at_utc: server.readiness ? undefined : '2026-12-10T03:00:00Z',
+                observed_at_utc: server.readiness ? undefined : new Date().toISOString(),
               }
             : { state: 'UNKNOWN', reason: 'CONTROL_UNAVAILABLE: no trading or live-order control service answered in this process' },
           roster_truncated: server.rosterTruncated ?? false,
