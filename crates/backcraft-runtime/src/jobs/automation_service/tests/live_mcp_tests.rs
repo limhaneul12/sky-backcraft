@@ -4145,6 +4145,12 @@ async fn a_live_start_is_admitted_while_private_recovery_is_closed_and_never_rep
         Arc::new(Mutex::new(SyntheticVenueState::new())),
         risk_guard,
     )?;
+    let fence = service
+        .inner
+        .automation_live_venue
+        .private_readiness_fence();
+    fence.invalidate_for_recovery(fence.generation())?;
+    assert!(!fence.is_ready());
     let policy = create_policy(&database, UtcTimestamp::now()).await?;
     let start = |request_id: &str| -> TestResult<AutomationSessionWrite> {
         Ok(AutomationSessionWrite::Start {
