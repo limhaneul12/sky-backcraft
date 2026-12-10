@@ -139,6 +139,68 @@ fn managed_backup_is_verified_idempotent_and_reconciles_a_lost_receipt() {
 }
 
 #[test]
+fn recorded_backup_with_missing_directory_is_listed_marked_and_deletable() {
+    let root = TempRoot::new("backup-missing-dir");
+    let mut store = Store::open(&root.0).expect("open store");
+    let receipt = store
+        .create_managed_backup(
+            &RequestId::new("missing-request").expect("request ID"),
+            time("2024-01-01T00:00:00Z"),
+        )
+        .expect("create verified backup");
+    fs::remove_dir_all(managed_backup_root(&root.0).expect("backup root"))
+        .expect("operator removed the whole backup namespace");
+
+    let page = store
+        .list_managed_backups()
+        .expect("stale record does not fail the list");
+    assert_eq!(page.total_count, 1);
+    assert_eq!(
+        page.records[0].unverifiable_reason,
+        Some(ManagedBackupUnverifiableReason::DirectoryMissing)
+    );
+
+    let preview = store
+        .delete_preview(
+            &DeleteResource::Backup {
+                backup_id: receipt.id.clone(),
+            },
+            time("2024-01-02T00:00:00Z"),
+        )
+        .expect("stale backup preview");
+    store
+        .execute_hard_delete(
+            &HardDeleteRequest {
+                preview,
+                cascade: false,
+            },
+            time("2024-01-02T00:01:00Z"),
+        )
+        .expect("delete stale backup record");
+    assert_eq!(store.list_managed_backups().expect("list").total_count, 0);
+}
+
+#[test]
+fn restore_of_a_missing_managed_backup_is_a_typed_refusal() {
+    let root = TempRoot::new("backup-missing-restore");
+    let mut store = Store::open(&root.0).expect("open store");
+    let receipt = store
+        .create_managed_backup(
+            &RequestId::new("missing-restore").expect("request ID"),
+            time("2024-01-01T00:00:00Z"),
+        )
+        .expect("create verified backup");
+    let backup_root = managed_backup_root(&root.0).expect("backup root");
+    fs::remove_dir_all(&backup_root).expect("remove backup namespace");
+    let restored_root = TempRoot::new("backup-missing-restored");
+
+    assert!(matches!(
+        Store::restore(backup_root.join(receipt.id.as_str()), &restored_root.0),
+        Err(LabError::DataCorrupt(_))
+    ));
+}
+
+#[test]
 fn incomplete_deterministic_backup_is_rejected_without_overwrite() {
     let root = TempRoot::new("backup-partial");
     let mut store = Store::open(&root.0).expect("open store");

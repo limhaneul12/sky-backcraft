@@ -228,6 +228,20 @@ pub struct ManagedBackupReceipt {
     pub created_at: UtcTimestamp,
     pub bytes: u64,
     pub manifest_digest: ContentHash,
+    /// Set only by the backup list when the recorded backup no longer verifies;
+    /// such a backup must not be offered for restore. Never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unverifiable_reason: Option<ManagedBackupUnverifiableReason>,
+}
+
+/// Why a recorded managed backup no longer verifies against its receipt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ManagedBackupUnverifiableReason {
+    /// The backup directory (or the whole managed backup namespace) is gone.
+    DirectoryMissing,
+    /// The directory exists but its content no longer matches the receipt.
+    ContentMismatch,
 }
 
 /// Advisory candidate. The embedded preview remains the only deletion authority.

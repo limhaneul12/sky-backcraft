@@ -1188,7 +1188,16 @@ impl Store {
                     "managed backup path does not match its opaque backup ID".into(),
                 ));
             }
-            file.bytes = directory_size(&backup_root.join(&file.relative_path))?;
+            let path = backup_root.join(&file.relative_path);
+            // A backup directory that is already gone frees nothing but its stale record.
+            file.bytes = if path
+                .try_exists()
+                .map_err(super::io_error("inspect managed backup"))?
+            {
+                directory_size(&path)?
+            } else {
+                0
+            };
         }
         scope.file_bytes = scope
             .artifact_files

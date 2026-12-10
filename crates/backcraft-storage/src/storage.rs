@@ -1553,11 +1553,11 @@ impl Store {
         new_root: &Path,
         root_policy: RestoreRootPolicy,
     ) -> Result<Self, LabError> {
-        reject_symlink_chain(backup, backup)?;
+        reject_backup_symlink(backup)?;
         validate_restore_root(new_root, root_policy)?;
         ensure_root(new_root)?;
-        reject_symlink(&backup.join("backup-manifest.json"))?;
-        reject_symlink(&backup.join(DATABASE_FILE))?;
+        reject_backup_symlink(&backup.join("backup-manifest.json"))?;
+        reject_backup_symlink(&backup.join(DATABASE_FILE))?;
         let manifest: BackupManifest = serde_json::from_slice(
             &fs::read(backup.join("backup-manifest.json"))
                 .map_err(io_error("read backup manifest"))?,
@@ -1656,11 +1656,11 @@ impl Store {
         use std::io::Read;
         const HEX: &[u8; 16] = b"0123456789ABCDEF";
 
-        reject_symlink_chain(backup, backup)?;
+        reject_backup_symlink(backup)?;
         let manifest_path = backup.join("backup-manifest.json");
         let database_path = backup.join(DATABASE_FILE);
-        reject_symlink(&manifest_path)?;
-        reject_symlink(&database_path)?;
+        reject_backup_symlink(&manifest_path)?;
+        reject_backup_symlink(&database_path)?;
         if file_size(&manifest_path)? > 16 * 1024 * 1024
             || file_size(&database_path)? > MAX_DATABASE_BYTES
         {
@@ -3183,6 +3183,16 @@ fn reject_symlink(path: &Path) -> Result<(), LabError> {
         )))
     } else {
         Ok(())
+    }
+}
+
+/// Like `reject_symlink`, but a missing backup entry is a typed refusal, not an I/O failure.
+fn reject_backup_symlink(path: &Path) -> Result<(), LabError> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(LabError::DataCorrupt(
+            format!("backup entry is missing: {}", path.display()),
+        )),
+        _ => reject_symlink(path),
     }
 }
 

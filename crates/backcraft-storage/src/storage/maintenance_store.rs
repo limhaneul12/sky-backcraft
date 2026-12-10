@@ -6,10 +6,11 @@ use super::{
 use backcraft_contracts::{
     BackupId, ContentHash, DatabaseHealthDiagnostics, DeleteResource, IndexStorageStats, LabError,
     MAX_MANAGED_BACKUP_BYTES, MAX_MANAGED_BACKUP_SOURCE_BYTES, MAX_MANAGED_BACKUPS,
-    MAX_RETENTION_PAGE, ManagedBackupReceipt, MetricValue, NullReason, RequestId, ResearchPage,
-    RetentionCandidate, SealedLedgerHealthStats, SqliteStorageUsage, StorageGrowthComparison,
-    StorageGrowthMetric, StorageGrowthObservation, StorageGrowthSample, StorageGrowthUsage,
-    StorageUsage, TableStorageStats, UtcTimestamp, WalHealthStats,
+    MAX_RETENTION_PAGE, ManagedBackupReceipt, ManagedBackupUnverifiableReason, MetricValue,
+    NullReason, RequestId, ResearchPage, RetentionCandidate, SealedLedgerHealthStats,
+    SqliteStorageUsage, StorageGrowthComparison, StorageGrowthMetric, StorageGrowthObservation,
+    StorageGrowthSample, StorageGrowthUsage, StorageUsage, TableStorageStats, UtcTimestamp,
+    WalHealthStats,
 };
 use rusqlite::{OptionalExtension, params};
 use std::fs;
@@ -1160,9 +1161,10 @@ impl Store {
     }
 
     /// List the complete bounded backup catalog in deterministic creation order.
+    /// A record whose backup no longer verifies is returned with its reason.
     ///
     /// # Errors
-    /// Rejects missing, corrupt or mismatched backup receipts and filesystem failures.
+    /// Rejects corrupt receipt rows and filesystem failures.
     pub fn list_managed_backups(&self) -> Result<ResearchPage<ManagedBackupReceipt>, LabError> {
         let mut statement = self
             .connection
@@ -1180,8 +1182,9 @@ impl Store {
         }
         let mut records = Vec::with_capacity(rows.len());
         for row in rows {
-            let receipt: ManagedBackupReceipt = serde_json::from_str(&row).map_err(json_error)?;
-            self.verify_receipt_path(&receipt)?;
+            let mut receipt: ManagedBackupReceipt =
+                serde_json::from_str(&row).map_err(json_error)?;
+            receipt.unverifiable_reason = self.unverifiable_reason(&receipt)?;
             records.push(receipt);
         }
         Ok(ResearchPage {
@@ -1248,6 +1251,7 @@ impl Store {
             created_at: now,
             bytes: verified.bytes,
             manifest_digest: verified.manifest_digest.clone(),
+            unverifiable_reason: None,
         };
         let receipt_json = serde_json::to_string(&receipt).map_err(json_error)?;
         self.connection.execute(
@@ -1302,6 +1306,25 @@ impl Store {
             )));
         }
         Ok(())
+    }
+
+    /// A stale record stays listed but marked; only I/O failures fail the list.
+    fn unverifiable_reason(
+        &self,
+        receipt: &ManagedBackupReceipt,
+    ) -> Result<Option<ManagedBackupUnverifiableReason>, LabError> {
+        let path = managed_backup_root(&self.raw.root)?.join(receipt.id.as_str());
+        if !path
+            .try_exists()
+            .map_err(io_error("inspect managed backup"))?
+        {
+            return Ok(Some(ManagedBackupUnverifiableReason::DirectoryMissing));
+        }
+        match self.verify_receipt_path(receipt) {
+            Ok(()) => Ok(None),
+            Err(error @ LabError::Internal(_)) => Err(error),
+            Err(_) => Ok(Some(ManagedBackupUnverifiableReason::ContentMismatch)),
+        }
     }
 
     fn verified_backup(path: &Path) -> Result<VerifiedBackup, LabError> {
