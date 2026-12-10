@@ -1,5 +1,5 @@
 import Decimal from 'decimal.js';
-import type { AutomationReviewPositionRelease, AutomationSessionView, AutomationOperationalDashboard } from '@/lib/contracts';
+import type { AutomationReviewPositionRelease, AutomationSessionView } from '@/lib/contracts';
 
 /**
  * The two desktop-only operator commands (clear a latched emergency stop, release a stopped
@@ -44,7 +44,7 @@ export function classifyCommandFailure(error: unknown, texts: Readonly<Record<st
 }
 
 export const EMERGENCY_CLEAR_REFUSALS: Readonly<Record<string, string>> = {
-  EMERGENCY_NOT_LATCHED: '긴급 정지가 이미 걸려 있지 않습니다. 상태를 새로 읽었습니다',
+  EMERGENCY_NOT_LATCHED: '긴급 정지가 이미 걸려 있지 않습니다. 화면 상태를 새로 불러와 확인하세요',
   TRADING_CONTROL_SEQUENCE_CONFLICT: '그 사이 거래 제어 상태가 바뀌었습니다. 상태를 새로 읽은 뒤 창을 다시 열어 확인하세요',
   OPEN_OR_RESERVED_ORDERS:
     '미체결·예약된 주문이 있어 해제할 수 없습니다. 업비트에서 주문이 모두 끝난 것을 확인한 뒤 다시 시도하세요',
@@ -84,17 +84,15 @@ function positive(value: string | null | undefined): boolean {
 export type ReleaseOffer = { kind: 'offered'; quantity: string };
 
 /**
- * A STOPPED LIVE session whose own remaining quantity (the review's `strategy_quantity`, the
- * session's net fills, not the account balance) is positive. A review the server says was cut short
- * has no trustworthy quantity, so nothing is offered then. The server re-checks the quantity.
+ * A STOPPED LIVE session whose `releasable_quantity` (its own net fills minus its releases, the
+ * number the server compares `expected_quantity` with) is a positive decimal. A session without
+ * the field is not offered anything.
  */
 export function deriveReleaseOffer(
-  session: Pick<AutomationSessionView, 'mode' | 'state'> | null | undefined,
-  dashboard: Pick<AutomationOperationalDashboard, 'review' | 'review_limit_reached'> | null | undefined,
+  session: Pick<AutomationSessionView, 'mode' | 'state' | 'releasable_quantity'> | null | undefined,
 ): ReleaseOffer | null {
   if (!session || session.mode !== 'LIVE' || session.state !== 'STOPPED') return null;
-  if (!dashboard || dashboard.review_limit_reached !== false) return null;
-  const quantity = dashboard.review?.strategy_quantity;
+  const quantity = session.releasable_quantity;
   return positive(quantity) ? { kind: 'offered', quantity: quantity as string } : null;
 }
 

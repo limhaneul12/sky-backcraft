@@ -1416,6 +1416,8 @@ export interface AutomationSessionView {
   recovery_reason: string | null;
   account_risk?: AutomationAccountRiskProjection | null;
   protection?: PositionProtectionState | null;
+  /** LIVE sessions only: net fills minus releases, "0" when none. Omitted when absent. */
+  releasable_quantity?: DecimalString;
 }
 
 export interface AlexandriaDebriefReceipt {

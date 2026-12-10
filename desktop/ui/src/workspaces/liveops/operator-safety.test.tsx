@@ -233,22 +233,17 @@ describe('acknowledgement with coin differences', () => {
 /* ---------- position release ---------- */
 
 describe('position release', () => {
-  const dashboard = (quantity: string | null, limit = false) =>
-    ({
-      review: { strategy_quantity: quantity },
-      review_limit_reached: limit,
-    }) as never;
+  const session = (mode: string, state: string, releasable_quantity?: string) =>
+    ({ mode, state, releasable_quantity }) as never;
 
-  it('is offered only for a STOPPED LIVE session that still has a quantity', () => {
-    const live = (state: string) => ({ mode: 'LIVE', state }) as never;
-    expect(deriveReleaseOffer(live('STOPPED'), dashboard('0.00050000'))).toEqual({ kind: 'offered', quantity: '0.00050000' });
-    expect(deriveReleaseOffer(live('RUNNING'), dashboard('0.00050000'))).toBeNull();
-    expect(deriveReleaseOffer(live('PAUSED'), dashboard('0.00050000'))).toBeNull();
-    expect(deriveReleaseOffer({ mode: 'MOCK', state: 'STOPPED' } as never, dashboard('0.00050000'))).toBeNull();
-    expect(deriveReleaseOffer(live('STOPPED'), dashboard('0'))).toBeNull();
-    expect(deriveReleaseOffer(live('STOPPED'), dashboard(null))).toBeNull();
-    expect(deriveReleaseOffer(live('STOPPED'), dashboard('0.1', true))).toBeNull();
-    expect(deriveReleaseOffer(live('STOPPED'), null)).toBeNull();
+  it('is offered only for a STOPPED LIVE session whose releasable_quantity is positive, string unmodified', () => {
+    expect(deriveReleaseOffer(session('LIVE', 'STOPPED', '0.00050000'))).toEqual({ kind: 'offered', quantity: '0.00050000' });
+    expect(deriveReleaseOffer(session('LIVE', 'RUNNING', '0.00050000'))).toBeNull();
+    expect(deriveReleaseOffer(session('LIVE', 'PAUSED', '0.00050000'))).toBeNull();
+    expect(deriveReleaseOffer(session('MOCK', 'STOPPED', '0.00050000'))).toBeNull();
+    expect(deriveReleaseOffer(session('LIVE', 'STOPPED', '0'))).toBeNull();
+    expect(deriveReleaseOffer(session('LIVE', 'STOPPED'))).toBeNull();
+    expect(deriveReleaseOffer(null)).toBeNull();
   });
 
   function mountRelease(release: ReturnType<typeof vi.fn>, quantity = '0.00050000') {

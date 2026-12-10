@@ -537,11 +537,7 @@ export function LiveOpsWorkspace() {
       recoveryReason: row.session.recovery_reason ?? null,
     }));
 
-  // Only the dashboard of the session on screen speaks for its quantity.
-  const releaseOffer = deriveReleaseOffer(
-    activeSession,
-    dashboard?.session.session_id === activeSession?.session_id ? dashboard : null,
-  );
+  const releaseOffer = deriveReleaseOffer(activeSession);
 
   const handleLifecycle = async (action: 'pause' | 'resume' | 'stop') => {
     if (!activeSession) return;

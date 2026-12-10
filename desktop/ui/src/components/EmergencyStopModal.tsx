@@ -73,7 +73,7 @@ export function EmergencyStopModal() {
     setCleared(response);
     await invalidateControlReads(queryClient);
     void refetch();
-    pushToast('긴급 정지를 해제했습니다. 거래 제어는 일시정지, 실주문 전송은 꺼진 상태입니다.', 'ok');
+    pushToast('긴급 정지 해제가 기록되었습니다. 아래 패널에 다시 읽은 상태를 보여 줍니다.', 'ok');
   };
 
   // An answer without a session array is as unreadable as a failed read: never "no positions".
