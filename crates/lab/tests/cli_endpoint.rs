@@ -12,13 +12,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 type TestResult = Result<(), Box<dyn Error>>;
 
 /// The binary under test: the production build `cargo xtask test` passes in
-/// `SPOT_LAB_E2E_BINARY`, else the one Cargo built for this test run (which has
+/// `BACKCRAFT_E2E_BINARY`, else the one Cargo built for this test run (which has
 /// the dev-dependency `test-support` features unified in).
 fn bin() -> std::ffi::OsString {
     std::env::var_os(E2E_BINARY_ENV).unwrap_or_else(|| env!("CARGO_BIN_EXE_spot-lab").into())
 }
 
-const E2E_BINARY_ENV: &str = "SPOT_LAB_E2E_BINARY";
+const E2E_BINARY_ENV: &str = "BACKCRAFT_E2E_BINARY";
 
 /// A test that asserts a production refusal (authentication, origin and host
 /// gates, private tools, a stale endpoint) calls this first. A refusal seen in
@@ -27,7 +27,7 @@ const E2E_BINARY_ENV: &str = "SPOT_LAB_E2E_BINARY";
 ///
 /// # Panics
 ///
-/// When `SPOT_LAB_E2E_BINARY` is unset.
+/// When `BACKCRAFT_E2E_BINARY` is unset.
 fn require_production_binary() {
     assert!(
         std::env::var_os(E2E_BINARY_ENV).is_some(),
@@ -48,7 +48,7 @@ const PROXY_VARIABLES: [&str; 8] = [
     "NO_PROXY",
     "no_proxy",
 ];
-const DATA_ROOT_ENV: &str = "SPOT_LAB_DATA_ROOT";
+const DATA_ROOT_ENV: &str = "BACKCRAFT_DATA_ROOT";
 /// `HOME` for thin-client children, so the desktop-root fallback never reaches
 /// the real `~/Library/Application Support/Sky Backcraft/research`.
 const ISOLATED_HOME: &str = "/nonexistent/spot-lab-cli-test-home";
@@ -119,7 +119,7 @@ impl Server {
             .args(["--port", "0"])
             .args(extra)
             .env_remove("SERVICE_DESKTOP_ACCESS_TOKEN")
-            .env_remove("SPOT_LAB_OAUTH_OWNER_CODE")
+            .env_remove("BACKCRAFT_OAUTH_OWNER_CODE")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(std::fs::File::create(&log)?);
@@ -228,7 +228,7 @@ fn cli(root: &Path, args: &[&str], stdin: Option<&str>) -> Result<Output, Box<dy
     run_cli(command, stdin)
 }
 
-/// Thin-client command with proxy variables and `SPOT_LAB_DATA_ROOT` cleared and
+/// Thin-client command with proxy variables and `BACKCRAFT_DATA_ROOT` cleared and
 /// `HOME` isolated, then `env` applied; no `--data-root` is added.
 fn cli_command(args: &[&str], env: &[(&str, &str)]) -> Command {
     let mut command = Command::new(bin());
@@ -574,7 +574,7 @@ fn cli_commands_drive_a_running_server_through_the_loopback_endpoint() -> TestRe
     )?;
     assert!(routed.contains("tool not found"), "{routed}");
 
-    // The data root may come from SPOT_LAB_DATA_ROOT; --data-root still wins and
+    // The data root may come from BACKCRAFT_DATA_ROOT; --data-root still wins and
     // an empty value falls back to `data` (absent in this working directory).
     let root_text = root.display().to_string();
     let mut from_env = cli_command(&["tools"], &[(DATA_ROOT_ENV, &root_text)]);
@@ -794,7 +794,7 @@ fn oauth_server_keeps_main_mcp_protected_while_cli_endpoint_uses_its_file_token(
             "--allow-host",
             "cli-endpoint.invalid",
         ],
-        &[("SPOT_LAB_OAUTH_OWNER_CODE", "owner-code-1234567890")],
+        &[("BACKCRAFT_OAUTH_OWNER_CODE", "owner-code-1234567890")],
     )?;
     let descriptor = server.wait_for_descriptor(&root)?;
     let token = descriptor["token"]

@@ -76,7 +76,7 @@ def run(binary):
             ]
             environment = {key: value for key, value in os.environ.items()
                            if not key.startswith("SERVICE_UPBIT_") and key != "SERVICE_DESKTOP_ACCESS_TOKEN"}
-            environment["SPOT_LAB_OAUTH_OWNER_CODE"] = owner
+            environment["BACKCRAFT_OAUTH_OWNER_CODE"] = owner
             child = subprocess.Popen(server_arguments, cwd=root, env=environment, stdout=log, stderr=log)
 
             def wait_ready():

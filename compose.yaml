@@ -8,7 +8,7 @@ services:
       args:
         SKY_BACKCRAFT_BUILD_REVISION: ${SKY_BACKCRAFT_BUILD_REVISION:-}
         SKY_BACKCRAFT_VERIFICATION_RECEIPT: ${SKY_BACKCRAFT_VERIFICATION_RECEIPT:-}
-    image: ${SPOT_LAB_IMAGE:-sky-backcraft:local}
+    image: ${BACKCRAFT_IMAGE:-sky-backcraft:local}
     restart: unless-stopped
     init: true
     stop_signal: SIGINT
@@ -16,7 +16,7 @@ services:
     environment:
       PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:-}
     ports:
-      - "127.0.0.1:${SPOT_LAB_HOST_PORT:-8130}:8130"
+      - "127.0.0.1:${BACKCRAFT_HOST_PORT:-8130}:8130"
     volumes:
       - spot-lab-data:/var/lib/spot-lab
     read_only: true
@@ -36,7 +36,7 @@ services:
       args:
         SKY_BACKCRAFT_BUILD_REVISION: ${SKY_BACKCRAFT_BUILD_REVISION:-}
         SKY_BACKCRAFT_VERIFICATION_RECEIPT: ${SKY_BACKCRAFT_VERIFICATION_RECEIPT:-}
-    image: ${SPOT_LAB_CI_IMAGE:-sky-backcraft-ci:local}
+    image: ${BACKCRAFT_CI_IMAGE:-sky-backcraft-ci:local}
     profiles:
       - ci
     network_mode: none
@@ -48,7 +48,7 @@ services:
       - ci-target:/ci-cache
 
   # Public exposure is operator-managed: route your own Cloudflare Named
-  # Tunnel (or equivalent) to 127.0.0.1:${SPOT_LAB_HOST_PORT:-8130} and set
+  # Tunnel (or equivalent) to 127.0.0.1:${BACKCRAFT_HOST_PORT:-8130} and set
   # PUBLIC_DOMAIN. No tunnel containers run inside this compose project.
 
 networks:

@@ -2004,7 +2004,7 @@ fn public_no_auth_blocks_mutations_and_permits_reads() -> Result<(), Box<dyn std
 )]
 fn paper_query_diagnostics_correlate_and_redact_over_http() -> Result<(), Box<dyn std::error::Error>>
 {
-    const CHILD_PROCESS_ENV: &str = "SPOT_LAB_PAPER_QUERY_DIAGNOSTICS_CHILD";
+    const CHILD_PROCESS_ENV: &str = "BACKCRAFT_PAPER_QUERY_DIAGNOSTICS_CHILD";
     const CHILD_PROCESS_VALUE: &str = "isolated-v1";
     const CHILD_TEST: &str = "mcp::tests::paper_query_diagnostics_correlate_and_redact_over_http";
 

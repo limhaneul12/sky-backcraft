@@ -21,9 +21,9 @@ ci ci-cold:
 	  printf 'unable to resolve the exact CI image ID\n' >&2; exit 2; \
 	fi; \
 	if [ "$@" = "ci-cold" ]; then \
-	  SPOT_LAB_CI_IMAGE="$$image_id" docker compose --profile ci run --rm --no-deps --pull never ci sh scripts/shell/ci.sh --cold; \
+	  BACKCRAFT_CI_IMAGE="$$image_id" docker compose --profile ci run --rm --no-deps --pull never ci sh scripts/shell/ci.sh --cold; \
 	else \
-	  SPOT_LAB_CI_IMAGE="$$image_id" docker compose --profile ci run --rm --no-deps --pull never ci; \
+	  BACKCRAFT_CI_IMAGE="$$image_id" docker compose --profile ci run --rm --no-deps --pull never ci; \
 	fi
 
 check:

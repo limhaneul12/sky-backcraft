@@ -63,4 +63,4 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", default="http://127.0.0.1:8130/mcp")
     arguments = parser.parse_args()
-    print(json.dumps(smoke(arguments.url, os.environ.get("SPOT_LAB_TEST_BEARER")), indent=2))
+    print(json.dumps(smoke(arguments.url, os.environ.get("BACKCRAFT_TEST_BEARER")), indent=2))

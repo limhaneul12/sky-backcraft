@@ -1326,9 +1326,9 @@ fn server_auth_config(args: &[String]) -> Result<ServerAuth, LabError> {
     let public_url = public_url.ok_or_else(|| {
         LabError::InvalidConfig("--oauth requires --public-url https://HOST".into())
     })?;
-    let owner_code = std::env::var("SPOT_LAB_OAUTH_OWNER_CODE").map_err(|_| {
+    let owner_code = std::env::var("BACKCRAFT_OAUTH_OWNER_CODE").map_err(|_| {
         LabError::InvalidConfig(
-            "--oauth requires SPOT_LAB_OAUTH_OWNER_CODE in the environment".into(),
+            "--oauth requires BACKCRAFT_OAUTH_OWNER_CODE in the environment".into(),
         )
     })?;
     let mut oauth = if flag_flag(args, "--trading-mcp") {
@@ -1508,9 +1508,9 @@ fn run_cli_client_command(args: &[String]) -> Result<(), LabError> {
 
 /// Environment fallback for the thin-client data root, so repeated `spot-lab call`
 /// invocations need not repeat a long `--data-root` path.
-const CLI_DATA_ROOT_ENV: &str = "SPOT_LAB_DATA_ROOT";
+const CLI_DATA_ROOT_ENV: &str = "BACKCRAFT_DATA_ROOT";
 
-/// Thin-client data root: `--data-root`, else a non-empty `SPOT_LAB_DATA_ROOT`,
+/// Thin-client data root: `--data-root`, else a non-empty `BACKCRAFT_DATA_ROOT`,
 /// else `local` (`data`) when it holds an endpoint descriptor, else the desktop
 /// app's root when it holds one. With neither, the error names both places.
 /// Only `call`, `tools` and `tool-schema` use this; existence is checked here and
@@ -1640,7 +1640,7 @@ fn print_help() {
         "    call/tools/tool-schema talk to the running mcp-serve that owns the data root (via <data-root>/.cli-endpoint.json);"
     );
     println!(
-        "    their data root is --data-root, else a non-empty SPOT_LAB_DATA_ROOT, else data if a server runs there,"
+        "    their data root is --data-root, else a non-empty BACKCRAFT_DATA_ROOT, else data if a server runs there,"
     );
     println!(
         "    else the desktop app's data root (~/Library/Application Support/Sky Backcraft/research) if its server runs"
@@ -1662,7 +1662,7 @@ fn print_help() {
         "            [--allow-host <host>]  # repeatable: extra Host headers to accept (e.g. a tunnel domain)"
     );
     println!(
-        "            [--oauth --public-url https://HOST] # owner code comes from SPOT_LAB_OAUTH_OWNER_CODE"
+        "            [--oauth --public-url https://HOST] # owner code comes from BACKCRAFT_OAUTH_OWNER_CODE"
     );
     println!("            [--auth-token <secret>] # legacy Bearer header only");
     println!(
@@ -4110,7 +4110,7 @@ mod tests {
             ])
             .env_clear()
             .env("SKY_TEST_TRADING_OPERATOR_CONFIG", "1")
-            .env("SPOT_LAB_OAUTH_OWNER_CODE", "synthetic-owner-code-123456")
+            .env("BACKCRAFT_OAUTH_OWNER_CODE", "synthetic-owner-code-123456")
             .output()?;
         assert!(
             output.status.success(),
@@ -4204,9 +4204,9 @@ mod tests {
     #[test]
     fn readonly_research_cli_child() -> Result<(), Box<dyn std::error::Error>> {
         let (Ok(command), Ok(request), Ok(root)) = (
-            std::env::var("SPOT_LAB_READONLY_CHILD_COMMAND"),
-            std::env::var("SPOT_LAB_READONLY_CHILD_REQUEST"),
-            std::env::var("SPOT_LAB_READONLY_CHILD_ROOT"),
+            std::env::var("BACKCRAFT_READONLY_CHILD_COMMAND"),
+            std::env::var("BACKCRAFT_READONLY_CHILD_REQUEST"),
+            std::env::var("BACKCRAFT_READONLY_CHILD_ROOT"),
         ) else {
             return Ok(());
         };
@@ -4353,9 +4353,9 @@ mod tests {
                 "tests::readonly_research_cli_child",
                 "--nocapture",
             ])
-            .env("SPOT_LAB_READONLY_CHILD_COMMAND", command)
-            .env("SPOT_LAB_READONLY_CHILD_REQUEST", &request_path)
-            .env("SPOT_LAB_READONLY_CHILD_ROOT", data_root)
+            .env("BACKCRAFT_READONLY_CHILD_COMMAND", command)
+            .env("BACKCRAFT_READONLY_CHILD_REQUEST", &request_path)
+            .env("BACKCRAFT_READONLY_CHILD_ROOT", data_root)
             .output()?;
         assert!(
             output.status.success(),

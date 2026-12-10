@@ -9,10 +9,10 @@ pub const UPBIT_PUBLIC_USER_AGENT: &str = concat!("spot-lab/", env!("CARGO_PKG_V
 /// it.
 pub const BUILD_IDENTITY: backcraft_reporting::reporting::BuildIdentity =
     backcraft_reporting::reporting::BuildIdentity {
-        git_revision: env!("SPOT_LAB_GIT_REVISION"),
-        source_sha256: env!("SPOT_LAB_SOURCE_SHA256"),
-        lockfile_sha256: env!("SPOT_LAB_LOCK_SHA256"),
-        toolchain: env!("SPOT_LAB_TOOLCHAIN"),
+        git_revision: env!("BACKCRAFT_GIT_REVISION"),
+        source_sha256: env!("BACKCRAFT_SOURCE_SHA256"),
+        lockfile_sha256: env!("BACKCRAFT_LOCK_SHA256"),
+        toolchain: env!("BACKCRAFT_TOOLCHAIN"),
     };
 
 /// The build `lab_status` reports: this package, its build identity and the
@@ -53,9 +53,15 @@ mod tests {
     /// must stay bound to the `build.rs` variable it was read from directly.
     #[test]
     fn build_identity_fields_come_from_their_build_variables() {
-        assert_eq!(BUILD_IDENTITY.git_revision, env!("SPOT_LAB_GIT_REVISION"));
-        assert_eq!(BUILD_IDENTITY.source_sha256, env!("SPOT_LAB_SOURCE_SHA256"));
-        assert_eq!(BUILD_IDENTITY.lockfile_sha256, env!("SPOT_LAB_LOCK_SHA256"));
-        assert_eq!(BUILD_IDENTITY.toolchain, env!("SPOT_LAB_TOOLCHAIN"));
+        assert_eq!(BUILD_IDENTITY.git_revision, env!("BACKCRAFT_GIT_REVISION"));
+        assert_eq!(
+            BUILD_IDENTITY.source_sha256,
+            env!("BACKCRAFT_SOURCE_SHA256")
+        );
+        assert_eq!(
+            BUILD_IDENTITY.lockfile_sha256,
+            env!("BACKCRAFT_LOCK_SHA256")
+        );
+        assert_eq!(BUILD_IDENTITY.toolchain, env!("BACKCRAFT_TOOLCHAIN"));
     }
 }

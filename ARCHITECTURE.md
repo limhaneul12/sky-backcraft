@@ -61,7 +61,7 @@ cancellation at stop, the build-identity fallback and
 feed fixtures and the other entry points only the runtime's own tests use
 stay `cfg(test)`. The binary's integration tests that spawn `spot-lab` run a
 copy built without these features (`cargo xtask test` passes it in
-`SPOT_LAB_E2E_BINARY`).
+`BACKCRAFT_E2E_BINARY`).
 
 `backcraft-interface` (the MCP server and its tools, OAuth, the desktop API
 projections, the realtime event stream, the listener transport and the log

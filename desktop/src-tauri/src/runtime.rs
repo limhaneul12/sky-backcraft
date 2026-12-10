@@ -491,9 +491,9 @@ impl RuntimeManager {
             .env("SERVICE_DESKTOP_ACCESS_TOKEN", desktop_token.as_str());
 
         if let Some(code) = owner_code.as_ref() {
-            command.env("SPOT_LAB_OAUTH_OWNER_CODE", code.as_str());
+            command.env("BACKCRAFT_OAUTH_OWNER_CODE", code.as_str());
         } else {
-            command.env_remove("SPOT_LAB_OAUTH_OWNER_CODE");
+            command.env_remove("BACKCRAFT_OAUTH_OWNER_CODE");
         }
 
         if std::env::var_os("SERVICE_UPBIT_CREDENTIAL_FILE").is_none()

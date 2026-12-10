@@ -647,7 +647,7 @@ impl OAuthState {
             "--public-url must be an https origin without a path, query, or fragment".to_owned()
         })?;
         if owner_code.len() < 16 || owner_code.len() > 256 {
-            return Err("SPOT_LAB_OAUTH_OWNER_CODE must contain 16..=256 characters".into());
+            return Err("BACKCRAFT_OAUTH_OWNER_CODE must contain 16..=256 characters".into());
         }
         Ok(Self {
             inner: Arc::new(OAuthInner {

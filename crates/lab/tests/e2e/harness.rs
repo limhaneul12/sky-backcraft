@@ -35,10 +35,10 @@ impl Drop for TestEnvironment {
 }
 
 /// The variable `cargo xtask test` sets to the production build of the binary.
-const E2E_BINARY_ENV: &str = "SPOT_LAB_E2E_BINARY";
+const E2E_BINARY_ENV: &str = "BACKCRAFT_E2E_BINARY";
 
 /// The binary under test: the production build `cargo xtask test` passes in
-/// `SPOT_LAB_E2E_BINARY`, else the one Cargo built for this test run (which has
+/// `BACKCRAFT_E2E_BINARY`, else the one Cargo built for this test run (which has
 /// the dev-dependency `test-support` features unified in).
 pub fn spot_lab_binary() -> std::ffi::OsString {
     std::env::var_os(E2E_BINARY_ENV).unwrap_or_else(|| env!("CARGO_BIN_EXE_spot-lab").into())
@@ -51,7 +51,7 @@ pub fn spot_lab_binary() -> std::ffi::OsString {
 ///
 /// # Panics
 ///
-/// When `SPOT_LAB_E2E_BINARY` is unset.
+/// When `BACKCRAFT_E2E_BINARY` is unset.
 pub fn production_binary() -> std::ffi::OsString {
     let binary = std::env::var_os(E2E_BINARY_ENV);
     assert!(

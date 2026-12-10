@@ -59,22 +59,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-env-changed={VERIFICATION_RECEIPT_ENV}");
     watch_git_identity(workspace);
     let revision = resolve_build_revision(workspace)?;
-    println!("cargo:rustc-env=SPOT_LAB_GIT_REVISION={revision}");
+    println!("cargo:rustc-env=BACKCRAFT_GIT_REVISION={revision}");
     if let Some(receipt) = bounded_verification_receipt() {
-        println!("cargo:rustc-env=SPOT_LAB_VERIFICATION_RECEIPT={receipt}");
+        println!("cargo:rustc-env=BACKCRAFT_VERIFICATION_RECEIPT={receipt}");
     }
     println!(
-        "cargo:rustc-env=SPOT_LAB_SOURCE_SHA256={:x}",
+        "cargo:rustc-env=BACKCRAFT_SOURCE_SHA256={:x}",
         hash.finalize()
     );
-    println!("cargo:rustc-env=SPOT_LAB_LOCK_SHA256={lock_hash}");
+    println!("cargo:rustc-env=BACKCRAFT_LOCK_SHA256={lock_hash}");
     let compiler = env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
     let version = Command::new(compiler).arg("--version").output()?;
     if !version.status.success() {
         return Err("compiler version query failed".into());
     }
     println!(
-        "cargo:rustc-env=SPOT_LAB_TOOLCHAIN={}",
+        "cargo:rustc-env=BACKCRAFT_TOOLCHAIN={}",
         String::from_utf8(version.stdout)?.trim()
     );
     Ok(())

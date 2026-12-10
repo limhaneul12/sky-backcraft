@@ -168,7 +168,7 @@ def main():
     environment = os.environ.copy()
     environment.update(CARGO_TARGET_DIR=str(target), CARGO_INCREMENTAL="0", CARGO_BUILD_JOBS="1")
     environment.pop("SKY_BACKCRAFT_VERIFICATION_RECEIPT", None)
-    environment.pop("SPOT_LAB_VERIFICATION_RECEIPT", None)
+    environment.pop("BACKCRAFT_VERIFICATION_RECEIPT", None)
     source = current_source_digest()
     print("Running canonical CI", flush=True)
     run(["cargo", "xtask", "ci"], evidence / "canonical-ci.log", environment)

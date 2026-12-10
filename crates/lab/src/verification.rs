@@ -72,7 +72,7 @@ impl CompiledIdentity<'static> {
 #[must_use]
 pub(crate) fn verified_build_receipt() -> Option<VerifiedBuildReceipt> {
     validate_receipt(
-        option_env!("SPOT_LAB_VERIFICATION_RECEIPT")?,
+        option_env!("BACKCRAFT_VERIFICATION_RECEIPT")?,
         CompiledIdentity::current(),
     )
 }

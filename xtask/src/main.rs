@@ -589,7 +589,7 @@ fn check() -> Result<(), String> {
 
 /// The environment variable through which the binary-spawning integration
 /// tests receive the production `spot-lab` binary.
-const E2E_BINARY_ENV: &str = "SPOT_LAB_E2E_BINARY";
+const E2E_BINARY_ENV: &str = "BACKCRAFT_E2E_BINARY";
 
 fn test() -> Result<(), String> {
     let root = workspace_root()?;

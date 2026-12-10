@@ -376,11 +376,11 @@ contract requires it.
 
 `call`, `tools` and `tool-schema` are thin clients of the running `mcp-serve`: they
 read `<data-root>/.cli-endpoint.json` (a 0600 file naming a `127.0.0.1`-only listener
-and its per-process token) and never open storage. The data root is `--data-root`, else a non-empty `SPOT_LAB_DATA_ROOT`, else `data` if a server runs there (`data/.cli-endpoint.json` exists), else the desktop app's root `~/Library/Application Support/Sky Backcraft/research` if its server runs, so the desktop app needs no flag or variable.
+and its per-process token) and never open storage. The data root is `--data-root`, else a non-empty `BACKCRAFT_DATA_ROOT`, else `data` if a server runs there (`data/.cli-endpoint.json` exists), else the desktop app's root `~/Library/Application Support/Sky Backcraft/research` if its server runs, so the desktop app needs no flag or variable.
 With neither descriptor present the one-line `NETWORK_UNAVAILABLE` error names both
 places tried.
 Output closed early by the reader (`| head`) ends the command normally. The commands
-above that take `--data-root` open storage directly, ignore `SPOT_LAB_DATA_ROOT`, and
+above that take `--data-root` open storage directly, ignore `BACKCRAFT_DATA_ROOT`, and
 only work when no server owns that data root.
 
 ## Research assumptions

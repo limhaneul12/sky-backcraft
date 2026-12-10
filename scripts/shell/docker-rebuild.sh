@@ -6,7 +6,7 @@
 # No tunnel containers are started here.
 #
 # Usage: scripts/shell/docker-rebuild.sh
-# Env:   PUBLIC_DOMAIN (optional), SPOT_LAB_HOST_PORT (default 8130)
+# Env:   PUBLIC_DOMAIN (optional), BACKCRAFT_HOST_PORT (default 8130)
 set -eu
 
 project=${COMPOSE_PROJECT_NAME:-sky-backcraft}
@@ -44,12 +44,12 @@ docker compose build \
 
 if [ -n "${PUBLIC_DOMAIN:-}" ]; then
   docker compose up --detach app --remove-orphans
-  printf 'Local MCP:  http://127.0.0.1:%s/mcp\n' "${SPOT_LAB_HOST_PORT:-8130}"
+  printf 'Local MCP:  http://127.0.0.1:%s/mcp\n' "${BACKCRAFT_HOST_PORT:-8130}"
   printf 'Public MCP: https://%s/mcp\n' "$PUBLIC_DOMAIN"
-  printf 'Route your own Cloudflare tunnel (or equivalent) to 127.0.0.1:%s and\n' "${SPOT_LAB_HOST_PORT:-8130}"
+  printf 'Route your own Cloudflare tunnel (or equivalent) to 127.0.0.1:%s and\n' "${BACKCRAFT_HOST_PORT:-8130}"
   printf 're-run this script after the tunnel hostname changes.\n'
 else
   docker compose up --detach app --remove-orphans
-  printf 'Local MCP:  http://127.0.0.1:%s/mcp\n' "${SPOT_LAB_HOST_PORT:-8130}"
+  printf 'Local MCP:  http://127.0.0.1:%s/mcp\n' "${BACKCRAFT_HOST_PORT:-8130}"
   printf 'PUBLIC_DOMAIN not set: local only (no public exposure).\n'
 fi
