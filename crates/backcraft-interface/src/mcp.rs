@@ -3615,7 +3615,7 @@ impl LabMcpService {
     }
 
     #[tool(
-        description = "Read or mutate the durable server-side trading admission control. Mutations require request_id and expected_sequence; Start/Resume require the independent operator effect gate and an explicitly authorized trading-control capability. Emergency stop only latches new-order admission and never submits or cancels exchange orders.",
+        description = "Read or mutate the durable server-side trading admission control. Mutations require request_id and expected_sequence; Start/Resume require the independent operator effect gate and an explicitly authorized trading-control capability. Emergency stop only latches new-order admission and never submits or cancels exchange orders. Clearing it is a desktop-only operator act, as is releasing a stopped LIVE session's position claim; neither is served here.",
         input_schema = rmcp::handler::server::common::schema_for_type::<TradingControlRequest>(),
         annotations(
             title = "Trading Control",

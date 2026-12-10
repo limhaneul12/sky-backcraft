@@ -23,8 +23,9 @@ const METADATA_URL: &str = "https://skybackcraft.store/.well-known/oauth-protect
 /// optional `reentry_cooldown_bars` protection and risk settings and the
 /// `REENTRY_COOLDOWN` reason code. Re-pinned for coin-flow acknowledgement:
 /// `automation_session_write` gained the optional `expected_asset_deltas` and
-/// its descriptions name coin flows.
-const MCP_SURFACE_DIGEST: &str = "abd373f032a464525d53f7eebc31ef494fa3efb1f80db369e65cd6c756426bcb";
+/// its descriptions name coin flows. Re-pinned for the `trading_control`
+/// description naming emergency clear and position release desktop-only.
+const MCP_SURFACE_DIGEST: &str = "4bf5ca99b9f980131201b33d0fbb704dd10759d35d3cb4e16f63484ca1effda8";
 
 /// Method and path of every desktop API route, with the status the route and
 /// the other method answer to a request without a valid body.
