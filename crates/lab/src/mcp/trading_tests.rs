@@ -303,7 +303,26 @@ async fn insert_fixture_permission(mut request: Request<Body>, next: Next) -> Re
     if let Some(permissions) = permissions {
         request.extensions_mut().insert(permissions);
     }
+    // Stands in for the binary's desktop gate, which inserts this after its
+    // Host and desktop bearer-token checks.
+    if request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        == Some("Bearer native-desktop-fixture")
+    {
+        request
+            .extensions_mut()
+            .insert(super::DesktopGateAttestation::after_gate_checks());
+    }
     next.run(request).await
+}
+
+fn approval_issuer()
+-> Result<std::sync::Arc<backcraft_runtime::control_services::OperatorApprovalIssuer>, LabError> {
+    Ok(std::sync::Arc::new(
+        backcraft_runtime::control_services::OperatorApprovalIssuer::claim()?,
+    ))
 }
 
 async fn start_mcp_http_fixture(service: LabMcpService) -> Result<LocalHttpServer, io::Error> {
@@ -543,7 +562,7 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
     .await?;
     let (exchange, exchange_controllers) =
         UpbitExchangeService::from_fixture_client(private_client, None);
-    let service = LabMcpService::new_with_exchange(
+    let service = LabMcpService::new_with_exchange_controllers(
         database.handle(),
         upbit,
         runtime.service(),
@@ -551,6 +570,7 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
         exchange,
         &exchange_controllers,
     )
+    .with_operator_approval(approval_issuer()?)
     .with_remote_trading_oauth(TEST_RESOURCE_METADATA_URL.to_owned());
     let mcp_server = start_mcp_http_fixture(service).await?;
 
@@ -1276,7 +1296,7 @@ async fn managed_live_send_switch_requires_scoped_control_and_reports_current_st
     let gate = exchange.live_order_send_gate().ok_or("no send gate")?;
     let upbit = UpbitClient::new(crate::identity::UPBIT_PUBLIC_USER_AGENT)?;
     let runtime = JobRuntime::start(owner.handle(), upbit.clone(), root.0.clone(), None).await?;
-    let service = LabMcpService::new_with_exchange(
+    let service = LabMcpService::new_with_exchange_controllers(
         owner.handle(),
         upbit,
         runtime.service(),
@@ -1284,6 +1304,7 @@ async fn managed_live_send_switch_requires_scoped_control_and_reports_current_st
         exchange,
         &exchange_controllers,
     )
+    .with_operator_approval(approval_issuer()?)
     .with_remote_trading_oauth(TEST_RESOURCE_METADATA_URL.to_owned());
     let server = start_mcp_http_fixture(service).await?;
     let research = connect_mcp(&server.url, Some("research-fixture")).await?;
@@ -1351,7 +1372,7 @@ async fn public_and_disabled_oauth_exposures_do_not_emit_scope_challenges()
         UpbitPrivateClient::loopback_fixture(&private_server.url, LiveExecutionPolicy::Disabled)?;
     let (exchange, exchange_controllers) =
         UpbitExchangeService::from_fixture_client(private_client, None);
-    let disabled_oauth = LabMcpService::new_with_exchange(
+    let disabled_oauth = LabMcpService::new_with_exchange_controllers(
         owner.handle(),
         upbit.clone(),
         runtime.service(),
@@ -1359,7 +1380,7 @@ async fn public_and_disabled_oauth_exposures_do_not_emit_scope_challenges()
         exchange.clone(),
         &exchange_controllers,
     );
-    let public = LabMcpService::new_with_exchange(
+    let public = LabMcpService::new_with_exchange_controllers(
         owner.handle(),
         upbit,
         runtime.service(),
@@ -1437,31 +1458,35 @@ async fn native_desktop_trading_control_uses_trusted_attestation_without_order_e
     let hard_off_gate = hard_off_exchange
         .live_order_send_gate()
         .ok_or("no send gate")?;
-    let hard_off_service = LabMcpService::new_with_exchange(
+    let hard_off_service = LabMcpService::new_with_exchange_controllers(
         database.clone(),
         upbit.clone(),
         jobs.clone(),
         McpExposure::Desktop,
         hard_off_exchange,
         &hard_off_exchange_controllers,
-    );
+    )
+    .with_operator_approval(approval_issuer()?);
     let hard_off_server = start_mcp_http_fixture(hard_off_service).await?;
 
     let (exchange, exchange_controllers) = UpbitExchangeService::new_mock_with_policy_and_send_gate(
         LiveExecutionPolicy::OperatorEnabled,
     );
     let gate = exchange.live_order_send_gate().ok_or("no send gate")?;
-    let service = LabMcpService::new_with_exchange(
+    let service = LabMcpService::new_with_exchange_controllers(
         database,
         upbit,
         jobs,
         McpExposure::Desktop,
         exchange,
         &exchange_controllers,
-    );
+    )
+    .with_operator_approval(approval_issuer()?);
     let server = start_mcp_http_fixture(service).await?;
     let hard_off = connect_mcp(&hard_off_server.url, Some("native-desktop-fixture")).await?;
     let desktop = connect_mcp(&server.url, Some("native-desktop-fixture")).await?;
+    // Same desktop exposure, but the request never passed the desktop gate.
+    let unattested = connect_mcp(&server.url, Some("desktop-without-gate")).await?;
 
     let assertions = async {
         let desktop_withdrawal = call_tool(
@@ -1538,6 +1563,21 @@ async fn native_desktop_trading_control_uses_trusted_attestation_without_order_e
         assert_eq!(initial["state"], "STANDBY");
         assert_eq!(initial["live_trading_enabled"], true);
         assert_eq!(initial["exchange_read_mode"], "MOCK");
+        let unapproved = tool_json(
+            call_tool(
+                &unattested,
+                "trading_control",
+                serde_json::json!({
+                    "action":"start",
+                    "request_id":"native-desktop-unattested-start",
+                    "expected_sequence":initial["sequence"]
+                }),
+            )
+            .await?,
+        )?;
+        assert_eq!(unapproved["receipt"]["outcome"], "DENIED");
+        assert_eq!(unapproved["receipt"]["denied_code"], "APPROVAL_REQUIRED");
+        assert_eq!(unapproved["state"], "STANDBY");
         let started = tool_json(
             call_tool(
                 &desktop,
@@ -1635,6 +1675,7 @@ async fn native_desktop_trading_control_uses_trusted_attestation_without_order_e
 
     let hard_off_cancel = hard_off.cancel().await;
     let desktop_cancel = desktop.cancel().await;
+    let unattested_cancel = unattested.cancel().await;
     let hard_off_result = hard_off_server.shutdown().await;
     let server_result = server.shutdown().await;
     let runtime_result = runtime.shutdown().await;
@@ -1644,6 +1685,7 @@ async fn native_desktop_trading_control_uses_trusted_attestation_without_order_e
     assertions?;
     hard_off_cancel?;
     desktop_cancel?;
+    unattested_cancel?;
     hard_off_result?;
     server_result?;
     runtime_result?;
@@ -1716,7 +1758,7 @@ async fn legacy_paused_mock_session_rejects_mcp_resume_while_allowing_stop()
     let runtime = JobRuntime::start(database.clone(), upbit.clone(), root.0.clone(), None).await?;
     let (exchange, exchange_controllers) =
         UpbitExchangeService::new_mock_with_policy_and_send_gate(LiveExecutionPolicy::Disabled);
-    let service = LabMcpService::new_with_exchange(
+    let service = LabMcpService::new_with_exchange_controllers(
         database,
         upbit,
         runtime.service(),

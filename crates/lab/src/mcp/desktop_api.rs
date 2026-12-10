@@ -108,15 +108,9 @@ pub fn router_with_runtime(
     oauth: Option<OAuthState>,
     jobs: backcraft_runtime::jobs::JobService,
     exchange: backcraft_upbit::upbit::UpbitExchangeService,
-    controllers: &backcraft_upbit::upbit::ExchangeControllers,
+    controls: backcraft_runtime::control_services::ExchangeControlServices,
 ) -> Router {
-    let (trading_control, live_order_control) =
-        backcraft_runtime::control_services::ExchangeControlServices::new(
-            database.with_priority_default(),
-            &exchange,
-            controllers,
-        )
-        .into_parts();
+    let (trading_control, live_order_control) = controls.into_parts();
     let state = DesktopApiState {
         database,
         oauth,

@@ -10,6 +10,7 @@ mod exchange;
 mod live_order;
 #[cfg(test)]
 mod live_order_drain_tests;
+mod operator_approval;
 mod trading;
 #[cfg(test)]
 mod trading_journey_tests;
@@ -18,4 +19,5 @@ pub(crate) use deletion::hard_delete_batch;
 pub use deletion::{DeletionService, PolicyDeleteWriteOutcome};
 pub use exchange::ExchangeControlServices;
 pub use live_order::LiveOrderControlService;
+pub use operator_approval::{ApprovalEvidence, OperatorApproval, OperatorApprovalIssuer};
 pub use trading::TradingControlService;

@@ -139,7 +139,7 @@ async fn cli_exposure_cannot_call_private_tools_or_read_automation_analysis()
     let upbit = UpbitClient::new(crate::identity::UPBIT_PUBLIC_USER_AGENT)?;
     let jobs = JobRuntime::start(owner.handle(), upbit.clone(), root.clone(), None).await?;
     let (service_exchange, service_controllers) = UpbitExchangeService::credential_free_mock();
-    let service = LabMcpService::new_with_exchange(
+    let service = LabMcpService::new_with_exchange_controllers(
         owner.handle(),
         upbit,
         jobs.service(),
@@ -272,7 +272,7 @@ async fn authoring_tools_are_unlisted_and_unroutable_on_public_exposures()
             let public = PUBLIC_EXPOSURES.contains(&exposure);
             let (service_exchange, service_controllers) =
                 UpbitExchangeService::credential_free_mock();
-            let service = LabMcpService::new_with_exchange(
+            let service = LabMcpService::new_with_exchange_controllers(
                 owner.handle(),
                 upbit.clone(),
                 jobs.service(),

@@ -1004,12 +1004,16 @@ async fn start_live_control(
         })
         .await?;
     let started = control
-        .execute_with_operator_approval(TradingControlRequest {
-            action: TradingControlAction::Start,
-            request_id: Some("synthetic-live-control-start".into()),
-            expected_sequence: Some(current.sequence),
-            approval_token: None,
-        })
+        .execute_with_operator_approval(
+            TradingControlRequest {
+                action: TradingControlAction::Start,
+                request_id: Some("synthetic-live-control-start".into()),
+                expected_sequence: Some(current.sequence),
+                approval_token: None,
+            },
+            crate::control_services::OperatorApprovalIssuer::claim()?
+                .approve(crate::control_services::ApprovalEvidence::DesktopGate),
+        )
         .await?;
     assert!(started.live_trading_enabled);
     assert!(!started.order_admission_blocked);

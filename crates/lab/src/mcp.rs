@@ -7,6 +7,9 @@
 
 pub mod desktop_api;
 mod ledger_page_budget;
+mod operator_approval;
+
+pub use operator_approval::DesktopGateAttestation;
 
 use crate::contracts::{
     ArtifactId, AttemptState, AutomationSessionMode, AutomationSessionQuery,
@@ -25,12 +28,12 @@ use backcraft_runtime::control_services::{ExchangeControlServices, LiveOrderCont
 use backcraft_runtime::jobs::JobService;
 use backcraft_storage::storage::ResultPage;
 use backcraft_storage::storage::owner::DatabaseHandle;
+use backcraft_upbit::upbit::UpbitExchangeService;
 use backcraft_upbit::upbit::client::{UpbitOrderDetail, UpbitTestOrderRequest};
 use backcraft_upbit::upbit::control::TradingControlRequest;
 use backcraft_upbit::upbit::live_order_control::LiveOrderControlRequest;
 use backcraft_upbit::upbit::preview::{OrderPreview, OrderPreviewRequest};
 use backcraft_upbit::upbit::reconciliation::reconcile_order_detail;
-use backcraft_upbit::upbit::{ExchangeControllers, UpbitExchangeService};
 use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler,
     handler::server::router::tool::ToolRouter,
@@ -1669,6 +1672,7 @@ pub struct LabMcpService {
     remote_trading_enabled: bool,
     managed_send_gate_bound: bool,
     oauth_resource_metadata_url: Option<String>,
+    operator_approver: operator_approval::OperatorApprover,
 }
 
 /// Local, public no-auth, Bearer and OAuth exposures do not serve
@@ -1714,7 +1718,7 @@ impl LabMcpService {
         exposure: McpExposure,
     ) -> Self {
         let (upbit_exchange, controllers) = UpbitExchangeService::new_mock();
-        Self::new_with_exchange(
+        Self::new_with_exchange_controllers(
             database,
             upbit,
             jobs,
@@ -1724,8 +1728,28 @@ impl LabMcpService {
         )
     }
 
+    /// Build the control services of a test exchange service from the
+    /// controllers its constructor returned, then the adapter around them.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn new_with_exchange_controllers(
+        database: DatabaseHandle,
+        upbit: UpbitClient,
+        jobs: JobService,
+        exposure: McpExposure,
+        upbit_exchange: UpbitExchangeService,
+        controllers: &backcraft_upbit::upbit::ExchangeControllers,
+    ) -> Self {
+        let controls = ExchangeControlServices::new(
+            database.with_priority_default(),
+            &upbit_exchange,
+            controllers,
+        );
+        Self::new_with_exchange(database, upbit, jobs, exposure, upbit_exchange, controls)
+    }
+
     /// Build an adapter around the process-owned exchange service and the
-    /// control capabilities start-up received with it.
+    /// control services start-up built for it once.
     #[must_use]
     pub fn new_with_exchange(
         database: DatabaseHandle,
@@ -1733,7 +1757,7 @@ impl LabMcpService {
         jobs: JobService,
         exposure: McpExposure,
         upbit_exchange: UpbitExchangeService,
-        controllers: &ExchangeControllers,
+        controls: ExchangeControlServices,
     ) -> Self {
         let managed_send_gate_bound = upbit_exchange.live_order_send_gate().is_some();
         let mut tool_router = Self::tool_router();
@@ -1744,12 +1768,7 @@ impl LabMcpService {
             }
         }
         apply_tool_exposure_policy(exposure, &mut tool_router);
-        let (trading_control, live_order_control) = ExchangeControlServices::new(
-            database.with_priority_default(),
-            &upbit_exchange,
-            controllers,
-        )
-        .into_parts();
+        let (trading_control, live_order_control) = controls.into_parts();
         Self {
             tool_router,
             upbit,
@@ -1762,25 +1781,20 @@ impl LabMcpService {
             remote_trading_enabled: false,
             managed_send_gate_bound,
             oauth_resource_metadata_url: None,
+            operator_approver: operator_approval::OperatorApprover::default(),
         }
     }
 
-    /// Provide a custom or pre-configured Upbit exchange service and the
-    /// control capabilities its constructor returned.
+    /// Let this adapter issue operator approvals for trading-control commands
+    /// through the process's issuer, each after checking the request's desktop
+    /// gate attestation or OAuth `trading:control` grant. Without it, a start
+    /// or resume carries no operator approval.
     #[must_use]
-    pub fn with_exchange(
+    pub fn with_operator_approval(
         mut self,
-        exchange: UpbitExchangeService,
-        controllers: &ExchangeControllers,
+        issuer: std::sync::Arc<backcraft_runtime::control_services::OperatorApprovalIssuer>,
     ) -> Self {
-        self.managed_send_gate_bound = exchange.live_order_send_gate().is_some();
-        (self.trading_control, self.live_order_control) = ExchangeControlServices::new(
-            self.database.with_priority_default(),
-            &exchange,
-            controllers,
-        )
-        .into_parts();
-        self.upbit_exchange = exchange;
+        self.operator_approver = operator_approval::OperatorApprover::new(issuer);
         self
     }
 
@@ -3625,10 +3639,13 @@ impl LabMcpService {
             if let Err(error) = self.require_trading_permission(&context, true) {
                 return self.trading_permission_error(error);
             }
-            if matches!(self.exposure, McpExposure::OAuth | McpExposure::Desktop) {
+            if let Some(approval) =
+                self.operator_approver
+                    .approve(self.exposure, self.remote_trading_enabled, &context)
+            {
                 return result_or_error(
                     self.trading_control
-                        .execute_with_operator_approval(request)
+                        .execute_with_operator_approval(request, approval)
                         .await,
                 );
             }

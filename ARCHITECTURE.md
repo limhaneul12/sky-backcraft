@@ -115,12 +115,18 @@ exist only under `test-support`. The transition decision and the state types sta
 public; the only writer of the persisted control state is storage's apply
 path, called from the control services.
 
-In the runtime, controllers enter through two constructors that start-up
-calls: `ExchangeControlServices::new` (which builds the trading-control and
+In the runtime, controllers enter through two constructors:
+`ExchangeControlServices::new` (which builds the trading-control and
 live-order control services from an exchange service and its controllers)
-and the job runtime's start, which takes the risk controller. The services
-keep them in private fields, and no runtime item returns a controller. The
-service constructors that take a controller (`TradingControlService::production`
+and the job runtime's start, which takes the risk controller. Start-up calls
+both, and builds the control services of each exchange service once; the MCP
+services, the desktop API and the OAuth consent all receive those services
+(cheaply cloned handles sharing one state), so production code above the
+runtime never names a controller type. Both constructors are public, and so
+are the upbit crate's controller accessors, so this is how start-up is
+written, not something the types enforce. The services keep the controllers
+in private fields, and no runtime item returns a controller. The service
+constructors that take a controller (`TradingControlService::production`
 and `production_with_policy`, `LiveOrderControlService::new`) are crate-private;
 tests above the runtime build a live-order service with
 `LiveOrderControlService::for_tests`, which exists only under `test-support`. The
@@ -132,8 +138,11 @@ event consumer.
 call storage for reads and call the runtime for durable mutations. Every
 real-money write (order admission, claim, settlement and cancellation;
 trading control; live-order control; account-flow acknowledgement; session
-lifecycle; recovery) is reachable only through the runtime's jobs and control
-services. Every hard delete (policy deletion, resource hard delete, the
+lifecycle; recovery) is called in production only from the runtime's jobs and
+control services. The types do not enforce this: a `DatabaseHandle` runs any
+store closure its holder passes, and the interface holds one for its reads,
+so it is a property of the callers that review and the interface's source
+scan keep. Every hard delete (policy deletion, resource hard delete, the
 desktop's direct delete and the hard-delete batch) goes through the runtime's
 `DeletionService`. The direct storage writes that remain above the runtime
 carry no order effect, and each is named here:
@@ -158,9 +167,17 @@ services and jobs:
 - `ControlDecisionContext { approval_valid, live_trading_enabled }` for a
   trading-control transition. The trading-control service sets
   `live_trading_enabled` from its exchange service's `LiveExecutionPolicy`,
-  and `approval_valid` from the entry point (the trusted operator
-  attestation) or from comparing the request's token with the token the
-  service was built with.
+  and `approval_valid` from an `OperatorApproval` the caller passes (or, in
+  tests, from comparing the request's token with the token the service was
+  built with). An `OperatorApproval` is a value, not a flag: only an
+  `OperatorApprovalIssuer` makes one, a production process has one issuer,
+  which the binary claims at start-up (a second claim is refused), and the
+  binary hands it only to the MCP services' verifier. The verifier issues an
+  approval only after checking the request itself: on the desktop exposure,
+  the attestation the binary's desktop gate inserts after checking the Host
+  header and the desktop bearer token of the loopback desktop listener; on the
+  OAuth exposure with remote trading enabled, the verified grant's
+  `trading:control` scope.
 - `LiveExecutionPolicy` on automation writes, admission and claims. Jobs read
   it from the private venue client, whose policy the exchange service
   constructor fixed.

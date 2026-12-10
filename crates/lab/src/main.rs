@@ -1859,11 +1859,18 @@ async fn run_mcp_serve(
     } else {
         None
     };
-    let public_upbit_exchange =
+    // Claimed before any listener serves a request; only the MCP services'
+    // verifier issues approvals with it.
+    let approval_issuer =
+        std::sync::Arc::new(backcraft_runtime::control_services::OperatorApprovalIssuer::claim()?);
+    let (public_exchange, public_controllers) =
         backcraft_upbit::upbit::UpbitExchangeService::credential_free_mock();
-    let desktop_upbit_exchange: Option<ControlledExchange> = if desktop_access_token.is_some()
-        || trading_mcp
-    {
+    let public_upbit_exchange = ControlledExchange::new(
+        &database,
+        (public_exchange, &public_controllers),
+        &approval_issuer,
+    );
+    let desktop_upbit_exchange = if desktop_access_token.is_some() || trading_mcp {
         // The exchange constructor builds the send gate and returns its only
         // controller; start-up hands it to the control services below.
         let (exchange, controllers) = if live_order_control {
@@ -1884,15 +1891,14 @@ async fn run_mcp_serve(
         .map_err(|error| {
             LabError::InvalidConfig(format!("initialize private Upbit service: {error}"))
         })?;
-        backcraft_runtime::control_services::ExchangeControlServices::new(
-            database.with_priority_default(),
-            &exchange,
-            &controllers,
-        )
-        .trading()
-        .synchronize_from_storage()
-        .await?;
-        Some((exchange, controllers))
+        let controlled =
+            ControlledExchange::new(&database, (exchange, &controllers), &approval_issuer);
+        controlled
+            .controls
+            .trading()
+            .synchronize_from_storage()
+            .await?;
+        Some((controlled, controllers))
     } else {
         None
     };
@@ -1902,7 +1908,7 @@ async fn run_mcp_serve(
                 "managed trading consent requires OAuth authentication".into(),
             ));
         };
-        let (exchange, controllers) = desktop_upbit_exchange.as_ref().ok_or_else(|| {
+        let (controlled, controllers) = desktop_upbit_exchange.as_ref().ok_or_else(|| {
             LabError::InvalidConfig(
                 "managed OAuth trading requires the credential-backed exchange service".into(),
             )
@@ -1912,25 +1918,19 @@ async fn run_mcp_serve(
                 "managed OAuth trading requires the shared live-order send gate".into(),
             ));
         }
-        let (_, live_order_control) =
-            backcraft_runtime::control_services::ExchangeControlServices::new(
-                database.with_priority_default(),
-                exchange,
-                controllers,
-            )
-            .into_parts();
         oauth
-            .bind_managed_live_order_control(live_order_control)
+            .bind_managed_live_order_control(controlled.controls.live_order().clone())
             .map_err(LabError::InvalidConfig)?;
     }
     let automation_private_venue = desktop_upbit_exchange.as_ref().map_or_else(
         backcraft_upbit::upbit::client::UpbitPrivateClient::new_mock,
-        |(exchange, _)| exchange.client().clone(),
+        |(controlled, _)| controlled.exchange.client().clone(),
     );
     let automation_risk_control = desktop_upbit_exchange.as_ref().map_or_else(
-        || public_upbit_exchange.1.risk(),
+        || public_controllers.risk(),
         |(_, controllers)| controllers.risk(),
     );
+    let desktop_upbit_exchange = desktop_upbit_exchange.map(|(controlled, _)| controlled);
     let jobs = backcraft_runtime::jobs::JobRuntime::start_with_venue_and_risk_control(
         database.clone(),
         upbit.clone(),
@@ -2200,11 +2200,40 @@ async fn run_mcp_serve(
     Ok(())
 }
 
-/// An exchange service with the control capabilities its constructor returned.
-type ControlledExchange = (
-    backcraft_upbit::upbit::UpbitExchangeService,
-    backcraft_upbit::upbit::ExchangeControllers,
-);
+/// What start-up builds once for the MCP services of one exchange service:
+/// the exchange service, its control services and the process's operator
+/// approval issuer. The services built from it per MCP session share these;
+/// none of them names a controller.
+#[derive(Clone)]
+struct ControlledExchange {
+    exchange: backcraft_upbit::upbit::UpbitExchangeService,
+    controls: backcraft_runtime::control_services::ExchangeControlServices,
+    approval: std::sync::Arc<backcraft_runtime::control_services::OperatorApprovalIssuer>,
+}
+
+impl ControlledExchange {
+    /// Build the control services of `exchange` from the controllers its
+    /// constructor returned.
+    fn new(
+        database: &DatabaseHandle,
+        (exchange, controllers): (
+            backcraft_upbit::upbit::UpbitExchangeService,
+            &backcraft_upbit::upbit::ExchangeControllers,
+        ),
+        approval: &std::sync::Arc<backcraft_runtime::control_services::OperatorApprovalIssuer>,
+    ) -> Self {
+        let controls = backcraft_runtime::control_services::ExchangeControlServices::new(
+            database.with_priority_default(),
+            &exchange,
+            controllers,
+        );
+        Self {
+            exchange,
+            controls,
+            approval: approval.clone(),
+        }
+    }
+}
 type DedicatedLaneHandle = tokio::task::JoinHandle<std::io::Result<()>>;
 type DedicatedLaneOutcome = Result<std::io::Result<()>, tokio::task::JoinError>;
 
@@ -2305,8 +2334,8 @@ fn build_cli_router(
                 cli_upbit.clone(),
                 cli_jobs.clone(),
                 mcp::McpExposure::Cli,
-                cli_exchange.0.clone(),
-                &cli_exchange.1,
+                cli_exchange.exchange.clone(),
+                cli_exchange.controls.clone(),
             ))
         },
         LocalSessionManager::default().into(),
@@ -2476,9 +2505,10 @@ fn build_public_mcp_and_oauth_routers(
                         oauth_upbit.clone(),
                         oauth_jobs.clone(),
                         mcp::McpExposure::OAuth,
-                        oauth_exchange.0.clone(),
-                        &oauth_exchange.1,
-                    );
+                        oauth_exchange.exchange.clone(),
+                        oauth_exchange.controls.clone(),
+                    )
+                    .with_operator_approval(oauth_exchange.approval.clone());
                     Ok(match &oauth_resource_metadata_url {
                         Some(url) => service.with_remote_trading_oauth(url.clone()),
                         None => service,
@@ -2523,8 +2553,8 @@ fn build_public_mcp_and_oauth_routers(
                         bearer_upbit.clone(),
                         bearer_jobs.clone(),
                         exposure,
-                        bearer_exchange.0.clone(),
-                        &bearer_exchange.1,
+                        bearer_exchange.exchange.clone(),
+                        bearer_exchange.controls.clone(),
                     ))
                 },
                 LocalSessionManager::default().into(),
@@ -2576,8 +2606,8 @@ fn build_public_mcp_and_oauth_routers(
                         mcp_upbit.clone(),
                         mcp_jobs.clone(),
                         exposure,
-                        mcp_exchange.0.clone(),
-                        &mcp_exchange.1,
+                        mcp_exchange.exchange.clone(),
+                        mcp_exchange.controls.clone(),
                     ))
                 },
                 LocalSessionManager::default().into(),
@@ -2594,8 +2624,8 @@ fn build_public_mcp_and_oauth_routers(
                         public_upbit.clone(),
                         public_jobs.clone(),
                         mcp::McpExposure::PublicNoAuth,
-                        public_exchange.0.clone(),
-                        &public_exchange.1,
+                        public_exchange.exchange.clone(),
+                        public_exchange.controls.clone(),
                     ))
                 },
                 LocalSessionManager::default().into(),
@@ -2649,9 +2679,10 @@ fn build_desktop_router(
                 desktop_upbit.clone(),
                 desktop_jobs.clone(),
                 mcp::McpExposure::Desktop,
-                desktop_exchange_clone.0.clone(),
-                &desktop_exchange_clone.1,
-            ))
+                desktop_exchange_clone.exchange.clone(),
+                desktop_exchange_clone.controls.clone(),
+            )
+            .with_operator_approval(desktop_exchange_clone.approval.clone()))
         },
         LocalSessionManager::default().into(),
         desktop_config,
@@ -2674,8 +2705,8 @@ fn build_desktop_router(
         database.clone(),
         oauth_state,
         job_service.clone(),
-        desktop_exchange.0.clone(),
-        &desktop_exchange.1,
+        desktop_exchange.exchange.clone(),
+        desktop_exchange.controls.clone(),
     );
     axum::Router::new()
         .nest_service("/desktop/mcp", desktop_service)
@@ -2789,6 +2820,11 @@ async fn handle_desktop_gate(
         .get(axum::http::header::ORIGIN)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
+    // The evidence the desktop exposure's operator approval requires.
+    let mut request = request;
+    request
+        .extensions_mut()
+        .insert(mcp::DesktopGateAttestation::after_gate_checks());
     let mut response = next.run(request).await;
     if let Some(origin) = allowed_origin {
         apply_desktop_cors_headers(&mut response, &origin);
@@ -4608,7 +4644,15 @@ mod tests {
             None,
         )
         .await?;
-        let public_exchange = backcraft_upbit::upbit::UpbitExchangeService::credential_free_mock();
+        let (mock_exchange, mock_controllers) =
+            backcraft_upbit::upbit::UpbitExchangeService::credential_free_mock();
+        let public_exchange = ControlledExchange::new(
+            &owner.handle(),
+            (mock_exchange, &mock_controllers),
+            &std::sync::Arc::new(
+                backcraft_runtime::control_services::OperatorApprovalIssuer::claim()?,
+            ),
+        );
         let oauth = spot_lab::oauth::OAuthState::new(
             "https://skybackcraft.store",
             "owner-code-1234567890".into(),
@@ -4699,7 +4743,15 @@ mod tests {
             None,
         )
         .await?;
-        let exchange = backcraft_upbit::upbit::UpbitExchangeService::credential_free_mock();
+        let (mock_exchange, mock_controllers) =
+            backcraft_upbit::upbit::UpbitExchangeService::credential_free_mock();
+        let exchange = ControlledExchange::new(
+            &owner.handle(),
+            (mock_exchange, &mock_controllers),
+            &std::sync::Arc::new(
+                backcraft_runtime::control_services::OperatorApprovalIssuer::claim()?,
+            ),
+        );
         let token = "b".repeat(64);
         let cancellation = tokio_util::sync::CancellationToken::new();
         let realtime_tasks = RealtimeEventTasks::default();

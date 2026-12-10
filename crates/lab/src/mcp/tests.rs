@@ -842,7 +842,7 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
         // The CLI-only authoring/maintenance tools are exercised through the
         // loopback CLI exposure; the Local client above no longer serves them.
         let (cli_service_exchange, cli_service_controllers) = UpbitExchangeService::credential_free_mock();
-        let cli_service = LabMcpService::new_with_exchange(
+        let cli_service = LabMcpService::new_with_exchange_controllers(
             service.database.clone(),
             service.upbit.clone(),
             service.jobs.clone(),
@@ -946,7 +946,7 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
         let preflight_value: serde_json::Value = serde_json::from_str(&result_text(preflight))?;
         assert_eq!(preflight_value["within_limits"], true);
         let (desktop_exchange, desktop_controllers) = UpbitExchangeService::credential_free_mock();
-        let desktop = LabMcpService::new_with_exchange(
+        let desktop = LabMcpService::new_with_exchange_controllers(
             service.database.clone(),
             service.upbit.clone(),
             service.jobs.clone(),

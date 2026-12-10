@@ -4,6 +4,7 @@
 //! inside the storage transaction; this service validates requests, applies
 //! them through the database owner and keeps the process risk latch in step.
 
+use super::OperatorApproval;
 use crate::contracts::LabError;
 use backcraft_storage::storage::owner::DatabaseHandle;
 use backcraft_upbit::upbit::control::{
@@ -29,10 +30,9 @@ pub struct TradingControlService {
     trusted_approval_token: Option<String>,
 }
 
-#[derive(Clone, Copy)]
 enum ControlApprovalSource {
     RequestToken,
-    TrustedOperatorAttestation,
+    Operator,
 }
 
 impl TradingControlService {
@@ -161,23 +161,23 @@ impl TradingControlService {
             .await
     }
 
-    /// Apply a control command after the trusted MCP adapter has verified an
-    /// authenticated native desktop request or OAuth owner consent and remote
-    /// control enablement. This attestation replaces only the legacy request
-    /// approval token; the immutable live policy, CAS, durable emergency latch,
-    /// and risk checks still run normally.
+    /// Apply a control command under an operator approval, which only the
+    /// interface's verifier can issue after checking the desktop gate or an
+    /// OAuth `trading:control` grant (see [`OperatorApprovalIssuer`]). The
+    /// approval replaces only the request approval token; the immutable live
+    /// policy, CAS, durable emergency latch, and risk checks still run normally.
+    ///
+    /// [`OperatorApprovalIssuer`]: super::OperatorApprovalIssuer
     ///
     /// # Errors
     /// The same refusals and storage failures as a token-approved command.
     pub async fn execute_with_operator_approval(
         &self,
         request: TradingControlRequest,
+        _approval: OperatorApproval,
     ) -> Result<TradingControlStatus, LabError> {
-        self.execute_with_operator_approval_source(
-            request,
-            ControlApprovalSource::TrustedOperatorAttestation,
-        )
-        .await
+        self.execute_with_operator_approval_source(request, ControlApprovalSource::Operator)
+            .await
     }
 
     async fn execute_with_operator_approval_source(
@@ -221,7 +221,7 @@ impl TradingControlService {
             SafetyLatchToken::revision,
         );
         let approval_valid = match approval_source {
-            ControlApprovalSource::TrustedOperatorAttestation => true,
+            ControlApprovalSource::Operator => true,
             ControlApprovalSource::RequestToken => self
                 .trusted_approval_token
                 .as_deref()
@@ -657,6 +657,11 @@ mod tests {
         Ok(())
     }
 
+    fn operator_approval() -> Result<OperatorApproval, LabError> {
+        Ok(super::super::OperatorApprovalIssuer::claim()?
+            .approve(super::super::ApprovalEvidence::DesktopGate))
+    }
+
     #[test]
     fn restart_fences_persisted_live_grant_until_trusted_control_resume()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -681,12 +686,15 @@ mod tests {
             .build()?;
         runtime.block_on(async {
             let started = before_restart
-                .execute_with_operator_approval(TradingControlRequest {
-                    action: TradingControlAction::Start,
-                    request_id: Some("restart-fence-before".into()),
-                    expected_sequence: Some(0),
-                    approval_token: None,
-                })
+                .execute_with_operator_approval(
+                    TradingControlRequest {
+                        action: TradingControlAction::Start,
+                        request_id: Some("restart-fence-before".into()),
+                        expected_sequence: Some(0),
+                        approval_token: None,
+                    },
+                    operator_approval()?,
+                )
                 .await?;
             assert_eq!(started.state, TradingControlState::Running);
             assert!(!started.order_admission_blocked);
@@ -725,12 +733,15 @@ mod tests {
             assert_eq!(untrusted.sequence, paused.sequence);
 
             let resumed = after_restart
-                .execute_with_operator_approval(TradingControlRequest {
-                    action: TradingControlAction::Resume,
-                    request_id: Some("restart-fence-trusted-resume".into()),
-                    expected_sequence: Some(paused.sequence),
-                    approval_token: None,
-                })
+                .execute_with_operator_approval(
+                    TradingControlRequest {
+                        action: TradingControlAction::Resume,
+                        request_id: Some("restart-fence-trusted-resume".into()),
+                        expected_sequence: Some(paused.sequence),
+                        approval_token: None,
+                    },
+                    operator_approval()?,
+                )
                 .await?;
             assert_eq!(resumed.state, TradingControlState::Running);
             assert!(!resumed.order_admission_blocked);
