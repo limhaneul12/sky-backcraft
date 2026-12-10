@@ -1723,6 +1723,8 @@ fn fact_batches(model: &ModelLedger) -> Result<Vec<ModelFactBatch>, LabError> {
 }
 
 #[cfg(test)]
+mod compatibility_journey_tests;
+#[cfg(test)]
 mod paper_feed_gap_tests;
 #[cfg(test)]
 mod tests;
