@@ -6891,6 +6891,49 @@ fn latest_account_market_mark_with_time(
     Ok(observation)
 }
 
+/// One fill or release row of the account fold; the last field is when it
+/// was recorded locally.
+type EpisodeRow = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+);
+
+/// A release's bound is checked against every fill recorded before it, so the
+/// fold applies it there: after those fills and before any recorded later,
+/// whatever their venue trade times. Within each span the trade-time order
+/// stays; without releases nothing moves.
+fn releases_after_fills_recorded_before_them(
+    rows: Vec<EpisodeRow>,
+) -> Result<Vec<EpisodeRow>, LabError> {
+    let mut releases = rows
+        .iter()
+        .filter(|row| row.0 == "RELEASE")
+        .map(|row| UtcTimestamp::parse_rfc3339(&row.9))
+        .collect::<Result<Vec<_>, _>>()?;
+    if releases.is_empty() {
+        return Ok(rows);
+    }
+    releases.sort_unstable();
+    let mut keyed = rows
+        .into_iter()
+        .map(|row| {
+            let recorded = UtcTimestamp::parse_rfc3339(&row.9)?;
+            let span = releases.partition_point(|release| *release < recorded);
+            Ok(((span, row.0 == "RELEASE"), row))
+        })
+        .collect::<Result<Vec<_>, LabError>>()?;
+    keyed.sort_by_key(|(key, _)| *key);
+    Ok(keyed.into_iter().map(|(_, row)| row).collect())
+}
+
 /// What the account's fills and releases on `market` still attribute to
 /// its sessions, whatever the venue now holds.
 fn account_market_strategy_quantity(
@@ -6917,12 +6960,13 @@ fn account_market_episode(
             // proceeds, fee or price: it is not a sale.
             "SELECT f.side,f.volume,f.funds_krw,f.trade_time_utc,f.price_krw, \
                     o.executed_volume,o.paid_fee_krw,o.rules_snapshot_json,o.decision_mark_krw, \
-                    f.trade_uuid \
+                    f.trade_uuid,f.created_at_utc \
              FROM automation_fills f \
              JOIN automation_orders o USING(client_identifier) \
              WHERE o.account_identity=?1 AND f.market=?2 \
              UNION ALL \
-             SELECT 'RELEASE',quantity,'0',released_at_utc,'0','0','0','','0',request_id \
+             SELECT 'RELEASE',quantity,'0',released_at_utc,'0','0','0','','0',request_id,\
+                    released_at_utc \
              FROM automation_position_releases WHERE account_identity=?1 AND market=?2 \
              ORDER BY 4,10",
         )
@@ -6939,10 +6983,12 @@ fn account_market_episode(
                 row.get::<_, String>(6)?,
                 row.get::<_, String>(7)?,
                 row.get::<_, String>(8)?,
+                row.get::<_, String>(10)?,
             ))
         })
         .map_err(sql_error)?;
     let rows = rows.collect::<Result<Vec<_>, _>>().map_err(sql_error)?;
+    let rows = releases_after_fills_recorded_before_them(rows)?;
     let mut quantity = Decimal::ZERO;
     let mut cost_basis = Decimal::ZERO;
     let mut allocated_entry_fee = Decimal::ZERO;
@@ -6965,6 +7011,7 @@ fn account_market_episode(
         order_fee_raw,
         rules_raw,
         decision_mark_raw,
+        _recorded,
     ) in rows
     {
         let volume = parse_decimal(&volume)?;
@@ -7299,6 +7346,18 @@ fn load_view_with_policy(
     } else {
         None
     };
+    let releasable_quantity = if mode == AutomationSessionMode::Live {
+        Some(AssetQuantity::new(
+            account_flow::session_releasable_quantity(
+                connection,
+                &account_identity,
+                &market,
+                session_id.as_str(),
+            )?,
+        )?)
+    } else {
+        None
+    };
     Ok(Some(AutomationSessionView {
         session_id: session_id.clone(),
         mode,
@@ -7318,6 +7377,7 @@ fn load_view_with_policy(
         recovery_reason: row.13,
         account_risk: Some(account_risk),
         protection,
+        releasable_quantity,
     }))
 }
 

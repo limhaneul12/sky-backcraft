@@ -789,6 +789,11 @@ pub struct AutomationSessionView {
     pub account_risk: Option<AutomationAccountRiskProjection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protection: Option<PositionProtectionState>,
+    /// LIVE only: the session's own net fills minus its releases (0 when it
+    /// holds none), the exact `expected_quantity` a position release checks.
+    /// Present whether or not the review can value the position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub releasable_quantity: Option<AssetQuantity>,
 }
 
 /// Complete pricing and stop-loss protection lifecycle state for an open position.

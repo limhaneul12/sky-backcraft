@@ -248,6 +248,21 @@ fn session_positions(
     Ok((total, holders))
 }
 
+/// What a release of `session_id` must name as `expected_quantity`: the
+/// session's own net fills minus its releases, 0 when it holds none.
+pub(super) fn session_releasable_quantity(
+    connection: &Connection,
+    account_identity: &str,
+    market: &MarketId,
+    session_id: &str,
+) -> Result<Decimal, LabError> {
+    let (_, holders) = session_positions(connection, account_identity, market.base.code())?;
+    Ok(holders
+        .into_iter()
+        .find(|(holder, _)| holder == session_id)
+        .map_or(Decimal::ZERO, |(_, position)| position))
+}
+
 /// The finalized mark that values an acknowledged asset, if a fresh one exists.
 fn asset_mark(
     connection: &Connection,

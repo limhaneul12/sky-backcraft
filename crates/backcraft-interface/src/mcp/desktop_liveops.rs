@@ -3118,6 +3118,7 @@ mod tests {
                 admission_block_reasons: Vec::new(),
             }),
             protection: None,
+            releasable_quantity: None,
         }
     }
 

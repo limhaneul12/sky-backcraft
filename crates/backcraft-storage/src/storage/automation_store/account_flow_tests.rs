@@ -873,6 +873,11 @@ fn a_hand_sale_of_a_session_position_is_recovered_by_stop_release_and_acknowledg
     // Stopped (allowed from NEEDS_RECONCILIATION), the fills still claim 500.
     let held = fixture.view(32)?;
     assert_eq!(held.state, AutomationSessionState::NeedsReconciliation);
+    // The view names what a release must state, though the venue holds less.
+    assert_eq!(
+        held.releasable_quantity.map(AssetQuantity::get),
+        Some(Decimal::from(500))
+    );
     let stopped = fixture.store.automation_write_with_policy(
         &AutomationSessionWrite::Stop {
             request_id: RequestId::new("shortfall-stop")?,
@@ -1035,6 +1040,56 @@ fn a_release_of_coins_another_session_already_sold_is_refused() -> Result<(), La
     assert_eq!(
         fixture.count("SELECT COUNT(*) FROM automation_position_releases")?,
         0
+    );
+    Ok(())
+}
+
+/// The venue's trade time is ahead of the local clock: the fill is recorded
+/// before the release, but its trade time is after the release time. The
+/// release was bounded against that fill, so the fold applies it after the
+/// fill instead of failing as corrupt.
+#[test]
+fn a_release_applies_after_a_fill_recorded_before_it_whatever_its_trade_time()
+-> Result<(), LabError> {
+    let mut fixture = Fixture::new("release-clock", &[krw(100_000)], None)?;
+    let order = fixture.admit_entry(5, "clock-entry")?;
+    let identifier = order.client_identifier.as_str().to_owned();
+    let recorded = fixture.at(9).to_rfc3339();
+    let venue_time = fixture.at(60).to_rfc3339();
+    fixture
+        .store
+        .connection
+        .execute_batch(&format!(
+            "UPDATE automation_orders SET state='FILLED',executed_volume='500',remaining_volume='0',\
+                 paid_fee_krw='0',remaining_fee_krw='0',trades_count=1,updated_at_utc='{recorded}' \
+               WHERE client_identifier='{identifier}';
+             UPDATE automation_risk_reservations SET state='RELEASED',released_at_utc='{recorded}' \
+               WHERE client_identifier='{identifier}';
+             UPDATE automation_intents SET state='ORDER_RECONCILED' \
+               WHERE intent_id=(SELECT intent_id FROM automation_orders WHERE client_identifier='{identifier}');
+             INSERT INTO automation_fills(trade_uuid,client_identifier,session_id,market,side,price_krw,\
+                 volume,funds_krw,trade_time_utc,source_digest,created_at_utc) \
+               VALUES ('clock-fill','{identifier}','{session}','KRW-BTC','BID','10','500','5000',\
+                       '{venue_time}','fixture','{recorded}');
+             UPDATE automation_sessions SET state='STOPPED' WHERE session_id='{session}';",
+            session = fixture.session.as_str(),
+        ))
+        .map_err(sql_error)?;
+    let request = AutomationPositionReleaseRequest {
+        request_id: RequestId::new("release-clock")?,
+        session_id: fixture.session.clone(),
+        expected_quantity: AssetQuantity::new(Decimal::from(500))?,
+        reason: "sold by hand".into(),
+    };
+    fixture.store.automation_release_session_position(
+        &request,
+        "OPERATOR_APPROVAL",
+        fixture.at(30),
+    )?;
+    let market = MarketId::parse_upbit("KRW-BTC")?;
+    assert_eq!(
+        account_market_strategy_quantity(&fixture.store.connection, &fixture.account, &market)?,
+        Decimal::ZERO
     );
     Ok(())
 }

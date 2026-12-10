@@ -468,6 +468,51 @@ fn runtime_recovery_mark_rejudges_evidence_in_its_own_transaction() -> Result<()
     Ok(())
 }
 
+/// A gap under an account-flow fence keeps the fence's reason and cursor; the
+/// operator learns once, not once per bar, that the session can no longer
+/// supply a fresh mark.
+#[test]
+fn a_gap_under_an_account_flow_fence_is_told_once() -> Result<(), LabError> {
+    let root = TestRoot::new("flow-fence-gap");
+    let mut store = Store::open(&root.0)?;
+    let session_id = seed_session_with_first_candle(&mut store, "gap-flow-fence")?;
+    store
+        .connection
+        .execute(
+            "UPDATE automation_sessions SET state='NEEDS_RECONCILIATION',\
+             recovery_reason='LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION' WHERE session_id=?1",
+            [session_id.as_str()],
+        )
+        .map_err(sql_error)?;
+    let now = time("2026-10-14T05:00:03Z");
+    let before = store.automation_get_session(&session_id, now)?;
+    let unexplained = completed_test_observation("2026-10-14T04:00:00Z", "2026-10-14T05:00:00Z")?;
+    for _ in 0..2 {
+        store.automation_fail_closed_candle_gap(&session_id, &unexplained, now)?;
+    }
+    let view = store.automation_get_session(&session_id, now)?;
+    assert_eq!(
+        view.recovery_reason.as_deref(),
+        Some("LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION")
+    );
+    assert_eq!(
+        view.last_finalized_candle_at,
+        before.last_finalized_candle_at
+    );
+    let told: i64 = store
+        .connection
+        .query_row(
+            "SELECT COUNT(*) FROM automation_session_events WHERE session_id=?1 \
+             AND kind='RECOVERY_BLOCKED' \
+             AND json_extract(detail_json,'$.stage')='FEED_GAP_DURING_ACCOUNT_FLOW_FENCE'",
+            [session_id.as_str()],
+            |row| row.get(0),
+        )
+        .map_err(sql_error)?;
+    assert_eq!(told, 1);
+    Ok(())
+}
+
 /// Change one byte of the stored proof so its recorded digest no longer holds.
 fn corrupt_stored_proof(store: &Store) -> Result<(), LabError> {
     let changed = store

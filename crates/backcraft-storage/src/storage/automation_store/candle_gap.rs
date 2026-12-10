@@ -46,6 +46,61 @@ pub(super) const CANDLE_BACKLOG_EXCEEDS_FEED_PAGE: &str = "CANDLE_BACKLOG_EXCEED
 /// consumed evidence found reserved exits still to send: it enters recovery,
 /// under the record's `reason`, once none remains.
 pub(super) const RESERVED_EXITS_BEFORE_RECOVERY: &str = "RESERVED_EXITS_BEFORE_RECOVERY";
+/// A gap a session fenced for an account flow cannot cross: its cursor stops,
+/// so it supplies no fresh mark for the acknowledgement any more.
+const FEED_GAP_DURING_ACCOUNT_FLOW_FENCE: &str = "FEED_GAP_DURING_ACCOUNT_FLOW_FENCE";
+
+/// The fence keeps its reason (a gap never combines onto it), so the gap is
+/// told once per fence as a `RECOVERY_BLOCKED` event, not once per bar.
+fn record_gap_under_account_flow_fence(
+    transaction: &rusqlite::Transaction<'_>,
+    session_id: &AutomationSessionId,
+    reason: &str,
+    observation: &CandleObservation,
+    now: UtcTimestamp,
+) -> Result<(), LabError> {
+    let (state, recovery_reason): (String, Option<String>) = transaction
+        .query_row(
+            "SELECT state,recovery_reason FROM automation_sessions WHERE session_id=?1",
+            [session_id.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(sql_error)?;
+    if state != "NEEDS_RECONCILIATION"
+        || recovery_reason.as_deref() != Some(super::ACCOUNT_FLOW_RECONCILIATION_REASON)
+    {
+        return Ok(());
+    }
+    let told: bool = transaction
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM automation_session_events WHERE session_id=?1 \
+             AND kind='RECOVERY_BLOCKED' AND json_extract(detail_json,'$.stage')=?2 \
+             AND sequence > (SELECT COALESCE(MAX(sequence),0) FROM automation_session_events \
+               WHERE session_id=?1 AND kind='NEEDS_RECONCILIATION'))",
+            params![session_id.as_str(), FEED_GAP_DURING_ACCOUNT_FLOW_FENCE],
+            |row| row.get(0),
+        )
+        .map_err(sql_error)?;
+    if told {
+        return Ok(());
+    }
+    insert_event(
+        transaction,
+        session_id,
+        next_event_sequence(transaction, session_id)?,
+        AutomationEventKind::RecoveryBlocked,
+        now,
+        serde_json::json!({
+            "reason": reason,
+            "stage": FEED_GAP_DURING_ACCOUNT_FLOW_FENCE,
+            "blocked_candle_open_utc": observation.candle.open_time_utc.to_rfc3339(),
+            "note": "The feed has a gap this fenced session cannot cross, so it can no longer \
+                     supply a fresh mark for an acknowledgement. Stop this session and start a \
+                     new one.",
+        }),
+    )
+}
+
 /// Same bound as paper sessions' consumed provider proofs.
 pub(super) const MAX_SESSION_PROVIDER_PROOFS: usize = 256;
 
@@ -568,6 +623,13 @@ impl Store {
                 reason
             };
             super::set_automation_recovery(&transaction, session_id, reason, now)?;
+            record_gap_under_account_flow_fence(
+                &transaction,
+                session_id,
+                reason,
+                observation,
+                now,
+            )?;
         }
         transaction.commit().map_err(sql_error)?;
         Ok(gap)
