@@ -130,14 +130,17 @@ fn a_met_target_creates_no_order_and_a_first_entry_rejection_stays() {
         ]
     );
 
-    // One KRW buys less than one step and nothing is held: the target is not
-    // met, so each decision keeps its recorded rejection.
+    // One KRW cannot pay the minimum order and nothing is held: each
+    // decision has no cash, and no order is recorded or rejected.
     let first_entry = run_held_target("1");
     assert!(first_entry.fills.is_empty());
-    assert_eq!(first_entry.orders.len(), first_entry.signals.len());
-    assert!(first_entry.orders.iter().all(|order| {
-        order.status == OrderStatus::Rejected && order.reason == ReasonCode::QuantityRoundedToZero
-    }));
+    assert!(first_entry.orders.is_empty() && first_entry.order_events.is_empty());
+    assert!(
+        first_entry
+            .signals
+            .iter()
+            .all(|signal| signal.outcome == SignalOutcome::CapitalBlocked)
+    );
 
     // Dust below one step under a flat target is not a met target: the
     // episode cannot close, and the rejection says why.
@@ -162,4 +165,24 @@ fn a_met_target_creates_no_order_and_a_first_entry_rejection_stays() {
     .expect("dust sell plan");
     assert!(decision.fill.is_none() && !decision.target_met);
     assert_eq!(decision.reason, ReasonCode::QuantityRoundedToZero);
+}
+
+/// 3,000 KRW buys whole quantity steps but not the 5,000 KRW minimum order:
+/// on every bar that is no cash, not an order the market rejected.
+#[test]
+fn cash_below_the_minimum_order_is_capital_blocked_without_orders() {
+    let ledger = run_held_target("3000");
+    assert!(ledger.signals.len() >= 2);
+    assert!(
+        ledger.orders.is_empty() && ledger.order_events.is_empty(),
+        "{:#?}",
+        ledger.orders
+    );
+    assert!(
+        ledger
+            .signals
+            .iter()
+            .all(|signal| signal.outcome == SignalOutcome::CapitalBlocked
+                && signal.reasons.contains(&ReasonCode::CapitalBlocked))
+    );
 }

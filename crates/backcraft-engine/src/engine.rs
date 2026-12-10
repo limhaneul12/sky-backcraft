@@ -1363,6 +1363,14 @@ impl EngineState {
                 self.signals[signal_index].outcome = SignalOutcome::NoAction;
                 return Ok(None);
             }
+            if decision.reason == ReasonCode::CapitalBlocked {
+                // No cash for even the minimum order: nothing was ordered, so
+                // no order is recorded or rejected.
+                let signal = &mut self.signals[signal_index];
+                signal.outcome = SignalOutcome::CapitalBlocked;
+                signal.reasons.push(ReasonCode::CapitalBlocked);
+                return Ok(None);
+            }
             self.push_rejected_order(
                 signal_index,
                 decision_bar.candle.close_time_utc,
@@ -1371,10 +1379,7 @@ impl EngineState {
                 decision.reason,
                 plan,
             )?;
-            self.signals[signal_index].outcome = match decision.reason {
-                ReasonCode::CapitalBlocked => SignalOutcome::CapitalBlocked,
-                _ => SignalOutcome::RuleBlocked,
-            };
+            self.signals[signal_index].outcome = SignalOutcome::RuleBlocked;
             return Ok(None);
         };
         if request.side == Side::Buy {

@@ -337,10 +337,12 @@ fn paper_execution_state(
 ) -> Result<RecordedExecutionState, LabError> {
     if orders.is_empty() {
         return Ok(match outcome {
-            SignalOutcome::NoAction => RecordedExecutionState::NoOrder,
+            // No cash for even the minimum order: the engine records no order.
+            SignalOutcome::NoAction | SignalOutcome::CapitalBlocked => {
+                RecordedExecutionState::NoOrder
+            }
             SignalOutcome::SignalExpired => RecordedExecutionState::Expired,
             SignalOutcome::Executed
-            | SignalOutcome::CapitalBlocked
             | SignalOutcome::RuleBlocked
             | SignalOutcome::EvidenceUnavailable
             | SignalOutcome::OrderUnfilled => RecordedExecutionState::NotCaptured,

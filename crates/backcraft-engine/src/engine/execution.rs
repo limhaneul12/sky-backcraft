@@ -109,6 +109,9 @@ pub fn plan_market_request(
     if delta_below_step(account, target, desired_qty, rules)? {
         return Ok(target_met(ReasonCode::QuantityRoundedToZero));
     }
+    if side == Side::Buy && cannot_pay_minimum_order(account, fee_rate, rules)? {
+        return Ok(no_fill(ReasonCode::CapitalBlocked));
+    }
     let cash_limited_qty = match side {
         Side::Buy => {
             let per_unit_debit = checked_mul(
@@ -278,6 +281,9 @@ pub(super) fn plan_passive_buy_request(
     let desired_qty = checked_div(desired_notional, limit, "passive target quantity")?;
     if delta_below_step(account, target, desired_qty, rules)? {
         return Ok(target_met(ReasonCode::QuantityRoundedToZero));
+    }
+    if cannot_pay_minimum_order(account, fee_rate, rules)? {
+        return Ok(no_fill(ReasonCode::CapitalBlocked));
     }
     let per_unit_debit = checked_mul(
         limit,
@@ -618,6 +624,18 @@ pub fn floor_to_step(value: Decimal, step: Decimal) -> Result<Decimal, LabError>
 /// Propagates checked-arithmetic failures.
 pub fn bps_rate(bps: BasisPoints) -> Result<Decimal, LabError> {
     checked_div(bps.get(), BPS_DENOMINATOR, "basis-point rate")
+}
+
+/// Free cash cannot pay even the market's minimum order and its fee: a buy
+/// has no cash, which is not an order the market rejected.
+fn cannot_pay_minimum_order(
+    account: &Account,
+    fee_rate: Decimal,
+    rules: &MarketRuleSnapshot,
+) -> Result<bool, LabError> {
+    let minimum = rules.min_notional.get();
+    let fee = checked_mul(minimum, fee_rate, "minimum order fee")?;
+    Ok(account.cash_free()? < checked_add(minimum, fee, "minimum order debit")?)
 }
 
 fn no_fill(reason: ReasonCode) -> ExecutionDecision {
