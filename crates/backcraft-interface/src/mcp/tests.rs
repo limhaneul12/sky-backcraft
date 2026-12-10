@@ -803,7 +803,7 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
         .enable_all()
         .build()?;
     let result = runtime.block_on(async {
-        let upbit = UpbitClient::new(crate::identity::UPBIT_PUBLIC_USER_AGENT)?;
+        let upbit = UpbitClient::new(crate::TEST_UPBIT_USER_AGENT)?;
         let live_fixture_venue = backcraft_upbit::upbit::client::UpbitPrivateClient::loopback_fixture(
             "http://127.0.0.1:9",
             backcraft_upbit::upbit::execution::LiveExecutionPolicy::Disabled,
@@ -1772,7 +1772,7 @@ fn public_no_auth_blocks_mutations_and_permits_reads() -> Result<(), Box<dyn std
         .enable_all()
         .build()?;
     let result = runtime.block_on(async {
-        let upbit = UpbitClient::new(crate::identity::UPBIT_PUBLIC_USER_AGENT)?;
+        let upbit = UpbitClient::new(crate::TEST_UPBIT_USER_AGENT)?;
         let jobs =
             backcraft_runtime::jobs::JobRuntime::start(database.handle(), upbit.clone(), root.clone(), None)
                 .await?;
@@ -2107,7 +2107,7 @@ fn paper_query_diagnostics_correlate_and_redact_over_http() -> Result<(), Box<dy
             };
             use tokio_util::sync::CancellationToken;
 
-            let upbit = UpbitClient::new(crate::identity::UPBIT_PUBLIC_USER_AGENT)?;
+            let upbit = UpbitClient::new(crate::TEST_UPBIT_USER_AGENT)?;
             let jobs = backcraft_runtime::jobs::JobRuntime::start(
                 database.handle(),
                 upbit.clone(),
@@ -2404,7 +2404,7 @@ fn compile_preview_and_actionable_error_hint_work_over_mcp()
         .enable_all()
         .build()?;
     let outcome = runtime.block_on(async {
-        let upbit = UpbitClient::new(crate::identity::UPBIT_PUBLIC_USER_AGENT)?;
+        let upbit = UpbitClient::new(crate::TEST_UPBIT_USER_AGENT)?;
         let jobs =
             backcraft_runtime::jobs::JobRuntime::start(database.handle(), upbit.clone(), root.clone(), None)
                 .await?;

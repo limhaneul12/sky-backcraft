@@ -136,7 +136,7 @@ async fn cli_exposure_cannot_call_private_tools_or_read_automation_analysis()
         std::env::temp_dir().join(format!("spot-lab-mcp-cli-{}-{nonce}", std::process::id()));
     std::fs::create_dir(&root)?;
     let owner = DatabaseOwner::open(root.clone())?;
-    let upbit = UpbitClient::new(crate::identity::UPBIT_PUBLIC_USER_AGENT)?;
+    let upbit = UpbitClient::new(crate::TEST_UPBIT_USER_AGENT)?;
     let jobs = JobRuntime::start(owner.handle(), upbit.clone(), root.clone(), None).await?;
     let (service_exchange, service_controllers) = UpbitExchangeService::credential_free_mock();
     let service = LabMcpService::new_with_exchange_controllers(
@@ -261,7 +261,7 @@ async fn authoring_tools_are_unlisted_and_unroutable_on_public_exposures()
     ));
     std::fs::create_dir(&root)?;
     let owner = DatabaseOwner::open(root.clone())?;
-    let upbit = UpbitClient::new(crate::identity::UPBIT_PUBLIC_USER_AGENT)?;
+    let upbit = UpbitClient::new(crate::TEST_UPBIT_USER_AGENT)?;
     let jobs = JobRuntime::start(owner.handle(), upbit.clone(), root.clone(), None).await?;
 
     let outcome = async {

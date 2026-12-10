@@ -15,6 +15,31 @@ pub const BUILD_IDENTITY: backcraft_reporting::reporting::BuildIdentity =
         toolchain: env!("SPOT_LAB_TOOLCHAIN"),
     };
 
+/// The build `lab_status` reports: this package, its build identity and the
+/// embedded verification receipt when it validates against that identity.
+#[must_use]
+pub fn server_build() -> backcraft_interface::ServerBuild {
+    backcraft_interface::ServerBuild {
+        package: env!("CARGO_PKG_NAME"),
+        version: env!("CARGO_PKG_VERSION"),
+        identity: &BUILD_IDENTITY,
+        verification_receipt: crate::verification::verified_build_receipt()
+            .and_then(|receipt| serde_json::to_value(receipt).ok()),
+    }
+}
+
+/// Build-time git identity embedded by `build.rs`; `None` outside a git
+/// checkout.
+#[must_use]
+pub fn build_git_revision() -> Option<String> {
+    let value = BUILD_IDENTITY.git_revision;
+    if value == "unknown" {
+        None
+    } else {
+        Some(value.to_owned())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{BUILD_IDENTITY, UPBIT_PUBLIC_USER_AGENT};

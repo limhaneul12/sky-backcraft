@@ -24,8 +24,11 @@ crates/
   backcraft-storage      the SQLite owner, migrations and every store
   backcraft-runtime      job runner, automation service, realtime feeds,
                          trading and live-order control services
-  backcraft-interface    MCP server, OAuth, transports, CLI endpoint
-  backcraft-cli          the `backcraft` binary: command dispatch only
+  backcraft-interface    MCP server and tools, OAuth, desktop API projections,
+                         realtime event stream, transports, log output
+  backcraft-cli          the `backcraft` binary: command parsing and dispatch,
+                         listener wiring, the CLI endpoint and its client,
+                         build identity and receipt verification
 xtask                    repository gates
 ```
 
@@ -59,6 +62,16 @@ feed fixtures and the other entry points only the runtime's own tests use
 stay `cfg(test)`. The binary's integration tests that spawn `spot-lab` run a
 copy built without these features (`cargo xtask test` passes it in
 `SPOT_LAB_E2E_BINARY`).
+
+`backcraft-interface` (the MCP server and its tools, OAuth, the desktop API
+projections, the realtime event stream, the listener transport and the log
+subscriber) depends on runtime, storage and every crate below them, and on
+nothing above it. It has no `test-support` feature: its test-only
+constructors stay `cfg(test)`, and it reaches the lower crates' fixtures only
+through dev-dependencies. The CLI endpoint (the `.cli-endpoint.json`
+descriptor and the thin client `spot-lab call`, `tools` and `tool-schema`
+use) stays with the binary: it is how the binary talks to a running copy of
+itself, and it uses the interface only as a client.
 
 ## Decisions
 
@@ -141,8 +154,7 @@ trading control; live-order control; account-flow acknowledgement; session
 lifecycle; recovery) is called in production only from the runtime's jobs and
 control services. The types do not enforce this: a `DatabaseHandle` runs any
 store closure its holder passes, and the interface holds one for its reads,
-so it is a property of the callers that review and the interface's source
-scan keep. Every hard delete (policy deletion, resource hard delete, the
+so it is a property of the callers, which review keeps. Every hard delete (policy deletion, resource hard delete, the
 desktop's direct delete and the hard-delete batch) goes through the runtime's
 `DeletionService`. The direct storage writes that remain above the runtime
 carry no order effect, and each is named here:
@@ -250,7 +262,13 @@ without it refuses to start (tests fall back to a fixed test identity). Storage
 and the runtime log every event under an explicit target constant whose value
 is the module path the event had in `spot-lab`, so the `target` field of the
 JSON log lines does not follow the code into another crate; the public
-WebSocket ticket prefix and heartbeat payload are pinned constants too.
+WebSocket ticket prefix and heartbeat payload are pinned constants too. The
+interface logs under literal `spot_lab::…` targets for the same reason, and
+reports the package, version, build identity and verification receipt in
+`lab_status` from a `ServerBuild` the binary installs once at start-up with
+`install_server_build`; without it `lab_status` fails closed (the interface's
+own tests fall back to a fixed test build). The MCP `serverInfo` is rmcp's
+own name and version, which no crate move changes.
 
 **The binary is renamed last.** The package `spot-lab` and its folder
 `crates/lab` become `backcraft-cli` with the binary `backcraft`, and the
@@ -280,10 +298,11 @@ behaviour. Every stage is accepted only if:
 | 3 | Merge the database owner into storage | done |
 | 4 | Move control services to the runtime; split planning and collection publish paths | done |
 | 5 | Relocate tests that would create dev-dependency cycles | done |
-| 6 | Extract market, engine, research, reporting, paper, upbit, storage, runtime, interface, one crate per step | in progress: market, engine, research, reporting, paper, upbit, storage and runtime done |
+| 6 | Extract market, engine, research, reporting, paper, upbit, storage, runtime, interface, one crate per step | done |
 | 7 | Rename the binary crate to `backcraft-cli` / `backcraft` | planned |
 
-Until stage 6 completes, the not-yet-extracted modules remain in `crates/lab`.
+`crates/lab` now holds the binary (`main.rs`), its build identity
+(`identity`), receipt verification and the CLI endpoint.
 Its only re-export is `contracts` (`pub use backcraft_contracts as contracts;`);
 every other extracted crate is imported by its own name, so code that still
 names an old in-crate path such as `crate::upbit` stops compiling and must be
@@ -296,3 +315,4 @@ byte-identical. The alias is removed when that file is next edited for the
 pending owner decision on the verifier. `backcraft-runtime` declares the same
 private alias so that its modules, including files with open work in flight,
 moved as renames; the alias goes when those paths are next repointed.
+`backcraft-interface` declares it for the same reason.

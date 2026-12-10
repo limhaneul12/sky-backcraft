@@ -269,7 +269,7 @@ fn first_sentence(description: &str) -> String {
 fn call_outcome(name: &str, result: CallToolResult) -> CallOutcome {
     let is_error = result.is_error == Some(true);
     let structured = result.structured_content.clone();
-    let text = crate::mcp::result_text(result);
+    let text = backcraft_interface::mcp::result_text(result);
     let text_value = serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text));
     if is_error {
         CallOutcome::ToolError(serde_json::json!({
@@ -350,7 +350,7 @@ fn rejected_as_too_many_requests(detail: &str) -> bool {
 fn transport_failure(operation: &str, detail: &str, endpoint: &CliEndpoint) -> LabError {
     let root = endpoint.data_root().display();
     if rejected_as_too_many_requests(detail) {
-        let limits = crate::transport::TransportLimits::cli_loopback();
+        let limits = backcraft_interface::transport::TransportLimits::cli_loopback();
         return LabError::RateLimited(format!(
             "the spot-lab server owning data root {root} refused {operation}: the CLI endpoint request limit ({} requests/second, {} in flight) was reached; retry shortly",
             limits.max_requests_per_second, limits.max_inflight_requests
@@ -423,7 +423,7 @@ mod tests {
     #[tokio::test]
     async fn rate_limited_endpoint_reports_the_cli_request_limit_plainly()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::transport::{BoundedListener, TransportLimits, apply_limits};
+        use backcraft_interface::transport::{BoundedListener, TransportLimits, apply_limits};
 
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
@@ -474,7 +474,7 @@ mod tests {
         assert!(
             message.contains(&format!(
                 "{MAX} requests/second",
-                MAX = crate::transport::MAX_CLI_REQUESTS_PER_SECOND
+                MAX = backcraft_interface::transport::MAX_CLI_REQUESTS_PER_SECOND
             )),
             "{message}"
         );

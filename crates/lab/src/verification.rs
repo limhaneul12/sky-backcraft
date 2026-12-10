@@ -6,7 +6,7 @@ const RECEIPT_VERSION: u32 = 1;
 const MAX_RECEIPT_BYTES: usize = 8_192;
 const CANONICAL_CI_COMMAND: &str = "cargo xtask ci";
 const PUBLIC_SCHEMA_COMMAND: &str = "spot-lab schemas + TCP tools/list consistency";
-const CRITICAL_SMOKE_COMMAND: &str = "cargo test -p spot-lab --lib mcp::closure_tests::real_http_mcp_closes_research_runtime_contracts";
+const CRITICAL_SMOKE_COMMAND: &str = "cargo test -p backcraft-interface --lib mcp::closure_tests::real_http_mcp_closes_research_runtime_contracts";
 
 /// Evidence bound to the exact compiled source and toolchain identities.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

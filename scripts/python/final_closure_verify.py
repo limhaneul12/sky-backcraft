@@ -23,7 +23,7 @@ SMOKE = "mcp::closure_tests::real_http_mcp_closes_research_runtime_contracts"
 COMMANDS = {
     "canonical_ci": "cargo xtask ci",
     "public_schema": "spot-lab schemas + TCP tools/list consistency",
-    "critical_smoke": f"cargo test -p spot-lab --lib {SMOKE}",
+    "critical_smoke": f"cargo test -p backcraft-interface --lib {SMOKE}",
 }
 SCHEMAS = {
     "decision_analysis_query": "decision-analysis-tool-input",

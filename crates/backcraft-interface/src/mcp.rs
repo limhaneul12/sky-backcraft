@@ -1952,7 +1952,11 @@ impl LabMcpService {
             Ok(value) => value,
             Err(error) => return tool_error(&error),
         };
-        let verification_receipt = crate::verification::verified_build_receipt();
+        let build = match crate::server_build::server_build() {
+            Ok(build) => build,
+            Err(error) => return tool_error(&error),
+        };
+        let verification_receipt = build.verification_receipt;
         let implementation_status = if verification_receipt.is_some() {
             "VERIFIED"
         } else {
@@ -1965,12 +1969,13 @@ impl LabMcpService {
         };
         let status = serde_json::json!({
             "lab": "upbit-spot-lab",
-            "package": env!("CARGO_PKG_NAME"),
-            "version": env!("CARGO_PKG_VERSION"),
-            "code_revision": build_git_revision(),
-            "source_digest": crate::identity::BUILD_IDENTITY.source_sha256,
-            "lockfile_digest": crate::identity::BUILD_IDENTITY.lockfile_sha256,
-            "toolchain": crate::identity::BUILD_IDENTITY.toolchain,
+            "package": build.package,
+            "version": build.version,
+            "code_revision": (build.identity.git_revision != "unknown")
+                .then_some(build.identity.git_revision),
+            "source_digest": build.identity.source_sha256,
+            "lockfile_digest": build.identity.lockfile_sha256,
+            "toolchain": build.identity.toolchain,
             "schema_version": crate::contracts::SCHEMA_VERSION,
             "engine_version": crate::contracts::ENGINE_VERSION,
             "rounding_version": crate::contracts::ROUNDING_VERSION,
@@ -3979,18 +3984,6 @@ fn server_instructions(exposure: McpExposure, base: &str) -> String {
         format!(
             "{base} Authoring and maintenance tools ({tools}) are not served over this MCP endpoint: run them with `spot-lab call <tool> --request <file>` on the machine that runs this server, list them with `spot-lab tools` and show a schema with `spot-lab tool-schema <tool>`."
         )
-    }
-}
-
-/// Build-time git identity embedded by `build.rs`; `code_revision` never
-/// collapses to null when the server runs outside a git checkout.
-#[must_use]
-pub fn build_git_revision() -> Option<String> {
-    let value = crate::identity::BUILD_IDENTITY.git_revision;
-    if value == "unknown" {
-        None
-    } else {
-        Some(value.to_owned())
     }
 }
 

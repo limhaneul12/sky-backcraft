@@ -1294,7 +1294,7 @@ async fn managed_live_send_switch_requires_scoped_control_and_reports_current_st
         LiveExecutionPolicy::OperatorEnabled,
     );
     let gate = exchange.live_order_send_gate().ok_or("no send gate")?;
-    let upbit = UpbitClient::new(crate::identity::UPBIT_PUBLIC_USER_AGENT)?;
+    let upbit = UpbitClient::new(crate::TEST_UPBIT_USER_AGENT)?;
     let runtime = JobRuntime::start(owner.handle(), upbit.clone(), root.0.clone(), None).await?;
     let service = LabMcpService::new_with_exchange_controllers(
         owner.handle(),

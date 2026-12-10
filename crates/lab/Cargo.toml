@@ -18,6 +18,7 @@ backcraft-paper = { workspace = true }
 backcraft-upbit = { workspace = true }
 backcraft-storage = { workspace = true }
 backcraft-runtime = { workspace = true }
+backcraft-interface = { workspace = true }
 chrono = { workspace = true }
 futures-util = { workspace = true }
 rusqlite = { workspace = true }

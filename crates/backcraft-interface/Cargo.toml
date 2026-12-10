@@ -1,0 +1,43 @@
+[package]
+name = "backcraft-interface"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = { workspace = true }
+backcraft-contracts = { workspace = true }
+backcraft-engine = { workspace = true }
+backcraft-market = { workspace = true }
+backcraft-reporting = { workspace = true }
+backcraft-research = { workspace = true }
+backcraft-runtime = { workspace = true }
+backcraft-storage = { workspace = true }
+backcraft-upbit = { workspace = true }
+chrono = { workspace = true }
+futures-util = { workspace = true }
+rmcp = { workspace = true }
+rusqlite = { workspace = true }
+rust_decimal = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+backcraft-engine = { workspace = true, features = ["test-support"] }
+backcraft-market = { workspace = true, features = ["test-support"] }
+backcraft-reporting = { workspace = true, features = ["test-support"] }
+backcraft-runtime = { workspace = true, features = ["test-support"] }
+backcraft-storage = { workspace = true, features = ["test-support"] }
+backcraft-upbit = { workspace = true, features = ["test-support"] }
+reqwest = { workspace = true }
+rustls = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }

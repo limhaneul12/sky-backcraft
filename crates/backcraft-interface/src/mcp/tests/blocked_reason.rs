@@ -51,6 +51,7 @@ fn blocked_input_reason_is_public_and_other_blocked_codes_stay_masked() {
 /// so every writer must build it from fixed text or public request and
 /// dataset facts. A new writer fails this test until it is reviewed here.
 const BLOCKED_INPUT_SITES: &[(&str, &str)] = &[
+    ("backcraft-interface/src/mcp.rs", "the sanitizer itself"),
     (
         "backcraft-runtime/src/jobs.rs",
         "terminal_state: fixed text",
@@ -59,7 +60,6 @@ const BLOCKED_INPUT_SITES: &[(&str, &str)] = &[
         "backcraft-runtime/src/jobs/collection_reason.rs",
         "collection reason: the caller's request and its dataset's public quality issues",
     ),
-    ("lab/src/mcp.rs", "the sanitizer itself"),
 ];
 
 fn rust_sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {

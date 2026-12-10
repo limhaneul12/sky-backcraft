@@ -1,18 +1,18 @@
 //! Typed local CLI and owned runtime composition for public-data research.
 
+use backcraft_interface::mcp::{self, LabMcpService};
+use backcraft_interface::realtime_events::{
+    MAX_REALTIME_EVENT_CLIENTS, RealtimeEventAuthorization, RealtimeEventTasks, RealtimeEvents,
+    RealtimeVisibility,
+};
 use backcraft_market::market_data::UpbitClient;
 use backcraft_storage::storage::owner::{DatabaseHandle, DatabaseOwner};
 use spot_lab::contracts::{
     CandleInterval, CandleRecord, CollectRequest, DatasetStatus, LabError, MarketId, ProbeCount,
     ProbeReport, UtcTimestamp,
 };
-use spot_lab::mcp::{self, LabMcpService};
-use spot_lab::realtime_events::{
-    MAX_REALTIME_EVENT_CLIENTS, RealtimeEventAuthorization, RealtimeEventTasks, RealtimeEvents,
-    RealtimeVisibility,
-};
 
-use spot_lab::observability::{LifecyclePhase, record_lifecycle_phase};
+use backcraft_interface::observability::{LifecyclePhase, record_lifecycle_phase};
 use std::collections::HashSet;
 use std::future::IntoFuture;
 use std::path::PathBuf;
@@ -25,7 +25,7 @@ fn main() {
         args.first().map(String::as_str),
         Some("call" | "tools" | "tool-schema")
     );
-    if !thin_client && let Err(error) = spot_lab::observability::init_json_stderr() {
+    if !thin_client && let Err(error) = backcraft_interface::observability::init_json_stderr() {
         eprintln!("spot-lab: initialize logging: {error}");
         std::process::exit(1);
     }
@@ -37,6 +37,9 @@ fn main() {
         .and_then(|()| {
             backcraft_runtime::jobs::install_build_identity(&spot_lab::identity::BUILD_IDENTITY)
         })
+        .and_then(
+            |()| backcraft_interface::install_server_build(spot_lab::identity::server_build()),
+        )
         .and_then(|()| dispatch(&args));
     if let Err(error) = outcome {
         eprintln!("spot-lab: {error}");
@@ -161,7 +164,7 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
             let root = data_root(&args[1..]);
             let owner = DatabaseOwner::open(root.clone())?;
             let upbit = UpbitClient::new(spot_lab::identity::UPBIT_PUBLIC_USER_AGENT)?;
-            let revision = mcp::build_git_revision();
+            let revision = spot_lab::identity::build_git_revision();
             let result = runtime()?.block_on(run_local_request(
                 command,
                 owner.handle(),
@@ -344,7 +347,7 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
             let config = McpServeConfig::parse(&args[1..])?;
             prepare_server_root(&config)?;
             let upbit = UpbitClient::new(spot_lab::identity::UPBIT_PUBLIC_USER_AGENT)?;
-            let git_revision = mcp::build_git_revision();
+            let git_revision = spot_lab::identity::build_git_revision();
             let owner = DatabaseOwner::open_with_live_order_control(
                 config.data_root.clone(),
                 config.live_order_control,
@@ -596,7 +599,7 @@ fn run_research_command(args: &[String]) -> Result<(), LabError> {
             owner.handle(),
             upbit,
             root,
-            mcp::build_git_revision(),
+            spot_lab::identity::build_git_revision(),
         ))
     } else {
         runtime()?.block_on(run_offline_research_command(request, owner.handle()))
@@ -1135,7 +1138,7 @@ enum ServerAuth {
     None,
     PublicNoAuth,
     Bearer(String),
-    OAuth(spot_lab::oauth::OAuthState),
+    OAuth(backcraft_interface::oauth::OAuthState),
 }
 
 impl ServerAuth {
@@ -1329,9 +1332,12 @@ fn server_auth_config(args: &[String]) -> Result<ServerAuth, LabError> {
         )
     })?;
     let mut oauth = if flag_flag(args, "--trading-mcp") {
-        spot_lab::oauth::OAuthState::new_with_full_trading_on_consent(&public_url, owner_code)
+        backcraft_interface::oauth::OAuthState::new_with_full_trading_on_consent(
+            &public_url,
+            owner_code,
+        )
     } else {
-        spot_lab::oauth::OAuthState::new(&public_url, owner_code)
+        backcraft_interface::oauth::OAuthState::new(&public_url, owner_code)
     }
     .map_err(LabError::InvalidConfig)?;
     if !args
@@ -1355,7 +1361,7 @@ fn server_auth_config(args: &[String]) -> Result<ServerAuth, LabError> {
 /// operator config still fails startup.
 fn read_oauth_client_registry(
     data_root: &std::path::Path,
-) -> Result<Option<spot_lab::oauth::OAuthClientRegistryConfig>, LabError> {
+) -> Result<Option<backcraft_interface::oauth::OAuthClientRegistryConfig>, LabError> {
     let path = data_root.join("oauth-clients.json");
     match std::fs::symlink_metadata(&path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -1833,7 +1839,7 @@ async fn run_mcp_serve(
     let mut config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)
-        .with_max_request_body_bytes(spot_lab::transport::MAX_REQUEST_BODY_BYTES)
+        .with_max_request_body_bytes(backcraft_interface::transport::MAX_REQUEST_BODY_BYTES)
         .with_cancellation_token(cancellation.child_token());
     // RMCP treats an empty Origin allowlist as disabled validation.
     // Requests without Origin remain valid; present Origins must match exactly.
@@ -1847,9 +1853,9 @@ async fn run_mcp_serve(
         .extend(allow_hosts.iter().map(|host| format!("https://{host}")));
     config.allowed_hosts.extend(allow_hosts.iter().cloned());
     let allowed_origins: std::sync::Arc<[String]> = config.allowed_origins.clone().into();
-    let listener = spot_lab::transport::BoundedListener::new(
+    let listener = backcraft_interface::transport::BoundedListener::new(
         listener,
-        spot_lab::transport::TransportLimits::default(),
+        backcraft_interface::transport::TransportLimits::default(),
     );
     let state = listener.state();
     // Published before the job runtime starts so no concurrent storage scan can
@@ -1976,9 +1982,9 @@ async fn run_mcp_serve(
                         LabError::Internal(format!("read desktop listener address: {error}"))
                     })?
                     .port();
-                let desktop_listener = spot_lab::transport::BoundedListener::new(
+                let desktop_listener = backcraft_interface::transport::BoundedListener::new(
                     desktop_tcp,
-                    spot_lab::transport::TransportLimits::desktop_loopback(),
+                    backcraft_interface::transport::TransportLimits::desktop_loopback(),
                 );
                 let desktop_state = desktop_listener.state();
                 let desktop_router = build_desktop_router(
@@ -1993,7 +1999,10 @@ async fn run_mcp_serve(
                     &realtime_tasks,
                 );
                 let desktop_app = apply_desktop_access_layer(
-                    spot_lab::transport::apply_limits(desktop_router, desktop_state.clone()),
+                    backcraft_interface::transport::apply_limits(
+                        desktop_router,
+                        desktop_state.clone(),
+                    ),
                     actual_desktop_port,
                     expected_token,
                 );
@@ -2039,7 +2048,7 @@ async fn run_mcp_serve(
         .merge(merged_desktop_router)
         .merge(realtime_router);
     let app = apply_public_host_origin_and_desktop_gate(
-        spot_lab::transport::apply_limits(app, state.clone()),
+        backcraft_interface::transport::apply_limits(app, state.clone()),
         allowed_hosts,
         allowed_origins,
         port,
@@ -2066,9 +2075,9 @@ async fn run_mcp_serve(
     };
     let (mut cli_handle, cli_state, cli_endpoint_file) = match cli_endpoint {
         Some((cli_tcp, cli_port, published)) => {
-            let cli_listener = spot_lab::transport::BoundedListener::new(
+            let cli_listener = backcraft_interface::transport::BoundedListener::new(
                 cli_tcp,
-                spot_lab::transport::TransportLimits::cli_loopback(),
+                backcraft_interface::transport::TransportLimits::cli_loopback(),
             );
             let cli_state = cli_listener.state();
             let cli_router = build_cli_router(
@@ -2080,7 +2089,7 @@ async fn run_mcp_serve(
                 &cancellation,
             );
             let cli_app = apply_cli_access_layer(
-                spot_lab::transport::apply_limits(cli_router, cli_state.clone()),
+                backcraft_interface::transport::apply_limits(cli_router, cli_state.clone()),
                 cli_port,
                 published.token().into(),
             );
@@ -2166,7 +2175,7 @@ async fn run_mcp_serve(
         state
             .wait_for_drain(std::time::Duration::from_secs(1))
             .await,
-        spot_lab::transport::DrainOutcome::Drained
+        backcraft_interface::transport::DrainOutcome::Drained
     ) {
         return Err(LabError::Internal(
             "transport resources remain after server join".into(),
@@ -2177,7 +2186,7 @@ async fn run_mcp_serve(
             desktop_state
                 .wait_for_drain(std::time::Duration::from_secs(1))
                 .await,
-            spot_lab::transport::DrainOutcome::Drained
+            backcraft_interface::transport::DrainOutcome::Drained
         )
     {
         return Err(LabError::Internal(
@@ -2189,7 +2198,7 @@ async fn run_mcp_serve(
             cli_state
                 .wait_for_drain(std::time::Duration::from_secs(1))
                 .await,
-            spot_lab::transport::DrainOutcome::Drained
+            backcraft_interface::transport::DrainOutcome::Drained
         )
     {
         return Err(LabError::Internal(
@@ -2320,7 +2329,7 @@ fn build_cli_router(
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)
-        .with_max_request_body_bytes(spot_lab::transport::MAX_REQUEST_BODY_BYTES)
+        .with_max_request_body_bytes(backcraft_interface::transport::MAX_REQUEST_BODY_BYTES)
         .with_cancellation_token(cancellation.child_token())
         .with_allowed_hosts(desktop_allowed_hosts(cli_port));
     let cli_db = database.clone();
@@ -2378,7 +2387,7 @@ fn cli_request_rejection(
     {
         return Some(axum::http::StatusCode::FORBIDDEN);
     }
-    if !spot_lab::oauth::accepts_legacy_bearer(headers, expected_token) {
+    if !backcraft_interface::oauth::accepts_legacy_bearer(headers, expected_token) {
         return Some(axum::http::StatusCode::UNAUTHORIZED);
     }
     None
@@ -2530,10 +2539,12 @@ fn build_public_mcp_and_oauth_routers(
                                     request.extensions_mut().insert(permissions);
                                     next.run(request).await
                                 }
-                                Err(diagnostic) => spot_lab::oauth::diagnostic_to_http_response(
-                                    &diagnostic,
-                                    &state.resource_metadata_url(),
-                                ),
+                                Err(diagnostic) => {
+                                    backcraft_interface::oauth::diagnostic_to_http_response(
+                                        &diagnostic,
+                                        &state.resource_metadata_url(),
+                                    )
+                                }
                             }
                         }
                     },
@@ -2567,7 +2578,7 @@ fn build_public_mcp_and_oauth_routers(
                           next: axum::middleware::Next| {
                         let secret = bearer_secret.clone();
                         async move {
-                            if spot_lab::oauth::accepts_legacy_bearer(request.headers(), &secret) {
+                            if backcraft_interface::oauth::accepts_legacy_bearer(request.headers(), &secret) {
                                 next.run(request).await
                             } else {
                                 let diagnostic = spot_lab::contracts::McpDiagnosticError {
@@ -2650,7 +2661,7 @@ fn build_desktop_router(
     upbit: &UpbitClient,
     job_service: &backcraft_runtime::jobs::JobService,
     desktop_exchange: &ControlledExchange,
-    oauth_state: Option<spot_lab::oauth::OAuthState>,
+    oauth_state: Option<backcraft_interface::oauth::OAuthState>,
     cancellation: &tokio_util::sync::CancellationToken,
     realtime_tasks: &RealtimeEventTasks,
 ) -> axum::Router {
@@ -2661,7 +2672,7 @@ fn build_desktop_router(
     let mut desktop_config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)
-        .with_max_request_body_bytes(spot_lab::transport::MAX_REQUEST_BODY_BYTES)
+        .with_max_request_body_bytes(backcraft_interface::transport::MAX_REQUEST_BODY_BYTES)
         .with_cancellation_token(cancellation.child_token());
     desktop_config.allowed_origins = desktop_allowed_origins(desktop_listen_port);
     desktop_config
@@ -2688,7 +2699,7 @@ fn build_desktop_router(
         desktop_config,
     );
     let desktop_realtime_clients = std::sync::Arc::new(tokio::sync::Semaphore::new(
-        spot_lab::transport::MAX_DESKTOP_INFLIGHT_REQUESTS.saturating_sub(1),
+        backcraft_interface::transport::MAX_DESKTOP_INFLIGHT_REQUESTS.saturating_sub(1),
     ));
     let desktop_events = RealtimeEvents::new(
         job_service.subscribe_realtime_status(),
@@ -2935,7 +2946,7 @@ fn desktop_request_allowed(
             .to_str()
             .is_ok_and(|origin| desktop_origin_allowed(origin, port)),
     };
-    origin_ok && spot_lab::oauth::accepts_legacy_bearer(headers, expected_token)
+    origin_ok && backcraft_interface::oauth::accepts_legacy_bearer(headers, expected_token)
 }
 
 fn desktop_preflight_response(
@@ -3114,7 +3125,9 @@ fn run_schemas(args: &[String]) -> Result<(), LabError> {
     let schemas = [
         (
             "decision-analysis-tool-input",
-            serde_json::to_string(spot_lab::mcp::decision_analysis_tool_input_schema().as_ref())?,
+            serde_json::to_string(
+                backcraft_interface::mcp::decision_analysis_tool_input_schema().as_ref(),
+            )?,
         ),
         (
             "decision-analysis-query",
@@ -3148,7 +3161,9 @@ fn run_schemas(args: &[String]) -> Result<(), LabError> {
         ),
         (
             "paper-review-tool-input",
-            serde_json::to_string(spot_lab::mcp::paper_review_tool_input_schema().as_ref())?,
+            serde_json::to_string(
+                backcraft_interface::mcp::paper_review_tool_input_schema().as_ref(),
+            )?,
         ),
         (
             "paper-review-query",
@@ -4510,7 +4525,7 @@ mod tests {
     #[test]
     fn cli_endpoint_is_started_for_every_exposure_except_public_no_auth()
     -> Result<(), Box<dyn std::error::Error>> {
-        let oauth = spot_lab::oauth::OAuthState::new(
+        let oauth = backcraft_interface::oauth::OAuthState::new(
             "https://skybackcraft.store",
             "owner-code-1234567890".into(),
         )
@@ -4653,7 +4668,7 @@ mod tests {
                 backcraft_runtime::control_services::OperatorApprovalIssuer::claim()?,
             ),
         );
-        let oauth = spot_lab::oauth::OAuthState::new(
+        let oauth = backcraft_interface::oauth::OAuthState::new(
             "https://skybackcraft.store",
             "owner-code-1234567890".into(),
         )
@@ -4758,13 +4773,13 @@ mod tests {
 
         // Public listener with 16 connection slots.
         let public_tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let public_listener = spot_lab::transport::BoundedListener::new(
+        let public_listener = backcraft_interface::transport::BoundedListener::new(
             public_tcp,
-            spot_lab::transport::TransportLimits::default(),
+            backcraft_interface::transport::TransportLimits::default(),
         );
         let public_state = public_listener.state();
         let public_addr = axum::serve::Listener::local_addr(&public_listener)?;
-        let public_app = spot_lab::transport::apply_limits(
+        let public_app = backcraft_interface::transport::apply_limits(
             axum::Router::new().route("/mcp", axum::routing::post(|| async { "ok" })),
             public_state.clone(),
         );
@@ -4772,9 +4787,9 @@ mod tests {
         // Dedicated desktop listener bound to ephemeral 127.0.0.1:0.
         let desktop_tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let desktop_port = desktop_tcp.local_addr()?.port();
-        let desktop_listener = spot_lab::transport::BoundedListener::new(
+        let desktop_listener = backcraft_interface::transport::BoundedListener::new(
             desktop_tcp,
-            spot_lab::transport::TransportLimits::default(),
+            backcraft_interface::transport::TransportLimits::default(),
         );
         let desktop_state = desktop_listener.state();
         let desktop_router = build_desktop_router(
@@ -4789,7 +4804,7 @@ mod tests {
             &realtime_tasks,
         );
         let desktop_app = apply_desktop_access_layer(
-            spot_lab::transport::apply_limits(desktop_router, desktop_state.clone()),
+            backcraft_interface::transport::apply_limits(desktop_router, desktop_state.clone()),
             desktop_port,
             token.clone(),
         );
@@ -4808,15 +4823,16 @@ mod tests {
         });
 
         // Saturate all 16 public connection slots.
-        let mut saturated = Vec::with_capacity(spot_lab::transport::MAX_OPEN_CONNECTIONS);
-        for _ in 0..spot_lab::transport::MAX_OPEN_CONNECTIONS {
+        let mut saturated =
+            Vec::with_capacity(backcraft_interface::transport::MAX_OPEN_CONNECTIONS);
+        for _ in 0..backcraft_interface::transport::MAX_OPEN_CONNECTIONS {
             let mut stream = tokio::net::TcpStream::connect(public_addr).await?;
             stream.write_all(b"POST /mcp HTTP/1.1\r\n").await?;
             saturated.push(stream);
         }
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
         while public_state.snapshot().active_connections
-            < spot_lab::transport::MAX_OPEN_CONNECTIONS as u64
+            < backcraft_interface::transport::MAX_OPEN_CONNECTIONS as u64
         {
             assert!(tokio::time::Instant::now() < deadline);
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
