@@ -18,6 +18,7 @@ fn bin() -> std::ffi::OsString {
     std::env::var_os("SPOT_LAB_E2E_BINARY").unwrap_or_else(|| env!("CARGO_BIN_EXE_spot-lab").into())
 }
 const DESCRIPTOR: &str = ".cli-endpoint.json";
+static SERVER_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 const STARTUP_DEADLINE: Duration = Duration::from_secs(90);
 const PROXY_VARIABLES: [&str; 8] = [
     "ALL_PROXY",
@@ -85,17 +86,19 @@ impl Server {
         extra: &[&str],
         env: &[(&str, &str)],
     ) -> Result<Self, Box<dyn Error>> {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")?
-            .local_addr()?
-            .port();
-        let log = workspace.0.join(format!("server-{port}.log"));
+        let log = workspace.0.join(format!(
+            "server-{}.log",
+            SERVER_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
         let mut command = Command::new(bin());
         command
             .current_dir(&workspace.0)
             .arg("mcp-serve")
             .arg("--data-root")
             .arg(root)
-            .args(["--port", &port.to_string()])
+            // The server binds a port the system assigns and reports it in
+            // its `mcp_listening` startup event.
+            .args(["--port", "0"])
             .args(extra)
             .env_remove("SERVICE_DESKTOP_ACCESS_TOKEN")
             .env_remove("SPOT_LAB_OAUTH_OWNER_CODE")
@@ -106,11 +109,32 @@ impl Server {
             command.env_remove(name);
         }
         command.envs(env.iter().copied());
-        Ok(Self {
+        let mut server = Self {
             child: command.spawn()?,
-            port,
+            port: 0,
             log,
-        })
+        };
+        server.port = server.wait_for_listening_port()?;
+        Ok(server)
+    }
+
+    /// The port from the server's `mcp_listening` startup event.
+    fn wait_for_listening_port(&mut self) -> Result<u16, Box<dyn Error>> {
+        let started = Instant::now();
+        while started.elapsed() < STARTUP_DEADLINE {
+            self.ensure_running()?;
+            let port = self
+                .log()
+                .lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .find(|event| event["event"] == "mcp_listening")
+                .and_then(|event| event["port"].as_u64());
+            if let Some(port) = port {
+                return Ok(u16::try_from(port)?);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Err(format!("no mcp_listening event: {}", self.log()).into())
     }
 
     fn log(&self) -> String {

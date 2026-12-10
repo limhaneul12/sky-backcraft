@@ -1171,11 +1171,6 @@ impl McpServeConfig {
             })
             .transpose()?
             .unwrap_or(8130);
-        if port == 0 {
-            return Err(LabError::InvalidConfig(
-                "--port must be in 1..=65535".into(),
-            ));
-        }
         let desktop_port = flag_value(args, "--desktop-port")
             .map(|raw| {
                 raw.parse::<u16>()
@@ -1814,6 +1809,15 @@ async fn run_mcp_serve(
     let exposure = server_auth.exposure();
     let public_no_auth = exposure.public_no_auth();
     let cancellation = tokio_util::sync::CancellationToken::new();
+    // `--port 0` takes a port the system assigns; every origin, host and log
+    // line below uses the bound port.
+    let listener = tokio::net::TcpListener::bind((bind_address, port))
+        .await
+        .map_err(|error| LabError::InvalidConfig(format!("bind {bind_address}:{port}: {error}")))?;
+    let port = listener
+        .local_addr()
+        .map_err(|error| LabError::Internal(format!("read bound address: {error}")))?
+        .port();
     let mut config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)
@@ -1831,9 +1835,6 @@ async fn run_mcp_serve(
         .extend(allow_hosts.iter().map(|host| format!("https://{host}")));
     config.allowed_hosts.extend(allow_hosts.iter().cloned());
     let allowed_origins: std::sync::Arc<[String]> = config.allowed_origins.clone().into();
-    let listener = tokio::net::TcpListener::bind((bind_address, port))
-        .await
-        .map_err(|error| LabError::InvalidConfig(format!("bind {bind_address}:{port}: {error}")))?;
     let listener = spot_lab::transport::BoundedListener::new(
         listener,
         spot_lab::transport::TransportLimits::default(),
@@ -3985,6 +3986,9 @@ mod tests {
         assert!(!default_config.trading_mcp);
         assert!(!default_config.live_order_control);
         assert!(!default_config.live_policy.is_enabled());
+        assert_eq!(default_config.port, 8130);
+        // Port 0 binds a port the system assigns.
+        assert_eq!(McpServeConfig::parse(&strings(&["--port", "0"]))?.port, 0);
         Ok(())
     }
 
