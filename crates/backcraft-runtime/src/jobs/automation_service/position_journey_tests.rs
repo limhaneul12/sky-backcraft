@@ -552,6 +552,49 @@ fn stop_exit_is_sent_after_the_loss_limit_trips_and_a_later_entry_is_refused() -
 }
 
 #[test]
+fn a_reentry_cooldown_holds_the_bar_after_a_stop_and_enters_on_the_next() -> TestResult {
+    let cooldown = AutomationRiskPolicy {
+        reentry_cooldown_bars: Some(1),
+        ..risk(100_000, 3_600)?
+    };
+    let desk = Desk::open("reentry-cooldown", policy(Some(0.005)), cooldown)?;
+    let mut bars = vec![flat(desk.slot(0), 10_000), flat(desk.slot(1), 10_000)];
+    desk.serve(&bars);
+    desk.settle()?;
+    assert_eq!(desk.btc()?, Decimal::from(5));
+
+    // The low breaches the 3% stop (9,700): the exit is sent.
+    bars.push(Bar {
+        open: desk.slot(2),
+        low: 9_600,
+        close: 9_650,
+    });
+    desk.serve(&bars);
+    desk.settle()?;
+    assert_eq!(desk.btc()?, Decimal::ZERO);
+
+    // The one cooldown bar: the entry signal is held, after a checkpoint reload.
+    bars.push(flat(desk.slot(3), 9_650));
+    desk.serve(&bars);
+    desk.settle()?;
+    assert_eq!(desk.btc()?, Decimal::ZERO);
+
+    // Past the window, the same signal enters.
+    bars.push(flat(desk.slot(4), 9_650));
+    desk.serve(&bars);
+    desk.settle()?;
+    assert!(desk.btc()? > Decimal::ZERO);
+
+    let intents = desk.intents()?;
+    let actions: Vec<_> = intents.iter().map(|intent| intent.0.as_str()).collect();
+    assert_eq!(actions, ["BUY", "SELL", "HOLD", "BUY"], "{intents:?}");
+    assert!(reasons(&intents[1].2).contains(&"HARD_STOP_LOSS_BREACHED".to_owned()));
+    assert!(reasons(&intents[2].2).contains(&"REENTRY_COOLDOWN".to_owned()));
+    assert_eq!(intents[3].1, "ORDER_RECONCILED", "{intents:?}");
+    desk.finish()
+}
+
+#[test]
 fn held_position_crosses_a_confirmed_gap_and_catch_up_counting_real_bars() -> TestResult {
     let desk = Desk::open("held-gap", policy(Some(0.005)), risk(100_000, 3_600)?)?;
     let mut bars = vec![flat(desk.slot(0), 10_000), flat(desk.slot(1), 10_000)];

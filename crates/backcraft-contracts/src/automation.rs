@@ -576,7 +576,7 @@ pub enum AutomationSessionWrite {
 }
 
 /// Shared account risk bounds frozen into every automation session.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AutomationRiskPolicy {
     pub max_order_notional_krw: QuoteAmount,
@@ -587,8 +587,11 @@ pub struct AutomationRiskPolicy {
     pub activation_loss_limit_krw: Option<QuoteAmount>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hard_stop_loss_bps: Option<u32>,
-    /// Decision bars after a hard-stop exit during which no entry is made.
-    /// Absent or 0: no cooldown.
+    /// Decision bars after a hard-stop exit during which no entry is made, at
+    /// most 1440; absent or 0: no cooldown. Requires `hard_stop_loss_bps`. A
+    /// session counts from the bar after its stop decision, one bar longer
+    /// than a backtest with the same count, and bars missed while paused or
+    /// during a feed outage do not count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reentry_cooldown_bars: Option<u32>,
     pub max_open_orders: u32,
@@ -602,6 +605,7 @@ impl AutomationRiskPolicy {
     /// # Errors
     /// Returns a typed configuration error for limits the runtime cannot enforce.
     pub fn validate(&self) -> Result<(), LabError> {
+        crate::validate_reentry_cooldown(self.reentry_cooldown_bars, self.hard_stop_loss_bps)?;
         let monetary = [
             self.max_order_notional_krw.get(),
             self.max_daily_notional_krw.get(),
@@ -617,8 +621,6 @@ impl AutomationRiskPolicy {
             || self
                 .hard_stop_loss_bps
                 .is_some_and(|bps| !(1..=10_000).contains(&bps))
-            || (self.reentry_cooldown_bars.is_some_and(|bars| bars > 0)
-                && self.hard_stop_loss_bps.is_none())
             || self.max_order_notional_krw > self.max_daily_notional_krw
             || self.max_open_orders == 0
             || self.max_open_orders > 100

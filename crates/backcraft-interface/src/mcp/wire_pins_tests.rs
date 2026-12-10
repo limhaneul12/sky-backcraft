@@ -22,7 +22,7 @@ const METADATA_URL: &str = "https://skybackcraft.store/.well-known/oauth-protect
 /// `spot-lab call|tools|tool-schema` becoming `backcraft …`. Re-pinned for the
 /// optional `reentry_cooldown_bars` protection and risk settings and the
 /// `REENTRY_COOLDOWN` reason code.
-const MCP_SURFACE_DIGEST: &str = "8e877d5591ef107bfdeec0c2b315914bf4cdea4e855a36a403abe220b22581bb";
+const MCP_SURFACE_DIGEST: &str = "0c98eada90e58bcb54316b8b3e7cfcfced43b000c5e869421d1a82b0a778ddb7";
 
 /// Method and path of every desktop API route, with the status the route and
 /// the other method answer to a request without a valid body.

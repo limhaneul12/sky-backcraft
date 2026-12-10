@@ -698,8 +698,8 @@ pub struct PositionProtectionPolicy {
     pub trailing_stop_bps: Option<u32>,
     #[serde(default)]
     pub intrabar_path: IntrabarPathPolicy,
-    /// Decision bars after a hard-stop exit during which no entry is made.
-    /// Absent or 0: no cooldown.
+    /// Decision bars after a hard-stop exit during which no entry is made, at
+    /// most 1440; absent or 0: no cooldown. Requires `hard_stop_loss_bps`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reentry_cooldown_bars: Option<u32>,
 }
@@ -738,14 +738,27 @@ impl PositionProtectionPolicy {
                 "trailing_stop_bps must be in 1..=10000".into(),
             ));
         }
-        if self.reentry_cooldown_bars.is_some_and(|bars| bars > 0)
-            && self.hard_stop_loss_bps.is_none()
-        {
-            return Err(LabError::InvalidConfig(
-                "reentry_cooldown_bars requires hard_stop_loss_bps".into(),
-            ));
-        }
-        Ok(())
+        validate_reentry_cooldown(self.reentry_cooldown_bars, self.hard_stop_loss_bps)
+    }
+}
+
+/// Longest re-entry cooldown: one day of one-minute decision bars.
+pub const MAX_REENTRY_COOLDOWN_BARS: u32 = 1_440;
+
+/// # Errors
+/// Rejects a cooldown above [`MAX_REENTRY_COOLDOWN_BARS`] or one set without a hard stop.
+pub fn validate_reentry_cooldown(
+    bars: Option<u32>,
+    hard_stop_loss_bps: Option<u32>,
+) -> Result<(), LabError> {
+    match bars {
+        Some(bars) if bars > MAX_REENTRY_COOLDOWN_BARS => Err(LabError::InvalidConfig(format!(
+            "reentry_cooldown_bars must be at most {MAX_REENTRY_COOLDOWN_BARS}"
+        ))),
+        Some(bars) if bars > 0 && hard_stop_loss_bps.is_none() => Err(LabError::InvalidConfig(
+            "reentry_cooldown_bars requires hard_stop_loss_bps".into(),
+        )),
+        _ => Ok(()),
     }
 }
 
