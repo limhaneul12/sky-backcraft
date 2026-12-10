@@ -337,6 +337,27 @@ fn a_recovery_cause_never_combines_onto_a_session_held_for_another_reason() -> R
         assert_eq!(view.state, AutomationSessionState::NeedsReconciliation);
         assert_eq!(view.recovery_reason.as_deref(), Some(ACCOUNT_FLOW));
         assert_eq!(events(&store)?, events_before);
+
+        // The restart reason passed onto itself stays one reason, not
+        // "X: after X".
+        const RESTART: &str = "PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK";
+        store
+            .connection
+            .execute(
+                "UPDATE automation_sessions SET recovery_reason=?1 WHERE session_id=?2",
+                params![RESTART, id.as_str()],
+            )
+            .map_err(sql_error)?;
+        let transaction = store.connection.transaction().map_err(sql_error)?;
+        set_automation_recovery(&transaction, &id, RESTART, now)?;
+        transaction.commit().map_err(sql_error)?;
+        assert_eq!(
+            store
+                .automation_get_session(&id, now)?
+                .recovery_reason
+                .as_deref(),
+            Some(RESTART)
+        );
         Ok(())
     })();
     let _ = fs::remove_dir_all(&root);

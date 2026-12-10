@@ -6198,7 +6198,7 @@ fn set_automation_recovery(
     let changed = transaction
         .execute(
             "UPDATE automation_sessions SET state='NEEDS_RECONCILIATION',\
-             recovery_reason=CASE WHEN state='NEEDS_RECONCILIATION' \
+             recovery_reason=CASE WHEN state='NEEDS_RECONCILIATION' AND recovery_reason<>?1 \
                THEN ?1 || ': after ' || recovery_reason ELSE ?1 END,\
              updated_at_utc=?2 \
              WHERE session_id=?3 AND (state='RUNNING' OR (state='NEEDS_RECONCILIATION' \
