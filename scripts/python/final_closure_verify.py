@@ -194,7 +194,7 @@ def main():
     if status["code_revision"] != revision:
         raise RuntimeError("binary revision does not match the originating Git checkout")
     print("Running the critical real HTTP/MCP journey", flush=True)
-    run(["cargo", "test", "-p", "backcraft-cli", "--lib", SMOKE], evidence / "critical-smoke.log", environment)
+    run(["cargo", "test", "-p", "backcraft-interface", "--lib", SMOKE], evidence / "critical-smoke.log", environment)
     if current_source_digest() != source:
         raise RuntimeError("source changed during acceptance; receipt refused")
     identity_fields = ["code_revision", "source_digest", "lockfile_digest", "schema_version", "engine_version", "toolchain"]
