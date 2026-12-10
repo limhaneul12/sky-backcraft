@@ -573,7 +573,8 @@ impl JobService {
         // A conflict is a producer failure only against the record it was
         // computed from. Admission compares the stored record with the read
         // one in its own storage call and admits nothing on a change, so an
-        // operator pause/resume in between never reaches here as a conflict.
+        // operator pause still in effect at admission never reaches here as
+        // a conflict.
         // A record that moved after a conflict is still a stale read: the
         // next pass re-reads and decides again instead of blocking.
         let read_digest = crate::contracts::ContentHash::of_value(&record)?;
@@ -970,9 +971,12 @@ impl JobService {
 
     /// Run a schedule admission only while the stored schedule is still the
     /// `record` the pass decided from; otherwise admit nothing (`None`). The
-    /// comparison runs in the admission's own storage call, so a pause, resume
-    /// or other pass in between is seen even when it leaves the stored record
-    /// byte-identical afterwards.
+    /// comparison runs in the admission's own storage call, so the admission
+    /// acts only on a stored record byte-identical to the one read: a pause
+    /// still in effect there admits nothing, even if a resume later restores
+    /// the record. A pause and resume that both finish before that call and
+    /// restore the record are not seen, and the fire is admitted against the
+    /// same ACTIVE record the pass decided from.
     async fn admit_if_unchanged<T, F>(
         &self,
         operation: &'static str,
