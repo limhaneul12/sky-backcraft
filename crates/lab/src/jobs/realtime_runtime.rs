@@ -181,12 +181,14 @@ async fn accept_private_restart(
             Ok(Ok(Ok(()))) => {}
             Ok(Ok(Err(error))) => {
                 tracing::info!(
+                    target: crate::log_target::REALTIME_RUNTIME,
                     event = "private_realtime_previous_generation_joined",
                     error = %error
                 );
             }
             Ok(Err(error)) => {
                 tracing::warn!(
+                    target: crate::log_target::REALTIME_RUNTIME,
                     event = "private_realtime_previous_generation_panicked",
                     error = %error
                 );
@@ -195,6 +197,7 @@ async fn accept_private_restart(
                 task.abort();
                 let joined = task.await;
                 tracing::warn!(
+                    target: crate::log_target::REALTIME_RUNTIME,
                     event = "private_realtime_previous_generation_force_joined",
                     timeout_seconds = PRIVATE_RESTART_JOIN_TIMEOUT.as_secs(),
                     aborted = joined.is_err()
@@ -219,6 +222,7 @@ async fn accept_private_restart(
     ));
     *private_stop = Some(stop);
     tracing::info!(
+        target: crate::log_target::REALTIME_RUNTIME,
         event = "private_realtime_manual_restart_accepted",
         state = "CONNECTING"
     );
@@ -282,6 +286,7 @@ pub(super) async fn run_owned_runtime(
                         );
                     }
                     tracing::error!(
+                        target: crate::log_target::REALTIME_RUNTIME,
                         event = "private_realtime_owner_failed",
                         error = %error,
                         disposition = "PRIVATE_LANE_CLOSED_PUBLIC_AND_MOCK_CONTINUE"
@@ -349,6 +354,7 @@ pub(super) async fn run_owned_runtime(
         token.cancel();
         if cancellation.is_err() {
             tracing::error!(
+                target: crate::log_target::REALTIME_RUNTIME,
                 event = "runtime_cancel_unconfirmed",
                 recovery = "DURABLE_READBACK_REQUIRED"
             );
@@ -431,7 +437,7 @@ pub(super) async fn run_owned_runtime(
         ("public_realtime", &market_result),
     ] {
         if let Err(error) = result {
-            tracing::error!(event = "research_runtime_child_failed", role, error = %error);
+            tracing::error!(target: crate::log_target::REALTIME_RUNTIME, event = "research_runtime_child_failed", role, error = %error);
         }
     }
     let result = worker_result.and(coordinator_result).and(market_result);
@@ -451,7 +457,7 @@ pub(super) async fn run_owned_runtime(
             })
             .await;
         if recovered.is_err() {
-            tracing::error!(event = "runner_interruption_unconfirmed");
+            tracing::error!(target: crate::log_target::REALTIME_RUNTIME, event = "runner_interruption_unconfirmed");
         }
     }
     result

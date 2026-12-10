@@ -948,7 +948,7 @@ impl JobService {
         {
             Ok(due) => due,
             Err(error) => {
-                tracing::warn!(reason = %bounded_note(&error), "paper completed-candle polling could not inspect durable state");
+                tracing::warn!(target: crate::log_target::RESEARCH_CONTROL, reason = %bounded_note(&error), "paper completed-candle polling could not inspect durable state");
                 return false;
             }
         };
@@ -972,16 +972,16 @@ impl JobService {
                     Ok(batch) => match feed.ensure_ready(&req.market, req.interval) {
                         Ok(()) => Some(batch),
                         Err(error) => {
-                            tracing::debug!(market = %req.market.code(), interval = ?req.interval, reason = %bounded_note(&error), "paper completed-candle input awaiting feed readiness");
+                            tracing::debug!(target: crate::log_target::RESEARCH_CONTROL, market = %req.market.code(), interval = ?req.interval, reason = %bounded_note(&error), "paper completed-candle input awaiting feed readiness");
                             None
                         }
                     },
                     Err(error @ LabError::BlockedEvidence(_)) => {
-                        tracing::debug!(market = %req.market.code(), interval = ?req.interval, reason = %bounded_note(&error), "paper completed-candle input awaiting recovery evidence");
+                        tracing::debug!(target: crate::log_target::RESEARCH_CONTROL, market = %req.market.code(), interval = ?req.interval, reason = %bounded_note(&error), "paper completed-candle input awaiting recovery evidence");
                         None
                     }
                     Err(error) => {
-                        tracing::warn!(market = %req.market.code(), interval = ?req.interval, reason = %bounded_note(&error), "paper completed-candle input recovery failed");
+                        tracing::warn!(target: crate::log_target::RESEARCH_CONTROL, market = %req.market.code(), interval = ?req.interval, reason = %bounded_note(&error), "paper completed-candle input recovery failed");
                         None
                     }
                 }
@@ -1011,7 +1011,7 @@ impl JobService {
             })
             .await
         {
-            tracing::warn!(reason = %bounded_note(&error), "paper completed-candle persistence or policy evaluation failed");
+            tracing::warn!(target: crate::log_target::RESEARCH_CONTROL, reason = %bounded_note(&error), "paper completed-candle persistence or policy evaluation failed");
             return false;
         }
         true

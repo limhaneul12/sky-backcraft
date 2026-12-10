@@ -65,11 +65,12 @@ fn handle_reconcile_outcome(outcome: Result<(), LabError>) -> Result<(), LabErro
     match outcome {
         Ok(()) => Ok(()),
         Err(error) if is_transient_storage_backpressure(&error) => {
-            tracing::warn!(event = "coordinator_reconcile_deferred", error = %error);
+            tracing::warn!(target: crate::log_target::COORDINATOR, event = "coordinator_reconcile_deferred", error = %error);
             Ok(())
         }
         Err(error) if matches!(error, LabError::StoragePressure(_)) => {
             tracing::warn!(
+                target: crate::log_target::COORDINATOR,
                 event = "coordinator_storage_pressure_deferred",
                 error = %error,
                 disposition = "COORDINATOR_CONTINUES_FOR_MAINTENANCE"
@@ -250,11 +251,13 @@ impl JobService {
                 }
                 if matches!(error, LabError::BlockedEvidence(_)) {
                     tracing::debug!(
+                        target: crate::log_target::COORDINATOR,
                         reason = %super::research_control::bounded_note(&error),
                         "public subscription input reconciliation awaiting evidence"
                     );
                 } else {
                     tracing::warn!(
+                        target: crate::log_target::COORDINATOR,
                         reason = %super::research_control::bounded_note(&error),
                         "public subscription input reconciliation deferred"
                     );
@@ -290,6 +293,7 @@ impl JobService {
                 if private_recovery_error_is_transient(&error) {
                     if recovery_generation.is_some() {
                         tracing::warn!(
+                            target: crate::log_target::COORDINATOR,
                             event = "private_stream_consumer_recovery_required",
                             error = %error,
                             readiness = "CLOSED_UNTIL_NEW_GENERATION_BASELINE"
@@ -329,6 +333,7 @@ impl JobService {
             if private_recovery_error_is_transient(&error) {
                 if recovery_generation.is_some() {
                     tracing::warn!(
+                        target: crate::log_target::COORDINATOR,
                         event = "private_bootstrap_recovery_required",
                         error = %error,
                         readiness = "CLOSED_UNTIL_NEW_GENERATION_BASELINE"
@@ -507,6 +512,7 @@ impl JobService {
             Err(error) => {
                 if is_transient_storage_backpressure(&error) {
                     tracing::warn!(
+                        target: crate::log_target::COORDINATOR,
                         event = "coordinator_suite_advance_deferred",
                         suite_id = %id,
                         error = %error
@@ -576,6 +582,7 @@ impl JobService {
             Err(error) => {
                 if is_transient_storage_backpressure(&error) {
                     tracing::warn!(
+                        target: crate::log_target::COORDINATOR,
                         event = "coordinator_schedule_advance_deferred",
                         schedule_id = %id,
                         error = %error

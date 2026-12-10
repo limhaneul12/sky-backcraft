@@ -19,6 +19,10 @@ use super::{CLOSE_TIMEOUT, FeedShared, PublicFeedErrorCategory, PublicMarketFeed
 use backcraft_market::telemetry::FeedTelemetrySnapshot;
 
 const WS_SEND_TIMEOUT: Duration = Duration::from_secs(5);
+/// Ticket prefix of every public WebSocket subscription, sent to Upbit.
+pub(crate) const PUBLIC_TICKET_PREFIX: &str = "spot-lab-public-";
+/// Payload of the public WebSocket heartbeat ping, sent to Upbit.
+pub(crate) const HEARTBEAT_PAYLOAD: &[u8] = b"spot-lab-heartbeat";
 
 type PublicSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
@@ -216,7 +220,7 @@ pub(super) async fn run_feed(
         set_connection_state(&shared, RealtimeConnectionState::Recovering, 1, false);
         shared.notify.notify_one();
 
-        let ticket = format!("spot-lab-public-{connection_epoch}");
+        let ticket = format!("{PUBLIC_TICKET_PREFIX}{connection_epoch}");
         let subscription_message = websocket_subscription_message(&supported, &ticket)?;
         let subscription_send = tokio::time::timeout(
             WS_SEND_TIMEOUT,
@@ -392,7 +396,7 @@ async fn run_feed_connection(
                 }
                 match tokio::time::timeout(
                     WS_SEND_TIMEOUT,
-                    sink.send(Message::Ping(Vec::from(&b"spot-lab-heartbeat"[..]).into())),
+                    sink.send(Message::Ping(Vec::from(HEARTBEAT_PAYLOAD).into())),
                 )
                 .await
                 {
@@ -828,6 +832,7 @@ fn record_connection_failure(
     let connection_duration_ms =
         connection_duration.and_then(|duration| u64::try_from(duration.as_millis()).ok());
     tracing::warn!(
+        target: crate::log_target::REALTIME_SOCKET,
         error_category = ?failure.category,
         failure_detail = failure.detail,
         lab_error_category = ?failure.lab_error_category,

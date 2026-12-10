@@ -1,6 +1,7 @@
 //! Durable SQLite queue, one owned runner, and explicit cancellation acknowledgements.
 
 mod automation_service;
+mod build_identity;
 mod collection_reason;
 mod coordinator;
 #[cfg(test)]
@@ -10,6 +11,8 @@ mod realtime_runtime;
 mod research_control;
 mod review_control;
 mod shadow;
+
+pub use build_identity::install_build_identity;
 
 const AUTOMATION_REVIEW_WORK_CAPACITY: usize = 2;
 
@@ -88,6 +91,7 @@ struct Inner {
     automation_live_venue_override: Option<Arc<dyn VenueAdapter>>,
     root: PathBuf,
     revision: Option<String>,
+    build_identity: &'static backcraft_reporting::reporting::BuildIdentity,
     wake: Notify,
     realtime_status: tokio::sync::watch::Sender<RealtimeStatus>,
     private_restart_tx: mpsc::Sender<PrivateRealtimeRestartRequest>,
@@ -244,6 +248,7 @@ impl JobRuntime {
         revision: Option<String>,
         feed_config: Option<crate::realtime::PublicMarketFeedConfig>,
     ) -> Result<Self, LabError> {
+        let build_identity = build_identity::build_identity()?;
         let risk_guard = risk_control.guard().clone();
         let (private_restart_tx, private_restart_requests) = mpsc::channel(1);
         let private_restart_admission = Arc::new(Semaphore::new(1));
@@ -293,6 +298,7 @@ impl JobRuntime {
                 automation_live_venue_override: None,
                 root,
                 revision,
+                build_identity,
                 wake: Notify::new(),
                 realtime_status: new_realtime_status_channel(),
                 private_restart_tx,
@@ -425,6 +431,7 @@ impl JobRuntime {
             (result, false)
         } else {
             tracing::error!(
+                target: crate::log_target::JOBS,
                 event = "job_shutdown_timeout",
                 outcome = "JOINING_BEFORE_FAILURE"
             );
@@ -652,7 +659,7 @@ impl JobService {
             })
             .await?;
         self.inner.wake.notify_one();
-        tracing::info!(event = "job_submitted", job_id = %job.id, attempts = job.attempts.len());
+        tracing::info!(target: crate::log_target::JOBS, event = "job_submitted", job_id = %job.id, attempts = job.attempts.len());
         Ok(job)
     }
 
@@ -672,7 +679,7 @@ impl JobService {
                     .lock()
                     .map_err(|_| LabError::Internal("job control lock poisoned".into()))?;
                 if let Some((active_id, token)) = active.as_ref().filter(|(id, _)| id == &job_id) {
-                    tracing::info!(event = "job_cancel_requested", job_id = %active_id);
+                    tracing::info!(target: crate::log_target::JOBS, event = "job_cancel_requested", job_id = %active_id);
                     token.cancel();
                 }
                 if job.attempts.last().is_some_and(|a| a.state.is_terminal())
@@ -765,7 +772,7 @@ impl JobService {
             {
                 Ok(attempt) => attempt,
                 Err(error) if backcraft_storage::storage::owner::is_command_queue_full(&error) => {
-                    tracing::warn!(event = "job_claim_deferred_queue_full", error = %error);
+                    tracing::warn!(target: crate::log_target::JOBS, event = "job_claim_deferred_queue_full", error = %error);
                     None
                 }
                 Err(error) => return Err(error),
@@ -810,8 +817,7 @@ impl JobService {
             }) {
                 cancellation.cancel();
             }
-            let span =
-                tracing::info_span!("job_attempt", job_id = %job.id, attempt_id = %attempt.id);
+            let span = tracing::info_span!(target: crate::log_target::JOBS, "job_attempt", job_id = %job.id, attempt_id = %attempt.id);
             let result = self
                 .execute(&job, &attempt, &cancellation)
                 .instrument(span)
@@ -873,7 +879,7 @@ impl JobService {
                         .map(|record| ContentHash::of_value(&record.state))
                         .transpose()?;
                     if published.as_ref() == Some(&expected_terminal) {
-                        tracing::warn!(event = "terminal_publication_reconciled", attempt_id = %attempt.id);
+                        tracing::warn!(target: crate::log_target::JOBS, event = "terminal_publication_reconciled", attempt_id = %attempt.id);
                         true
                     } else if refreshed.attempts.last().is_some_and(|a| {
                         matches!(
@@ -923,6 +929,7 @@ impl JobService {
                             .await;
                         if let Err(record_err) = recorded {
                             tracing::error!(
+                                target: crate::log_target::JOBS,
                                 event = "failed_attempt_publication_unrecorded",
                                 attempt_id = %attempt.id,
                                 error = %record_err
@@ -951,6 +958,7 @@ impl JobService {
                 .await;
                 match sealed {
                     Ok(stats) => tracing::info!(
+                        target: crate::log_target::JOBS,
                         event = "run_ledger_sealed",
                         chunks = stats.chunks,
                         events = stats.events,
@@ -958,6 +966,7 @@ impl JobService {
                         uncompressed_bytes = stats.uncompressed_bytes,
                     ),
                     Err(error) => tracing::warn!(
+                        target: crate::log_target::JOBS,
                         event = "run_ledger_seal_failed",
                         error = %error,
                         outcome = "run_detail_rows_kept"
@@ -972,7 +981,7 @@ impl JobService {
                 })
                 .await?;
             drop(active_guard);
-            tracing::info!(event = "job_attempt_finished", job_id = %job.id, attempt_id = %attempt.id);
+            tracing::info!(target: crate::log_target::JOBS, event = "job_attempt_finished", job_id = %job.id, attempt_id = %attempt.id);
         }
         Ok(())
     }
@@ -1115,12 +1124,13 @@ impl JobService {
             .ok_or_else(|| LabError::DataCorrupt("artifact has no export parent".into()))?
             .to_path_buf();
         let replay_cancellation = cancellation.clone();
+        let build_identity = self.inner.build_identity;
         let report = tokio::task::spawn_blocking(move || {
             let package = backcraft_reporting::reporting::export::read_export_package(&directory)?;
             if replay {
                 backcraft_reporting::replay::replay_package_with_cancel(
                     &package,
-                    &crate::identity::BUILD_IDENTITY,
+                    build_identity,
                     &|| replay_cancellation.is_cancelled(),
                 )
             } else {
@@ -1231,6 +1241,7 @@ impl JobService {
             })
             .await?;
         tracing::info!(
+            target: crate::log_target::JOBS,
             event = "portfolio_published",
             run_id = %run_id,
             fills = fill_count,
@@ -1280,6 +1291,7 @@ impl JobService {
             run_id.clone(),
             datasets[0].manifest.origin,
             self.inner.revision.clone(),
+            self.inner.build_identity,
         )?;
         let header = RunHeader {
             manifest: manifest.clone(),
@@ -1595,11 +1607,12 @@ fn manifest(
     run_id: RunId,
     origin: MarketDataOrigin,
     revision: Option<String>,
+    build: &backcraft_reporting::reporting::BuildIdentity,
 ) -> Result<RunManifest, LabError> {
     Ok(RunManifest { schema_version: SCHEMA_VERSION.into(), run_id, job_id: job.id.clone(), attempt_id: attempt.id.clone(),
         created_at: UtcTimestamp::now(), code_revision: revision,
-        source_digest: ContentHash::try_from(crate::identity::BUILD_IDENTITY.source_sha256.to_owned())?,
-        lockfile_digest: ContentHash::try_from(crate::identity::BUILD_IDENTITY.lockfile_sha256.to_owned())?, toolchain: crate::identity::BUILD_IDENTITY.toolchain.into(),
+        source_digest: ContentHash::try_from(build.source_sha256.to_owned())?,
+        lockfile_digest: ContentHash::try_from(build.lockfile_sha256.to_owned())?, toolchain: build.toolchain.into(),
         engine_version: ENGINE_VERSION.into(), indicator_version: INDICATOR_VERSION.into(), rounding_version: ROUNDING_VERSION.into(),
         mode: "HISTORICAL_REPLAY".into(), historical_availability_model: "BAR_CLOSE_ASSUMED".into(), execution_origin: "SIMULATED_ONLY".into(),
         fill_observed: false, origin, numeric_tolerance: crate::contracts::NUMERIC_TOLERANCE.to_string(), metric_tolerance: 1e-10,
@@ -1726,5 +1739,7 @@ fn fact_batches(model: &ModelLedger) -> Result<Vec<ModelFactBatch>, LabError> {
 mod compatibility_journey_tests;
 #[cfg(test)]
 mod paper_feed_gap_tests;
+#[cfg(test)]
+mod self_naming_tests;
 #[cfg(test)]
 mod tests;

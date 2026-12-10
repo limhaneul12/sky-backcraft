@@ -98,6 +98,7 @@ impl JobService {
             Ok(_) | Err(LabError::Conflict(_)) => None,
             Err(error) => {
                 tracing::warn!(
+                    target: crate::log_target::SCHEDULE_RECOVERY,
                     event = "schedule_recovery_claim_failed",
                     schedule_id = %candidate.id,
                     error = %error
@@ -152,6 +153,7 @@ impl JobService {
             Ok(_) => {
                 self.inner.wake.notify_one();
                 tracing::info!(
+                    target: crate::log_target::SCHEDULE_RECOVERY,
                     event = "schedule_recovery_backfill_started",
                     schedule_id = %record.id,
                     target = %target
@@ -167,6 +169,7 @@ impl JobService {
                 }
             }
             Err(LabError::Conflict(error)) => tracing::info!(
+                target: crate::log_target::SCHEDULE_RECOVERY,
                 event = "schedule_recovery_backfill_not_admitted",
                 schedule_id = %record.id,
                 reason = error
@@ -233,10 +236,12 @@ impl JobService {
             .await
         {
             Ok(_) => tracing::info!(
+                target: crate::log_target::SCHEDULE_RECOVERY,
                 event = "schedule_recovery_deferred",
                 schedule_id = %record.id
             ),
             Err(error) => tracing::error!(
+                target: crate::log_target::SCHEDULE_RECOVERY,
                 event = "schedule_recovery_defer_failed",
                 schedule_id = %record.id,
                 error = %error

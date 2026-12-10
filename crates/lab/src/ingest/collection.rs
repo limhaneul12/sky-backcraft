@@ -169,7 +169,7 @@ pub async fn prepare_collection(
                     .await?;
                 cursor = page.next_to;
                 pages.push(page);
-                tracing::info!(event = "collection_page_committed", request_id = %request.request_id,
+                tracing::info!(target: crate::log_target::INGEST_COLLECTION, event = "collection_page_committed", request_id = %request.request_id,
                     market = %market, pages = pages.len(), calls);
             }
         }

@@ -2,6 +2,8 @@
 
 mod parser;
 mod runtime;
+#[cfg(test)]
+pub(crate) use runtime::{HEARTBEAT_PAYLOAD, PUBLIC_TICKET_PREFIX};
 mod state;
 mod subscription;
 
@@ -800,7 +802,7 @@ impl PublicMarketFeed {
                 self.mark_rest_failure(&subscription, PublicFeedErrorCategory::Recovery, false)?;
                 return Err(error);
             }
-            tracing::info!(market = %market.code(), interval = ?interval, unobserved_forward_rows,
+            tracing::info!(target: crate::log_target::REALTIME, market = %market.code(), interval = ?interval, unobserved_forward_rows,
                 incomplete_ws_final, "public candle input recovered from completed REST snapshot");
             self.mark_reconciled(&subscription, UtcTimestamp::now())?;
             let requested = usize::try_from(completed_count.get())
@@ -1945,6 +1947,7 @@ fn log_pinned_revisions(
 ) {
     if let Some((changed_slots, last_open_time)) = revision {
         tracing::warn!(
+            target: crate::log_target::REALTIME,
             market = %market.code(),
             interval = ?interval,
             changed_slots,

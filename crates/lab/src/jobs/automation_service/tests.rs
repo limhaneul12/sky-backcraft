@@ -1014,6 +1014,8 @@ fn make_service_with_venue_overrides(
             automation_live_venue_override,
             root,
             revision: None,
+            build_identity: crate::jobs::build_identity::build_identity()
+                .expect("test build identity"),
             wake: Notify::new(),
             realtime_status: crate::jobs::new_realtime_status_channel(),
             private_restart_tx,

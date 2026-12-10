@@ -34,6 +34,7 @@ fn main() {
     let outcome = rustls::crypto::ring::default_provider()
         .install_default()
         .map_err(|_| LabError::Internal("TLS provider was already installed before startup".into()))
+        .and_then(|()| spot_lab::jobs::install_build_identity(&spot_lab::identity::BUILD_IDENTITY))
         .and_then(|()| dispatch(&args));
     if let Err(error) = outcome {
         eprintln!("spot-lab: {error}");
@@ -4581,6 +4582,8 @@ mod tests {
         let root = TempRoot::new("auth-no-public-routes")?;
         let owner = DatabaseOwner::open(root.0.clone())?;
         let upbit = UpbitClient::new(spot_lab::identity::UPBIT_PUBLIC_USER_AGENT)?;
+        // As `main` does before any runtime starts.
+        spot_lab::jobs::install_build_identity(&spot_lab::identity::BUILD_IDENTITY)?;
         let jobs =
             spot_lab::jobs::JobRuntime::start(owner.handle(), upbit.clone(), root.0.clone(), None)
                 .await?;
@@ -4666,6 +4669,8 @@ mod tests {
         let root = TempRoot::new("dedicated-desktop")?;
         let owner = DatabaseOwner::open(root.0.clone())?;
         let upbit = UpbitClient::new(spot_lab::identity::UPBIT_PUBLIC_USER_AGENT)?;
+        // As `main` does before any runtime starts.
+        spot_lab::jobs::install_build_identity(&spot_lab::identity::BUILD_IDENTITY)?;
         let jobs =
             spot_lab::jobs::JobRuntime::start(owner.handle(), upbit.clone(), root.0.clone(), None)
                 .await?;

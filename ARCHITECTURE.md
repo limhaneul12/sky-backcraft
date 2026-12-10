@@ -208,6 +208,14 @@ from whichever crate happens to compile the code. The same holds for the build
 identity that reproduction evidence publishes and export replay compares:
 reporting owns a `BuildIdentity` value, the binary builds it once from its
 compile-time environment, and passes it to those operations as an argument.
+The job runtime writes that identity into run manifests and compares it during
+export verification; the binary installs it once with
+`jobs::install_build_identity` before any runtime starts, and a runtime started
+without it refuses to start (tests fall back to a fixed test identity). Storage
+and the runtime log every event under an explicit target constant whose value
+is the module path the event had in `spot-lab`, so the `target` field of the
+JSON log lines does not follow the code into another crate; the public
+WebSocket ticket prefix and heartbeat payload are pinned constants too.
 
 **The binary is renamed last.** The package `spot-lab` and its folder
 `crates/lab` become `backcraft-cli` with the binary `backcraft`, and the

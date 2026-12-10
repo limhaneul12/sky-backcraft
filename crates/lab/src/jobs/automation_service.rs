@@ -235,6 +235,7 @@ impl JobService {
             }
             if let Err(error) = self.recover_pending_cancel(pending).await {
                 tracing::warn!(
+                    target: crate::log_target::AUTOMATION_SERVICE,
                     event = "automation_cancel_cycle_recovery_pending",
                     error = %error,
                     outcome = "IDENTIFIER_READBACK_REQUIRED"
@@ -254,6 +255,7 @@ impl JobService {
     ) -> Result<(), LabError> {
         if let Err(error) = self.recover_pending_cancel_requests(false).await {
             tracing::warn!(
+                target: crate::log_target::AUTOMATION_SERVICE,
                 event = "automation_cancel_cycle_recovery_unavailable",
                 error = %error,
                 outcome = "CLAIMED_CANCELS_REMAIN_PENDING_FOR_IDENTIFIER_READBACK"
@@ -279,6 +281,7 @@ impl JobService {
             })
             .await?;
         tracing::debug!(
+            target: crate::log_target::AUTOMATION_SERVICE,
             total_due_sessions = page.total_count,
             returned_due_sessions = page.sessions.len(),
             event = "automation_due_session_page"
@@ -316,6 +319,7 @@ impl JobService {
                     return Ok(());
                 }
                 tracing::warn!(
+                    target: crate::log_target::AUTOMATION_SERVICE,
                     event = "automation_live_day_baseline_auto_rollover_blocked",
                     session_id = %record.view.session_id,
                     error = %error,
@@ -327,11 +331,12 @@ impl JobService {
                     return Ok(());
                 }
                 if matches!(error, LabError::BlockedEvidence(_)) {
-                    tracing::debug!(session_id = %record.view.session_id, %error,
+                    tracing::debug!(target: crate::log_target::AUTOMATION_SERVICE, session_id = %record.view.session_id, %error,
                         "automation awaiting source or reconciliation evidence");
                     continue;
                 }
                 tracing::warn!(
+                    target: crate::log_target::AUTOMATION_SERVICE,
                     event = "automation_session_cycle_blocked",
                     session_id = %record.view.session_id,
                     error = %error,
@@ -440,6 +445,7 @@ impl JobService {
                 .as_ref()
                 .is_some_and(|view| view.sufficient_for_risk_admission);
             tracing::info!(
+                target: crate::log_target::AUTOMATION_SERVICE,
                 event = "automation_live_day_baseline_auto_rollover",
                 session_id = %response.session.session_id,
                 day_utc,
@@ -1490,6 +1496,7 @@ impl JobService {
                     }
                 }
                 Err(error) => tracing::warn!(
+                    target: crate::log_target::AUTOMATION_SERVICE,
                     event = "session_stop_cancel_order_failed",
                     identifier = %order.client_identifier,
                     %error
@@ -1771,6 +1778,7 @@ impl JobService {
             // DELETE. Any error is resolved by identifier GET below.
             if let Err(error) = venue.cancel_order(uuid).await {
                 tracing::warn!(
+                    target: crate::log_target::AUTOMATION_SERVICE,
                     event = "automation_cancel_reply_unknown",
                     client_identifier = %client_identifier,
                     error = %error
@@ -2198,6 +2206,7 @@ impl JobService {
                             .await?
                         {
                             tracing::warn!(
+                                target: crate::log_target::AUTOMATION_SERVICE,
                                 event = "automation_awaiting_provider_absence_confirmation",
                                 session_id = %record.view.session_id,
                                 market = %record.view.market.code(),
@@ -3105,6 +3114,7 @@ impl JobService {
             )
             .await?;
             tracing::warn!(
+                target: crate::log_target::AUTOMATION_SERVICE,
                 event = "automation_order_effect_blocked_after_claim",
                 client_identifier = %dispatch.request.client_identifier,
                 error = %error,
@@ -3121,6 +3131,7 @@ impl JobService {
                     validate_submit_ack_identity(&dispatch.request, &acknowledgement)
                 {
                     tracing::warn!(
+                        target: crate::log_target::AUTOMATION_SERVICE,
                         event = "automation_submit_ack_identity_mismatch",
                         client_identifier = %order.request.client_identifier,
                         error = %error,
@@ -3148,6 +3159,7 @@ impl JobService {
             }
             Err(error) => {
                 tracing::warn!(
+                    target: crate::log_target::AUTOMATION_SERVICE,
                     event = "automation_submit_reply_unknown",
                     client_identifier = %order.request.client_identifier,
                     error = %error,
@@ -3545,6 +3557,7 @@ impl JobService {
             AutomationProofRecheck::Recovered(reason) => (reason, "SESSION_ENTERED_RECOVERY"),
         };
         tracing::warn!(
+            target: crate::log_target::AUTOMATION_SERVICE,
             event = "automation_provider_absence_proof_withdrawn",
             session_id = %record.view.session_id,
             reason,

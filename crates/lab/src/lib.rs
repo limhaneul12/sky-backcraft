@@ -6,6 +6,7 @@ pub use backcraft_contracts as contracts;
 pub mod identity;
 pub mod ingest;
 pub mod jobs;
+mod log_target;
 pub mod mcp;
 pub mod oauth;
 pub mod observability;
