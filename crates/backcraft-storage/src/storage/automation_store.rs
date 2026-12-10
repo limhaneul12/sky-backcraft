@@ -4757,16 +4757,18 @@ impl Store {
             let source_digest = ContentHash::of_value(fill)?.to_string();
             let existing = transaction
                 .query_row(
-                    "SELECT client_identifier,market,side,price_krw,volume,funds_krw,trade_time_utc,source_digest \
+                    "SELECT client_identifier,market,side,price_krw,volume,funds_krw,trade_time_utc \
                      FROM automation_fills WHERE trade_uuid=?1",
                     [&fill.trade_uuid],
                     |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,
                         row.get::<_,String>(3)?,row.get::<_,String>(4)?,row.get::<_,String>(5)?,
-                        row.get::<_,String>(6)?,row.get::<_,String>(7)?)),
+                        row.get::<_,String>(6)?)),
                 )
                 .optional()
                 .map_err(sql_error)?;
             if let Some(existing) = existing {
+                // The source digest is not compared: it holds sub-second time, which
+                // the venue drops from the same trade on a later read.
                 if existing.0 != identifier.as_str()
                     || existing.1 != fill.market.code()
                     || existing.2 != side_name(fill.side)
@@ -4774,7 +4776,6 @@ impl Store {
                     || existing.4 != fill.volume.get().to_string()
                     || existing.5 != fill.funds_krw.get().to_string()
                     || existing.6 != fill.observed_at_utc.to_rfc3339()
-                    || existing.7 != source_digest
                 {
                     return Err(LabError::DataCorrupt(
                         "venue trade UUID conflicts with an existing durable fill".into(),

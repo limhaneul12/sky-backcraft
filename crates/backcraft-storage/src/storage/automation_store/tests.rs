@@ -4067,6 +4067,55 @@ fn seed_prior_day_fill_with_late_fee(
     Ok(())
 }
 
+/// The venue reports one trade's time with microseconds on the first read and
+/// cut to seconds on a later one. That is the same fill, not a conflict.
+#[test]
+fn a_reread_trade_with_a_coarser_timestamp_is_the_same_fill() -> Result<(), LabError> {
+    let root = std::env::temp_dir().join(format!(
+        "sky-backcraft-trade-time-precision-{}-{}",
+        std::process::id(),
+        TEST_ROOT_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir(&root).expect("create isolated automation test root");
+    let result = (|| -> Result<(), LabError> {
+        let mut store = Store::open(&root)?;
+        let day_start = UtcTimestamp::parse_rfc3339("2026-10-14T00:00:00Z")?;
+        let at = UtcTimestamp::parse_rfc3339("2026-10-14T00:10:00Z")?;
+        let later = UtcTimestamp::parse_rfc3339("2026-10-14T00:10:05Z")?;
+        store.automation_seed_mock_venue(day_start)?;
+        let session_id = seed_running_automation_session(
+            &mut store,
+            "mock-trade-time-precision-session",
+            "KRW-BTC",
+            "mock:upbit-default",
+            &baseline_test_risk_policy()?,
+            day_start,
+        )?;
+        let identifier = seed_reserved_test_order(&mut store, &session_id, "precision", at)?;
+        let pending = store
+            .automation_pending_orders(&session_id)?
+            .into_iter()
+            .find(|order| order.request.client_identifier == identifier)
+            .ok_or_else(|| LabError::DataCorrupt("test order is missing".into()))?;
+        let mut detail =
+            store.automation_mock_submit_order(&pending.request, pending.decision_mark, at)?;
+        detail.trades[0]["created_at"] = "2026-10-14T00:10:00.943513+00:00".into();
+        store.automation_reconcile_order(&detail, later)?;
+        detail.trades[0]["created_at"] = "2026-10-14T00:10:00+00:00".into();
+        // The order time may carry the fraction on a read whose trade time does not.
+        detail.created_at = "2026-10-14T00:10:00.900000+00:00".into();
+        assert_eq!(
+            store
+                .automation_reconcile_order(&detail, later)?
+                .trade_count,
+            1
+        );
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&root);
+    result
+}
+
 fn fill_mock_test_order(
     store: &mut Store,
     session_id: &backcraft_contracts::AutomationSessionId,

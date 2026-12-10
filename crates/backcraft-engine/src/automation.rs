@@ -623,7 +623,8 @@ pub fn validate_order_update(
             }
         }
         let created_at = parse_venue_timestamp(&trade.created_at)?;
-        if created_at > now || created_at < order_created {
+        // Whole seconds: the venue drops the fraction from either time on some reads.
+        if created_at > now || created_at.0.timestamp() < order_created.0.timestamp() {
             return Err(LabError::DataCorrupt(
                 "venue trade timestamp is future-dated or precedes its order".into(),
             ));
