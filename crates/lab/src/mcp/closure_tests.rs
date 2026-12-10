@@ -1,9 +1,9 @@
 use super::{CLI_ONLY_TOOL_NAMES, LabMcpService, McpExposure, result_text};
 use crate::contracts::LabError;
-use crate::jobs::JobRuntime;
 use axum::extract::State;
 use axum::http::{StatusCode, Uri};
 use backcraft_market::market_data::UpbitClient;
+use backcraft_runtime::jobs::JobRuntime;
 use backcraft_storage::storage::owner::DatabaseOwner;
 use rmcp::ServiceExt;
 use rmcp::model::{CallToolRequestParams, object};
@@ -168,7 +168,7 @@ struct McpServer {
 async fn start_mcp(
     database: backcraft_storage::storage::owner::DatabaseHandle,
     upbit: UpbitClient,
-    jobs: crate::jobs::JobService,
+    jobs: backcraft_runtime::jobs::JobService,
     exposure: McpExposure,
 ) -> Result<McpServer, std::io::Error> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;

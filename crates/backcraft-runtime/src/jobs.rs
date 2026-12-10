@@ -4,7 +4,7 @@ mod automation_service;
 mod build_identity;
 mod collection_reason;
 mod coordinator;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod mock_venue;
 mod operations_dashboard;
 mod realtime_runtime;
@@ -34,7 +34,7 @@ use backcraft_upbit::upbit::client::UpbitPrivateClient;
 use backcraft_upbit::upbit::control::ExchangeReadMode;
 use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
 use backcraft_upbit::upbit::risk::{RiskConfig, RiskGuard, RiskGuardController};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use mock_venue::PersistentMockVenue;
 use std::path::PathBuf;
 use std::sync::{
@@ -81,13 +81,13 @@ struct Inner {
     upbit: UpbitClient,
     public_market_feed: Option<crate::realtime::PublicMarketFeed>,
     automation_live_venue: UpbitPrivateClient,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     automation_mock_venue: PersistentMockVenue,
     risk_guard: RiskGuard,
     automation_due_cursor: Mutex<Option<AutomationDueSessionCursor>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     automation_mock_venue_override: Option<Arc<dyn VenueAdapter>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     automation_live_venue_override: Option<Arc<dyn VenueAdapter>>,
     root: PathBuf,
     revision: Option<String>,
@@ -195,9 +195,9 @@ impl JobRuntime {
         root: PathBuf,
         revision: Option<String>,
     ) -> Result<Self, LabError> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let feed_config = None;
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let feed_config = Some(crate::realtime::PublicMarketFeedConfig::upbit_production()?);
         Self::start_with_market_feed_config(
             database,
@@ -262,13 +262,13 @@ impl JobRuntime {
         TradingControlService::production(database.clone(), risk_control, exchange_read_mode)
             .synchronize_from_storage()
             .await?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let automation_mock_venue = PersistentMockVenue::new(database.clone());
         // Seed idempotently without snapshotting: a prior process may have a
         // committed MOCK venue fill whose durable order is still UNKNOWN. The
         // coordinator must GET its identifier and book the fill before the
         // next account snapshot is validated against the ledger.
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             let mock_seed_at = UtcTimestamp::now();
             database
@@ -288,13 +288,13 @@ impl JobRuntime {
                 upbit,
                 public_market_feed: None,
                 automation_live_venue,
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 automation_mock_venue,
                 risk_guard,
                 automation_due_cursor: Mutex::new(None),
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 automation_mock_venue_override: None,
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 automation_live_venue_override: None,
                 root,
                 revision,
@@ -525,7 +525,7 @@ impl JobService {
         &self,
         mode: crate::contracts::AutomationSessionMode,
     ) -> &dyn VenueAdapter {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         match mode {
             crate::contracts::AutomationSessionMode::Mock => {
                 if let Some(venue) = self.inner.automation_mock_venue_override.as_deref() {
@@ -540,7 +540,7 @@ impl JobService {
                 &self.inner.automation_live_venue
             }
         }
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         {
             // Production compiles without PersistentMockVenue; returning the live
             // adapter ensures `verify_venue_mode` rejects any MOCK session fail-closed.

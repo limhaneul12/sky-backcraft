@@ -238,7 +238,7 @@ fn saved_decision_analysis_mcp_workflow_preserves_both_source_families()
             .await?;
         let upbit = UpbitClient::synthetic_local("http://127.0.0.1:1")?;
         let jobs =
-            crate::jobs::JobRuntime::start(owner.handle(), upbit.clone(), root.clone(), None)
+            backcraft_runtime::jobs::JobRuntime::start(owner.handle(), upbit.clone(), root.clone(), None)
                 .await?;
         let service =
             LabMcpService::new(owner.handle(), upbit, jobs.service(), McpExposure::Desktop);
@@ -809,7 +809,7 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             backcraft_upbit::upbit::execution::LiveExecutionPolicy::Disabled,
         )
         .map_err(|error| LabError::Internal(error.to_string()))?;
-        let jobs = crate::jobs::JobRuntime::start_with_venue(
+        let jobs = backcraft_runtime::jobs::JobRuntime::start_with_venue(
             database.handle(),
             upbit.clone(),
             live_fixture_venue,
@@ -1774,7 +1774,7 @@ fn public_no_auth_blocks_mutations_and_permits_reads() -> Result<(), Box<dyn std
     let result = runtime.block_on(async {
         let upbit = UpbitClient::new(crate::identity::UPBIT_PUBLIC_USER_AGENT)?;
         let jobs =
-            crate::jobs::JobRuntime::start(database.handle(), upbit.clone(), root.clone(), None)
+            backcraft_runtime::jobs::JobRuntime::start(database.handle(), upbit.clone(), root.clone(), None)
                 .await?;
         let service = LabMcpService::new(
             database.handle(),
@@ -2108,7 +2108,7 @@ fn paper_query_diagnostics_correlate_and_redact_over_http() -> Result<(), Box<dy
             use tokio_util::sync::CancellationToken;
 
             let upbit = UpbitClient::new(crate::identity::UPBIT_PUBLIC_USER_AGENT)?;
-            let jobs = crate::jobs::JobRuntime::start(
+            let jobs = backcraft_runtime::jobs::JobRuntime::start(
                 database.handle(),
                 upbit.clone(),
                 root.clone(),
@@ -2406,7 +2406,7 @@ fn compile_preview_and_actionable_error_hint_work_over_mcp()
     let outcome = runtime.block_on(async {
         let upbit = UpbitClient::new(crate::identity::UPBIT_PUBLIC_USER_AGENT)?;
         let jobs =
-            crate::jobs::JobRuntime::start(database.handle(), upbit.clone(), root.clone(), None)
+            backcraft_runtime::jobs::JobRuntime::start(database.handle(), upbit.clone(), root.clone(), None)
                 .await?;
         let service = LabMcpService::new(
             database.handle(),

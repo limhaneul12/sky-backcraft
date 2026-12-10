@@ -1000,7 +1000,7 @@ async fn managed_oauth_consent_opens_shared_mock_gate_without_orders_or_sessions
             LiveExecutionPolicy::OperatorEnabled,
         );
     let gate = exchange.live_order_send_gate().ok_or("no send gate")?;
-    let live_order_control = LiveOrderControlService::new(
+    let live_order_control = LiveOrderControlService::for_tests(
         database.clone(),
         exchange.live_execution_policy(),
         exchange_controllers.send(),
@@ -1289,7 +1289,7 @@ async fn managed_oauth_consent_opens_shared_mock_gate_without_orders_or_sessions
     let restarted_gate = restarted_exchange
         .live_order_send_gate()
         .ok_or("no send gate")?;
-    let restarted_control = LiveOrderControlService::new(
+    let restarted_control = LiveOrderControlService::for_tests(
         restarted_database.clone(),
         restarted_exchange.live_execution_policy(),
         restarted_exchange_controllers.send(),
@@ -1357,7 +1357,7 @@ async fn managed_consent_gate_failure_withholds_tokens_without_retry() -> TestRe
             LiveExecutionPolicy::Disabled,
         );
     let gate = exchange.live_order_send_gate().ok_or("no send gate")?;
-    let control = LiveOrderControlService::new(
+    let control = LiveOrderControlService::for_tests(
         owner.handle(),
         exchange.live_execution_policy(),
         exchange_controllers.send(),
@@ -1756,7 +1756,7 @@ async fn persistent_refresh_grant_survives_database_owner_restart_without_reopen
             LiveExecutionPolicy::OperatorEnabled,
         );
     let gate = exchange.live_order_send_gate().ok_or("no send gate")?;
-    let live_order_control = LiveOrderControlService::new(
+    let live_order_control = LiveOrderControlService::for_tests(
         second_owner.handle(),
         exchange.live_execution_policy(),
         exchange_controllers.send(),

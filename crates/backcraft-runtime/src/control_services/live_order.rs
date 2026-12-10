@@ -49,8 +49,10 @@ pub struct LiveOrderControlService {
 }
 
 impl LiveOrderControlService {
+    /// Production code receives the send controller only through
+    /// `ExchangeControlServices::new`.
     #[must_use]
-    pub fn new(
+    pub(crate) fn new(
         database: DatabaseHandle,
         policy: LiveExecutionPolicy,
         gate: Option<Arc<LiveOrderSendController>>,
@@ -62,6 +64,18 @@ impl LiveOrderControlService {
             gate,
             exchange_read_mode,
         }
+    }
+
+    /// Build the service around a test's own send controller.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn for_tests(
+        database: DatabaseHandle,
+        policy: LiveExecutionPolicy,
+        gate: Option<Arc<LiveOrderSendController>>,
+        exchange_read_mode: ExchangeReadMode,
+    ) -> Self {
+        Self::new(database, policy, gate, exchange_read_mode)
     }
 
     /// Read or apply one typed runtime order-send control request.

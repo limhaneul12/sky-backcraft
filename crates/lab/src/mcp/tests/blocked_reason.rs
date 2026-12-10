@@ -51,9 +51,12 @@ fn blocked_input_reason_is_public_and_other_blocked_codes_stay_masked() {
 /// so every writer must build it from fixed text or public request and
 /// dataset facts. A new writer fails this test until it is reviewed here.
 const BLOCKED_INPUT_SITES: &[(&str, &str)] = &[
-    ("lab/src/jobs.rs", "terminal_state: fixed text"),
     (
-        "lab/src/jobs/collection_reason.rs",
+        "backcraft-runtime/src/jobs.rs",
+        "terminal_state: fixed text",
+    ),
+    (
+        "backcraft-runtime/src/jobs/collection_reason.rs",
         "collection reason: the caller's request and its dataset's public quality issues",
     ),
     ("lab/src/mcp.rs", "the sanitizer itself"),

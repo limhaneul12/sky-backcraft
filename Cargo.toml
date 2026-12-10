@@ -9,6 +9,7 @@ members = [
     "crates/backcraft-paper",
     "crates/backcraft-upbit",
     "crates/backcraft-storage",
+    "crates/backcraft-runtime",
     "crates/lab",
 ]
 resolver = "3"
@@ -26,6 +27,7 @@ backcraft-reporting = { path = "crates/backcraft-reporting" }
 backcraft-paper = { path = "crates/backcraft-paper" }
 backcraft-upbit = { path = "crates/backcraft-upbit" }
 backcraft-storage = { path = "crates/backcraft-storage" }
+backcraft-runtime = { path = "crates/backcraft-runtime" }
 chrono = { version = "0.4", features = ["serde"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }

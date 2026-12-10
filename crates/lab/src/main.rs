@@ -34,7 +34,9 @@ fn main() {
     let outcome = rustls::crypto::ring::default_provider()
         .install_default()
         .map_err(|_| LabError::Internal("TLS provider was already installed before startup".into()))
-        .and_then(|()| spot_lab::jobs::install_build_identity(&spot_lab::identity::BUILD_IDENTITY))
+        .and_then(|()| {
+            backcraft_runtime::jobs::install_build_identity(&spot_lab::identity::BUILD_IDENTITY)
+        })
         .and_then(|()| dispatch(&args));
     if let Err(error) = outcome {
         eprintln!("spot-lab: {error}");
@@ -83,9 +85,13 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
             let client = UpbitClient::new(spot_lab::identity::UPBIT_PUBLIC_USER_AGENT)?;
             let result = runtime()?.block_on(async {
                 let cancellation = tokio_util::sync::CancellationToken::new();
-                let snapshot =
-                    spot_lab::ingest::collect(&client, &owner.handle(), request, &cancellation)
-                        .await?;
+                let snapshot = backcraft_runtime::ingest::collect(
+                    &client,
+                    &owner.handle(),
+                    request,
+                    &cancellation,
+                )
+                .await?;
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
@@ -607,7 +613,8 @@ async fn run_waiting_suite(
 ) -> Result<(), LabError> {
     use spot_lab::contracts::ResearchSuiteAction;
 
-    let runtime = spot_lab::jobs::JobRuntime::start(database, upbit, root, revision).await?;
+    let runtime =
+        backcraft_runtime::jobs::JobRuntime::start(database, upbit, root, revision).await?;
     let service = runtime.service();
     let result = async {
         let mut value = service.research_suite(action).await?;
@@ -743,7 +750,7 @@ async fn create_offline_suite(
     database: &DatabaseHandle,
 ) -> Result<serde_json::Value, LabError> {
     let _verified_inputs =
-        spot_lab::plan_preparation::load_inputs(database, &request.template).await?;
+        backcraft_runtime::plan_preparation::load_inputs(database, &request.template).await?;
     let references = request.template.policy_selections.clone();
     let policies = database
         .call("suite_cli_frozen_policies", move |store| {
@@ -901,9 +908,11 @@ async fn run_offline_maintenance(
         }
         StorageMaintenanceAction::HardDeleteBatch { requests } => {
             StorageMaintenanceResult::HardDeleteBatch {
-                outcomes: spot_lab::control_services::DeletionService::new(database.clone())
-                    .hard_delete_batch_offline(requests)
-                    .await?,
+                outcomes: backcraft_runtime::control_services::DeletionService::new(
+                    database.clone(),
+                )
+                .hard_delete_batch_offline(requests)
+                .await?,
             }
         }
         StorageMaintenanceAction::CreateBackup { request_id } => {
@@ -997,7 +1006,7 @@ async fn run_local_request(
     use spot_lab::contracts::{AttemptState, JobControl};
     match request {
         LocalRequest::Plan(request) => {
-            print_json(&spot_lab::plan_preparation::prepare(&database, *request).await?)
+            print_json(&backcraft_runtime::plan_preparation::prepare(&database, *request).await?)
         }
         LocalRequest::Evidence(import) => {
             let snapshot = backcraft_engine::evidence::build_snapshot(import)?;
@@ -1026,7 +1035,7 @@ async fn run_local_request(
         }
         request => {
             let runtime =
-                spot_lab::jobs::JobRuntime::start(database, upbit, root, revision).await?;
+                backcraft_runtime::jobs::JobRuntime::start(database, upbit, root, revision).await?;
             let service = runtime.service();
             let should_wait =
                 wait || matches!(&request, LocalRequest::Job(_) | LocalRequest::Control(_));
@@ -1760,7 +1769,7 @@ async fn run_probe(
     client: UpbitClient,
     database: Option<DatabaseHandle>,
 ) -> Result<(), LabError> {
-    let report = spot_lab::ingest::fetch_completed_candles(
+    let report = backcraft_runtime::ingest::fetch_completed_candles(
         &client,
         &market,
         interval,
@@ -1872,7 +1881,7 @@ async fn run_mcp_serve(
         .map_err(|error| {
             LabError::InvalidConfig(format!("initialize private Upbit service: {error}"))
         })?;
-        spot_lab::control_services::ExchangeControlServices::new(
+        backcraft_runtime::control_services::ExchangeControlServices::new(
             database.with_priority_default(),
             &exchange,
             &controllers,
@@ -1900,12 +1909,13 @@ async fn run_mcp_serve(
                 "managed OAuth trading requires the shared live-order send gate".into(),
             ));
         }
-        let (_, live_order_control) = spot_lab::control_services::ExchangeControlServices::new(
-            database.with_priority_default(),
-            exchange,
-            controllers,
-        )
-        .into_parts();
+        let (_, live_order_control) =
+            backcraft_runtime::control_services::ExchangeControlServices::new(
+                database.with_priority_default(),
+                exchange,
+                controllers,
+            )
+            .into_parts();
         oauth
             .bind_managed_live_order_control(live_order_control)
             .map_err(LabError::InvalidConfig)?;
@@ -1918,7 +1928,7 @@ async fn run_mcp_serve(
         || public_upbit_exchange.1.risk(),
         |(_, controllers)| controllers.risk(),
     );
-    let jobs = spot_lab::jobs::JobRuntime::start_with_venue_and_risk_control(
+    let jobs = backcraft_runtime::jobs::JobRuntime::start_with_venue_and_risk_control(
         database.clone(),
         upbit.clone(),
         automation_private_venue,
@@ -2267,7 +2277,7 @@ fn build_cli_router(
     cli_port: u16,
     database: &DatabaseHandle,
     upbit: &UpbitClient,
-    job_service: &spot_lab::jobs::JobService,
+    job_service: &backcraft_runtime::jobs::JobService,
     public_upbit_exchange: &ControlledExchange,
     cancellation: &tokio_util::sync::CancellationToken,
 ) -> axum::Router {
@@ -2381,7 +2391,7 @@ async fn wait_for_shutdown_signal() {
 
 fn build_public_realtime_router(
     server_auth: &ServerAuth,
-    job_service: &spot_lab::jobs::JobService,
+    job_service: &backcraft_runtime::jobs::JobService,
     cancellation: &tokio_util::sync::CancellationToken,
     realtime_tasks: &RealtimeEventTasks,
 ) -> axum::Router {
@@ -2429,7 +2439,7 @@ fn build_public_mcp_and_oauth_routers(
     trading_mcp: bool,
     database: &DatabaseHandle,
     upbit: &UpbitClient,
-    job_service: &spot_lab::jobs::JobService,
+    job_service: &backcraft_runtime::jobs::JobService,
     public_upbit_exchange: &ControlledExchange,
     desktop_upbit_exchange: Option<&ControlledExchange>,
     config: rmcp::transport::streamable_http_server::StreamableHttpServerConfig,
@@ -2605,7 +2615,7 @@ fn build_desktop_router(
     expected_token: &str,
     database: &DatabaseHandle,
     upbit: &UpbitClient,
-    job_service: &spot_lab::jobs::JobService,
+    job_service: &backcraft_runtime::jobs::JobService,
     desktop_exchange: &ControlledExchange,
     oauth_state: Option<spot_lab::oauth::OAuthState>,
     cancellation: &tokio_util::sync::CancellationToken,
@@ -4587,10 +4597,14 @@ mod tests {
         let owner = DatabaseOwner::open(root.0.clone())?;
         let upbit = UpbitClient::new(spot_lab::identity::UPBIT_PUBLIC_USER_AGENT)?;
         // As `main` does before any runtime starts.
-        spot_lab::jobs::install_build_identity(&spot_lab::identity::BUILD_IDENTITY)?;
-        let jobs =
-            spot_lab::jobs::JobRuntime::start(owner.handle(), upbit.clone(), root.0.clone(), None)
-                .await?;
+        backcraft_runtime::jobs::install_build_identity(&spot_lab::identity::BUILD_IDENTITY)?;
+        let jobs = backcraft_runtime::jobs::JobRuntime::start(
+            owner.handle(),
+            upbit.clone(),
+            root.0.clone(),
+            None,
+        )
+        .await?;
         let public_exchange = backcraft_upbit::upbit::UpbitExchangeService::credential_free_mock();
         let oauth = spot_lab::oauth::OAuthState::new(
             "https://skybackcraft.store",
@@ -4674,10 +4688,14 @@ mod tests {
         let owner = DatabaseOwner::open(root.0.clone())?;
         let upbit = UpbitClient::new(spot_lab::identity::UPBIT_PUBLIC_USER_AGENT)?;
         // As `main` does before any runtime starts.
-        spot_lab::jobs::install_build_identity(&spot_lab::identity::BUILD_IDENTITY)?;
-        let jobs =
-            spot_lab::jobs::JobRuntime::start(owner.handle(), upbit.clone(), root.0.clone(), None)
-                .await?;
+        backcraft_runtime::jobs::install_build_identity(&spot_lab::identity::BUILD_IDENTITY)?;
+        let jobs = backcraft_runtime::jobs::JobRuntime::start(
+            owner.handle(),
+            upbit.clone(),
+            root.0.clone(),
+            None,
+        )
+        .await?;
         let exchange = backcraft_upbit::upbit::UpbitExchangeService::credential_free_mock();
         let token = "b".repeat(64);
         let cancellation = tokio_util::sync::CancellationToken::new();

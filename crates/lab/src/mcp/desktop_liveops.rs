@@ -20,9 +20,9 @@ use crate::contracts::{
     PolicyTarget, PositionState, QuoteAmount, RealtimeConnectionState, RealtimeStatus,
     RulesProgram, StateParameters, StrategySpec, UtcTimestamp,
 };
-use crate::jobs::JobService;
 use axum::{body::Bytes, extract::State, http::StatusCode, response::Response};
 use backcraft_reporting::reporting::metrics::{kst_day_utc_bounds, utc_to_kst_date_string};
+use backcraft_runtime::jobs::JobService;
 use backcraft_storage::storage::Store;
 use backcraft_upbit::upbit::control::{
     TradingControlAction, TradingControlRequest, TradingControlStatus,

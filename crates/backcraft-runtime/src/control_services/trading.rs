@@ -37,7 +37,7 @@ enum ControlApprovalSource {
 
 impl TradingControlService {
     #[must_use]
-    pub fn production(
+    pub(crate) fn production(
         database: DatabaseHandle,
         risk_control: Arc<RiskGuardController>,
         exchange_read_mode: ExchangeReadMode,
@@ -51,7 +51,7 @@ impl TradingControlService {
     }
 
     #[must_use]
-    pub fn production_with_policy(
+    pub(crate) fn production_with_policy(
         database: DatabaseHandle,
         risk_control: Arc<RiskGuardController>,
         exchange_read_mode: ExchangeReadMode,
@@ -166,7 +166,10 @@ impl TradingControlService {
     /// control enablement. This attestation replaces only the legacy request
     /// approval token; the immutable live policy, CAS, durable emergency latch,
     /// and risk checks still run normally.
-    pub(crate) async fn execute_with_operator_approval(
+    ///
+    /// # Errors
+    /// The same refusals and storage failures as a token-approved command.
+    pub async fn execute_with_operator_approval(
         &self,
         request: TradingControlRequest,
     ) -> Result<TradingControlStatus, LabError> {

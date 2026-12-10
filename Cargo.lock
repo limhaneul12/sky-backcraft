@@ -175,6 +175,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "backcraft-runtime"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "backcraft-contracts",
+ "backcraft-engine",
+ "backcraft-market",
+ "backcraft-paper",
+ "backcraft-reporting",
+ "backcraft-research",
+ "backcraft-storage",
+ "backcraft-upbit",
+ "chrono",
+ "flate2",
+ "futures-util",
+ "reqwest 0.12.28",
+ "rusqlite",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "backcraft-storage"
 version = "0.1.0"
 dependencies = [
@@ -1887,10 +1915,10 @@ dependencies = [
  "backcraft-paper",
  "backcraft-reporting",
  "backcraft-research",
+ "backcraft-runtime",
  "backcraft-storage",
  "backcraft-upbit",
  "chrono",
- "flate2",
  "futures-util",
  "reqwest 0.12.28",
  "rmcp",
@@ -1903,7 +1931,6 @@ dependencies = [
  "sha2",
  "thiserror",
  "tokio",
- "tokio-tungstenite",
  "tokio-util",
  "toml",
  "tracing",

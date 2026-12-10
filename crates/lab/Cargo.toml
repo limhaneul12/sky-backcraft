@@ -17,9 +17,9 @@ backcraft-reporting = { workspace = true }
 backcraft-paper = { workspace = true }
 backcraft-upbit = { workspace = true }
 backcraft-storage = { workspace = true }
+backcraft-runtime = { workspace = true }
 chrono = { workspace = true }
 futures-util = { workspace = true }
-flate2 = { workspace = true }
 rusqlite = { workspace = true }
 reqwest = { workspace = true }
 rmcp = { workspace = true }
@@ -32,7 +32,6 @@ sha2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
-tokio-tungstenite = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 toml = { workspace = true }
@@ -44,6 +43,7 @@ backcraft-reporting = { workspace = true, features = ["test-support"] }
 backcraft-paper = { workspace = true, features = ["test-support"] }
 backcraft-upbit = { workspace = true, features = ["test-support"] }
 backcraft-storage = { workspace = true, features = ["test-support"] }
+backcraft-runtime = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [build-dependencies]

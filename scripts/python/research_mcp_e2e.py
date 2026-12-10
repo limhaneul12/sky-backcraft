@@ -31,6 +31,7 @@ SOURCE_CRATES = (
     "crates/backcraft-paper",
     "crates/backcraft-upbit",
     "crates/backcraft-storage",
+    "crates/backcraft-runtime",
 )
 
 

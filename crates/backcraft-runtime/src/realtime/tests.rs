@@ -939,7 +939,7 @@ async fn local_subscription_churn_spaces_actual_websocket_handshakes() -> Result
     let mut config = PublicMarketFeedConfig::loopback_fixture(&endpoint)?;
     config.handshake_min_spacing = Duration::from_millis(120);
     let (feed, runtime) = PublicMarketFeed::start(
-        UpbitClient::new(crate::identity::UPBIT_PUBLIC_USER_AGENT)?,
+        UpbitClient::new(crate::TEST_UPBIT_USER_AGENT)?,
         owner.handle(),
         config,
     )?;
@@ -1024,7 +1024,7 @@ async fn local_websocket_reconnects_pongs_and_joins_on_shutdown() -> Result<(), 
     let root = TestRoot::new("reconnect-heartbeat")?;
     let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.0.clone())?;
     let (feed, runtime) = PublicMarketFeed::start(
-        UpbitClient::new(crate::identity::UPBIT_PUBLIC_USER_AGENT)?,
+        UpbitClient::new(crate::TEST_UPBIT_USER_AGENT)?,
         owner.handle(),
         PublicMarketFeedConfig::loopback_fixture(&endpoint)?,
     )?;
@@ -1106,7 +1106,7 @@ async fn local_oversized_frame_invalidates_readiness_and_owned_task_stops() -> R
     let config =
         PublicMarketFeedConfig::loopback_fixture(&endpoint)?.with_max_message_bytes(128)?;
     let (feed, runtime) = PublicMarketFeed::start(
-        UpbitClient::new(crate::identity::UPBIT_PUBLIC_USER_AGENT)?,
+        UpbitClient::new(crate::TEST_UPBIT_USER_AGENT)?,
         owner.handle(),
         config,
     )?;
@@ -1732,7 +1732,7 @@ async fn cold_context_restores_consumer_and_source_watermark_without_marking_rea
         })
         .await?;
     let (feed, runtime) = PublicMarketFeed::start(
-        UpbitClient::new(crate::identity::UPBIT_PUBLIC_USER_AGENT)?,
+        UpbitClient::new(crate::TEST_UPBIT_USER_AGENT)?,
         owner.handle(),
         PublicMarketFeedConfig::loopback_fixture("ws://127.0.0.1:1/websocket/v1")?,
     )?;
@@ -1897,7 +1897,7 @@ async fn shared_consumers_keep_the_in_progress_recovery_target() -> Result<(), T
         })
         .await?;
     let (feed, runtime) = PublicMarketFeed::start(
-        UpbitClient::new(crate::identity::UPBIT_PUBLIC_USER_AGENT)?,
+        UpbitClient::new(crate::TEST_UPBIT_USER_AGENT)?,
         owner.handle(),
         PublicMarketFeedConfig::loopback_fixture("ws://127.0.0.1:1/websocket/v1")?,
     )?;
@@ -2108,7 +2108,7 @@ async fn confirmed_feed_refresh_uses_the_current_window_after_bootstrap_pages_ag
         })
         .await?;
     let (feed, runtime) = PublicMarketFeed::start(
-        UpbitClient::new(crate::identity::UPBIT_PUBLIC_USER_AGENT)?,
+        UpbitClient::new(crate::TEST_UPBIT_USER_AGENT)?,
         owner.handle(),
         PublicMarketFeedConfig::loopback_fixture("ws://127.0.0.1:1/websocket/v1")?,
     )?;
@@ -2204,7 +2204,7 @@ async fn cold_query_two_reuses_the_full_admitted_recovery_window() -> Result<(),
         .await?
         .ok_or("missing complete legacy source cursor")?;
     let (feed, runtime) = PublicMarketFeed::start(
-        UpbitClient::new(crate::identity::UPBIT_PUBLIC_USER_AGENT)?,
+        UpbitClient::new(crate::TEST_UPBIT_USER_AGENT)?,
         owner.handle(),
         PublicMarketFeedConfig::loopback_fixture("ws://127.0.0.1:1/websocket/v1")?,
     )?;
@@ -2354,7 +2354,7 @@ async fn cold_advanced_watermark_backfills_from_the_original_consumer_not_the_ne
         })
         .await?;
     let (feed, runtime) = PublicMarketFeed::start(
-        UpbitClient::new(crate::identity::UPBIT_PUBLIC_USER_AGENT)?,
+        UpbitClient::new(crate::TEST_UPBIT_USER_AGENT)?,
         owner.handle(),
         PublicMarketFeedConfig::loopback_fixture("ws://127.0.0.1:1/websocket/v1")?,
     )?;
@@ -2622,7 +2622,7 @@ async fn unbootstrapped_m1_paper_session_ignores_dormant_and_wedged_cursors_whil
         .await?;
 
     let (feed, runtime) = PublicMarketFeed::start(
-        UpbitClient::new(crate::identity::UPBIT_PUBLIC_USER_AGENT)?,
+        UpbitClient::new(crate::TEST_UPBIT_USER_AGENT)?,
         owner.handle(),
         PublicMarketFeedConfig::loopback_fixture("ws://127.0.0.1:1/websocket/v1")?,
     )?;

@@ -108,9 +108,9 @@ fn automation_mode_enabled(
     live_execution_policy: backcraft_upbit::upbit::execution::LiveExecutionPolicy,
 ) -> bool {
     match mode {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         AutomationSessionMode::Mock => true,
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         AutomationSessionMode::Mock => false,
         AutomationSessionMode::Live => live_execution_policy.is_enabled(),
     }
@@ -1383,7 +1383,7 @@ impl JobService {
                     ))
                 })
         };
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let (orders, strat_qty, user_qty, cancelled_count) = {
             let (mut orders, mut strat_qty, mut user_qty) = read_facts().await?;
             let mut cancelled_count = 0_u32;
@@ -1416,7 +1416,7 @@ impl JobService {
             }
             (orders, strat_qty, user_qty, cancelled_count)
         };
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let (orders, strat_qty, user_qty, cancelled_count) = {
             let _ = cancel_mock_orders;
             let (orders, strat_qty, user_qty) = read_facts().await?;
@@ -1460,7 +1460,7 @@ impl JobService {
         Ok(response)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     async fn cancel_resting_mock_orders(
         &self,
         response: &AutomationSessionCommandResponse,

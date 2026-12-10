@@ -369,7 +369,7 @@ pub(super) async fn paper_overview(State(state): State<DesktopApiState>) -> Resp
             market: RealtimeFeedStatus::unavailable(),
             private: RealtimeFeedStatus::unavailable(),
         },
-        crate::jobs::JobService::realtime_status,
+        backcraft_runtime::jobs::JobService::realtime_status,
     );
     let result = state
         .database

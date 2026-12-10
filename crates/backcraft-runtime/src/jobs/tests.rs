@@ -202,7 +202,7 @@ fn failed_execution_owner_closes_admission_and_is_joined() -> Result<(), Box<dyn
         .build()?;
     let jobs = runtime.block_on(JobRuntime::start(
         database.handle(),
-        UpbitClient::new(crate::identity::UPBIT_PUBLIC_USER_AGENT)?,
+        UpbitClient::new(crate::TEST_UPBIT_USER_AGENT)?,
         root.clone(),
         None,
     ))?;
@@ -753,7 +753,7 @@ fn status_self_heals_stale_active_when_running_attempts_is_zero()
     let result = runtime.block_on(async {
         let jobs = JobRuntime::start(
             database.clone(),
-            UpbitClient::new(crate::identity::UPBIT_PUBLIC_USER_AGENT)?,
+            UpbitClient::new(crate::TEST_UPBIT_USER_AGENT)?,
             root.clone(),
             None,
         )

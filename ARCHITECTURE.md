@@ -46,6 +46,20 @@ runtime tests (`storage::test_support`, the mock venue and seeding helpers,
 and the public `Store` connection) exist only under the `test-support`
 feature, which only dev-dependencies enable.
 
+`backcraft-runtime` (jobs and the coordinator, automation, the exchange
+control services, the public realtime feed, plan preparation and collection)
+depends on contracts, market, engine, research, reporting, paper, upbit and
+storage, and on nothing above it. Its `test-support` feature, again enabled
+only by dev-dependencies, keeps for the binary's tests what they saw while
+the runtime lived in `spot-lab`: MOCK automation mode, the durable mock
+venue and its seeding at start, no production public feed, the mock order
+cancellation at stop, the build-identity fallback and
+`LiveOrderControlService::for_tests`. Loopback
+feed fixtures and the other entry points only the runtime's own tests use
+stay `cfg(test)`. The binary's integration tests that spawn `spot-lab` run a
+copy built without these features (`cargo xtask test` passes it in
+`SPOT_LAB_E2E_BINARY`).
+
 ## Decisions
 
 **Storage stays one crate.** The stores are 41 `impl Store` blocks over one
@@ -106,6 +120,10 @@ calls: `ExchangeControlServices::new` (which builds the trading-control and
 live-order control services from an exchange service and its controllers)
 and the job runtime's start, which takes the risk controller. The services
 keep them in private fields, and no runtime item returns a controller. The
+service constructors that take a controller (`TradingControlService::production`
+and `production_with_policy`, `LiveOrderControlService::new`) are crate-private;
+tests above the runtime build a live-order service with
+`LiveOrderControlService::for_tests`, which exists only under `test-support`. The
 readiness controller never leaves the runtime: the job coordinator, which
 publishes and reads back the private baseline, receives it with the private
 event consumer.
@@ -245,7 +263,7 @@ behaviour. Every stage is accepted only if:
 | 3 | Merge the database owner into storage | done |
 | 4 | Move control services to the runtime; split planning and collection publish paths | done |
 | 5 | Relocate tests that would create dev-dependency cycles | done |
-| 6 | Extract market, engine, research, reporting, paper, upbit, storage, runtime, interface, one crate per step | in progress: market, engine, research, reporting, paper, upbit and storage done |
+| 6 | Extract market, engine, research, reporting, paper, upbit, storage, runtime, interface, one crate per step | in progress: market, engine, research, reporting, paper, upbit, storage and runtime done |
 | 7 | Rename the binary crate to `backcraft-cli` / `backcraft` | planned |
 
 Until stage 6 completes, the not-yet-extracted modules remain in `crates/lab`.
@@ -254,8 +272,10 @@ every other extracted crate is imported by its own name, so code that still
 names an old in-crate path such as `crate::upbit` stops compiling and must be
 repointed.
 
-One transitional alias remains inside an extracted crate:
+Two transitional aliases remain inside extracted crates:
 `backcraft-reporting` declares a private `use backcraft_contracts as contracts;`
 at its root so that the accounting verifier (`reporting/verify.rs`) moved
 byte-identical. The alias is removed when that file is next edited for the
-pending owner decision on the verifier.
+pending owner decision on the verifier. `backcraft-runtime` declares the same
+private alias so that its modules, including files with open work in flight,
+moved as renames; the alias goes when those paths are next repointed.

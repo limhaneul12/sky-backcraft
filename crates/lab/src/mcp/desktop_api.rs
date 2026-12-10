@@ -34,9 +34,10 @@ use serde::{Deserialize, Serialize};
 pub(super) struct DesktopApiState {
     pub(super) database: DatabaseHandle,
     pub(super) oauth: Option<OAuthState>,
-    pub(super) jobs: Option<crate::jobs::JobService>,
-    pub(super) trading_control: Option<crate::control_services::TradingControlService>,
-    pub(super) live_order_control: Option<crate::control_services::LiveOrderControlService>,
+    pub(super) jobs: Option<backcraft_runtime::jobs::JobService>,
+    pub(super) trading_control: Option<backcraft_runtime::control_services::TradingControlService>,
+    pub(super) live_order_control:
+        Option<backcraft_runtime::control_services::LiveOrderControlService>,
     #[expect(
         dead_code,
         reason = "retained in DesktopApiState for desktop runtime handlers"
@@ -105,12 +106,12 @@ pub fn router(database: DatabaseHandle, oauth: Option<OAuthState>) -> Router {
 pub fn router_with_runtime(
     database: DatabaseHandle,
     oauth: Option<OAuthState>,
-    jobs: crate::jobs::JobService,
+    jobs: backcraft_runtime::jobs::JobService,
     exchange: backcraft_upbit::upbit::UpbitExchangeService,
     controllers: &backcraft_upbit::upbit::ExchangeControllers,
 ) -> Router {
     let (trading_control, live_order_control) =
-        crate::control_services::ExchangeControlServices::new(
+        backcraft_runtime::control_services::ExchangeControlServices::new(
             database.with_priority_default(),
             &exchange,
             controllers,
@@ -283,7 +284,7 @@ async fn resource_delete(State(state): State<DesktopApiState>, body: Bytes) -> R
     };
     let kind = request.kind;
     let id = request.id;
-    let result = crate::control_services::DeletionService::new(state.database.clone())
+    let result = backcraft_runtime::control_services::DeletionService::new(state.database.clone())
         .delete_resource_directly(kind, id)
         .await;
     match result {

@@ -5,6 +5,9 @@
 //! original root and never constructs a private or trading client.
 
 use backcraft_market::market_data::UpbitClient;
+use backcraft_runtime::realtime::{
+    PublicMarketFeed, PublicMarketFeedConfig, PublicMarketSubscription,
+};
 use backcraft_storage::storage::owner::{DatabaseHandle, DatabaseOwner};
 use rust_decimal::Decimal;
 use spot_lab::contracts::{
@@ -12,7 +15,6 @@ use spot_lab::contracts::{
     PaperEventKind, PaperFreshness, PaperSessionEvent, PaperSessionId, PaperSessionMode,
     PaperSessionState, PaperVerificationStatus, ProbeCount, RawObjectRef, UtcTimestamp,
 };
-use spot_lab::realtime::{PublicMarketFeed, PublicMarketFeedConfig, PublicMarketSubscription};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::io;
@@ -463,7 +465,7 @@ fn is_transient_feed_error(error: &LabError) -> bool {
 async fn await_stable_connection(
     feed: &PublicMarketFeed,
     subscriptions: &[PublicMarketSubscription],
-) -> Result<spot_lab::realtime::PublicMarketFeedHealth, Box<dyn Error>> {
+) -> Result<backcraft_runtime::realtime::PublicMarketFeedHealth, Box<dyn Error>> {
     let started = Instant::now();
     let baseline = feed.health();
     let reconnects = baseline.status.reconnect_count;

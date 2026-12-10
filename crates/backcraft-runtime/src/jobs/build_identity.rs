@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 static INSTALLED: OnceLock<&'static BuildIdentity> = OnceLock::new();
 
 /// Identity used by tests that start the runtime without a binary.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 const TEST_BUILD_IDENTITY: BuildIdentity = BuildIdentity {
     git_revision: "unknown",
     source_sha256: "1111111111111111111111111111111111111111111111111111111111111111",
@@ -41,7 +41,7 @@ pub fn install_build_identity(identity: &'static BuildIdentity) -> Result<(), La
 /// # Errors
 /// Fails closed when the binary installed none.
 #[cfg_attr(
-    test,
+    any(test, feature = "test-support"),
     expect(
         clippy::unnecessary_wraps,
         reason = "only builds without the test identity can fail"
@@ -51,11 +51,11 @@ pub(crate) fn build_identity() -> Result<&'static BuildIdentity, LabError> {
     if let Some(identity) = INSTALLED.get() {
         return Ok(identity);
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         Ok(&TEST_BUILD_IDENTITY)
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     {
         Err(LabError::Internal(
             "the binary did not install its build identity before starting the job runtime".into(),

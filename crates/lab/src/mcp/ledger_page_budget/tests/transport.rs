@@ -78,9 +78,14 @@ async fn an_oversized_signals_page_is_cut_through_the_transport_and_resumes() {
 
     install_crypto_provider();
     let upbit = UpbitClient::synthetic_local("http://127.0.0.1:1").expect("upbit");
-    let jobs = crate::jobs::JobRuntime::start(owner.handle(), upbit.clone(), root.0.clone(), None)
-        .await
-        .expect("jobs");
+    let jobs = backcraft_runtime::jobs::JobRuntime::start(
+        owner.handle(),
+        upbit.clone(),
+        root.0.clone(),
+        None,
+    )
+    .await
+    .expect("jobs");
     let database = owner.handle();
     let jobs_service = jobs.service();
     let stop = CancellationToken::new();

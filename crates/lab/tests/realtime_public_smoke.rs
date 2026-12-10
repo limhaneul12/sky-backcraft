@@ -1,9 +1,11 @@
 //! Explicit public-provider smoke; ordinary CI remains hermetic.
 
 use backcraft_market::market_data::UpbitClient;
+use backcraft_runtime::realtime::{
+    PublicMarketFeed, PublicMarketFeedConfig, PublicMarketSubscription,
+};
 use backcraft_storage::storage::owner::DatabaseOwner;
 use spot_lab::contracts::{CandleInterval, LabError, MarketId, ProbeCount};
-use spot_lab::realtime::{PublicMarketFeed, PublicMarketFeedConfig, PublicMarketSubscription};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[test]

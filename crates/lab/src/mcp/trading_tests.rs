@@ -6,7 +6,6 @@ use crate::contracts::{
     CandleInterval, ContentHash, LabError, MarketId, PolicyId, PolicyRevisionId, PolicyRevisionRef,
     PolicyWrite, QuoteAmount, RequestId, UtcTimestamp,
 };
-use crate::jobs::JobRuntime;
 use crate::oauth::OAuthPermissions;
 use axum::body::Body;
 use axum::http::{Method, Request, Response, StatusCode, Uri, header};
@@ -14,6 +13,7 @@ use axum::middleware::{Next, from_fn};
 use axum::routing::any;
 use axum::{Router, extract::State};
 use backcraft_market::market_data::UpbitClient;
+use backcraft_runtime::jobs::JobRuntime;
 use backcraft_storage::storage::owner::DatabaseOwner;
 use backcraft_upbit::upbit::UpbitExchangeService;
 use backcraft_upbit::upbit::client::UpbitPrivateClient;
