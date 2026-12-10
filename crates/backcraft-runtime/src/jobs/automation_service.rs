@@ -1110,6 +1110,7 @@ impl JobService {
                 | LabError::RateLimited(_)
                 | LabError::TemporarilyBlocked(_)),
             ) => tracing::warn!(
+                target: crate::log_target::AUTOMATION_SERVICE,
                 event = "automation_account_read_order_readback_failed",
                 error = %error,
                 disposition = "READ_JUDGED_ONLY_PAST_THE_BOUND"
