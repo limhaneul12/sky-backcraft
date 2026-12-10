@@ -8,17 +8,22 @@ use super::OperatorApproval;
 use crate::contracts::LabError;
 use backcraft_storage::storage::owner::DatabaseHandle;
 use backcraft_upbit::upbit::control::{
-    ControlDecisionContext, ExchangeReadMode, PersistedControlSnapshot, TradingControlAction,
-    TradingControlDeniedCode, TradingControlOutcome, TradingControlReceipt, TradingControlRequest,
-    TradingControlState, TradingControlStatus,
+    ControlDecisionContext, EmergencyStopClearRequest, EmergencyStopClearResponse,
+    ExchangeReadMode, PersistedControlSnapshot, TradingControlAction, TradingControlDeniedCode,
+    TradingControlOutcome, TradingControlReceipt, TradingControlRequest, TradingControlState,
+    TradingControlStatus,
 };
 use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
-use backcraft_upbit::upbit::live_order_control::LiveOrderSendGate;
+use backcraft_upbit::upbit::live_order_control::{LiveOrderSendController, LiveOrderSendGate};
 use backcraft_upbit::upbit::risk::{RiskGuardController, SafetyLatchToken};
 use std::sync::Arc;
 
 const MAX_REQUEST_ID_BYTES: usize = 128;
 const MAX_APPROVAL_TOKEN_BYTES: usize = 512;
+const MAX_CLEAR_REASON_CHARS: usize = 512;
+/// What an emergency clear's receipt records as its approval: the service
+/// runs a clear only with an [`OperatorApproval`].
+const CLEAR_APPROVAL_MARKER: &str = "OPERATOR_APPROVAL";
 
 #[derive(Clone)]
 pub struct TradingControlService {
@@ -27,6 +32,8 @@ pub struct TradingControlService {
     exchange_read_mode: ExchangeReadMode,
     live_execution_policy: LiveExecutionPolicy,
     live_order_send_gate: Option<LiveOrderSendGate>,
+    /// Closes the send gate when an emergency clear turns sending OFF.
+    live_order_send_control: Option<Arc<LiveOrderSendController>>,
     trusted_approval_token: Option<String>,
 }
 
@@ -63,6 +70,7 @@ impl TradingControlService {
             exchange_read_mode,
             live_execution_policy,
             live_order_send_gate: None,
+            live_order_send_control: None,
             trusted_approval_token: None,
         }
     }
@@ -71,6 +79,17 @@ impl TradingControlService {
     #[must_use]
     pub fn with_live_order_send_gate(mut self, gate: LiveOrderSendGate) -> Self {
         self.live_order_send_gate = Some(gate);
+        self
+    }
+
+    /// Let an emergency clear close the send gate it turns OFF. Production
+    /// passes the controller only through `ExchangeControlServices::new`.
+    #[must_use]
+    pub(crate) fn with_live_order_send_control(
+        mut self,
+        controller: Arc<LiveOrderSendController>,
+    ) -> Self {
+        self.live_order_send_control = Some(controller);
         self
     }
 
@@ -87,6 +106,7 @@ impl TradingControlService {
             exchange_read_mode: ExchangeReadMode::Mock,
             live_execution_policy: LiveExecutionPolicy::OperatorEnabled,
             live_order_send_gate: None,
+            live_order_send_control: None,
             trusted_approval_token: Some(trusted_approval_token),
         }
     }
@@ -178,6 +198,102 @@ impl TradingControlService {
     ) -> Result<TradingControlStatus, LabError> {
         self.execute_with_operator_approval_source(request, ControlApprovalSource::Operator)
             .await
+    }
+
+    /// Clear a latched emergency stop under an operator approval, which only
+    /// the interface's verifier can issue (see [`OperatorApprovalIssuer`]).
+    /// The interface wires this on the desktop exposure only, never for an
+    /// OAuth grant.
+    ///
+    /// [`OperatorApprovalIssuer`]: super::OperatorApprovalIssuer
+    ///
+    /// One storage transaction clears the latch, leaves trading control PAUSED
+    /// (never RUNNING) with order admission blocked, turns live order sending
+    /// OFF and records the receipt with `reason` and a fixed operator-approval
+    /// marker; sessions are not moved. Nothing trades again until the operator resumes
+    /// trading control and enables sending, each separately.
+    ///
+    /// Storage is the authority. The process risk latch stays set until the
+    /// commit is read back, and the send gate is closed before that, so no
+    /// order can pass in between; after a crash between the two, start-up
+    /// restores the latch from storage (`synchronize_from_storage`) and the
+    /// send gate starts closed.
+    ///
+    /// # Errors
+    /// Classified refusals: `TRADING_CONTROL_SEQUENCE_CONFLICT`,
+    /// `EMERGENCY_NOT_LATCHED` and
+    /// `OPEN_OR_RESERVED_ORDERS` (an own order unresolved in the ledger, an
+    /// active reservation or a pending order intent). Malformed requests,
+    /// a request id reused for another clear, and storage failures.
+    pub async fn clear_emergency_stop(
+        &self,
+        request: EmergencyStopClearRequest,
+        _approval: OperatorApproval,
+    ) -> Result<EmergencyStopClearResponse, LabError> {
+        validate_clear_request(&request)?;
+        // Serialize with live-order enable and disable, so no enable lands
+        // between the durable OFF and the gate close below.
+        let _transition = match &self.live_order_send_control {
+            Some(control) => Some(control.lock_transition().await),
+            None => None,
+        };
+        let revision = self.risk_control.guard().control_revision();
+        let EmergencyStopClearRequest {
+            request_id,
+            expected_sequence,
+            reason,
+        } = request;
+        let observed_at_utc = chrono::Utc::now().to_rfc3339();
+        let durable_request_id = request_id.clone();
+        let outcome = match self
+            .database
+            .call("clear_emergency_latch", move |store| {
+                store.clear_emergency_latch(
+                    &request_id,
+                    expected_sequence,
+                    &reason,
+                    CLEAR_APPROVAL_MARKER,
+                    &observed_at_utc,
+                )
+            })
+            .await
+        {
+            Ok(outcome) => outcome,
+            Err(error @ LabError::OutcomeUnknown(_)) => {
+                // The clear may have committed; sending must not stay open.
+                self.close_live_order_sending();
+                match self
+                    .database
+                    .call("reconcile_emergency_clear", move |store| {
+                        store.emergency_clear_receipt(&durable_request_id)
+                    })
+                    .await
+                {
+                    Ok(Some(outcome)) => outcome,
+                    Ok(None) | Err(_) => return Err(error),
+                }
+            }
+            Err(error) => return Err(error),
+        };
+        // A replay must not close a gate the operator opened after the clear.
+        if !outcome.replayed {
+            self.close_live_order_sending();
+        }
+        let snapshot = self
+            .authoritative_snapshot(outcome.snapshot, revision, None)
+            .await?;
+        Ok(EmergencyStopClearResponse {
+            status: self.project(&snapshot, None, None, chrono::Utc::now().to_rfc3339()),
+            receipt: outcome.receipt,
+            replayed: outcome.replayed,
+        })
+    }
+
+    fn close_live_order_sending(&self) {
+        if let Some(control) = &self.live_order_send_control {
+            // Every failure of `close` leaves the gate closed as well.
+            let _closed_generation = control.close();
+        }
     }
 
     async fn execute_with_operator_approval_source(
@@ -380,6 +496,35 @@ impl TradingControlService {
     }
 }
 
+fn validate_clear_request(request: &EmergencyStopClearRequest) -> Result<(), LabError> {
+    validate_request_id(&request.request_id)?;
+    if i64::try_from(request.expected_sequence).is_err() {
+        return Err(LabError::InvalidConfig(
+            "expected_sequence exceeds SQLite integer capacity".into(),
+        ));
+    }
+    if request.reason.trim().is_empty() || request.reason.chars().count() > MAX_CLEAR_REASON_CHARS {
+        return Err(LabError::InvalidConfig(
+            "an emergency clear requires a stated reason of 1..=512 characters".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_request_id(request_id: &str) -> Result<(), LabError> {
+    if request_id.is_empty()
+        || request_id.len() > MAX_REQUEST_ID_BYTES
+        || !request_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
+    {
+        return Err(LabError::InvalidConfig(
+            "trading control request_id must be 1..=128 ASCII identity characters".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn validate_request(request: &TradingControlRequest) -> Result<(), LabError> {
     if !request.action.is_mutation() {
         if request.request_id.is_some()
@@ -395,16 +540,7 @@ fn validate_request(request: &TradingControlRequest) -> Result<(), LabError> {
     let request_id = request.request_id.as_deref().ok_or_else(|| {
         LabError::InvalidConfig("trading control mutation requires request_id".into())
     })?;
-    if request_id.is_empty()
-        || request_id.len() > MAX_REQUEST_ID_BYTES
-        || !request_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
-    {
-        return Err(LabError::InvalidConfig(
-            "trading control request_id must be 1..=128 ASCII identity characters".into(),
-        ));
-    }
+    validate_request_id(request_id)?;
     if request.expected_sequence.is_none() {
         return Err(LabError::InvalidConfig(
             "trading control mutation requires expected_sequence".into(),

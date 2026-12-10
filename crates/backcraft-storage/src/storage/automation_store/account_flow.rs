@@ -1,10 +1,19 @@
-//! Operator acknowledgements of external KRW cash flows on a LIVE account.
+//! Operator acknowledgements of external flows on a LIVE account.
 //!
-//! A deposit or withdrawal makes the account read diverge from the activation
-//! reference plus durable fills and fees, which fences every LIVE session on
-//! the account. The operator can explain exactly that KRW difference. The
-//! activation reference row is never rewritten: the ledger check and the
-//! activation loss guard add the append-only acknowledgements to it.
+//! A deposit or withdrawal, or a coin bought, sold or moved outside the app,
+//! makes the account read diverge from the activation reference plus durable
+//! fills and fees, which fences every LIVE session on the account. The
+//! operator can explain exactly that difference. The activation reference row
+//! is never rewritten: the ledger check and the activation loss guard add the
+//! append-only acknowledgements to it.
+//!
+//! Attribution per asset: the ledger expects the activation reference plus
+//! every own fill plus acknowledged flows. The sessions' part of an asset is
+//! their net own fills in its KRW market (a session keeps it after it stops);
+//! the rest is the user's own. An acknowledged non-KRW difference moves only
+//! the user's own part, so it is accepted only while the exchange still holds
+//! at least the sessions' part. Its value at the finalized mark moves the
+//! activation loss reference, as a KRW flow does.
 //!
 //! Applicability follows recording order: an acknowledgement belongs to the
 //! account read it was computed from (`snapshot_sequence`) and to every read
@@ -18,32 +27,41 @@ use super::{
     LiveExecutionPolicy, RequestId, Store, StoredLiveActivationReference, Transaction,
     UpbitAccountBalance, UtcTimestamp, account_has_nonterminal_orders,
     compare_account_balance_ledger, from_sql_u64, insert_account_snapshot, insert_event,
-    insert_request, is_terminal_automation_rejection, load_live_activation_reference,
-    load_view_with_policy, next_event_sequence, params, parse_state,
-    reject_reserved_orders_for_session, request_action, request_digest, settle_account_snapshot,
-    sql_error, to_sql_u64,
+    insert_request, is_terminal_automation_rejection, latest_account_market_mark_with_time,
+    load_live_activation_reference, load_view_with_policy, next_event_sequence, params,
+    parse_state, reject_reserved_orders_for_session, request_action, request_digest,
+    settle_account_snapshot, sql_error, to_sql_u64,
 };
 use backcraft_contracts::{
-    ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION, AutomationAccountFlowAcknowledgementView,
-    AutomationAccountFlowAffectedSession, AutomationAccountFlowSessionPreview,
+    ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION, AutomationAccountAssetDelta,
+    AutomationAccountFlowAcknowledgementView, AutomationAccountFlowAffectedSession,
+    AutomationAccountFlowSessionPreview, AutomationAcknowledgedAssetFlow,
     AutomationExternalAccountFlowProjection, AutomationRequestReadbackState, AutomationSessionId,
-    AutomationUnexplainedAccountFlow, MarketId, QuoteAmount, RefusalReasonCode, SignedAmount,
+    AutomationUnexplainedAccountFlow, CandleObservation, MarketId, QuoteAmount, RefusalReasonCode,
+    SignedAmount,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-/// The only currency whose external flow can be acknowledged.
+/// The cash currency; every other currency is an asset with a market mark.
 const ACKNOWLEDGEABLE_CURRENCY: &str = "KRW";
 const ACKNOWLEDGED_EVENT_REASON: &str = "EXTERNAL_ACCOUNT_FLOW_ACKNOWLEDGED";
 const PAUSED_EVENT_REASON: &str = "ACCOUNT_FLOW_ACKNOWLEDGED_EXPLICIT_RESUME_REQUIRED";
 
-/// Acknowledged KRW flows that apply to one account read.
+/// Acknowledged flows that apply to one account read.
 pub(super) struct AcknowledgedAccountFlow {
-    /// Net flow: deposits minus withdrawals.
+    /// Net KRW cash flow, which the ledger adds to the KRW baseline.
     pub(super) total_krw: Decimal,
-    /// Sum of positive flows.
+    /// Net acknowledged quantity per non-KRW currency, which the ledger adds
+    /// to the user's own baseline of that asset.
+    pub(super) asset_quantities: BTreeMap<String, Decimal>,
+    /// Net flow in KRW, cash at par and coins at their acknowledgement mark:
+    /// what moves the activation loss reference.
+    pub(super) reference_adjustment_krw: Decimal,
+    /// Sum of positive flows in KRW.
     pub(super) deposits_krw: Decimal,
-    /// Magnitude of the sum of negative flows.
+    /// Magnitude of the sum of negative flows in KRW.
     pub(super) withdrawals_krw: Decimal,
+    /// Acknowledgements (request ids), not rows.
     pub(super) count: u32,
 }
 
@@ -56,16 +74,29 @@ pub(super) fn acknowledged_account_flow(
     cap: i64,
 ) -> Result<AcknowledgedAccountFlow, LabError> {
     let through = through_snapshot.map(to_sql_u64).transpose()?;
+    // (request id, currency, quantity, KRW value); a KRW row's value is its amount.
     let rows = connection
         .prepare(
-            "SELECT amount_krw FROM automation_account_flow_acknowledgements \
+            "SELECT request_id,'KRW',amount_krw,amount_krw,snapshot_sequence \
+             FROM automation_account_flow_acknowledgements \
              WHERE account_identity=?1 AND (?2 IS NULL OR snapshot_sequence<=?2) \
-             ORDER BY snapshot_sequence LIMIT ?3",
+             UNION ALL \
+             SELECT request_id,currency,quantity,value_krw,snapshot_sequence \
+             FROM automation_account_asset_flow_acknowledgements \
+             WHERE account_identity=?1 AND (?2 IS NULL OR snapshot_sequence<=?2) \
+             ORDER BY 5,2 LIMIT ?3",
         )
         .map_err(sql_error)?
         .query_map(
             params![account_identity, through, cap.saturating_add(1)],
-            |row| row.get::<_, String>(0),
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            },
         )
         .map_err(sql_error)?
         .collect::<Result<Vec<_>, _>>()
@@ -75,32 +106,46 @@ pub(super) fn acknowledged_account_flow(
             "account review acknowledged-flow budget exceeded".into(),
         ));
     }
+    let overflow =
+        || LabError::DataCorrupt("acknowledged account flows exceed decimal capacity".into());
+    let parse = |raw: &str| {
+        Decimal::from_str_exact(raw).map_err(|error| {
+            LabError::DataCorrupt(format!("invalid acknowledged account flow: {error}"))
+        })
+    };
+    let mut total_krw = Decimal::ZERO;
+    let mut asset_quantities = BTreeMap::<String, Decimal>::new();
     let mut deposits = Decimal::ZERO;
     let mut withdrawals = Decimal::ZERO;
-    for raw in &rows {
-        let amount = Decimal::from_str_exact(raw).map_err(|error| {
-            LabError::DataCorrupt(format!("invalid acknowledged account flow: {error}"))
-        })?;
-        if amount.is_zero() {
+    let mut requests = BTreeSet::new();
+    for (request_id, currency, raw_quantity, raw_value) in &rows {
+        let quantity = parse(raw_quantity)?;
+        let value = parse(raw_value)?;
+        if quantity.is_zero() {
             return Err(LabError::DataCorrupt(
                 "acknowledged account flow is zero".into(),
             ));
         }
-        let overflow =
-            || LabError::DataCorrupt("acknowledged account flows exceed decimal capacity".into());
-        if amount.is_sign_positive() {
-            deposits = deposits.checked_add(amount).ok_or_else(overflow)?;
+        if currency == ACKNOWLEDGEABLE_CURRENCY {
+            total_krw = total_krw.checked_add(quantity).ok_or_else(overflow)?;
         } else {
-            withdrawals = withdrawals.checked_sub(amount).ok_or_else(overflow)?;
+            let held = asset_quantities.entry(currency.clone()).or_default();
+            *held = held.checked_add(quantity).ok_or_else(overflow)?;
         }
+        if value.is_sign_positive() {
+            deposits = deposits.checked_add(value).ok_or_else(overflow)?;
+        } else {
+            withdrawals = withdrawals.checked_sub(value).ok_or_else(overflow)?;
+        }
+        requests.insert(request_id.as_str());
     }
-    let total = deposits.checked_sub(withdrawals).ok_or_else(|| {
-        LabError::DataCorrupt("acknowledged account flows exceed decimal capacity".into())
-    })?;
-    let count = u32::try_from(rows.len())
+    let reference_adjustment_krw = deposits.checked_sub(withdrawals).ok_or_else(overflow)?;
+    let count = u32::try_from(requests.len())
         .map_err(|_| LabError::ResourceLimit("acknowledged account flow count overflow".into()))?;
     Ok(AcknowledgedAccountFlow {
-        total_krw: total,
+        total_krw,
+        asset_quantities,
+        reference_adjustment_krw,
         deposits_krw: deposits,
         withdrawals_krw: withdrawals,
         count,
@@ -145,23 +190,130 @@ fn reference_is_verified(reference: Option<&StoredLiveActivationReference>) -> b
     })
 }
 
+/// The account's own-fill position in `currency`: the net of every session's
+/// fills in that asset's KRW market, and each session holding a positive part.
+/// A session keeps its fills, and so its claim, after it stops.
+fn session_positions(
+    connection: &Connection,
+    account_identity: &str,
+    currency: &str,
+) -> Result<(Decimal, Vec<(String, Decimal)>), LabError> {
+    let rows = connection
+        .prepare(
+            "SELECT o.session_id,f.side,f.volume FROM automation_fills f \
+             JOIN automation_orders o USING(client_identifier) \
+             WHERE o.account_identity=?1 AND f.market=?2 ORDER BY o.session_id",
+        )
+        .map_err(sql_error)?
+        .query_map(
+            params![account_identity, format!("KRW-{currency}")],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .map_err(sql_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(sql_error)?;
+    let overflow = || LabError::DataCorrupt("session position exceeds decimal capacity".into());
+    let mut positions = BTreeMap::<String, Decimal>::new();
+    for (session, side, raw_volume) in rows {
+        let volume = Decimal::from_str_exact(&raw_volume)
+            .map_err(|error| LabError::DataCorrupt(format!("invalid fill volume: {error}")))?;
+        let position = positions.entry(session).or_default();
+        *position = match side.as_str() {
+            "BID" => position.checked_add(volume),
+            "ASK" => position.checked_sub(volume),
+            _ => return Err(LabError::DataCorrupt("unknown persisted fill side".into())),
+        }
+        .ok_or_else(overflow)?;
+    }
+    let total = positions
+        .values()
+        .try_fold(Decimal::ZERO, |total, position| {
+            total.checked_add(*position)
+        })
+        .ok_or_else(overflow)?;
+    let holders = positions
+        .into_iter()
+        .filter(|(_, position)| *position > Decimal::ZERO)
+        .collect();
+    Ok((total, holders))
+}
+
+/// The finalized mark that values an acknowledged asset, if a fresh one exists.
+fn asset_mark(
+    connection: &Connection,
+    account_identity: &str,
+    currency: &str,
+    now: UtcTimestamp,
+    max_age_seconds: u32,
+) -> Result<Option<CandleObservation>, LabError> {
+    let Ok(market) = MarketId::parse_upbit(&format!("KRW-{currency}")) else {
+        return Ok(None);
+    };
+    match latest_account_market_mark_with_time(
+        connection,
+        account_identity,
+        &market,
+        now,
+        max_age_seconds,
+    ) {
+        Ok(observation) => Ok(Some(observation)),
+        Err(LabError::BlockedEvidence(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Every differing non-KRW currency with its observed-minus-expected total.
+fn asset_deltas(
+    comparison: &AccountLedgerComparison,
+) -> Result<Vec<AutomationAccountAssetDelta>, LabError> {
+    comparison
+        .differing_currencies()
+        .into_iter()
+        .filter(|currency| currency != ACKNOWLEDGEABLE_CURRENCY)
+        .map(|currency| {
+            let delta = SignedAmount::new(comparison.difference(&currency)?)?;
+            Ok(AutomationAccountAssetDelta { currency, delta })
+        })
+        .collect()
+}
+
 /// Reasons the current divergence cannot be acknowledged, in a stable order.
 fn acknowledgement_block_reasons(
     connection: &Connection,
     account_identity: &str,
     reference: Option<&StoredLiveActivationReference>,
     comparison: &AccountLedgerComparison,
+    observed_at: UtcTimestamp,
 ) -> Result<Vec<String>, LabError> {
     let mut reasons = Vec::new();
-    if comparison
-        .differing_currencies()
-        .iter()
-        .any(|currency| currency != ACKNOWLEDGEABLE_CURRENCY)
-    {
-        reasons.push("NON_KRW_CURRENCY_DIFFERS".to_owned());
+    let mut shortfall = false;
+    let mut unpriced = false;
+    for asset in asset_deltas(comparison)? {
+        let (_, observed) = comparison.totals(&asset.currency);
+        let (claimed, _) = session_positions(connection, account_identity, &asset.currency)?;
+        shortfall |= observed < claimed;
+        if let Some(reference) = reference {
+            unpriced |= asset_mark(
+                connection,
+                account_identity,
+                &asset.currency,
+                observed_at,
+                reference.view.reference_max_feed_age_seconds,
+            )?
+            .is_none();
+        }
     }
-    if comparison.difference(ACKNOWLEDGEABLE_CURRENCY)?.is_zero() {
-        reasons.push("NO_KRW_DIFFERENCE".to_owned());
+    if shortfall {
+        reasons.push("NON_KRW_POSITION_SHORTFALL".to_owned());
+    }
+    if unpriced {
+        reasons.push("ASSET_MARK_UNAVAILABLE".to_owned());
     }
     if account_has_nonterminal_orders(connection, account_identity)?
         || has_active_reservations(connection, account_identity)?
@@ -260,7 +412,7 @@ pub(super) fn external_account_flow_projection(
             .map(|equity| {
                 equity
                     .get()
-                    .checked_add(acknowledged.total_krw)
+                    .checked_add(acknowledged.reference_adjustment_krw)
                     .ok_or_else(|| {
                         LabError::AccountingInvariant(
                             "adjusted activation reference exceeds Decimal".into(),
@@ -293,12 +445,14 @@ pub(super) fn external_account_flow_projection(
             account_identity,
             Some(reference),
             comparison,
+            read.observed_at,
         )?;
         unexplained = Some(AutomationUnexplainedAccountFlow {
             snapshot_sequence: read.snapshot_sequence,
             observed_at_utc: read.observed_at,
             differing_currencies,
             delta_krw,
+            asset_deltas: asset_deltas(comparison)?,
             acknowledgeable: blocked_reasons.is_empty(),
             blocked_reasons,
             affected_sessions: Some(acknowledgement_session_preview(
@@ -309,7 +463,7 @@ pub(super) fn external_account_flow_projection(
         });
     }
     Ok(AutomationExternalAccountFlowProjection {
-        acknowledged_flow_krw: SignedAmount::new(acknowledged.total_krw)?,
+        acknowledged_flow_krw: SignedAmount::new(acknowledged.reference_adjustment_krw)?,
         acknowledged_deposits_krw: QuoteAmount::new(acknowledged.deposits_krw)?,
         acknowledged_withdrawals_krw: QuoteAmount::new(acknowledged.withdrawals_krw)?,
         acknowledgement_count: acknowledged.count,
@@ -366,6 +520,8 @@ struct AcknowledgementRequest<'a> {
     session_id: &'a AutomationSessionId,
     expected_sequence: u64,
     expected_delta_krw: Decimal,
+    /// The named non-KRW differences, by currency.
+    expected_asset_deltas: BTreeMap<&'a str, Decimal>,
 }
 
 impl Store {
@@ -438,6 +594,7 @@ impl Store {
             expected_sequence,
             expected_delta_krw,
             confirmation,
+            expected_asset_deltas,
         } = write
         else {
             return Err(LabError::Internal(
@@ -452,11 +609,28 @@ impl Store {
                 )),
             );
         }
+        let mut named_assets = BTreeMap::new();
+        for asset in expected_asset_deltas {
+            if asset.currency.is_empty()
+                || asset.currency == ACKNOWLEDGEABLE_CURRENCY
+                || asset.delta.get().is_zero()
+                || named_assets
+                    .insert(asset.currency.as_str(), asset.delta.get())
+                    .is_some()
+            {
+                return Err(LabError::InvalidConfig(
+                    "expected_asset_deltas names each non-KRW currency once with a non-zero \
+                     delta"
+                        .into(),
+                ));
+            }
+        }
         let request = AcknowledgementRequest {
             request_id,
             session_id,
             expected_sequence: *expected_sequence,
             expected_delta_krw: expected_delta_krw.get(),
+            expected_asset_deltas: named_assets,
         };
         let transaction = self.connection.transaction().map_err(sql_error)?;
         let response = acknowledge_in_transaction(
@@ -559,22 +733,21 @@ fn acknowledge_in_transaction(
     let comparison =
         compare_account_balance_ledger(transaction, account_identity, now, balances, None)?;
     let differing = comparison.differing_currencies();
-    if differing
-        .iter()
-        .any(|currency| currency != ACKNOWLEDGEABLE_CURRENCY)
-    {
+    if differing.is_empty() {
+        return Err(RefusalReasonCode::NoKrwDifference
+            .conflict("the fresh account read reconciles; nothing to acknowledge"));
+    }
+    let assets = asset_deltas(&comparison)?;
+    if request.expected_asset_deltas.is_empty() && !assets.is_empty() {
         return Err(
             RefusalReasonCode::NonKrwCurrencyDiffers.conflict(format_args!(
-                "only a KRW flow can be acknowledged; differing currencies: {}",
+                "name every differing non-KRW currency in expected_asset_deltas; differing \
+                 currencies: {}",
                 differing.join(",")
             )),
         );
     }
     let computed = comparison.difference(ACKNOWLEDGEABLE_CURRENCY)?;
-    if computed.is_zero() {
-        return Err(RefusalReasonCode::NoKrwDifference
-            .conflict("the fresh account read reconciles; nothing to acknowledge"));
-    }
     if computed != request.expected_delta_krw {
         return Err(
             RefusalReasonCode::AccountFlowDeltaMismatch.conflict(format_args!(
@@ -583,6 +756,74 @@ fn acknowledge_in_transaction(
                 request.expected_delta_krw
             )),
         );
+    }
+    let observed_assets = assets
+        .iter()
+        .map(|asset| (asset.currency.as_str(), asset.delta.get()))
+        .collect::<BTreeMap<_, _>>();
+    if observed_assets != request.expected_asset_deltas {
+        return Err(
+            RefusalReasonCode::AccountFlowDeltaMismatch.conflict(format_args!(
+                "expected_asset_deltas {:?} do not equal the computed unexplained differences \
+                 {observed_assets:?}",
+                request.expected_asset_deltas
+            )),
+        );
+    }
+    let max_mark_age = reference
+        .as_ref()
+        .map_or(0, |reference| reference.view.reference_max_feed_age_seconds);
+    let mut asset_flows = Vec::with_capacity(assets.len());
+    let mut marks = Vec::with_capacity(assets.len());
+    for asset in &assets {
+        // The exchange must still cover every session's ledger position: the
+        // difference is the user's own, never a session's.
+        let (_, observed) = comparison.totals(&asset.currency);
+        let (claimed, holders) = session_positions(transaction, account_identity, &asset.currency)?;
+        if observed < claimed {
+            let sessions = holders
+                .iter()
+                .map(|(session, position)| format!("{session}={position}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            return Err(
+                RefusalReasonCode::NonKrwPositionShortfall.conflict(format_args!(
+                    "the exchange holds {observed} {currency}, {shortfall} less than the \
+                     sessions' ledger positions {claimed} ({sessions}); stop those sessions' \
+                     positions before acknowledging",
+                    currency = asset.currency,
+                    shortfall = claimed - observed,
+                )),
+            );
+        }
+        let mark = asset_mark(
+            transaction,
+            account_identity,
+            &asset.currency,
+            now,
+            max_mark_age,
+        )?
+        .ok_or_else(|| {
+            RefusalReasonCode::AssetMarkUnavailable.blocked(format_args!(
+                "no fresh finalized KRW-{} mark values the acknowledged quantity",
+                asset.currency
+            ))
+        })?;
+        let mark_price = mark.candle.close;
+        let value = asset
+            .delta
+            .get()
+            .checked_mul(mark_price.get())
+            .ok_or_else(|| {
+                LabError::AccountingInvariant("acknowledged asset value exceeds Decimal".into())
+            })?;
+        asset_flows.push(AutomationAcknowledgedAssetFlow {
+            currency: asset.currency.clone(),
+            quantity: asset.delta,
+            mark_price_krw: mark_price,
+            value_krw: SignedAmount::new(value)?,
+        });
+        marks.push(mark.id);
     }
 
     let control_sequence: i64 = transaction
@@ -601,26 +842,53 @@ fn acknowledge_in_transaction(
         snapshot_sequence: recorded.sequence,
         control_sequence: from_sql_u64(control_sequence)?,
         acknowledged_at_utc: now,
+        asset_flows,
         affected_sessions: Vec::new(),
     };
-    transaction
-        .execute(
-            "INSERT INTO automation_account_flow_acknowledgements(\
-                 request_id,account_identity,session_id,currency,amount_krw,snapshot_sequence,\
-                 control_sequence,acknowledged_at_utc\
-             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-            params![
-                acknowledgement.request_id.as_str(),
-                account_identity,
-                session_id.as_str(),
-                ACKNOWLEDGEABLE_CURRENCY,
-                computed.to_string(),
-                to_sql_u64(recorded.sequence)?,
-                control_sequence,
-                now.to_rfc3339(),
-            ],
-        )
-        .map_err(sql_error)?;
+    if !computed.is_zero() {
+        transaction
+            .execute(
+                "INSERT INTO automation_account_flow_acknowledgements(\
+                     request_id,account_identity,session_id,currency,amount_krw,\
+                     snapshot_sequence,control_sequence,acknowledged_at_utc\
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![
+                    acknowledgement.request_id.as_str(),
+                    account_identity,
+                    session_id.as_str(),
+                    ACKNOWLEDGEABLE_CURRENCY,
+                    computed.to_string(),
+                    to_sql_u64(recorded.sequence)?,
+                    control_sequence,
+                    now.to_rfc3339(),
+                ],
+            )
+            .map_err(sql_error)?;
+    }
+    for (flow, mark_id) in acknowledgement.asset_flows.iter().zip(&marks) {
+        transaction
+            .execute(
+                "INSERT INTO automation_account_asset_flow_acknowledgements(\
+                     request_id,currency,account_identity,session_id,quantity,mark_price_krw,\
+                     mark_observation_id,value_krw,snapshot_sequence,control_sequence,\
+                     acknowledged_at_utc\
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                params![
+                    acknowledgement.request_id.as_str(),
+                    flow.currency,
+                    account_identity,
+                    session_id.as_str(),
+                    flow.quantity.get().to_string(),
+                    flow.mark_price_krw.get().to_string(),
+                    mark_id.as_str(),
+                    flow.value_krw.get().to_string(),
+                    to_sql_u64(recorded.sequence)?,
+                    control_sequence,
+                    now.to_rfc3339(),
+                ],
+            )
+            .map_err(sql_error)?;
+    }
 
     let next_sequence = view
         .sequence
@@ -647,6 +915,7 @@ fn acknowledge_in_transaction(
         request,
         account_identity,
         computed,
+        &acknowledgement.asset_flows,
         recorded.sequence,
         now,
     )?;
@@ -716,6 +985,7 @@ fn record_acknowledgement_on_sessions(
     request: &AcknowledgementRequest<'_>,
     account_identity: &str,
     amount_krw: Decimal,
+    asset_flows: &[AutomationAcknowledgedAssetFlow],
     snapshot_sequence: u64,
     now: UtcTimestamp,
 ) -> Result<Vec<AcknowledgedSession>, LabError> {
@@ -765,20 +1035,24 @@ fn record_acknowledgement_on_sessions(
                     .conflict("automation session changed while recording an acknowledged flow"));
             }
         }
+        let mut detail = serde_json::json!({
+            "reason": ACKNOWLEDGED_EVENT_REASON,
+            "request_id": request.request_id.as_str(),
+            "acknowledging_session_id": request.session_id.as_str(),
+            "currency": ACKNOWLEDGEABLE_CURRENCY,
+            "amount_krw": amount_krw.to_string(),
+            "snapshot_sequence": snapshot_sequence,
+        });
+        if !asset_flows.is_empty() {
+            detail["asset_flows"] = serde_json::to_value(asset_flows)?;
+        }
         insert_event(
             transaction,
             &affected_id,
             next_event_sequence(transaction, &affected_id)?,
             AutomationEventKind::BaselineRecorded,
             now,
-            serde_json::json!({
-                "reason": ACKNOWLEDGED_EVENT_REASON,
-                "request_id": request.request_id.as_str(),
-                "acknowledging_session_id": request.session_id.as_str(),
-                "currency": ACKNOWLEDGEABLE_CURRENCY,
-                "amount_krw": amount_krw.to_string(),
-                "snapshot_sequence": snapshot_sequence,
-            }),
+            detail,
         )?;
         sessions.push(AcknowledgedSession {
             session_id: affected_id,

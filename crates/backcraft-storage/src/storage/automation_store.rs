@@ -7654,7 +7654,7 @@ fn load_account_risk_projection(
         live_ledger.as_mut(),
         acknowledged_flow
             .as_ref()
-            .map_or(Decimal::ZERO, |flow| flow.total_krw),
+            .map_or(Decimal::ZERO, |flow| flow.reference_adjustment_krw),
         balance_freshness,
         feed_freshness,
         &balances,
@@ -7962,6 +7962,8 @@ fn account_read_not_comparable(
              OR EXISTS(SELECT 1 FROM automation_live_activation_references \
                WHERE account_identity=?1 AND unixepoch(created_at_utc)>=?2) \
              OR EXISTS(SELECT 1 FROM automation_account_flow_acknowledgements \
+               WHERE account_identity=?1 AND unixepoch(acknowledged_at_utc)>=?2) \
+             OR EXISTS(SELECT 1 FROM automation_account_asset_flow_acknowledgements \
                WHERE account_identity=?1 AND unixepoch(acknowledged_at_utc)>=?2)",
             params![account, requested_second],
             |row| row.get(0),
@@ -8686,17 +8688,37 @@ fn compare_account_balance_ledger(
     // second precision and can tie, recording order cannot.
     let acknowledged = if baseline_kind == "activation" {
         let through = historical.map(|read| read.snapshot_sequence);
-        account_flow::acknowledged_account_flow(connection, account_identity, through, cap)?
-            .total_krw
+        Some(account_flow::acknowledged_account_flow(
+            connection,
+            account_identity,
+            through,
+            cap,
+        )?)
     } else {
-        Decimal::ZERO
+        None
     };
     expected.insert(
         "KRW".into(),
-        quote.checked_add(acknowledged).ok_or_else(|| {
-            LabError::DataCorrupt("expected account quote balance overflow after flows".into())
-        })?,
+        quote
+            .checked_add(
+                acknowledged
+                    .as_ref()
+                    .map_or(Decimal::ZERO, |flow| flow.total_krw),
+            )
+            .ok_or_else(|| {
+                LabError::DataCorrupt("expected account quote balance overflow after flows".into())
+            })?,
     );
+    // Acknowledged non-KRW flows move the user's own baseline of each asset.
+    for (currency, quantity) in acknowledged
+        .map(|flow| flow.asset_quantities)
+        .unwrap_or_default()
+    {
+        let current = expected.entry(currency).or_insert(Decimal::ZERO);
+        *current = current.checked_add(quantity).ok_or_else(|| {
+            LabError::DataCorrupt("expected account asset balance overflow after flows".into())
+        })?;
+    }
 
     let mut actual = std::collections::BTreeMap::<String, Decimal>::new();
     for balance in balances {

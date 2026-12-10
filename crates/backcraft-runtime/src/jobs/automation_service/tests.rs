@@ -3285,6 +3285,7 @@ fn a_rejected_readback_keeps_a_reason_code_only_for_an_acknowledgement()
         expected_sequence: 1,
         expected_delta_krw: SignedAmount::new(Decimal::from(250_000))?,
         confirmation: "ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW".to_owned(),
+        expected_asset_deltas: Vec::new(),
     };
     let refusal = RefusalReasonCode::LiveTradingDisabled.blocked_bare();
     let Err(replayed) = response_from_readback(readback(&refusal.to_string()), &acknowledgement)

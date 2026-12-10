@@ -165,7 +165,7 @@ fn account_flow_migration_preserves_every_schema_27_request_row() {
             row.get(0)
         })
         .expect("read schema version");
-    assert_eq!(version, 28);
+    assert_eq!(version, 29);
     assert_eq!(request_rows(&upgraded.connection), before);
     drop(upgraded);
     let reopened = Store::open(&root.0).expect("reopen migrated database");

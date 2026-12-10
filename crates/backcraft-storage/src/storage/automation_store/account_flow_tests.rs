@@ -4,10 +4,10 @@ use super::tests::{
 };
 use super::*;
 use backcraft_contracts::{
-    ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION, AutomationAccountFlowAffectedSession,
-    AutomationAccountFlowSessionPreview, AutomationExternalAccountFlowProjection,
-    AutomationRequestReadbackState, AutomationSessionId, AutomationUnexplainedAccountFlow,
-    RefusalReasonCode, SignedAmount,
+    ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION, AutomationAccountAssetDelta,
+    AutomationAccountFlowAffectedSession, AutomationAccountFlowSessionPreview,
+    AutomationExternalAccountFlowProjection, AutomationRequestReadbackState, AutomationSessionId,
+    AutomationUnexplainedAccountFlow, RefusalReasonCode, SignedAmount,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -235,6 +235,7 @@ impl Fixture {
             expected_sequence,
             expected_delta_krw: amount(delta)?,
             confirmation: confirmation.into(),
+            expected_asset_deltas: Vec::new(),
         })
     }
 
@@ -264,6 +265,45 @@ impl Fixture {
             ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION,
         )?;
         self.acknowledge_write(&write, seconds, balances)
+    }
+
+    /// As [`Self::acknowledge`], naming non-KRW differences as `(currency, delta)`.
+    fn acknowledge_assets(
+        &mut self,
+        request_id: &str,
+        seconds: i64,
+        delta: &str,
+        assets: &[(&str, &str)],
+        balances: &[UpbitAccountBalance],
+    ) -> Result<AutomationSessionCommandResponse, LabError> {
+        let write = self.asset_write(request_id, seconds, delta, assets)?;
+        self.acknowledge_write(&write, seconds, balances)
+    }
+
+    fn asset_write(
+        &self,
+        request_id: &str,
+        seconds: i64,
+        delta: &str,
+        assets: &[(&str, &str)],
+    ) -> Result<AutomationSessionWrite, LabError> {
+        let sequence = self.view(seconds)?.sequence;
+        Ok(AutomationSessionWrite::AcknowledgeAccountFlow {
+            request_id: RequestId::new(request_id)?,
+            session_id: self.session.clone(),
+            expected_sequence: sequence,
+            expected_delta_krw: amount(delta)?,
+            confirmation: ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION.into(),
+            expected_asset_deltas: assets
+                .iter()
+                .map(|(currency, delta)| {
+                    Ok(AutomationAccountAssetDelta {
+                        currency: (*currency).into(),
+                        delta: amount(delta)?,
+                    })
+                })
+                .collect::<Result<_, LabError>>()?,
+        })
     }
 
     fn count(&self, sql: &str) -> Result<i64, LabError> {
@@ -617,8 +657,12 @@ fn acknowledged_withdrawal_leaves_flat_equity_without_loss() -> Result<(), LabEr
     Ok(())
 }
 
+/// The owner sold one BTC of their own (no session holds BTC): refused until
+/// the request names the coin difference, then the coin and its cash are
+/// acknowledged together and the loss reference moves by their mark value.
 #[test]
-fn acknowledgement_refuses_non_krw_divergence_and_a_zero_difference() -> Result<(), LabError> {
+fn an_own_coin_sale_is_acknowledged_only_when_named_and_moves_the_reference_at_mark()
+-> Result<(), LabError> {
     let mut fixture = Fixture::new("non-krw", &[coin("BTC", 10), krw(100_000)], Some(10_000))?;
     conflict_mentions(
         fixture.acknowledge("ack-nothing", 10, "1", &[coin("BTC", 10), krw(100_000)]),
@@ -630,13 +674,20 @@ fn acknowledgement_refuses_non_krw_divergence_and_a_zero_difference() -> Result<
         .flow(20)?
         .unexplained
         .ok_or_else(|| LabError::DataCorrupt("divergence must be unexplained".into()))?;
-    assert!(!unexplained.acknowledgeable);
+    assert!(
+        unexplained.acknowledgeable,
+        "{:?}",
+        unexplained.blocked_reasons
+    );
     assert_eq!(
-        unexplained.blocked_reasons,
-        vec!["NON_KRW_CURRENCY_DIFFERS".to_owned()]
+        unexplained.asset_deltas,
+        vec![AutomationAccountAssetDelta {
+            currency: "BTC".into(),
+            delta: amount("-1")?,
+        }]
     );
     conflict_mentions(
-        fixture.acknowledge("ack-coin-moved", 30, "50000", &coin_moved),
+        fixture.acknowledge("ack-coin-moved", 22, "50000", &coin_moved),
         &["NON_KRW_CURRENCY_DIFFERS", "BTC"],
     );
     assert_eq!(
@@ -644,8 +695,192 @@ fn acknowledgement_refuses_non_krw_divergence_and_a_zero_difference() -> Result<
         0
     );
     assert_eq!(
-        fixture.view(30)?.state,
+        fixture.view(22)?.state,
         AutomationSessionState::NeedsReconciliation
+    );
+
+    let applied =
+        fixture.acknowledge_assets("ack-coin-named", 25, "50000", &[("BTC", "-1")], &coin_moved)?;
+    assert_eq!(applied.session.state, AutomationSessionState::Paused);
+    let flows = applied
+        .account_flow_acknowledgement
+        .map(|acknowledgement| acknowledgement.asset_flows)
+        .unwrap_or_default();
+    assert_eq!(flows.len(), 1);
+    assert_eq!(flows[0].value_krw, amount("-10000")?);
+    fixture.record(30, &coin_moved)?;
+    let risk = fixture.risk(30)?;
+    let flow = risk
+        .external_account_flow
+        .ok_or_else(|| LabError::DataCorrupt("flow projection missing".into()))?;
+    // 200,000 + 50,000 cash - 10,000 coin at mark: equity 240,000, no loss.
+    assert_eq!(flow.adjusted_reference_equity_krw, Some(amount("240000")?));
+    assert_eq!(flow.acknowledgement_count, 1);
+    assert_eq!(
+        risk.effective_loss.used_krw,
+        Some(QuoteAmount::new(Decimal::ZERO)?)
+    );
+    Ok(())
+}
+
+/// A coin bought outside the app (KRW out, BTC in, no session position in
+/// BTC) is explained by one preview and one acknowledgement; a stale preview
+/// is refused, and the loss reference is not loosened by the coin's value.
+#[test]
+fn a_coin_bought_outside_the_app_is_acknowledged_with_its_cost_in_one_request()
+-> Result<(), LabError> {
+    let mut fixture = Fixture::new("coin-purchase", &[krw(100_000)], Some(10))?;
+    let bought = [coin("BTC", 3_000), krw(69_985)];
+    assert!(fixture.record(10, &bought).is_err());
+    let fenced = fixture.view(10)?;
+    assert_eq!(fenced.state, AutomationSessionState::NeedsReconciliation);
+    let unexplained = fixture
+        .flow(10)?
+        .unexplained
+        .ok_or_else(|| LabError::DataCorrupt("purchase must be unexplained".into()))?;
+    assert!(
+        unexplained.acknowledgeable,
+        "{:?}",
+        unexplained.blocked_reasons
+    );
+    assert_eq!(unexplained.delta_krw, Some(amount("-30015")?));
+    assert_eq!(
+        unexplained.asset_deltas,
+        vec![AutomationAccountAssetDelta {
+            currency: "BTC".into(),
+            delta: amount("3000")?,
+        }]
+    );
+
+    // A preview from before another 1 BTC arrived no longer names the read.
+    assert_eq!(
+        refusal_code(fixture.acknowledge_assets(
+            "ack-stale-preview",
+            20,
+            "-30015",
+            &[("BTC", "3000")],
+            &[coin("BTC", 3_001), krw(69_985)],
+        )),
+        Some(RefusalReasonCode::AccountFlowDeltaMismatch)
+    );
+
+    let write = fixture.asset_write("ack-coin-purchase", 20, "-30015", &[("BTC", "3000")])?;
+    let applied = fixture.acknowledge_write(&write, 20, &bought)?;
+    assert_eq!(applied.session.state, AutomationSessionState::Paused);
+    let acknowledgement = applied
+        .account_flow_acknowledgement
+        .clone()
+        .ok_or_else(|| LabError::DataCorrupt("acknowledgement receipt missing".into()))?;
+    assert_eq!(acknowledgement.amount_krw, amount("-30015")?);
+    assert_eq!(acknowledgement.asset_flows.len(), 1);
+    assert_eq!(acknowledgement.asset_flows[0].quantity, amount("3000")?);
+    assert_eq!(acknowledgement.asset_flows[0].value_krw, amount("30000")?);
+    let replayed = fixture.acknowledge_write(&write, 25, &bought)?;
+    assert_eq!(replayed.receipt.outcome, AutomationCommandOutcome::Replayed);
+    assert_eq!(replayed.account_flow_acknowledgement, Some(acknowledgement));
+
+    // The user's own BTC baseline adopted the coin: the next read reconciles.
+    fixture.record(30, &bought)?;
+    assert_eq!(fixture.view(30)?.state, AutomationSessionState::Paused);
+    let risk = fixture.risk(30)?;
+    let flow = risk
+        .external_account_flow
+        .ok_or_else(|| LabError::DataCorrupt("flow projection missing".into()))?;
+    assert_eq!(flow.unexplained, None);
+    // Only the 15 KRW fee left the account: 69,985 + 3,000 x 10 = 99,985.
+    assert_eq!(flow.adjusted_reference_equity_krw, Some(amount("99985")?));
+    assert_eq!(
+        risk.effective_loss.used_krw,
+        Some(QuoteAmount::new(Decimal::ZERO)?)
+    );
+    Ok(())
+}
+
+/// The owner sold coins a session holds. The difference cannot become the
+/// user's own, so it is refused with the shortfall and the session; stopping
+/// the session does not release its claim (its fills stay).
+#[test]
+fn a_sale_below_a_session_position_is_refused_even_after_the_session_stops() -> Result<(), LabError>
+{
+    // The entry's decision candle is the KRW-BTC mark.
+    let mut fixture = Fixture::new("coin-shortfall", &[krw(100_000)], None)?;
+    let order = fixture.admit_entry(5, "shortfall-entry")?;
+    let identifier = order.client_identifier.as_str().to_owned();
+    let recorded = fixture.at(9).to_rfc3339();
+    fixture
+        .store
+        .connection
+        .execute_batch(&format!(
+            "UPDATE automation_orders SET state='FILLED',executed_volume='500',remaining_volume='0',\
+                 paid_fee_krw='0',remaining_fee_krw='0',trades_count=1,updated_at_utc='{recorded}' \
+               WHERE client_identifier='{identifier}';
+             UPDATE automation_risk_reservations SET state='RELEASED',released_at_utc='{recorded}' \
+               WHERE client_identifier='{identifier}';
+             UPDATE automation_intents SET state='ORDER_RECONCILED' \
+               WHERE intent_id=(SELECT intent_id FROM automation_orders WHERE client_identifier='{identifier}');
+             INSERT INTO automation_fills(trade_uuid,client_identifier,session_id,market,side,price_krw,\
+                 volume,funds_krw,trade_time_utc,source_digest,created_at_utc) \
+               VALUES ('shortfall-fill','{identifier}','{session}','KRW-BTC','BID','10','500','5000',\
+                       '{recorded}','fixture','{recorded}');",
+            session = fixture.session.as_str(),
+        ))
+        .map_err(sql_error)?;
+    fixture.read(10, &[coin("BTC", 500), krw(95_000)])?;
+
+    // 200 of the session's 500 BTC sold by hand.
+    let sold = [coin("BTC", 300), krw(97_000)];
+    assert!(fixture.record(20, &sold).is_err());
+    let unexplained = fixture
+        .flow(20)?
+        .unexplained
+        .ok_or_else(|| LabError::DataCorrupt("sale must be unexplained".into()))?;
+    assert!(!unexplained.acknowledgeable);
+    assert_eq!(
+        unexplained.blocked_reasons,
+        vec!["NON_KRW_POSITION_SHORTFALL".to_owned()]
+    );
+    let refused =
+        fixture.acknowledge_assets("ack-shortfall", 30, "2000", &[("BTC", "-200")], &sold);
+    let message = refused.as_ref().err().map(ToString::to_string);
+    assert_eq!(
+        refusal_code(refused),
+        Some(RefusalReasonCode::NonKrwPositionShortfall)
+    );
+    let message = message.unwrap_or_default();
+    assert!(
+        message.contains(fixture.session.as_str()) && message.contains("200"),
+        "{message}"
+    );
+
+    // Stopped, the session's fills still claim its 500 BTC.
+    let other = fixture.seed_session("coin-shortfall-other", "NEEDS_RECONCILIATION", None)?;
+    fixture
+        .store
+        .connection
+        .execute(
+            "UPDATE automation_sessions SET state='STOPPED' WHERE session_id=?1",
+            [fixture.session.as_str()],
+        )
+        .map_err(sql_error)?;
+    let sequence = fixture.sequence_of(&other)?;
+    let write = AutomationSessionWrite::AcknowledgeAccountFlow {
+        request_id: RequestId::new("ack-shortfall-after-stop")?,
+        session_id: other,
+        expected_sequence: sequence,
+        expected_delta_krw: amount("2000")?,
+        confirmation: ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION.into(),
+        expected_asset_deltas: vec![AutomationAccountAssetDelta {
+            currency: "BTC".into(),
+            delta: amount("-200")?,
+        }],
+    };
+    assert_eq!(
+        refusal_code(fixture.acknowledge_write(&write, 40, &sold)),
+        Some(RefusalReasonCode::NonKrwPositionShortfall)
+    );
+    assert_eq!(
+        fixture.count("SELECT COUNT(*) FROM automation_account_asset_flow_acknowledgements")?,
+        0
     );
     Ok(())
 }
@@ -690,6 +925,46 @@ fn acknowledgement_refuses_reserved_orders_and_the_emergency_latch() -> Result<(
     assert_eq!(
         latched.request_state("ack-latched")?,
         AutomationRequestReadbackState::Rejected
+    );
+    Ok(())
+}
+
+/// The emergency latch is not cleared while an own order is unresolved: the
+/// clear is refused and the latch, the control sequence and sending stay.
+#[test]
+fn an_emergency_clear_is_refused_while_an_own_order_is_unresolved() -> Result<(), LabError> {
+    let mut fixture = Fixture::new("clear-unresolved", &[krw(100_000)], None)?;
+    fixture.order_in_flight(5, "open-before-clear")?;
+    let latched = fixture.store.apply_trading_control(
+        backcraft_upbit::upbit::control::TradingControlAction::EmergencyStop,
+        "clear-unresolved-emergency",
+        fixture.store.trading_control_snapshot()?.sequence,
+        backcraft_upbit::upbit::control::ControlDecisionContext {
+            live_trading_enabled: true,
+            approval_valid: true,
+        },
+        &fixture.at(6).to_rfc3339(),
+    )?;
+    let refused = fixture.store.clear_emergency_latch(
+        "clear-unresolved",
+        latched.snapshot.sequence,
+        "venue checked by hand",
+        "OPERATOR_APPROVAL",
+        &fixture.at(7).to_rfc3339(),
+    );
+    assert_eq!(
+        refused
+            .as_ref()
+            .err()
+            .and_then(|error| error.actionable_hint().reason_code),
+        Some(RefusalReasonCode::OpenOrReservedOrders)
+    );
+    let after = fixture.store.trading_control_snapshot()?;
+    assert!(after.emergency_latched);
+    assert_eq!(after.sequence, latched.snapshot.sequence);
+    assert_eq!(
+        fixture.count("SELECT COUNT(*) FROM trading_control_emergency_clears")?,
+        0
     );
     Ok(())
 }

@@ -32,6 +32,9 @@ impl ExchangeControlServices {
         if let Some(gate) = exchange.live_order_send_gate() {
             trading = trading.with_live_order_send_gate(gate);
         }
+        if let Some(send) = controllers.send() {
+            trading = trading.with_live_order_send_control(send);
+        }
         let live_order = LiveOrderControlService::new(
             database,
             exchange.live_execution_policy(),

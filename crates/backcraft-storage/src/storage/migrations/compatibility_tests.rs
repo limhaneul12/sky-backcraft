@@ -21,7 +21,7 @@ use std::io::Read as _;
 use std::path::PathBuf;
 
 /// `(version, name, SHA-256 of the SQL file)` of every migration, in order.
-const MIGRATION_PINS: [(i64, &str, &str); 28] = [
+const MIGRATION_PINS: [(i64, &str, &str); 29] = [
     (
         1,
         "0001_initial",
@@ -162,11 +162,25 @@ const MIGRATION_PINS: [(i64, &str, &str); 28] = [
         "0028_account_flow_acknowledgements",
         "54f0b618f199b6acf1593741e545d4fcecfc8e5db759ff8e01dd66b44031dbc8",
     ),
+    (
+        29,
+        "0029_emergency_clear_and_asset_flows",
+        "89db9f593b5d928a708804776c4d27005f14883721a8e425b1ddf4a915e6e67a",
+    ),
+];
+
+/// Migrations the compatibility fixture was written at.
+const FIXTURE_MIGRATIONS: usize = 28;
+
+/// Tables added after the fixture was written; it upgrades to them empty.
+const TABLES_ADDED_AFTER_FIXTURE: [&str; 2] = [
+    "automation_account_asset_flow_acknowledgements",
+    "trading_control_emergency_clears",
 ];
 
 /// Digest of the ordered `sqlite_master` dump of a freshly migrated database.
 const FRESH_SCHEMA_DIGEST: &str =
-    "f4eb42b4006c48e4f3f0106040baf78461a84da2f1601d7217162db5f2aa4ec8";
+    "bdb13ddc71466876791b8a7c260e1b827523448db3fbf0638aa7b5fef35c0ddd";
 
 /// Digest of every row of every table in the compatibility fixture.
 const FIXTURE_ROWS_DIGEST: &str =
@@ -228,6 +242,11 @@ fn render(value: Value) -> String {
 
 /// Every row of every table, rows sorted within each table, as one digest.
 fn rows_digest(connection: &Connection) -> String {
+    rows_digest_except(connection, &[])
+}
+
+/// As [`rows_digest`], leaving out the `excluded` tables.
+fn rows_digest_except(connection: &Connection, excluded: &[&str]) -> String {
     let mut tables = connection
         .prepare(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' \
@@ -241,6 +260,9 @@ fn rows_digest(connection: &Connection) -> String {
         .expect("read tables");
     let mut dump = String::new();
     for table in tables {
+        if excluded.contains(&table.as_str()) {
+            continue;
+        }
         let mut statement = connection
             .prepare(&format!("SELECT * FROM \"{table}\""))
             .expect("select table rows");
@@ -339,7 +361,7 @@ fn database_identity_and_migration_ledger_are_pinned() {
 }
 
 #[test]
-fn a_database_written_before_the_move_opens_with_no_migration_and_unchanged_rows() {
+fn a_database_written_before_the_move_upgrades_through_later_migrations_with_unchanged_rows() {
     let root = TempRoot::new("fixture");
     let mut database = Vec::new();
     flate2::read::GzDecoder::new(FIXTURE)
@@ -349,9 +371,9 @@ fn a_database_written_before_the_move_opens_with_no_migration_and_unchanged_rows
     std::fs::write(&path, database).expect("write fixture database");
 
     let before = Connection::open(&path).expect("open fixture");
-    assert_eq!(ledger(&before), pinned_ledger());
-    let rows_before = rows_digest(&before);
-    assert_eq!(rows_before, FIXTURE_ROWS_DIGEST);
+    assert_eq!(ledger(&before), pinned_ledger()[..FIXTURE_MIGRATIONS]);
+    assert_eq!(rows_digest(&before), FIXTURE_ROWS_DIGEST);
+    let rows_before = rows_digest_except(&before, &["schema_migrations"]);
     drop(before);
 
     let store = Store::open(&root.0).expect("open fixture with the current storage code");
@@ -388,5 +410,15 @@ fn a_database_written_before_the_move_opens_with_no_migration_and_unchanged_rows
 
     let after = Connection::open(&path).expect("reopen fixture");
     assert_eq!(ledger(&after), pinned_ledger());
-    assert_eq!(rows_digest(&after), rows_before);
+    let mut upgraded = vec!["schema_migrations"];
+    upgraded.extend(TABLES_ADDED_AFTER_FIXTURE);
+    assert_eq!(rows_digest_except(&after, &upgraded), rows_before);
+    for table in TABLES_ADDED_AFTER_FIXTURE {
+        let rows: i64 = after
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .expect("count added table");
+        assert_eq!(rows, 0, "{table}");
+    }
 }

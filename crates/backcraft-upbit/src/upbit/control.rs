@@ -109,6 +109,50 @@ pub struct PersistedControlOutcome {
     pub receipt: TradingControlReceipt,
 }
 
+/// Clear a latched emergency stop. Operator-only: the trading-control service
+/// applies it only under an operator approval.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct EmergencyStopClearRequest {
+    pub request_id: String,
+    /// The trading control's current sequence (compare-and-set).
+    pub expected_sequence: u64,
+    /// The operator's stated reason, recorded on the durable receipt.
+    pub reason: String,
+}
+
+/// Durable record of one emergency-stop clear.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, Eq, PartialEq)]
+pub struct EmergencyStopClearReceipt {
+    pub request_id: String,
+    pub expected_sequence: u64,
+    /// Trading-control sequence after the clear.
+    pub sequence: u64,
+    pub reason: String,
+    /// The approval the clear ran under (`OPERATOR_APPROVAL`).
+    pub approval_evidence: String,
+    /// Live-order control sequence after sending was turned OFF.
+    pub live_order_sequence: u64,
+    pub cleared_at_utc: String,
+}
+
+/// A clear's receipt and the control state after it: PAUSED, order admission
+/// blocked, the latch cleared and live order sending OFF.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, Eq, PartialEq)]
+pub struct EmergencyStopClearResponse {
+    pub status: TradingControlStatus,
+    pub receipt: EmergencyStopClearReceipt,
+    /// The request id was already applied; this is its original receipt.
+    pub replayed: bool,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct PersistedEmergencyClearOutcome {
+    pub snapshot: PersistedControlSnapshot,
+    pub receipt: EmergencyStopClearReceipt,
+    pub replayed: bool,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ControlDecisionContext {
     pub live_trading_enabled: bool,
@@ -206,6 +250,19 @@ pub fn decide_transition(
         },
         _ => denied(current, TradingControlDeniedCode::InvalidState),
     }
+}
+
+/// The state an emergency-stop clear leaves: PAUSED with order admission
+/// still blocked, never RUNNING. `None` when no latch is set.
+#[must_use]
+pub fn decide_emergency_clear(current: &PersistedControlSnapshot) -> Option<ControlDecision> {
+    current.emergency_latched.then_some(ControlDecision {
+        state: TradingControlState::Paused,
+        order_admission_blocked: true,
+        emergency_latched: false,
+        outcome: TradingControlOutcome::Acknowledged,
+        denied_code: None,
+    })
 }
 
 fn denied(current: &PersistedControlSnapshot, code: TradingControlDeniedCode) -> ControlDecision {

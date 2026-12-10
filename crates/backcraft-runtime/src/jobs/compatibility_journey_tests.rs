@@ -827,12 +827,16 @@ fn table_rows(connection: &rusqlite::Connection) -> Result<Vec<(String, i64)>, L
     Ok(counts)
 }
 
-/// Every row of every table, rows sorted within each table, as one digest.
-fn rows_digest(connection: &rusqlite::Connection) -> Result<String, LabError> {
+/// Every row of every table but `skipped`, rows sorted within each table, as
+/// one digest.
+fn rows_digest(connection: &rusqlite::Connection, skipped: &[&str]) -> Result<String, LabError> {
     use rusqlite::types::Value;
     use std::fmt::Write as _;
     let mut dump = String::new();
     for (table, _) in table_rows(connection)? {
+        if skipped.contains(&table.as_str()) {
+            continue;
+        }
         let mut statement = connection
             .prepare(&format!("SELECT * FROM \"{table}\""))
             .map_err(internal)?;
@@ -1159,17 +1163,26 @@ fn the_journey_fixture_reads_back_through_the_production_readers() -> Result<(),
             .collect::<Vec<_>>(),
         FIXTURE_TABLE_ROWS
     );
-    let rows = rows_digest(&before)?;
-    assert_eq!(rows, FIXTURE_ROWS_DIGEST);
+    assert_eq!(rows_digest(&before, &[])?, FIXTURE_ROWS_DIGEST);
+    let rows = rows_digest(&before, &["schema_migrations"])?;
     drop(before);
 
     let mut store = Store::open(&root.0)?;
     read_back(&mut store)?;
     store.close()?;
 
-    // Opening and reading applied no migration and changed no row.
+    // Opening applied only the later migrations, each adding an empty
+    // table, and reading changed no row the fixture wrote.
     let after = rusqlite::Connection::open(&path).map_err(internal)?;
-    assert_eq!(rows_digest(&after)?, rows);
+    assert_eq!(rows_digest(&after, &["schema_migrations"])?, rows);
+    let later: i64 = after
+        .query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version>28",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(internal)?;
+    assert_eq!(later, 1, "0029 is the only migration after the fixture");
     drop(after);
 
     // An earlier engine wrote the paused paper session's checkpoint: it

@@ -60,18 +60,29 @@ pub enum RefusalReasonCode {
     LiveActivationReferenceMissing,
     /// The account's LIVE activation reference is not VERIFIED yet.
     LiveActivationReferenceMarksPending,
-    /// A currency other than KRW differs from the ledger.
+    /// A currency other than KRW differs from the ledger and the request
+    /// names no asset difference.
     NonKrwCurrencyDiffers,
-    /// The fresh account read reconciles; there is no KRW flow to acknowledge.
+    /// The fresh account read reconciles; there is no flow to acknowledge.
     NoKrwDifference,
-    /// `expected_delta_krw` differs from the fresh read's KRW difference.
+    /// A named difference (`expected_delta_krw` or `expected_asset_deltas`)
+    /// differs from the fresh read's difference.
     AccountFlowDeltaMismatch,
     /// A session on the account changed while the command was applied.
     SessionChanged,
+    /// The exchange holds less of an asset than the sessions' ledger
+    /// positions in it; stop the named sessions' positions first.
+    NonKrwPositionShortfall,
+    /// No fresh finalized mark values an acknowledged asset.
+    AssetMarkUnavailable,
+    /// The emergency latch is not set; there is nothing to clear.
+    EmergencyNotLatched,
+    /// `expected_sequence` is not the trading control's current sequence.
+    TradingControlSequenceConflict,
 }
 
 impl RefusalReasonCode {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 20] = [
         Self::ConfirmationRequired,
         Self::UnknownSession,
         Self::NotLiveSession,
@@ -88,6 +99,10 @@ impl RefusalReasonCode {
         Self::NoKrwDifference,
         Self::AccountFlowDeltaMismatch,
         Self::SessionChanged,
+        Self::NonKrwPositionShortfall,
+        Self::AssetMarkUnavailable,
+        Self::EmergencyNotLatched,
+        Self::TradingControlSequenceConflict,
     ];
 
     /// The code as it leads a refusal message.
@@ -110,6 +125,10 @@ impl RefusalReasonCode {
             Self::NoKrwDifference => "NO_KRW_DIFFERENCE",
             Self::AccountFlowDeltaMismatch => "ACCOUNT_FLOW_DELTA_MISMATCH",
             Self::SessionChanged => "SESSION_CHANGED",
+            Self::NonKrwPositionShortfall => "NON_KRW_POSITION_SHORTFALL",
+            Self::AssetMarkUnavailable => "ASSET_MARK_UNAVAILABLE",
+            Self::EmergencyNotLatched => "EMERGENCY_NOT_LATCHED",
+            Self::TradingControlSequenceConflict => "TRADING_CONTROL_SEQUENCE_CONFLICT",
         }
     }
 

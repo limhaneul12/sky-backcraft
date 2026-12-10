@@ -1,8 +1,9 @@
 use super::{Store, sql_error};
-use backcraft_contracts::{LabError, UtcTimestamp};
+use backcraft_contracts::{LabError, RefusalReasonCode, UtcTimestamp};
 use backcraft_upbit::upbit::control::{
-    ControlDecisionContext, PersistedControlOutcome, PersistedControlSnapshot,
-    TradingControlAction, TradingControlOutcome, TradingControlReceipt, TradingControlState,
+    ControlDecisionContext, EmergencyStopClearReceipt, PersistedControlOutcome,
+    PersistedControlSnapshot, PersistedEmergencyClearOutcome, TradingControlAction,
+    TradingControlOutcome, TradingControlReceipt, TradingControlState, decide_emergency_clear,
     decide_transition,
 };
 use backcraft_upbit::upbit::live_order_control::{
@@ -516,6 +517,165 @@ impl Store {
         Ok(outcome)
     }
 
+    /// Clear a latched emergency stop in one transaction: the latch is cleared,
+    /// trading control ends PAUSED with order admission blocked, live order
+    /// sending ends OFF (its sequence advances, so an enable prepared before
+    /// the clear is stale) and the receipt is recorded. Sessions are not moved.
+    /// The same request id replays its receipt.
+    ///
+    /// # Errors
+    /// Refusals carry their [`RefusalReasonCode`]: a stale `expected_sequence`,
+    /// no latch to clear, or an own order unresolved in the ledger, an active
+    /// reservation or a pending order intent. A request id reused for another
+    /// clear is a plain conflict; SQLite and decoding failures.
+    pub fn clear_emergency_latch(
+        &mut self,
+        request_id: &str,
+        expected_sequence: u64,
+        reason: &str,
+        approval_evidence: &str,
+        observed_at_utc: &str,
+    ) -> Result<PersistedEmergencyClearOutcome, LabError> {
+        let expected_sequence_i64 = i64::try_from(expected_sequence).map_err(|_| {
+            LabError::InvalidConfig("expected_sequence exceeds SQLite integer capacity".into())
+        })?;
+        let transaction = self.connection.transaction().map_err(sql_error)?;
+        if let Some(receipt) = read_emergency_clear(&transaction, request_id)? {
+            if receipt.expected_sequence != expected_sequence || receipt.reason != reason {
+                return Err(LabError::Conflict(
+                    "emergency clear request_id was already used for a different command".into(),
+                ));
+            }
+            return Ok(PersistedEmergencyClearOutcome {
+                snapshot: read_snapshot(&transaction)?,
+                receipt,
+                replayed: true,
+            });
+        }
+        let current = read_snapshot(&transaction)?;
+        if current.sequence != expected_sequence {
+            return Err(
+                RefusalReasonCode::TradingControlSequenceConflict.conflict(format_args!(
+                    "trading control sequence conflict: expected {expected_sequence}, current {}",
+                    current.sequence
+                )),
+            );
+        }
+        let Some(decision) = decide_emergency_clear(&current) else {
+            return Err(RefusalReasonCode::EmergencyNotLatched
+                .blocked("the emergency latch is not set; there is nothing to clear"));
+        };
+        let unresolved: bool = transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM automation_orders \
+                   WHERE state NOT IN ('FILLED','CANCELLED','REJECTED')) \
+                 OR EXISTS(SELECT 1 FROM automation_risk_reservations WHERE state='ACTIVE') \
+                 OR EXISTS(SELECT 1 FROM automation_intents WHERE state='PENDING')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(sql_error)?;
+        if unresolved {
+            return Err(RefusalReasonCode::OpenOrReservedOrders.conflict(
+                "an own order is unresolved in the ledger, reserved, or an order intent is \
+                 pending; resolve it before clearing the emergency latch",
+            ));
+        }
+        let sequence = current
+            .sequence
+            .checked_add(1)
+            .ok_or_else(|| LabError::ResourceLimit("trading control sequence exhausted".into()))?;
+        let sequence_i64 = i64::try_from(sequence).map_err(|_| {
+            LabError::ResourceLimit("trading control sequence exceeds SQLite capacity".into())
+        })?;
+        let snapshot = decision.snapshot(sequence, observed_at_utc);
+        let changed = transaction
+            .execute(
+                "UPDATE trading_control_state SET state = ?1, sequence = ?2, \
+                 order_admission_blocked = ?3, emergency_latched = ?4, updated_at_utc = ?5 \
+                 WHERE singleton = 1 AND sequence = ?6",
+                params![
+                    state_name(snapshot.state),
+                    sequence_i64,
+                    snapshot.order_admission_blocked,
+                    snapshot.emergency_latched,
+                    observed_at_utc,
+                    expected_sequence_i64,
+                ],
+            )
+            .map_err(sql_error)?;
+        if changed != 1 {
+            return Err(LabError::Conflict(
+                "trading control state changed during compare-and-swap".into(),
+            ));
+        }
+        let live = read_live_order_control_snapshot(&transaction)?;
+        let live_order_sequence = live.sequence.checked_add(1).ok_or_else(|| {
+            LabError::ResourceLimit("live-order control sequence exhausted".into())
+        })?;
+        update_live_order_control_state(
+            &transaction,
+            &live.boot_epoch,
+            live_order_sequence,
+            false,
+            live.available,
+            observed_at_utc,
+            live.sequence,
+        )?;
+        let receipt = EmergencyStopClearReceipt {
+            request_id: request_id.to_owned(),
+            expected_sequence,
+            sequence,
+            reason: reason.to_owned(),
+            approval_evidence: approval_evidence.to_owned(),
+            live_order_sequence,
+            cleared_at_utc: observed_at_utc.to_owned(),
+        };
+        transaction
+            .execute(
+                "INSERT INTO trading_control_emergency_clears(\
+                 request_id, expected_sequence, resulting_sequence, reason, approval_evidence, \
+                 live_order_sequence, cleared_at_utc) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    request_id,
+                    expected_sequence_i64,
+                    sequence_i64,
+                    reason,
+                    approval_evidence,
+                    i64::try_from(live_order_sequence).map_err(|_| LabError::ResourceLimit(
+                        "live-order control sequence exceeds SQLite capacity".into()
+                    ))?,
+                    observed_at_utc,
+                ],
+            )
+            .map_err(sql_error)?;
+        transaction.commit().map_err(sql_error)?;
+        Ok(PersistedEmergencyClearOutcome {
+            snapshot,
+            receipt,
+            replayed: false,
+        })
+    }
+
+    /// The durable receipt of an emergency clear, if the request was applied.
+    ///
+    /// # Errors
+    /// SQLite and decoding failures.
+    pub fn emergency_clear_receipt(
+        &self,
+        request_id: &str,
+    ) -> Result<Option<PersistedEmergencyClearOutcome>, LabError> {
+        read_emergency_clear(&self.connection, request_id)?
+            .map(|receipt| {
+                Ok(PersistedEmergencyClearOutcome {
+                    snapshot: read_snapshot(&self.connection)?,
+                    receipt,
+                    replayed: true,
+                })
+            })
+            .transpose()
+    }
+
     /// # Errors
     /// [`LabError::Conflict`] when the request id was used for a different command;
     /// [`LabError::InvalidConfig`] for a sequence beyond SQLite range; SQLite and decoding
@@ -576,6 +736,50 @@ fn read_receipt(
                 "stored trading control receipt is invalid JSON: {error}"
             ))
         })
+}
+
+fn read_emergency_clear(
+    connection: &Connection,
+    request_id: &str,
+) -> Result<Option<EmergencyStopClearReceipt>, LabError> {
+    let stored = connection
+        .query_row(
+            "SELECT expected_sequence, resulting_sequence, reason, approval_evidence, \
+             live_order_sequence, cleared_at_utc \
+             FROM trading_control_emergency_clears WHERE request_id = ?1",
+            [request_id],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, String>(5)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(sql_error)?;
+    let sequence = |value: i64| {
+        u64::try_from(value)
+            .map_err(|_| LabError::DataCorrupt("negative emergency clear sequence".into()))
+    };
+    stored
+        .map(
+            |(expected, resulting, reason, approval_evidence, live_order, cleared_at_utc)| {
+                Ok(EmergencyStopClearReceipt {
+                    request_id: request_id.to_owned(),
+                    expected_sequence: sequence(expected)?,
+                    sequence: sequence(resulting)?,
+                    reason,
+                    approval_evidence,
+                    live_order_sequence: sequence(live_order)?,
+                    cleared_at_utc,
+                })
+            },
+        )
+        .transpose()
 }
 
 fn read_snapshot(connection: &rusqlite::Connection) -> Result<PersistedControlSnapshot, LabError> {

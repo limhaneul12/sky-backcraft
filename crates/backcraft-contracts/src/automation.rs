@@ -560,11 +560,13 @@ pub enum AutomationSessionWrite {
         expected_sequence: u64,
         baseline: AutomationAccountDayBaselineInput,
     },
-    /// Explain the currently observed external KRW cash flow (deposit is
-    /// positive, withdrawal negative) on the session's LIVE account. The backend
-    /// reads the account fresh; `expected_delta_krw` must equal the computed
-    /// unexplained difference exactly. Fenced sessions become PAUSED, never
-    /// RUNNING; an explicit `resume` is still required.
+    /// Explain the currently observed external flow (deposit is positive,
+    /// withdrawal negative) on the session's LIVE account: KRW cash and, named
+    /// in `expected_asset_deltas`, coins bought, sold or moved outside the app.
+    /// The backend reads the account fresh; every named difference must equal
+    /// the computed unexplained difference exactly (`expected_delta_krw` is 0
+    /// when only coins differ). Fenced sessions become PAUSED, never RUNNING;
+    /// an explicit `resume` is still required.
     AcknowledgeAccountFlow {
         request_id: RequestId,
         session_id: AutomationSessionId,
@@ -572,6 +574,10 @@ pub enum AutomationSessionWrite {
         expected_delta_krw: SignedAmount,
         /// Must be `ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW`.
         confirmation: String,
+        /// Every differing non-KRW currency with its exact difference, as the
+        /// preview's `asset_deltas` shows it. Empty acknowledges KRW only.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        expected_asset_deltas: Vec<AutomationAccountAssetDelta>,
     },
 }
 
@@ -923,12 +929,34 @@ pub struct AutomationLiveActivationReferenceView {
     pub reference_equity_krw: Option<QuoteAmount>,
 }
 
-/// LIVE account cash flows the operator has acknowledged, and the reference
+/// One currency's exact external difference: observed minus expected total
+/// (balance plus locked), in that currency's own units.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationAccountAssetDelta {
+    pub currency: String,
+    pub delta: SignedAmount,
+}
+
+/// One acknowledged non-KRW flow: the quantity the user's own holding of the
+/// asset changed by and its KRW value at the finalized mark the
+/// acknowledgement used, which moves the activation loss reference.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationAcknowledgedAssetFlow {
+    pub currency: String,
+    pub quantity: SignedAmount,
+    pub mark_price_krw: PriceKrw,
+    pub value_krw: SignedAmount,
+}
+
+/// LIVE account flows the operator has acknowledged, and the reference
 /// equity the activation loss guard compares against.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AutomationExternalAccountFlowProjection {
-    /// Sum of acknowledged KRW flows (deposits positive, withdrawals negative).
+    /// Sum of acknowledged flows in KRW (deposits positive, withdrawals
+    /// negative): cash at par, coins at their acknowledgement mark.
     pub acknowledged_flow_krw: SignedAmount,
     /// Sum of acknowledged deposits (positive flows).
     pub acknowledged_deposits_krw: QuoteAmount,
@@ -954,6 +982,10 @@ pub struct AutomationUnexplainedAccountFlow {
     pub differing_currencies: Vec<String>,
     /// Observed minus expected KRW total; send it as `expected_delta_krw`.
     pub delta_krw: Option<SignedAmount>,
+    /// Every differing non-KRW currency with its difference; send them as
+    /// `expected_asset_deltas`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asset_deltas: Vec<AutomationAccountAssetDelta>,
     pub acknowledgeable: bool,
     #[serde(default)]
     pub blocked_reasons: Vec<String>,
@@ -990,6 +1022,9 @@ pub struct AutomationAccountFlowAcknowledgementView {
     pub snapshot_sequence: u64,
     pub control_sequence: u64,
     pub acknowledged_at_utc: UtcTimestamp,
+    /// The acknowledged non-KRW flows; `amount_krw` is the KRW cash flow only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asset_flows: Vec<AutomationAcknowledgedAssetFlow>,
     /// Every LIVE session on the account the acknowledgement settled. A paused
     /// or held session is not ticked, so an open position it manages has no
     /// stop-loss management until it is resumed.

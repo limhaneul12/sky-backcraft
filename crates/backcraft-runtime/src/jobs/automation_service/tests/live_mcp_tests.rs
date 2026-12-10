@@ -2672,6 +2672,7 @@ async fn acknowledged_external_deposit_reads_the_venue_and_leaves_sessions_pause
                 expected_sequence: fenced.sequence,
                 expected_delta_krw: crate::contracts::SignedAmount::new(Decimal::from(250_000))?,
                 confirmation: confirmation.to_owned(),
+                expected_asset_deltas: Vec::new(),
             })
         };
     let unconfirmed = service
@@ -2737,6 +2738,7 @@ fn service_acknowledgement(
         expected_sequence,
         expected_delta_krw: crate::contracts::SignedAmount::new(Decimal::from(delta))?,
         confirmation: crate::contracts::ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION.to_owned(),
+        expected_asset_deltas: Vec::new(),
     })
 }
 
