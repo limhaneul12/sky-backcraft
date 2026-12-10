@@ -67,7 +67,10 @@ fn record_gap_under_account_flow_fence(
         )
         .map_err(sql_error)?;
     if state != "NEEDS_RECONCILIATION"
-        || recovery_reason.as_deref() != Some(super::ACCOUNT_FLOW_RECONCILIATION_REASON)
+        || !matches!(
+            recovery_reason.as_deref(),
+            Some(super::ACCOUNT_FLOW_RECONCILIATION_REASON | "ORDER_READBACK_REQUIRED")
+        )
     {
         return Ok(());
     }
@@ -95,8 +98,7 @@ fn record_gap_under_account_flow_fence(
             "stage": FEED_GAP_DURING_ACCOUNT_FLOW_FENCE,
             "blocked_candle_open_utc": observation.candle.open_time_utc.to_rfc3339(),
             "note": "The feed has a gap this fenced session cannot cross, so it can no longer \
-                     supply a fresh mark for an acknowledgement. Stop this session and start a \
-                     new one.",
+                     supply a fresh mark for a recovery. Stop this session and start a new one.",
         }),
     )
 }

@@ -3065,14 +3065,16 @@ impl Store {
                 "automation session is not running; no decision was processed".into(),
             ));
         }
-        // A session fenced for an unexplained account flow only keeps its
-        // candle cursor current: it never records a trade intent.
-        if session.5.as_deref() == Some(ACCOUNT_FLOW_RECONCILIATION_REASON)
-            && session.0 != "RUNNING"
+        // A fenced session only keeps its candle cursor current: it never
+        // records a trade intent.
+        if matches!(
+            session.5.as_deref(),
+            Some(ACCOUNT_FLOW_RECONCILIATION_REASON | "ORDER_READBACK_REQUIRED")
+        ) && session.0 != "RUNNING"
             && action != "HOLD"
         {
             return Err(LabError::Conflict(
-                "a session fenced for an unexplained account flow records no trade decision".into(),
+                "a fenced session records no trade decision".into(),
             ));
         }
         let market = MarketId::parse_upbit(&session.1)?;
