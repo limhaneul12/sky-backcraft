@@ -15,7 +15,25 @@ type TestResult = Result<(), Box<dyn Error>>;
 /// `SPOT_LAB_E2E_BINARY`, else the one Cargo built for this test run (which has
 /// the dev-dependency `test-support` features unified in).
 fn bin() -> std::ffi::OsString {
-    std::env::var_os("SPOT_LAB_E2E_BINARY").unwrap_or_else(|| env!("CARGO_BIN_EXE_spot-lab").into())
+    std::env::var_os(E2E_BINARY_ENV).unwrap_or_else(|| env!("CARGO_BIN_EXE_spot-lab").into())
+}
+
+const E2E_BINARY_ENV: &str = "SPOT_LAB_E2E_BINARY";
+
+/// A test that asserts a production refusal (authentication, origin and host
+/// gates, private tools, a stale endpoint) calls this first. A refusal seen in
+/// the feature-unified test build may come from a test seam, so such a test
+/// refuses to run without the production binary.
+///
+/// # Panics
+///
+/// When `SPOT_LAB_E2E_BINARY` is unset.
+fn require_production_binary() {
+    assert!(
+        std::env::var_os(E2E_BINARY_ENV).is_some(),
+        "{E2E_BINARY_ENV} is unset: this test asserts a production refusal and must run \
+         against the production binary; run it through `cargo xtask test`"
+    );
 }
 const DESCRIPTOR: &str = ".cli-endpoint.json";
 static SERVER_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -345,6 +363,7 @@ fn descriptor_port(descriptor: &serde_json::Value) -> Result<u16, Box<dyn Error>
     reason = "one real server journey covers listing, schema, call, errors, gate and shutdown"
 )]
 fn cli_commands_drive_a_running_server_through_the_loopback_endpoint() -> TestResult {
+    require_production_binary();
     let workspace = Workspace::new("local")?;
     // Like the desktop's `~/Library/Application Support/Sky Backcraft/research`.
     std::fs::create_dir_all(workspace.0.join("Sky Backcraft"))?;
@@ -709,6 +728,7 @@ fn cli_commands_drive_a_running_server_through_the_loopback_endpoint() -> TestRe
 
 #[test]
 fn stale_or_missing_endpoint_reports_one_line_without_touching_storage() -> TestResult {
+    require_production_binary();
     let workspace = Workspace::new("stale")?;
     let root = workspace.0.join("data");
     std::fs::create_dir_all(&root)?;
@@ -761,6 +781,7 @@ fn stale_or_missing_endpoint_reports_one_line_without_touching_storage() -> Test
 
 #[test]
 fn oauth_server_keeps_main_mcp_protected_while_cli_endpoint_uses_its_file_token() -> TestResult {
+    require_production_binary();
     let workspace = Workspace::new("oauth")?;
     let root = workspace.0.join("data");
     let mut server = Server::spawn(
@@ -807,6 +828,7 @@ fn oauth_server_keeps_main_mcp_protected_while_cli_endpoint_uses_its_file_token(
 
 #[test]
 fn public_no_auth_server_never_publishes_a_cli_endpoint() -> TestResult {
+    require_production_binary();
     let workspace = Workspace::new("public")?;
     let root = workspace.0.join("public-root");
     let mut server = Server::spawn(&workspace, &root, &["--public-no-auth"], &[])?;

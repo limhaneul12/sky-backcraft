@@ -127,7 +127,7 @@ fn cli_debrief_receipt_is_idempotent_across_owner_restart() -> Result<(), Box<dy
     let run = |receipt: &serde_json::Value| -> Result<_, Box<dyn std::error::Error>> {
         std::fs::write(env.root.join("receipt.json"), serde_json::to_vec(receipt)?)?;
         Ok(
-            std::process::Command::new(super::harness::spot_lab_binary())
+            std::process::Command::new(super::harness::production_binary())
                 .current_dir(&env.root)
                 .args([
                     "daily-debrief-receipt",

@@ -34,14 +34,34 @@ impl Drop for TestEnvironment {
     }
 }
 
-/// Helper to create a `UtcTimestamp` from Unix epoch seconds.
+/// The variable `cargo xtask test` sets to the production build of the binary.
+const E2E_BINARY_ENV: &str = "SPOT_LAB_E2E_BINARY";
+
 /// The binary under test: the production build `cargo xtask test` passes in
 /// `SPOT_LAB_E2E_BINARY`, else the one Cargo built for this test run (which has
 /// the dev-dependency `test-support` features unified in).
 pub fn spot_lab_binary() -> std::ffi::OsString {
-    std::env::var_os("SPOT_LAB_E2E_BINARY").unwrap_or_else(|| env!("CARGO_BIN_EXE_spot-lab").into())
+    std::env::var_os(E2E_BINARY_ENV).unwrap_or_else(|| env!("CARGO_BIN_EXE_spot-lab").into())
 }
 
+/// The production build, for tests that assert a refusal. The binary Cargo
+/// builds for a test run has the `test-support` features unified in, so a
+/// refusal seen there may come from a test seam rather than the production
+/// path; these tests refuse to run against it.
+///
+/// # Panics
+///
+/// When `SPOT_LAB_E2E_BINARY` is unset.
+pub fn production_binary() -> std::ffi::OsString {
+    std::env::var_os(E2E_BINARY_ENV).unwrap_or_else(|| {
+        panic!(
+            "{E2E_BINARY_ENV} is unset: this test asserts a production refusal and must run \
+             against the production binary; run it through `cargo xtask test`"
+        )
+    })
+}
+
+/// Helper to create a `UtcTimestamp` from Unix epoch seconds.
 pub fn ts(secs: i64) -> Result<UtcTimestamp, LabError> {
     let dt = DateTime::from_timestamp(secs, 0)
         .ok_or_else(|| LabError::InvalidConfig("invalid timestamp".into()))?;
