@@ -6976,18 +6976,20 @@ fn account_market_episode(
     let mut statement = connection
         .prepare(
             // An operator release leaves the position at its time, with no
-            // proceeds, fee or price: it is not a sale.
+            // proceeds, fee or price: it is not a sale. Trade and record times
+            // are whole seconds, so ties fall to the order fills were recorded
+            // in (rowid), never to the random trade UUID.
             "SELECT f.side,f.volume,f.funds_krw,f.trade_time_utc,f.price_krw, \
                     o.executed_volume,o.paid_fee_krw,o.rules_snapshot_json,o.decision_mark_krw, \
-                    f.trade_uuid,f.created_at_utc \
+                    f.trade_uuid,f.created_at_utc,f.rowid \
              FROM automation_fills f \
              JOIN automation_orders o USING(client_identifier) \
              WHERE o.account_identity=?1 AND f.market=?2 \
              UNION ALL \
              SELECT 'RELEASE',quantity,'0',released_at_utc,'0','0','0','','0',request_id,\
-                    released_at_utc \
+                    released_at_utc,0 \
              FROM automation_position_releases WHERE account_identity=?1 AND market=?2 \
-             ORDER BY 4,10",
+             ORDER BY 4,11,12,10",
         )
         .map_err(sql_error)?;
     let rows = statement

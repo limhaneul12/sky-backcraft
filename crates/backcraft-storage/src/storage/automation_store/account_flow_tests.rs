@@ -1094,6 +1094,59 @@ fn a_release_applies_after_a_fill_recorded_before_it_whatever_its_trade_time()
     Ok(())
 }
 
+/// Venue trade times and local record times are whole seconds, so a buy and
+/// the sale of it can tie on both. The trade UUIDs then sort the sale first;
+/// the fold must follow the order the fills were recorded in instead.
+#[test]
+fn a_sale_in_the_same_second_as_its_buy_folds_after_it() -> Result<(), LabError> {
+    let mut fixture = Fixture::new("same-second", &[krw(100_000)], None)?;
+    let order = fixture.admit_entry(5, "same-second-entry")?;
+    let identifier = order.client_identifier.as_str().to_owned();
+    let second = fixture.at(9).to_rfc3339();
+    fixture
+        .store
+        .connection
+        .execute_batch(&format!(
+            "UPDATE automation_orders SET state='FILLED',executed_volume='500',remaining_volume='0',\
+                 paid_fee_krw='0',remaining_fee_krw='0',trades_count=1,updated_at_utc='{second}' \
+               WHERE client_identifier='{identifier}';
+             UPDATE automation_risk_reservations SET state='RELEASED',released_at_utc='{second}' \
+               WHERE client_identifier='{identifier}';
+             UPDATE automation_intents SET state='ORDER_RECONCILED' \
+               WHERE intent_id=(SELECT intent_id FROM automation_orders WHERE client_identifier='{identifier}');
+             INSERT INTO automation_fills(trade_uuid,client_identifier,session_id,market,side,price_krw,\
+                 volume,funds_krw,trade_time_utc,source_digest,created_at_utc) \
+               VALUES ('ffff-buy','{identifier}','{session}','KRW-BTC','BID','10','500','5000',\
+                       '{second}','fixture','{second}');
+             CREATE TEMP TABLE sell_intent AS SELECT * FROM automation_intents \
+               WHERE intent_id=(SELECT intent_id FROM automation_orders WHERE client_identifier='{identifier}');
+             CREATE TEMP TABLE sell_candle AS SELECT * FROM automation_candles \
+               WHERE (session_id,observation_id)=(SELECT session_id,observation_id FROM sell_intent);
+             UPDATE sell_candle SET observation_id='same-second-sell',close_time_utc='{second}';
+             INSERT INTO automation_candles SELECT * FROM sell_candle;
+             UPDATE sell_intent SET intent_id='same-second-sell-intent',observation_id='same-second-sell',\
+               action='SELL';
+             INSERT INTO automation_intents SELECT * FROM sell_intent;
+             CREATE TEMP TABLE sell_order AS SELECT * FROM automation_orders \
+               WHERE client_identifier='{identifier}';
+             UPDATE sell_order SET client_identifier='same-second-sell',\
+               intent_id='same-second-sell-intent',side='ASK',venue_order_uuid=NULL;
+             INSERT INTO automation_orders SELECT * FROM sell_order;
+             INSERT INTO automation_fills(trade_uuid,client_identifier,session_id,market,side,price_krw,\
+                 volume,funds_krw,trade_time_utc,source_digest,created_at_utc) \
+               VALUES ('0000-sell','same-second-sell','{session}','KRW-BTC','ASK','10','500',\
+                       '5000','{second}','fixture','{second}');",
+            session = fixture.session.as_str(),
+        ))
+        .map_err(sql_error)?;
+    let market = MarketId::parse_upbit("KRW-BTC")?;
+    assert_eq!(
+        account_market_strategy_quantity(&fixture.store.connection, &fixture.account, &market)?,
+        Decimal::ZERO
+    );
+    Ok(())
+}
+
 #[test]
 fn acknowledgement_refuses_reserved_orders_and_the_emergency_latch() -> Result<(), LabError> {
     let mut fixture = Fixture::new("orders", &[krw(100_000)], None)?;
