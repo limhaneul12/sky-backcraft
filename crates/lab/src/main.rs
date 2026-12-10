@@ -4902,4 +4902,97 @@ mod tests {
         owner.shutdown()?;
         Ok(())
     }
+
+    /// The desktop gate is the evidence the desktop exposure's operator
+    /// approval requires: a trading start that passed the real gate with the
+    /// real token is acknowledged.
+    #[tokio::test]
+    async fn desktop_gate_attests_a_trading_start() -> Result<(), Box<dyn std::error::Error>> {
+        let root = TempRoot::new("desktop-gate-start")?;
+        let owner = DatabaseOwner::open(root.0.clone())?;
+        let upbit = UpbitClient::new(spot_lab::identity::UPBIT_PUBLIC_USER_AGENT)?;
+        backcraft_runtime::jobs::install_build_identity(&spot_lab::identity::BUILD_IDENTITY)?;
+        let jobs = backcraft_runtime::jobs::JobRuntime::start(
+            owner.handle(),
+            upbit.clone(),
+            root.0.clone(),
+            None,
+        )
+        .await?;
+        let (mock_exchange, mock_controllers) =
+            backcraft_upbit::upbit::UpbitExchangeService::new_mock_with_policy_and_send_gate(
+                backcraft_upbit::upbit::execution::LiveExecutionPolicy::OperatorEnabled,
+            );
+        let exchange = ControlledExchange::new(
+            &owner.handle(),
+            (mock_exchange, &mock_controllers),
+            &std::sync::Arc::new(
+                backcraft_runtime::control_services::OperatorApprovalIssuer::claim()?,
+            ),
+        );
+        let token = "c".repeat(64);
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        let realtime_tasks = RealtimeEventTasks::default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let app = apply_desktop_access_layer(
+            build_desktop_router(
+                port,
+                &token,
+                &owner.handle(),
+                &upbit,
+                &jobs.service(),
+                &exchange,
+                None,
+                &cancellation,
+                &realtime_tasks,
+            ),
+            port,
+            token.clone(),
+        );
+        let stop = cancellation.clone();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(stop.cancelled_owned())
+                .await
+        });
+        let client = reqwest::Client::builder().no_proxy().build()?;
+        let start = client
+            .post(format!("http://127.0.0.1:{port}/desktop/mcp"))
+            .bearer_auth(&token)
+            .header(
+                reqwest::header::ACCEPT,
+                "application/json, text/event-stream",
+            )
+            .json(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "trading_control",
+                    "arguments": {
+                        "action": "start",
+                        "request_id": "desktop-gate-start",
+                        "expected_sequence": 0
+                    }
+                }
+            }))
+            .send()
+            .await?;
+        assert_eq!(start.status(), reqwest::StatusCode::OK);
+        let body: serde_json::Value = start.json().await?;
+        let text = body["result"]["content"][0]["text"]
+            .as_str()
+            .ok_or("trading_control returned no text")?;
+        let control: serde_json::Value = serde_json::from_str(text)?;
+        assert_eq!(control["receipt"]["outcome"], "ACKNOWLEDGED", "{control}");
+        assert_eq!(control["state"], "RUNNING");
+
+        cancellation.cancel();
+        server.await??;
+        realtime_tasks.shutdown().await?;
+        jobs.shutdown().await?;
+        owner.shutdown()?;
+        Ok(())
+    }
 }
