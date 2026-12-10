@@ -416,17 +416,13 @@ fn refusal_code<T>(
 fn an_operator_clear_leaves_trading_paused_with_sending_off_across_a_restart()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::contracts::RefusalReasonCode;
-    use crate::control_services::{
-        ApprovalEvidence, LiveOrderControlService, OperatorApprovalIssuer,
-    };
+    use crate::control_services::{LiveOrderControlService, OperatorApprovalIssuer};
     use backcraft_upbit::upbit::control::EmergencyStopClearRequest;
     use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
     use backcraft_upbit::upbit::live_order_control::{
         LiveOrderControlAction, LiveOrderControlRequest, LiveOrderSendGate,
     };
-    let approval = || {
-        OperatorApprovalIssuer::claim().map(|issuer| issuer.approve(ApprovalEvidence::DesktopGate))
-    };
+    let approval = || OperatorApprovalIssuer::claim().map(|issuer| issuer.approve());
     let clear = |request_id: &str, expected_sequence: u64| EmergencyStopClearRequest {
         request_id: request_id.into(),
         expected_sequence,
