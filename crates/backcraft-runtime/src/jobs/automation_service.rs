@@ -2158,6 +2158,11 @@ impl JobService {
                 .await
             {
                 Ok(view) => record.view = view,
+                // A fenced session falls through to save the new bars: the
+                // recovery needs a fresh mark that only they supply.
+                Err(LabError::BlockedEvidence(_) | LabError::Conflict(_))
+                    if order_readback_reason
+                        && record.view.state == AutomationSessionState::NeedsReconciliation => {}
                 Err(LabError::BlockedEvidence(_) | LabError::Conflict(_)) => return Ok(()),
                 Err(error) => return Err(error),
             }

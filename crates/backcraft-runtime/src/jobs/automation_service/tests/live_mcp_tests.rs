@@ -4009,3 +4009,119 @@ async fn a_new_session_after_a_hand_sale_and_release_recovers_through_an_acknowl
     drop(root);
     Ok(())
 }
+
+/// The first real fill (2026-12-10) left its session fenced for an order readback.
+/// The recovery needs a fresh mark, and the fenced session neither reached the bar
+/// batch nor advanced its cursor, so it stayed fenced with the position held.
+#[tokio::test]
+async fn an_order_readback_fence_saves_new_bars_and_clears_once_the_order_is_read() -> TestResult {
+    use axum::http::StatusCode;
+
+    let root = TestRoot::new()?;
+    let owner = DatabaseOwner::open(root.0.clone())?;
+    let database = owner.handle();
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
+        backcraft_upbit::upbit::risk::RiskConfig::default(),
+    );
+    let control = start_live_control(database.clone(), Arc::new(risk_guard_control)).await?;
+
+    // The decision bar is one minute old; the provider already has the next one.
+    let newest = first_post_start_close(UtcTimestamp::now()).1;
+    let close_time = UtcTimestamp(newest.0 - chrono::Duration::minutes(1));
+    let row = |close: UtcTimestamp| {
+        let open = close.0 - chrono::Duration::minutes(1);
+        serde_json::json!({
+            "market": MARKET,
+            "candle_date_time_utc": open.format("%Y-%m-%dT%H:%M:%S").to_string(),
+            "opening_price": 10000,
+            "high_price": 10000,
+            "low_price": 10000,
+            "trade_price": 10000,
+            "candle_acc_trade_volume": 1,
+            "candle_acc_trade_price": 10000
+        })
+    };
+    let candle_body = serde_json::json!([row(newest), row(close_time)]).to_string();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let app = axum::Router::new().fallback(move || {
+        let body = candle_body.clone();
+        async move {
+            (
+                StatusCode::OK,
+                [("Remaining-Req", "group=candle; min=1800; sec=59")],
+                body,
+            )
+        }
+    });
+    let (stop_http, stopped_http) = tokio::sync::oneshot::channel::<()>();
+    let http_server = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = stopped_http.await;
+            })
+            .await
+    });
+    let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
+    let service = live_service_with_upbit(
+        database.clone(),
+        root.0.clone(),
+        venue_state,
+        risk_guard,
+        backcraft_market::market_data::UpbitClient::synthetic_local(&format!("http://{address}"))?,
+    )?;
+
+    // The decision bar stays fresh for the admission only, so the mark is stale
+    // by the time the order has been read back.
+    let age = (UtcTimestamp::now().0 - close_time.0).num_seconds();
+    let mut risk = live_risk()?;
+    risk.max_feed_age_seconds = u32::try_from(age + 3)?;
+    let started_at = UtcTimestamp(close_time.0 - chrono::Duration::seconds(30));
+    let policy = create_policy(&database, started_at).await?;
+    let (session_id, _) =
+        start_live_session_fixture_with_risk(&database, &policy, started_at, LIVE_ACCOUNT_ID, risk)
+            .await?;
+    service
+        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+        .await?;
+    seed_causal_live_buy(&database, &policy, &session_id, close_time).await?;
+    service
+        .process_due_automation_sessions(UtcTimestamp::now())
+        .await?;
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    let ledger = read_ledger(&service, &session_id).await?;
+    let identifier = AutomationOrderIdentifier::new(
+        ledger["orders"][0]["client_identifier"]
+            .as_str()
+            .ok_or("sent order missing")?
+            .to_owned(),
+    )?;
+    service
+        .mark_order_needs_reconciliation(&identifier, "synthetic refused readback")
+        .await?;
+    let fenced = read_session(&service, &session_id).await?;
+    assert_eq!(
+        fenced.recovery_reason.as_deref(),
+        Some("ORDER_READBACK_REQUIRED")
+    );
+
+    // Account reads are second-stamped: each tick must read after the fee it recorded.
+    for _ in 0..6 {
+        past_the_recorded_second().await;
+        service
+            .process_due_automation_sessions(UtcTimestamp::now())
+            .await?;
+    }
+    let cleared = read_session(&service, &session_id).await?;
+    assert_eq!(cleared.recovery_reason, None, "{cleared:?}");
+    assert_eq!(cleared.state, AutomationSessionState::Running);
+    assert_eq!(cleared.last_finalized_candle_at, Some(newest));
+
+    let _sent = stop_http.send(());
+    http_server.await??;
+    drop(service);
+    drop(control);
+    drop(database);
+    owner.shutdown()?;
+    Ok(())
+}

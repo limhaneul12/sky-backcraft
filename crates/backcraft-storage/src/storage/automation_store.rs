@@ -2929,7 +2929,7 @@ impl Store {
             .execute(
                 "UPDATE automation_sessions SET checkpoint_json=?1,last_finalized_candle_at_utc=?2, \
                  last_feed_received_at_utc=?3,updated_at_utc=?3 WHERE session_id=?4 \
-                 AND (state='RUNNING' OR (state='NEEDS_RECONCILIATION' AND recovery_reason IN ('PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK','LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION')))",
+                 AND (state='RUNNING' OR (state='NEEDS_RECONCILIATION' AND recovery_reason IN ('PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK','LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION','ORDER_READBACK_REQUIRED')))",
                 params![
                     checkpoint_json,
                     observation.candle.close_time_utc.to_rfc3339(),
@@ -3175,7 +3175,7 @@ impl Store {
                 .execute(
                     "UPDATE automation_sessions SET checkpoint_json=?1,last_finalized_candle_at_utc=?2, \
                      last_feed_received_at_utc=?3,updated_at_utc=?3 WHERE session_id=?4 \
-                     AND (state='RUNNING' OR (state='NEEDS_RECONCILIATION' AND recovery_reason IN ('PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK','LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION')))",
+                     AND (state='RUNNING' OR (state='NEEDS_RECONCILIATION' AND recovery_reason IN ('PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK','LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION','ORDER_READBACK_REQUIRED')))",
                     params![
                         checkpoint_json,
                         observation.candle.close_time_utc.to_rfc3339(),
