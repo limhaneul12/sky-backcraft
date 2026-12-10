@@ -1064,6 +1064,7 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             risk: crate::contracts::AutomationRiskPolicy {
                 activation_loss_limit_krw: None,
                 hard_stop_loss_bps: None,
+                reentry_cooldown_bars: None,
                 max_order_notional_krw: crate::contracts::QuoteAmount::new(
                     rust_decimal::Decimal::from(100_000),
                 )?,

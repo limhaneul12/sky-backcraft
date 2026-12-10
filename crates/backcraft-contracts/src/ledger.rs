@@ -58,6 +58,8 @@ pub enum ReasonCode {
     ProtectionStopLoss,
     ProtectionTakeProfit,
     ProtectionTrailingStop,
+    /// An entry held back inside the re-entry cooldown after a hard stop.
+    ReentryCooldown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

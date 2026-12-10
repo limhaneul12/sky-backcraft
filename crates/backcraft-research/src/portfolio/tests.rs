@@ -1793,6 +1793,7 @@ fn single_market_portfolio_and_engine_reconcile_oco_protection_fills_and_equity(
     engine_plan.spec.initial_cash = quote("300000");
     engine_plan.spec.protection = Some(backcraft_contracts::PositionProtectionPolicy {
         hard_stop_loss_bps: Some(500),
+        reentry_cooldown_bars: None,
         take_profit_bps: Some(1_500),
         trailing_stop_bps: None,
         intrabar_path: backcraft_contracts::IntrabarPathPolicy::PessimisticFirst,

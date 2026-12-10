@@ -754,6 +754,7 @@ fn ambiguous_sl_tp_bar_respects_intrabar_path_policy_and_passes_verify_run() {
         plan.spec.costs.maker_fee_bps = BasisPoints::new(decimal("5")).expect("fee");
         plan.spec.protection = Some(PositionProtectionPolicy {
             hard_stop_loss_bps: Some(500),
+            reentry_cooldown_bars: None,
             take_profit_bps: Some(500),
             trailing_stop_bps: None,
             intrabar_path: policy,
@@ -837,6 +838,7 @@ fn gap_down_open_below_stop_fills_at_cost_adjusted_open_not_trigger() {
     plan.spec.costs.half_spread_bps = BasisPoints::new(decimal("100")).expect("spread");
     plan.spec.protection = Some(PositionProtectionPolicy {
         hard_stop_loss_bps: Some(500),
+        reentry_cooldown_bars: None,
         take_profit_bps: None,
         trailing_stop_bps: None,
         intrabar_path: IntrabarPathPolicy::PessimisticFirst,
@@ -903,6 +905,7 @@ fn trailing_stop_uses_causal_running_peak_and_passes_verify_run() {
     plan.spec.costs.sell_fee_bps = BasisPoints::new(decimal("10")).expect("fee");
     plan.spec.protection = Some(PositionProtectionPolicy {
         hard_stop_loss_bps: None,
+        reentry_cooldown_bars: None,
         take_profit_bps: None,
         trailing_stop_bps: Some(500),
         intrabar_path: IntrabarPathPolicy::PessimisticFirst,
@@ -1137,20 +1140,25 @@ fn a_rule_exit_is_named_in_new_exports_and_older_exports_still_verify() {
     std::fs::remove_dir_all(root).expect("remove temp export");
 }
 
-#[test]
-fn stop_before_the_last_bar_then_same_instant_reentry_passes_verify_run() {
-    use backcraft_contracts::{IntrabarPathPolicy, PositionProtectionPolicy, ValidationStatus};
+/// h1 bars, buy-and-hold, hard stop 500 bp (entry 100 -> trigger 95).
+/// bar0 enters at 100; bar1 trades down to 90, so the stop fills at 95 and is
+/// accounted at bar1 close (02:00). The 02:00 decision wants to re-enter at
+/// bar2 open (also 02:00); so does the 03:00 one if it is still flat.
+fn stop_then_reentry(
+    reentry_cooldown_bars: Option<u32>,
+) -> (
+    backcraft_contracts::ModelLedger,
+    backcraft_contracts::ValidationReport,
+) {
+    use backcraft_contracts::{IntrabarPathPolicy, PositionProtectionPolicy};
 
-    // h1 bars, buy-and-hold, hard stop 500 bp (entry 100 -> trigger 95).
-    // bar0 enters at 100; bar1 trades down to 90, so the stop fills at 95 and
-    // is accounted at bar1 close (02:00). The 02:00 decision re-enters and the
-    // re-entry fills at bar2 open (also 02:00).
     let (mut plan, mut dataset, admission, run_id, _) = buy_and_hold_fixture();
     plan.spec.range =
-        UtcRange::new(time("2025-01-02T00:00:00Z"), time("2025-01-02T03:00:00Z")).expect("range");
+        UtcRange::new(time("2025-01-02T00:00:00Z"), time("2025-01-02T04:00:00Z")).expect("range");
     plan.spec.market_rules.valid_range = plan.spec.range;
     plan.spec.protection = Some(PositionProtectionPolicy {
         hard_stop_loss_bps: Some(500),
+        reentry_cooldown_bars,
         take_profit_bps: None,
         trailing_stop_bps: None,
         intrabar_path: IntrabarPathPolicy::PessimisticFirst,
@@ -1160,11 +1168,12 @@ fn stop_before_the_last_bar_then_same_instant_reentry_passes_verify_run() {
         ohlc_observation("bar0", "2025-01-02T00:00:00Z", "100", "101", "99", "100"),
         ohlc_observation("bar1", "2025-01-02T01:00:00Z", "100", "100", "90", "92"),
         ohlc_observation("bar2", "2025-01-02T02:00:00Z", "92", "93", "91", "92"),
+        ohlc_observation("bar3", "2025-01-02T03:00:00Z", "92", "93", "91", "92"),
     ];
     dataset.manifest.request.range = plan.spec.range;
     dataset.manifest.request.warmup_bars = 1;
     dataset.manifest.coverage =
-        UtcRange::new(time("2025-01-01T23:00:00Z"), time("2025-01-02T03:00:00Z"))
+        UtcRange::new(time("2025-01-01T23:00:00Z"), time("2025-01-02T04:00:00Z"))
             .expect("coverage");
     finalize_canonical_dataset(&mut dataset, "stop-then-reentry");
     plan.spec.dataset_ids = vec![dataset.manifest.id.clone()];
@@ -1184,11 +1193,73 @@ fn stop_before_the_last_bar_then_same_instant_reentry_passes_verify_run() {
         &|| false,
     )
     .expect("stop and re-entry backtest succeeds");
+    let bundle = build_verified_bundle(plan, dataset, ledger.clone(), run_id);
+    (ledger, crate::reporting::verify_run(&bundle))
+}
+
+fn parent_signal_time(
+    ledger: &backcraft_contracts::ModelLedger,
+    fill: &backcraft_contracts::FillRecord,
+) -> UtcTimestamp {
+    let order = ledger
+        .orders
+        .iter()
+        .find(|order| order.order_id == fill.order_id)
+        .expect("fill order");
+    ledger
+        .signals
+        .iter()
+        .find(|signal| signal.signal_id == order.parent_signal_id)
+        .expect("order signal")
+        .signal_time
+}
+
+#[test]
+fn a_reentry_cooldown_holds_entries_inside_its_window_only() {
+    use backcraft_contracts::{SignalOutcome, ValidationStatus};
+
+    let (ledger, report) = stop_then_reentry(Some(1));
+    assert_eq!(
+        report.status,
+        ValidationStatus::Pass,
+        "verify_run failed: {:?}",
+        report.findings
+    );
+    // The 02:00 decision is the one bar of the window: held, with no order.
+    let held: Vec<_> = ledger
+        .signals
+        .iter()
+        .filter(|signal| signal.reasons.contains(&ReasonCode::ReentryCooldown))
+        .collect();
+    assert_eq!(held.len(), 1, "{:#?}", ledger.signals);
+    assert_eq!(held[0].signal_time, time("2025-01-02T02:00:00Z"));
+    assert_eq!(held[0].outcome, SignalOutcome::NoAction);
+    assert!(
+        ledger
+            .orders
+            .iter()
+            .all(|order| order.parent_signal_id != held[0].signal_id)
+    );
+    // The 03:00 decision is past the window and enters.
+    let sides: Vec<Side> = ledger.fills.iter().map(|fill| fill.side).collect();
+    assert_eq!(sides, [Side::Buy, Side::Sell, Side::Buy]);
+    assert_eq!(
+        parent_signal_time(&ledger, &ledger.fills[2]),
+        time("2025-01-02T03:00:00Z")
+    );
+}
+
+#[test]
+fn stop_before_the_last_bar_then_same_instant_reentry_passes_verify_run() {
+    use backcraft_contracts::ValidationStatus;
+
+    let (ledger, report) = stop_then_reentry(None);
     let sides: Vec<Side> = ledger.fills.iter().map(|fill| fill.side).collect();
     assert_eq!(sides, vec![Side::Buy, Side::Sell, Side::Buy]);
-
-    let bundle = build_verified_bundle(plan, dataset, ledger, run_id);
-    let report = crate::reporting::verify_run(&bundle);
+    assert_eq!(
+        parent_signal_time(&ledger, &ledger.fills[2]),
+        time("2025-01-02T02:00:00Z")
+    );
     assert_eq!(
         report.status,
         ValidationStatus::Pass,

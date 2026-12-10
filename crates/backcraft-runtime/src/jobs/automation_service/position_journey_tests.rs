@@ -177,6 +177,7 @@ fn risk(max_daily_loss: i64, max_feed_age_seconds: u32) -> Result<AutomationRisk
         max_daily_loss_krw: QuoteAmount::new(Decimal::from(max_daily_loss))?,
         activation_loss_limit_krw: None,
         hard_stop_loss_bps: Some(300),
+        reentry_cooldown_bars: None,
         max_open_orders: 1,
         max_orders_per_interval: 1,
         max_balance_age_seconds: 3_600,

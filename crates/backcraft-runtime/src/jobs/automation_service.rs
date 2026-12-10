@@ -2526,6 +2526,14 @@ impl JobService {
                 });
                 if breached_protection.is_some() {
                     apply_protection_breach(&mut evaluation, &mut checkpoint)?;
+                    checkpoint.reentry_cooldown =
+                        backcraft_engine::engine::protection::ReentryCooldown::after_hard_stop(
+                            record.view.risk.reentry_cooldown_bars,
+                        );
+                } else {
+                    checkpoint
+                        .reentry_cooldown
+                        .hold_entry(&mut evaluation, position.actual_weight);
                 }
                 let action =
                     action_for_target(evaluation.constrained_target_weight, position.actual_weight);

@@ -698,6 +698,10 @@ pub struct PositionProtectionPolicy {
     pub trailing_stop_bps: Option<u32>,
     #[serde(default)]
     pub intrabar_path: IntrabarPathPolicy,
+    /// Decision bars after a hard-stop exit during which no entry is made.
+    /// Absent or 0: no cooldown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reentry_cooldown_bars: Option<u32>,
 }
 
 impl PositionProtectionPolicy {
@@ -732,6 +736,13 @@ impl PositionProtectionPolicy {
         {
             return Err(LabError::InvalidConfig(
                 "trailing_stop_bps must be in 1..=10000".into(),
+            ));
+        }
+        if self.reentry_cooldown_bars.is_some_and(|bars| bars > 0)
+            && self.hard_stop_loss_bps.is_none()
+        {
+            return Err(LabError::InvalidConfig(
+                "reentry_cooldown_bars requires hard_stop_loss_bps".into(),
             ));
         }
         Ok(())
@@ -1530,6 +1541,7 @@ mod tests {
     fn protection_policy_and_passive_limit_validate_bounds_fail_closed() {
         let empty = PositionProtectionPolicy {
             hard_stop_loss_bps: None,
+            reentry_cooldown_bars: None,
             take_profit_bps: None,
             trailing_stop_bps: None,
             intrabar_path: IntrabarPathPolicy::PessimisticFirst,
@@ -1539,36 +1551,42 @@ mod tests {
         for invalid in [
             PositionProtectionPolicy {
                 hard_stop_loss_bps: Some(0),
+                reentry_cooldown_bars: None,
                 take_profit_bps: None,
                 trailing_stop_bps: None,
                 intrabar_path: IntrabarPathPolicy::PessimisticFirst,
             },
             PositionProtectionPolicy {
                 hard_stop_loss_bps: Some(10_001),
+                reentry_cooldown_bars: None,
                 take_profit_bps: None,
                 trailing_stop_bps: None,
                 intrabar_path: IntrabarPathPolicy::PessimisticFirst,
             },
             PositionProtectionPolicy {
                 hard_stop_loss_bps: None,
+                reentry_cooldown_bars: None,
                 take_profit_bps: Some(0),
                 trailing_stop_bps: None,
                 intrabar_path: IntrabarPathPolicy::PessimisticFirst,
             },
             PositionProtectionPolicy {
                 hard_stop_loss_bps: None,
+                reentry_cooldown_bars: None,
                 take_profit_bps: Some(100_001),
                 trailing_stop_bps: None,
                 intrabar_path: IntrabarPathPolicy::PessimisticFirst,
             },
             PositionProtectionPolicy {
                 hard_stop_loss_bps: None,
+                reentry_cooldown_bars: None,
                 take_profit_bps: None,
                 trailing_stop_bps: Some(0),
                 intrabar_path: IntrabarPathPolicy::PessimisticFirst,
             },
             PositionProtectionPolicy {
                 hard_stop_loss_bps: None,
+                reentry_cooldown_bars: None,
                 take_profit_bps: None,
                 trailing_stop_bps: Some(10_001),
                 intrabar_path: IntrabarPathPolicy::PessimisticFirst,
@@ -1582,6 +1600,7 @@ mod tests {
 
         let valid = PositionProtectionPolicy {
             hard_stop_loss_bps: Some(300),
+            reentry_cooldown_bars: None,
             take_profit_bps: Some(600),
             trailing_stop_bps: Some(250),
             intrabar_path: IntrabarPathPolicy::AdaptiveOpenProximity,

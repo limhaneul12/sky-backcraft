@@ -1079,7 +1079,7 @@ mod backpressure_tests {
             TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         std::fs::create_dir(&root)?;
-        let result: Result<(), Box<dyn std::error::Error>> = async {
+        let result: Result<(), Box<dyn std::error::Error>> = Box::pin(async {
             let owner = DatabaseOwner::open(root.clone())?;
             let database = owner.handle();
 
@@ -1316,7 +1316,7 @@ mod backpressure_tests {
             runtime.shutdown().await?;
             owner.shutdown()?;
             Ok(())
-        }
+        })
         .await;
         let _ignored = std::fs::remove_dir_all(&root);
         result

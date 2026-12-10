@@ -3044,6 +3044,7 @@ mod tests {
                 max_daily_loss_krw: quote("50000"),
                 activation_loss_limit_krw: None,
                 hard_stop_loss_bps: None,
+                reentry_cooldown_bars: None,
                 max_open_orders: 2,
                 max_orders_per_interval: 1,
                 max_balance_age_seconds: 60,

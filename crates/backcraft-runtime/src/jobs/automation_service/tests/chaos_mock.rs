@@ -504,6 +504,7 @@ async fn seed_test_session_with_relaxed_risk(
         max_daily_loss_krw: QuoteAmount::new(Decimal::from(10_000_000))?,
         activation_loss_limit_krw: None,
         hard_stop_loss_bps: None,
+        reentry_cooldown_bars: None,
         max_open_orders: 10,
         max_orders_per_interval: 10,
         max_balance_age_seconds: 3_600,

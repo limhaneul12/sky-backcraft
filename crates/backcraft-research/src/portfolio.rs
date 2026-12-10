@@ -64,6 +64,7 @@ struct MarketSlot {
     last_fill_at: Option<UtcTimestamp>,
     last_fill_side: Option<Side>,
     episode_peak_price: Option<PriceKrw>,
+    reentry_cooldown: backcraft_engine::engine::protection::ReentryCooldown,
     gate: Option<(
         RegimeClassifier,
         Vec<CandleObservation>,
@@ -734,7 +735,7 @@ impl<'a> PortfolioReplay<'a> {
                 accounting: accounting_snapshot,
                 market: Some(market_snapshot),
             };
-            let evaluation = {
+            let mut evaluation = {
                 let slot = &mut self.slots[slot_index];
                 slot.source_feed
                     .feed_until(&mut slot.evaluator, bar.candle.close_time_utc)?;
@@ -745,6 +746,9 @@ impl<'a> PortfolioReplay<'a> {
                     "strategy warmup did not complete by portfolio start".into(),
                 )
             })?;
+            self.slots[slot_index]
+                .reentry_cooldown
+                .hold_entry(&mut evaluation, view.actual_weight);
             let mut target = evaluation.constrained_target_weight.get();
             if let (Some(regime_spec), Some((gate, _, hysteresis))) =
                 (self.regime, &mut self.slots[slot_index].gate)
@@ -929,6 +933,14 @@ impl<'a> PortfolioReplay<'a> {
                     })?;
                     let liquidity_source =
                         self.slots[slot_index].execution_bars[liquidity_index].clone();
+                    if breach.kind
+                        == backcraft_engine::engine::protection::ProtectionTriggerKind::HardStopLoss
+                    {
+                        self.slots[slot_index].reentry_cooldown =
+                            backcraft_engine::engine::protection::ReentryCooldown::after_hard_stop(
+                                protection.reentry_cooldown_bars,
+                            );
+                    }
                     let sell_qty = self.slots[slot_index].qty;
                     let requested = checked_mul(
                         sell_qty,
@@ -1258,6 +1270,7 @@ fn market_slots(
             last_fill_at: None,
             last_fill_side: None,
             episode_peak_price: None,
+            reentry_cooldown: backcraft_engine::engine::protection::ReentryCooldown::default(),
             source_feed,
             gate,
         });

@@ -5,11 +5,13 @@
 
 use super::execution::{round_to_tick, tick_for};
 use super::intrabar::{IntrabarPointKind, intrabar_ohlc_path};
+use crate::strategy::StrategyEvaluation;
 use backcraft_contracts::{
     AssetQuantity, LabError, MarketRuleSnapshot, PositionProtectionPolicy, PositionProtectionState,
-    PriceKrw, ReasonCode, Side,
+    PriceKrw, ReasonCode, Side, Weight,
 };
 use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
 
 const BPS_DENOMINATOR: u32 = 10_000;
 
@@ -116,6 +118,50 @@ pub fn evaluate_protection_breached(
     }
     let worst_price = candle_low.get().min(candle_close.get());
     worst_price <= trigger_price.get()
+}
+
+/// Entries held back after a hard-stop exit, counted in decision bars. The
+/// one definition for backtests and automation sessions. Idle (the default)
+/// changes no decision and is omitted from persisted state.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReentryCooldown {
+    remaining_bars: u32,
+}
+
+impl ReentryCooldown {
+    /// The window that starts with a hard-stop exit; absent or 0 bars is idle.
+    #[must_use]
+    pub fn after_hard_stop(bars: Option<u32>) -> Self {
+        Self {
+            remaining_bars: bars.unwrap_or(0),
+        }
+    }
+
+    #[must_use]
+    pub fn is_idle(&self) -> bool {
+        self.remaining_bars == 0
+    }
+
+    /// Count one decision bar against the window. An entry it decided (a
+    /// target above the held weight) is held at the held weight, and the
+    /// decision names the cooldown. Returns whether an entry was held.
+    pub fn hold_entry(
+        &mut self,
+        evaluation: &mut StrategyEvaluation,
+        actual_weight: Weight,
+    ) -> bool {
+        if self.is_idle() {
+            return false;
+        }
+        self.remaining_bars -= 1;
+        if evaluation.constrained_target_weight <= actual_weight {
+            return false;
+        }
+        evaluation.constrained_target_weight = actual_weight;
+        evaluation.state_after = evaluation.state_before;
+        evaluation.reasons.push(ReasonCode::ReentryCooldown);
+        true
+    }
 }
 
 /// Which leg of the OCO protection bracket triggered first.

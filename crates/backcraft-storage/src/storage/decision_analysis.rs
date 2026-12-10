@@ -1666,6 +1666,7 @@ impl Store {
         let risk = backcraft_contracts::AutomationRiskPolicy {
             activation_loss_limit_krw: None,
             hard_stop_loss_bps: None,
+            reentry_cooldown_bars: None,
             max_order_notional_krw: backcraft_contracts::QuoteAmount::new(Decimal::from(50_000))?,
             max_daily_notional_krw: backcraft_contracts::QuoteAmount::new(Decimal::from(500_000))?,
             max_asset_exposure_krw: backcraft_contracts::QuoteAmount::new(Decimal::from(100_000))?,

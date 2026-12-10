@@ -575,6 +575,7 @@ mod journey {
                     max_daily_loss_krw: QuoteAmount::new(Decimal::from(100_000))?,
                     activation_loss_limit_krw: None,
                     hard_stop_loss_bps: None,
+                    reentry_cooldown_bars: None,
                     max_open_orders: 1,
                     max_orders_per_interval: 1,
                     max_balance_age_seconds: 3_600,

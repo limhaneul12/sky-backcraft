@@ -1072,6 +1072,11 @@ fn reason_for_code(code: ReasonCode) -> RecordedDecisionReason {
             "PROTECTION_TRAILING_STOP",
             "포지션 트레일링 스탑 발동",
         ),
+        R::ReentryCooldown => (
+            RecordedDecisionStage::Constraints,
+            "REENTRY_COOLDOWN",
+            "손절 후 재진입 대기 기간",
+        ),
     };
     stage_reason(stage, code_name, label)
 }

@@ -186,6 +186,12 @@ pub struct AutomationCheckpoint {
     /// bytes are unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catch_up_low: Option<PriceKrw>,
+    /// Entries held back after a hard-stop exit; omitted while idle.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::engine::protection::ReentryCooldown::is_idle"
+    )]
+    pub reentry_cooldown: crate::engine::protection::ReentryCooldown,
 }
 
 #[derive(Debug, Clone)]
@@ -218,6 +224,7 @@ impl AutomationCheckpoint {
             episode_opened_at: None,
             held_decision_bars: 0,
             catch_up_low: None,
+            reentry_cooldown: crate::engine::protection::ReentryCooldown::default(),
         })
     }
 

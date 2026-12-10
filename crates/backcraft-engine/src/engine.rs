@@ -30,7 +30,7 @@ use execution::{
     plan_market_request, plan_passive_arrival, plan_passive_buy_request, plan_passive_sell_arrival,
     plan_passive_sell_request, tick_for,
 };
-use protection::evaluate_bar_oco_protection;
+use protection::{ProtectionTriggerKind, ReentryCooldown, evaluate_bar_oco_protection};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
@@ -451,7 +451,7 @@ fn advance_execution_segment(
                     plan,
                     now,
                 )?;
-                let evaluation = continuation
+                let mut evaluation = continuation
                     .evaluator
                     .observe(
                         decision_bar,
@@ -463,6 +463,10 @@ fn advance_execution_segment(
                             "strategy warmup did not complete by evaluation start".into(),
                         )
                     })?;
+                continuation
+                    .state
+                    .reentry_cooldown
+                    .hold_entry(&mut evaluation, position.actual_weight);
                 let expiry = continuation.evaluator.signal_expiry(
                     now,
                     plan.spec.decision_interval,
@@ -879,6 +883,8 @@ pub struct EngineState {
     pub(crate) active_episode: Option<ActiveEpisode>,
     pub(crate) marks: Vec<AccountMark>,
     last_target: Weight,
+    #[serde(default, skip_serializing_if = "ReentryCooldown::is_idle")]
+    reentry_cooldown: ReentryCooldown,
 }
 
 /// Every record an [`EngineState`] produced since its last drain.
@@ -995,6 +1001,7 @@ impl EngineState {
             active_episode: None,
             marks: Vec::new(),
             last_target: Weight::new(Decimal::ZERO)?,
+            reentry_cooldown: ReentryCooldown::default(),
         })
     }
 
@@ -1664,6 +1671,9 @@ impl EngineState {
             cost_provenance: provenance,
         };
 
+        if breach.kind == ProtectionTriggerKind::HardStopLoss {
+            self.reentry_cooldown = ReentryCooldown::after_hard_stop(policy.reentry_cooldown_bars);
+        }
         let zero = Weight::new(Decimal::ZERO)?;
         let trigger_reason = breach.kind.reason_code();
         let signal_index = self.push_protection_signal(completed_bar, zero, trigger_reason)?;
