@@ -3018,6 +3018,108 @@ fn live_midnight_baseline_rollover_watchdog_rolls_over_exact_ledger_and_fails_cl
             "balance divergence must fail closed without silent adjustment"
         );
 
+        // 2b. An own order in flight on the account (here a stopped session's)
+        // defers the rollover without an error or a read, and leaves the
+        // running session RUNNING; once the order is final the rollover runs.
+        {
+            let mut guard = shared_balances.lock().expect("balances lock");
+            *guard = exact_day2_balances.clone();
+        }
+        let in_flight_order = AutomationOrderIdentifier::from_intent(
+            &AutomationIntentId::from_seed("watchdog-day2-in-flight-intent"),
+        );
+        {
+            let session_id = session_id.clone();
+            let live_identity = live_identity.clone();
+            let in_flight_order = in_flight_order.clone();
+            database
+                .call("seed_rollover_in_flight_order", move |store| {
+                    let held = "live-watchdog-rollover-held";
+                    let intent = AutomationIntentId::from_seed("watchdog-day2-in-flight-intent");
+                    store
+                        .connection
+                        .execute_batch(&format!(
+                            "INSERT INTO automation_sessions(\
+                                 session_id,start_request_id,account_identity,mode,state,sequence,\
+                                 policy_ref_json,frozen_policy_json,market,decision_interval,risk_json,\
+                                 checkpoint_json,created_at_utc,updated_at_utc) \
+                               SELECT '{held}','start-watchdog-rollover-held',account_identity,mode,\
+                                 'STOPPED',1,policy_ref_json,frozen_policy_json,market,decision_interval,\
+                                 risk_json,checkpoint_json,created_at_utc,updated_at_utc \
+                               FROM automation_sessions WHERE session_id='{main}';
+                             INSERT INTO automation_candles(session_id,observation_id,close_time_utc,\
+                                 content_digest,candle_json,checkpoint_json) \
+                               SELECT '{held}',observation_id,close_time_utc,content_digest,candle_json,\
+                                 checkpoint_json FROM automation_candles \
+                               WHERE session_id='{main}' AND close_time_utc='{fill_time}';
+                             INSERT INTO automation_intents(intent_id,session_id,observation_id,\
+                                 decision_time_utc,action,state,evaluation_json,created_at_utc) \
+                               SELECT '{intent}','{held}',observation_id,close_time_utc,'BUY',\
+                                 'ORDER_SUBMITTED','{{}}',close_time_utc FROM automation_candles \
+                               WHERE session_id='{held}';
+                             INSERT INTO automation_orders(\
+                                 client_identifier,intent_id,session_id,account_identity,order_request_json,\
+                                 rules_snapshot_json,request_digest,market,side,state,requested_notional_krw,\
+                                 decision_mark_krw,reserve_quote_krw,reserve_asset,reserved_asset_volume,\
+                                 reserved_fee_krw,remaining_fee_krw,executed_volume,remaining_volume,paid_fee_krw,\
+                                 locked_amount,locked_currency,trades_count,created_at_utc,updated_at_utc\
+                               ) VALUES ('{order}','{intent}','{held}','{account}','{{}}','{{}}','digest',\
+                                 'KRW-BTC','BID','OPEN','5000','100000000','5003','BTC','0','3','3','0',\
+                                 '0','0','5003','KRW',0,'{fill_time}','{fill_time}');",
+                            main = session_id.as_str(),
+                            fill_time = day1_fill_time.to_rfc3339(),
+                            intent = intent.as_str(),
+                            order = in_flight_order.as_str(),
+                            account = live_identity,
+                        ))
+                        .map_err(|error| crate::contracts::LabError::Internal(error.to_string()))?;
+                    Ok(())
+                })
+                .await?;
+        }
+        let t_in_flight = UtcTimestamp::parse_rfc3339("2026-10-15T00:00:12Z")?;
+        service.process_due_automation_sessions(t_in_flight).await?;
+        let (status_in_flight, view_in_flight) = {
+            let session_id = session_id.clone();
+            database
+                .call("read_status_in_flight", move |store| {
+                    Ok((
+                        store.automation_baseline_status_with_policy(
+                            &session_id,
+                            Some("2026-10-15"),
+                            t_in_flight,
+                            LiveExecutionPolicy::OperatorEnabled,
+                        )?,
+                        store.automation_get_session_with_policy(
+                            &session_id,
+                            t_in_flight,
+                            LiveExecutionPolicy::OperatorEnabled,
+                        )?,
+                    ))
+                })
+                .await?
+        };
+        assert!(
+            status_in_flight.baseline.is_none(),
+            "an own order in flight defers the rollover"
+        );
+        assert_eq!(view_in_flight.state, crate::contracts::AutomationSessionState::Running);
+        {
+            let in_flight_order = in_flight_order.clone();
+            database
+                .call("finish_rollover_in_flight_order", move |store| {
+                    store
+                        .connection
+                        .execute(
+                            "UPDATE automation_orders SET state='CANCELLED' WHERE client_identifier=?1",
+                            [in_flight_order.as_str()],
+                        )
+                        .map_err(|error| crate::contracts::LabError::Internal(error.to_string()))?;
+                    Ok(())
+                })
+                .await?;
+        }
+
         // 3. Exact ledger balances + finalized 00:00:00Z mark automatically persist a VERIFIED rollover.
         {
             let mut guard = shared_balances.lock().expect("balances lock");
