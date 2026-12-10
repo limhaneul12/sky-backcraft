@@ -512,7 +512,11 @@ pub fn validate_order_update(
             }
         }
         AutomationOrderKind::MarketBuy { budget } => {
-            if detail.price != Some(budget.get()) {
+            // The venue keeps a quote budget at 8 decimals: an intent persisted with more reads back truncated.
+            let venue_budget = budget
+                .get()
+                .round_dp_with_strategy(8, rust_decimal::RoundingStrategy::ToZero);
+            if detail.price != Some(budget.get()) && detail.price != Some(venue_budget) {
                 return Err(LabError::DataCorrupt(
                     "venue market-buy budget differs from durable intent".into(),
                 ));
@@ -995,6 +999,55 @@ mod order_update_tests {
         assert_eq!(update.reserved_fee.get(), Decimal::ZERO);
         assert_eq!(update.remaining_fee.get(), Decimal::ZERO);
         assert_eq!(update.paid_fee.get(), Decimal::new(315, 2));
+        Ok(())
+    }
+
+    /// The first real LIVE fill (2026-12-10): a budget sized from equity times weight
+    /// carried 10 decimals and the venue answered with 8.
+    #[test]
+    fn market_buy_accepts_the_budget_the_venue_truncated_to_eight_decimals() -> Result<(), LabError>
+    {
+        let intent_id = backcraft_contracts::AutomationIntentId::from_seed("market-buy-truncated");
+        let identifier = AutomationOrderIdentifier::from_intent(&intent_id);
+        let request = AutomationOrderRequest {
+            client_identifier: identifier.clone(),
+            market: MarketId::parse_upbit("KRW-BTC")?,
+            side: AutomationSide::Bid,
+            order: AutomationOrderKind::MarketBuy {
+                budget: QuoteAmount::new("20000.1234567891".parse::<Decimal>().expect("budget"))?,
+            },
+        };
+        let mut detail: VenueOrderDetail = serde_json::from_value(json!({
+            "uuid":"00000000-0000-4000-8000-000000000001",
+            "identifier":identifier.as_str(),
+            "side":"bid",
+            "ord_type":"price",
+            "price":"20000.12345678",
+            "state":"cancel",
+            "market":"KRW-BTC",
+            "created_at":"2026-12-10T16:07:01+09:00",
+            "volume":null,
+            "remaining_volume":null,
+            "reserved_fee":"10.00006172839",
+            "remaining_fee":"0.00006172839",
+            "paid_fee":"10",
+            "locked":"0.12351850839",
+            "executed_volume":"0.00025000",
+            "trades_count":1,
+            "trades":[{
+                "market":"KRW-BTC","uuid":"00000000-0000-4000-8000-000000000002",
+                "price":"80000000","volume":"0.00025000","funds":"20000",
+                "trend":"up","created_at":"2026-12-10T16:07:01+09:00","side":"bid"
+            }]
+        }))?;
+        let now = UtcTimestamp::parse_rfc3339("2026-12-10T07:07:02Z")?;
+        let update = validate_order_update(&request, &detail, now)?;
+        assert_eq!(update.state, AutomationOrderState::Cancelled);
+        assert_eq!(update.fills.len(), 1);
+
+        // Any other difference is still a different order.
+        detail.price = Some("20000.12345677".parse::<Decimal>().expect("price"));
+        assert!(validate_order_update(&request, &detail, now).is_err());
         Ok(())
     }
 

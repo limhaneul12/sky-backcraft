@@ -71,6 +71,30 @@ fn target_weight_sizes_a_hand_computed_buy_from_exchange_equity() {
     );
 }
 
+/// The first real LIVE buy carried 10 decimals and came back from the venue as a different order.
+#[test]
+fn planned_amounts_stay_within_the_venue_precision() {
+    let buy = plan_order(
+        Weight::new(Decimal::new(3, 2)).expect("target weight"),
+        &position("0", "0", "666671.60167078"),
+        PriceKrw::new(Decimal::from(80_000_000)).expect("mark"),
+    )
+    .expect("plan")
+    .expect("buy plan");
+    assert_eq!(buy.requested_notional.get(), Decimal::from(20_000));
+
+    // Half of a 0.00025001 holding: 0.000125005 is cut to 8 decimals.
+    let sell = plan_order(
+        Weight::new(Decimal::new(15, 3)).expect("target weight"),
+        &position("0.00025001", "0.03", "666671.60167078"),
+        PriceKrw::new(Decimal::from(80_000_000)).expect("mark"),
+    )
+    .expect("plan")
+    .expect("sell plan");
+    assert_eq!(sell.asset_reserve.get().scale(), 8);
+    assert!(sell.asset_reserve.get() < "0.00025001".parse::<Decimal>().unwrap());
+}
+
 #[test]
 fn target_weight_sizes_a_hand_computed_sell_from_actual_quantity() {
     let position = position("2", "0.002", "10000000");

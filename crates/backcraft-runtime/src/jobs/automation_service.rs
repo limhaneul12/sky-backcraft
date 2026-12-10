@@ -4837,7 +4837,12 @@ fn plan_order(
         return Ok(None);
     }
     if delta > Decimal::ZERO {
-        let budget = QuoteAmount::new(delta)?;
+        // Whole KRW: the venue stores a budget at 8 decimals, so a longer one reads back as a different order.
+        let budget = delta.floor();
+        if budget <= Decimal::ZERO {
+            return Ok(None);
+        }
+        let budget = QuoteAmount::new(budget)?;
         return Ok(Some(PlannedOrder {
             side: AutomationSide::Bid,
             order: AutomationOrderKind::MarketBuy { budget },
@@ -4853,7 +4858,9 @@ fn plan_order(
         .ok_or_else(|| {
             LabError::AccountingInvariant("sell quantity exceeds decimal capacity".into())
         })?
-        .min(position.actual_qty.get());
+        .min(position.actual_qty.get())
+        // The venue's volume precision; a full exit is already the venue's own quantity.
+        .round_dp_with_strategy(8, rust_decimal::RoundingStrategy::ToZero);
     if volume <= Decimal::ZERO {
         return Ok(None);
     }
