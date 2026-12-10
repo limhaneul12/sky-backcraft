@@ -828,21 +828,25 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
         );
         let mut withdrawal = acknowledge("oauth-control-acknowledge-withdrawal");
         withdrawal["expected_delta_krw"] = serde_json::json!("-250000");
-        let oauth_withdrawal = call_tool(&control, "automation_session_write", withdrawal).await?;
-        assert_eq!(oauth_withdrawal.is_error, Some(true));
-        assert!(
-            result_text(oauth_withdrawal)
-                .contains("withdrawals must be acknowledged from the desktop app"),
-            "OAuth must refuse a withdrawal acknowledgement"
-        );
-        assert_eq!(
-            automation_request_readback(
-                &control,
-                &RequestId::new("oauth-control-acknowledge-withdrawal")?
-            )
-            .await?["state"],
-            "NOT_RECORDED"
-        );
+        // A hand sale: cash arrives, but the coin leaves the account.
+        let mut coin_sale = acknowledge("oauth-control-acknowledge-coin-sale");
+        coin_sale["expected_asset_deltas"] =
+            serde_json::json!([{"currency": "BTC", "delta": "-0.01"}]);
+        for (request_id, write) in [
+            ("oauth-control-acknowledge-withdrawal", withdrawal),
+            ("oauth-control-acknowledge-coin-sale", coin_sale),
+        ] {
+            let refused = call_tool(&control, "automation_session_write", write).await?;
+            assert_eq!(refused.is_error, Some(true));
+            assert!(
+                result_text(refused).contains("must be acknowledged from the desktop app"),
+                "OAuth must refuse an outflow acknowledgement: {request_id}"
+            );
+            assert_eq!(
+                automation_request_readback(&control, &RequestId::new(request_id)?).await?["state"],
+                "NOT_RECORDED"
+            );
+        }
         let sessions_after_rejected_start = tool_json(
             call_tool(
                 &control,

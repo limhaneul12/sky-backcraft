@@ -9,6 +9,8 @@
 pub(super) mod desktop_charts_paper;
 #[path = "desktop_liveops.rs"]
 pub(super) mod desktop_liveops;
+#[path = "desktop_operator.rs"]
+mod desktop_operator;
 
 pub use desktop_charts_paper::{
     ChartMarkerDto, ChartOverlayPointDto, PaperMarketOverviewDto, PaperOverviewResponse,
@@ -43,6 +45,9 @@ pub(super) struct DesktopApiState {
         reason = "retained in DesktopApiState for desktop runtime handlers"
     )]
     pub(super) exchange: Option<backcraft_upbit::upbit::UpbitExchangeService>,
+    /// Issues operator approvals for gate-attested desktop operator commands.
+    pub(super) approval:
+        Option<std::sync::Arc<backcraft_runtime::control_services::OperatorApprovalIssuer>>,
 }
 
 /// Request payload for `POST /desktop/ui/oauth-revoke`.
@@ -97,6 +102,7 @@ pub fn router(database: DatabaseHandle, oauth: Option<OAuthState>) -> Router {
         trading_control: None,
         live_order_control: None,
         exchange: None,
+        approval: None,
     };
     build_router(state)
 }
@@ -109,6 +115,7 @@ pub fn router_with_runtime(
     jobs: backcraft_runtime::jobs::JobService,
     exchange: backcraft_upbit::upbit::UpbitExchangeService,
     controls: backcraft_runtime::control_services::ExchangeControlServices,
+    approval: std::sync::Arc<backcraft_runtime::control_services::OperatorApprovalIssuer>,
 ) -> Router {
     let (trading_control, live_order_control) = controls.into_parts();
     let state = DesktopApiState {
@@ -118,6 +125,7 @@ pub fn router_with_runtime(
         trading_control: Some(trading_control),
         live_order_control: Some(live_order_control),
         exchange: Some(exchange),
+        approval: Some(approval),
     };
     build_router(state)
 }
@@ -154,6 +162,14 @@ fn build_router(state: DesktopApiState) -> Router {
         .route("/desktop/ui/storage-prune", post(storage_prune))
         .route("/desktop/ui/resource-delete", post(resource_delete))
         .route("/desktop/ui/policies-overview", get(policies_overview))
+        .route(
+            "/desktop/ui/emergency-stop-clear",
+            post(desktop_operator::emergency_stop_clear),
+        )
+        .route(
+            "/desktop/ui/position-release",
+            post(desktop_operator::position_release),
+        )
         .with_state(state)
 }
 

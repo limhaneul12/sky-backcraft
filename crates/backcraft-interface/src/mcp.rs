@@ -3523,7 +3523,7 @@ impl LabMcpService {
     }
 
     #[tool(
-        description = "Start a frozen-policy LIVE strategy automation session (MOCK mode is retired; real-time paper trading uses paper_session_write on the desktop or via `backcraft call`), record/verify an account daily starting baseline, acknowledge an exact external KRW deposit/withdrawal on a LIVE account (acknowledge_account_flow: fresh account read, confirmation ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW; withdrawals only from the desktop app; every running or flow-fenced LIVE session on the account becomes PAUSED and needs an explicit resume, listed in account_flow_acknowledgement.affected_sessions; sessions holding a position are unprotected while paused, so resume them (or close the position) right after acknowledging), or pause, resume, stop, or cancel an owned automation order",
+        description = "Start a frozen-policy LIVE strategy automation session (MOCK mode is retired; real-time paper trading uses paper_session_write on the desktop or via `backcraft call`), record/verify an account daily starting baseline, acknowledge an exact external KRW or coin flow on a LIVE account (acknowledge_account_flow: fresh account read, confirmation ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW, coins named in expected_asset_deltas; outflows such as a withdrawal or a coin sold outside the app only from the desktop app; every running or flow-fenced LIVE session on the account becomes PAUSED and needs an explicit resume, listed in account_flow_acknowledgement.affected_sessions; sessions holding a position are unprotected while paused, so resume them (or close the position) right after acknowledging), or pause, resume, stop, or cancel an owned automation order",
         input_schema = tagged_schema::<AutomationSessionWrite>(),
         annotations(
             title = "Strategy Automation Write",
@@ -3554,16 +3554,10 @@ impl LabMcpService {
         {
             return tool_error(&LabError::Conflict("OAuth trading control permits only start, pause, resume, stop and acknowledge_account_flow; order cancellation and baseline changes require Desktop authority".into()));
         }
-        // A withdrawal lowers the activation loss reference, so only the
-        // desktop app may acknowledge one; a deposit can only tighten it.
-        if !matches!(self.exposure, McpExposure::Desktop)
-            && matches!(
-                &write,
-                AutomationSessionWrite::AcknowledgeAccountFlow { expected_delta_krw, .. }
-                    if expected_delta_krw.get().is_sign_negative()
-            )
-        {
-            return tool_error(&LabError::Conflict("OAuth trading control may acknowledge only a deposit (positive expected_delta_krw); withdrawals must be acknowledged from the desktop app because they lower the activation loss reference".into()));
+        // An outflow (KRW or coin) lowers the activation loss reference, so
+        // only the desktop app may acknowledge one; an inflow can only tighten it.
+        if !matches!(self.exposure, McpExposure::Desktop) && write.acknowledges_an_outflow() {
+            return tool_error(&LabError::Conflict("OAuth trading control may acknowledge only inflows (no negative expected_delta_krw or expected_asset_deltas); an outflow, including a coin sold or withdrawn outside the app, must be acknowledged from the desktop app because it lowers the activation loss reference".into()));
         }
         if matches!(
             &write,

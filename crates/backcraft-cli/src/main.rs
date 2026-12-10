@@ -2719,6 +2719,7 @@ fn build_desktop_router(
         job_service.clone(),
         desktop_exchange.exchange.clone(),
         desktop_exchange.controls.clone(),
+        desktop_exchange.approval.clone(),
     );
     axum::Router::new()
         .nest_service("/desktop/mcp", desktop_service)

@@ -21,13 +21,15 @@ const METADATA_URL: &str = "https://skybackcraft.store/.well-known/oauth-protect
 /// Re-pinned for the binary rename: the only change was 35 mentions of
 /// `spot-lab call|tools|tool-schema` becoming `backcraft …`. Re-pinned for the
 /// optional `reentry_cooldown_bars` protection and risk settings and the
-/// `REENTRY_COOLDOWN` reason code.
-const MCP_SURFACE_DIGEST: &str = "0c98eada90e58bcb54316b8b3e7cfcfced43b000c5e869421d1a82b0a778ddb7";
+/// `REENTRY_COOLDOWN` reason code. Re-pinned for coin-flow acknowledgement:
+/// `automation_session_write` gained the optional `expected_asset_deltas` and
+/// its descriptions name coin flows.
+const MCP_SURFACE_DIGEST: &str = "abd373f032a464525d53f7eebc31ef494fa3efb1f80db369e65cd6c756426bcb";
 
 /// Method and path of every desktop API route, with the status the route and
 /// the other method answer to a request without a valid body.
 const DESKTOP_ROUTES_DIGEST: &str =
-    "c4d5876b2a338bdb64cbf784fec7a13e3954388f4674df11c3c34ac10c458ba4";
+    "cbafd0502d490448cfa34f0e580f0f08250697997b03ec38908f0d554f64a6e6";
 
 struct Root(std::path::PathBuf);
 
@@ -115,6 +117,8 @@ async fn desktop_api_route_table_is_pinned() -> TestResult {
         ("POST", "/desktop/ui/storage-prune"),
         ("POST", "/desktop/ui/resource-delete"),
         ("GET", "/desktop/ui/policies-overview"),
+        ("POST", "/desktop/ui/emergency-stop-clear"),
+        ("POST", "/desktop/ui/position-release"),
     ];
     let root = Root::new("desktop")?;
     let owner = DatabaseOwner::open(root.0.clone())?;
