@@ -2255,6 +2255,10 @@ impl Store {
     /// # Errors
     /// Propagates SQLite and decoding failures, and rejects a request that conflicts with or is not
     /// admitted by the durable state.
+    ///
+    /// The read's request start is unknown here, so it is taken as
+    /// `observed_at`. A read that is not comparable with the ledger yet is
+    /// refused as `BLOCKED_EVIDENCE` and leaves nothing recorded.
     pub fn automation_record_account_snapshot_with_policy(
         &mut self,
         account_identity: &str,
@@ -2264,17 +2268,105 @@ impl Store {
         balances: &[UpbitAccountBalance],
         live_execution_policy: LiveExecutionPolicy,
     ) -> Result<(), LabError> {
-        let read = AccountSnapshotRead {
+        let read = AccountReadRequest {
             account_identity,
             mode,
+            requested_at: observed_at,
             observed_at,
             received_at,
             balances,
         };
+        match self.automation_record_account_read_with_policy(&read, live_execution_policy)? {
+            AccountReadOutcome::Recorded => Ok(()),
+            AccountReadOutcome::NotComparable { .. } => Err(LabError::BlockedEvidence(
+                "LIVE_ACCOUNT_READ_NOT_COMPARABLE: own order effects are in flight or newer \
+                 than the read"
+                    .into(),
+            )),
+        }
+    }
+
+    /// Record one account read and settle it against the ledger, unless it is
+    /// not comparable with the ledger yet.
+    ///
+    /// A LIVE read is comparable only if the ledger holds every own effect the
+    /// read could reflect and the read was computed after every own effect the
+    /// ledger holds. It is not comparable while an own order on the account
+    /// is in flight (sent without a final venue state: `SUBMITTED_UNKNOWN`,
+    /// `OPEN`, `PARTIALLY_FILLED` or `NEEDS_RECONCILIATION`), or when an own
+    /// fill, fee accrual or starting baseline has an effect time in or after
+    /// the whole second the read was requested in. Such a read is not
+    /// recorded and changes no session: no fence and no release.
+    ///
+    /// Not comparable is bounded. Once the account's last recorded read is
+    /// older than the smallest `max_balance_age_seconds` of its RUNNING or
+    /// PAUSED LIVE sessions (the age at which order admission already refuses
+    /// the balance as stale), the read fences those sessions with the account
+    /// flow reason, whether or not it differs.
+    ///
+    /// # Errors
+    /// As [`Self::automation_record_account_snapshot_with_policy`]; a
+    /// comparable read that diverges, or an overdue one, is
+    /// `BLOCKED_EVIDENCE: LIVE_ACCOUNT_FLOW_UNRECONCILED` after the fence is
+    /// committed.
+    pub fn automation_record_account_read_with_policy(
+        &mut self,
+        request: &AccountReadRequest<'_>,
+        live_execution_policy: LiveExecutionPolicy,
+    ) -> Result<AccountReadOutcome, LabError> {
+        let read = AccountSnapshotRead {
+            account_identity: request.account_identity,
+            mode: request.mode,
+            observed_at: request.observed_at,
+            received_at: request.received_at,
+            balances: request.balances,
+        };
         let transaction = self.connection.transaction().map_err(sql_error)?;
+        if request.requested_at > request.observed_at {
+            return Err(LabError::DataCorrupt(
+                "account read request started after its observation".into(),
+            ));
+        }
+        if let Some(cause) =
+            account_read_not_comparable(&transaction, request, live_execution_policy)?
+        {
+            let Some(bound) = comparable_read_overdue(&transaction, request)? else {
+                let diverges = compare_account_balance_ledger(
+                    &transaction,
+                    request.account_identity,
+                    request.observed_at,
+                    request.balances,
+                    None,
+                )?
+                .first_divergence()
+                .is_some();
+                return Ok(AccountReadOutcome::NotComparable {
+                    diverges,
+                    own_orders_in_flight: cause == NotComparableCause::OwnOrdersInFlight,
+                });
+            };
+            let reason = format!(
+                "account reads stayed not comparable with the ledger for more than {bound} \
+                 seconds: {}",
+                cause.as_str()
+            );
+            persist_account_flow_reconciliation(
+                &transaction,
+                request.account_identity,
+                request.received_at,
+                &reason,
+            )?;
+            transaction.commit().map_err(sql_error)?;
+            return Err(LabError::BlockedEvidence(format!(
+                "LIVE_ACCOUNT_FLOW_UNRECONCILED: {reason}"
+            )));
+        }
         let recorded = insert_account_snapshot(&transaction, &read)?;
         match settle_account_snapshot(&transaction, &read, &recorded, live_execution_policy)? {
-            AccountSnapshotSettlement::Settled => transaction.commit().map_err(sql_error),
+            AccountSnapshotSettlement::Settled => {
+                transaction.commit().map_err(sql_error)?;
+                Ok(AccountReadOutcome::Recorded)
+            }
             AccountSnapshotSettlement::FlowFenced(reason) => {
                 // Keep the observed snapshot and the account-scoped session
                 // fence durable even though the read cannot be admitted as
@@ -7777,6 +7869,137 @@ struct AccountSnapshotRead<'a> {
     observed_at: UtcTimestamp,
     received_at: UtcTimestamp,
     balances: &'a [UpbitAccountBalance],
+}
+
+/// One complete account read and the clock its request was sent on.
+#[derive(Clone, Copy)]
+pub struct AccountReadRequest<'a> {
+    pub account_identity: &'a str,
+    pub mode: AutomationSessionMode,
+    /// When the read request was sent; the read may reflect any own effect
+    /// from then on.
+    pub requested_at: UtcTimestamp,
+    /// When the response arrived: the read's ledger clock.
+    pub observed_at: UtcTimestamp,
+    pub received_at: UtcTimestamp,
+    pub balances: &'a [UpbitAccountBalance],
+}
+
+/// What became of one account read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountReadOutcome {
+    /// Recorded and settled against the ledger.
+    Recorded,
+    /// Not comparable with the ledger yet: nothing was recorded and no session
+    /// changed. `diverges` says whether it differed from the ledger anyway;
+    /// `own_orders_in_flight` whether an own order readback may make the next
+    /// read comparable.
+    NotComparable {
+        diverges: bool,
+        own_orders_in_flight: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NotComparableCause {
+    OwnOrdersInFlight,
+    OwnEffectAfterRequest,
+}
+
+impl NotComparableCause {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::OwnOrdersInFlight => "own orders stayed in flight",
+            Self::OwnEffectAfterRequest => {
+                "own effects kept landing after the reads were requested"
+            }
+        }
+    }
+}
+
+/// Why a LIVE read under an enabled policy, on an account with a starting
+/// reference, is not comparable with the ledger yet; `None` when it is.
+fn account_read_not_comparable(
+    transaction: &Transaction<'_>,
+    request: &AccountReadRequest<'_>,
+    live_execution_policy: LiveExecutionPolicy,
+) -> Result<Option<NotComparableCause>, LabError> {
+    let account = request.account_identity;
+    if request.mode != AutomationSessionMode::Live
+        || !live_execution_policy.is_enabled()
+        || !(account_has_any_day_baseline(transaction, account)?
+            || activation_reference_exists(transaction, account)?)
+    {
+        return Ok(None);
+    }
+    let in_flight: bool = transaction
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM automation_orders WHERE account_identity=?1 \
+             AND state IN ('SUBMITTED_UNKNOWN','OPEN','PARTIALLY_FILLED','NEEDS_RECONCILIATION'))",
+            [account],
+            |row| row.get(0),
+        )
+        .map_err(sql_error)?;
+    if in_flight {
+        return Ok(Some(NotComparableCause::OwnOrdersInFlight));
+    }
+    // Venue fill clocks have whole-second precision: an effect in the second
+    // the request was sent may postdate the read, so it counts as after it.
+    let requested_second = request.requested_at.0.timestamp();
+    let effect_after: bool = transaction
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM automation_fills f JOIN automation_orders o \
+               USING(client_identifier) WHERE o.account_identity=?1 \
+               AND unixepoch(f.trade_time_utc)>=?2) \
+             OR EXISTS(SELECT 1 FROM automation_fee_accruals f JOIN automation_orders o \
+               USING(client_identifier) WHERE o.account_identity=?1 \
+               AND unixepoch(f.observed_at_utc)>=?2) \
+             OR EXISTS(SELECT 1 FROM automation_account_days WHERE account_identity=?1 \
+               AND unixepoch(created_at_utc)>=?2) \
+             OR EXISTS(SELECT 1 FROM automation_live_activation_references \
+               WHERE account_identity=?1 AND unixepoch(reference_observed_at_utc)>=?2)",
+            params![account, requested_second],
+            |row| row.get(0),
+        )
+        .map_err(sql_error)?;
+    Ok(effect_after.then_some(NotComparableCause::OwnEffectAfterRequest))
+}
+
+/// The bound in seconds when the account's last recorded read is older than
+/// the smallest balance freshness limit of the LIVE sessions a fence would
+/// hold; `None` while it is not, or when no such session exists.
+fn comparable_read_overdue(
+    transaction: &Transaction<'_>,
+    request: &AccountReadRequest<'_>,
+) -> Result<Option<i64>, LabError> {
+    let bound: Option<i64> = transaction
+        .query_row(
+            "SELECT MIN(CAST(json_extract(risk_json,'$.max_balance_age_seconds') AS INTEGER)) \
+             FROM automation_sessions WHERE account_identity=?1 AND mode='LIVE' \
+             AND state IN ('RUNNING','PAUSED')",
+            [request.account_identity],
+            |row| row.get(0),
+        )
+        .map_err(sql_error)?;
+    let Some(bound) = bound else {
+        return Ok(None);
+    };
+    let last: Option<String> = transaction
+        .query_row(
+            "SELECT observed_at_utc FROM automation_account_snapshots WHERE account_identity=?1 \
+             ORDER BY snapshot_sequence DESC LIMIT 1",
+            [request.account_identity],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql_error)?;
+    let overdue = match last {
+        Some(last) => {
+            (request.observed_at.0 - UtcTimestamp::parse_rfc3339(&last)?.0).num_seconds() > bound
+        }
+        None => true,
+    };
+    Ok(overdue.then_some(bound))
 }
 
 struct RecordedAccountSnapshot {

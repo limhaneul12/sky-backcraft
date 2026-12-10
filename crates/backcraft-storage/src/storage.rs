@@ -30,6 +30,7 @@ mod research_store;
 mod run_store;
 mod schedule_store;
 pub use artifact_read::ArtifactChunkRead;
+pub use automation_store::{AccountReadOutcome, AccountReadRequest};
 pub use backcraft_contracts::{
     DatasetDigests, dataset_digests, dataset_id, normalized_request_digest, observation_digest,
 };

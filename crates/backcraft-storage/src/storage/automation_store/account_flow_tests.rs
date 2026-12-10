@@ -29,7 +29,7 @@ struct Fixture {
     account: String,
     session: AutomationSessionId,
     start: UtcTimestamp,
-    _root: TempRoot,
+    root: TempRoot,
 }
 
 fn krw(amount: i64) -> UpbitAccountBalance {
@@ -120,7 +120,7 @@ impl Fixture {
             account,
             session,
             start,
-            _root: root,
+            root,
         })
     }
 
@@ -139,6 +139,41 @@ impl Fixture {
             balances,
             POLICY,
         )
+    }
+
+    /// A read requested and answered at `seconds`, under the comparability
+    /// rule.
+    fn read(
+        &mut self,
+        seconds: i64,
+        balances: &[UpbitAccountBalance],
+    ) -> Result<AccountReadOutcome, LabError> {
+        let at = self.at(seconds);
+        let account = self.account.clone();
+        self.store.automation_record_account_read_with_policy(
+            &AccountReadRequest {
+                account_identity: &account,
+                mode: AutomationSessionMode::Live,
+                requested_at: at,
+                observed_at: at,
+                received_at: at,
+                balances,
+            },
+            POLICY,
+        )
+    }
+
+    /// Admit an entry and mark it sent with no final venue state yet.
+    fn order_in_flight(&mut self, seconds: i64, seed: &str) -> Result<(), LabError> {
+        let order = self.admit_entry(seconds, seed)?;
+        self.store
+            .connection
+            .execute(
+                "UPDATE automation_orders SET state='OPEN' WHERE client_identifier=?1",
+                [order.client_identifier.as_str()],
+            )
+            .map_err(sql_error)?;
+        Ok(())
     }
 
     fn view(&self, seconds: i64) -> Result<AutomationSessionView, LabError> {
@@ -726,6 +761,98 @@ fn review_applies_an_acknowledgement_only_from_its_own_read_onward() -> Result<(
             judged?;
         }
     }
+    Ok(())
+}
+
+const SNAPSHOTS: &str = "SELECT COUNT(*) FROM automation_account_snapshots";
+const FLOW_FENCE: &str = "LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION";
+
+#[test]
+fn reads_stay_not_comparable_only_up_to_the_balance_freshness_bound() -> Result<(), LabError> {
+    let mut fixture = Fixture::new("bound", &[krw(100_000)], None)?;
+    fixture.order_in_flight(5, "bound-entry")?;
+    let bound = i64::from(baseline_test_risk_policy()?.max_balance_age_seconds);
+    let snapshots = fixture.count(SNAPSHOTS)?;
+    // Up to the bound past the last recorded read, an in-flight own order
+    // makes a differing read not comparable: nothing is recorded or fenced.
+    assert_eq!(
+        fixture.read(bound, &[krw(150_000)])?,
+        AccountReadOutcome::NotComparable {
+            diverges: true,
+            own_orders_in_flight: true,
+        }
+    );
+    assert_eq!(fixture.view(bound)?.state, AutomationSessionState::Running);
+    assert_eq!(fixture.count(SNAPSHOTS)?, snapshots);
+    // Past it, even a matching read fences with the account flow reason.
+    let overdue = fixture.read(bound + 1, &[krw(100_000)]);
+    assert!(
+        matches!(&overdue, Err(LabError::BlockedEvidence(reason))
+            if reason.starts_with("LIVE_ACCOUNT_FLOW_UNRECONCILED")
+                && reason.contains(&format!("more than {bound} seconds"))),
+        "{overdue:?}"
+    );
+    let fenced = fixture.view(bound + 1)?;
+    assert_eq!(fenced.state, AutomationSessionState::NeedsReconciliation);
+    assert_eq!(fenced.recovery_reason.as_deref(), Some(FLOW_FENCE));
+    assert_eq!(fixture.count(SNAPSHOTS)?, snapshots);
+    Ok(())
+}
+
+#[test]
+fn a_restart_keeps_no_not_comparable_read_as_agreement() -> Result<(), LabError> {
+    let mut fixture = Fixture::new("restart", &[krw(100_000)], None)?;
+    fixture.order_in_flight(5, "restart-entry")?;
+    let snapshots = fixture.count(SNAPSHOTS)?;
+    for balances in [[krw(150_000)], [krw(100_000)]] {
+        assert!(matches!(
+            fixture.read(10, &balances)?,
+            AccountReadOutcome::NotComparable { .. }
+        ));
+    }
+    // The process restarts: the reads left nothing durable.
+    fixture.store = Store::open(&fixture.root.0)?;
+    assert_eq!(fixture.count(SNAPSHOTS)?, snapshots);
+    let reopened = fixture.view(10)?;
+    assert_eq!(reopened.state, AutomationSessionState::Running);
+    assert_eq!(
+        reopened.last_balance_observed_at,
+        Some(fixture.at(0)),
+        "the last balance is still the reference read"
+    );
+    // Once the order is final, the first comparable read judges the deposit.
+    fixture
+        .store
+        .connection
+        .execute(
+            "UPDATE automation_orders SET state='CANCELLED' WHERE state='OPEN'",
+            [],
+        )
+        .map_err(sql_error)?;
+    assert!(fixture.read(20, &[krw(150_000)]).is_err());
+    let fenced = fixture.view(20)?;
+    assert_eq!(fenced.state, AutomationSessionState::NeedsReconciliation);
+    assert_eq!(fenced.recovery_reason.as_deref(), Some(FLOW_FENCE));
+    Ok(())
+}
+
+#[test]
+fn a_read_requested_in_the_second_of_an_own_effect_is_not_comparable() -> Result<(), LabError> {
+    let mut fixture = Fixture::new("effect-second", &[krw(100_000)], None)?;
+    // The reference itself was recorded at second 0.
+    assert_eq!(
+        fixture.read(0, &[krw(150_000)])?,
+        AccountReadOutcome::NotComparable {
+            diverges: true,
+            own_orders_in_flight: false,
+        }
+    );
+    assert_eq!(fixture.view(0)?.state, AutomationSessionState::Running);
+    assert!(fixture.read(1, &[krw(150_000)]).is_err());
+    assert_eq!(
+        fixture.view(1)?.state,
+        AutomationSessionState::NeedsReconciliation
+    );
     Ok(())
 }
 

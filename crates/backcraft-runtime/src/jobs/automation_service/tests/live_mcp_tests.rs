@@ -2030,6 +2030,12 @@ async fn run_initial_live_journey(
     let paid_fee: QuoteAmount =
         serde_json::from_value(ledger["orders"][0]["paid_fee_krw"].clone())?;
     assert_eq!(paid_fee.get(), Decimal::from(5));
+    // A read requested in the fill's own second is not comparable yet; the
+    // next one is, and it carries the loss projection.
+    past_the_recorded_second().await;
+    service
+        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+        .await?;
 
     let running_view = read_session(&service, &session_id).await?;
     let effective_loss = assert_activation_projection(&running_view, Some(&anchor))?;
@@ -2559,11 +2565,13 @@ async fn acknowledged_external_deposit_reads_the_venue_and_leaves_sessions_pause
         .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
         .await?;
 
-    // A synthetic external deposit; no real venue is contacted.
+    // A synthetic external deposit; no real venue is contacted. It is read
+    // after the activation reference's second, so the read is comparable.
     venue_state
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .quote_free += Decimal::from(250_000);
+    past_the_recorded_second().await;
     assert!(matches!(
         service
             .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
@@ -2996,14 +3004,24 @@ fn is_flow_fence(result: &Result<(), crate::contracts::LabError>) -> bool {
         if reason.starts_with("LIVE_ACCOUNT_FLOW_UNRECONCILED"))
 }
 
-/// Documents current behaviour, not the intended one: an account read whose
-/// balances were computed before our own fill, but whose response arrives
-/// after that fill is durable, is stamped at arrival, passes the "predates a
-/// durable exchange fill" check and is judged against a ledger that already
-/// holds the fill. The difference is taken for an external flow: the session
-/// is fenced, and the next matching read leaves it PAUSED, not RUNNING.
+/// Wait until the wall clock is in a later whole second than every clock
+/// recorded so far, so the next account read is requested after them.
+async fn past_the_recorded_second() {
+    let now = UtcTimestamp::now().0;
+    let to_next_second = 1_000 - u64::from(now.timestamp_subsec_millis());
+    tokio::time::sleep(std::time::Duration::from_millis(to_next_second + 20)).await;
+}
+
+/// An account read whose balances were computed before our own fill, and
+/// whose response arrives after that fill is durable. Before the
+/// comparability rule this read was stamped at arrival, judged against a
+/// ledger that already held the fill, fenced the session as an external flow
+/// and the next matching read left it PAUSED. The read is not comparable
+/// while the order is in flight: the order is read back and one fresh read
+/// is taken, and the session keeps RUNNING.
 #[tokio::test]
-async fn own_fill_recorded_while_an_account_read_is_in_flight_fences_then_pauses() -> TestResult {
+async fn own_fill_recorded_while_an_account_read_is_in_flight_keeps_the_session_running()
+-> TestResult {
     let fixture = live_order_in_flight().await?;
     let (computed_tx, computed_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = tokio::sync::oneshot::channel();
@@ -3031,24 +3049,17 @@ async fn own_fill_recorded_while_an_account_read_is_in_flight_fences_then_pauses
     };
     let (read, fill) = tokio::join!(read, fill);
     fill?;
-    assert_eq!(venue_state_counts(&fixture.venue_state), (1, 1));
-    let ledger = read_ledger(&fixture.service, &fixture.session_id).await?;
-    assert_eq!(ledger["fills"].as_array().map(Vec::len), Some(1));
-    assert!(is_flow_fence(&read), "{read:?}");
-    let fenced = fixture.session().await?;
-    assert_eq!(fenced.state, AutomationSessionState::NeedsReconciliation);
-    assert_eq!(fenced.recovery_reason.as_deref(), Some(FLOW_FENCE));
-
-    // The next readback fills the rest; its terminal account read matches the
-    // ledger and settles the session to PAUSED. Nothing returns it to RUNNING.
-    fixture
-        .service
-        .process_due_automation_sessions(UtcTimestamp::now())
-        .await?;
+    read?;
+    // The read's own order readback executed and recorded the second half.
     assert_eq!(venue_state_counts(&fixture.venue_state), (1, 2));
-    let settled = fixture.session().await?;
-    assert_eq!(settled.state, AutomationSessionState::Paused);
-    assert_eq!(settled.recovery_reason, None);
+    let ledger = read_ledger(&fixture.service, &fixture.session_id).await?;
+    assert_eq!(ledger["orders"][0]["state"], "FILLED");
+    let running = fixture.session().await?;
+    assert_eq!(running.state, AutomationSessionState::Running);
+    assert_eq!(running.recovery_reason, None);
+
+    // Once the fills' second has passed a read is comparable and matches.
+    past_the_recorded_second().await;
     fixture
         .service
         .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
@@ -3059,17 +3070,19 @@ async fn own_fill_recorded_while_an_account_read_is_in_flight_fences_then_pauses
         .await?;
     assert_eq!(
         fixture.session().await?.state,
-        AutomationSessionState::Paused
+        AutomationSessionState::Running
     );
     assert_eq!(venue_state_counts(&fixture.venue_state).0, 1);
     fixture.finish()
 }
 
-/// Documents current behaviour, not the intended one: an account read that
-/// already reflects our own fill, taken before the order readback records it
-/// (as a myAsset change signal can trigger), fences the session the same way.
+/// An account read that already reflects our own fill, taken before the order
+/// readback records it (as a myAsset change signal can trigger). Before the
+/// comparability rule it fenced the session and left it PAUSED. It is not
+/// comparable while the order is in flight; the readback it triggers records
+/// the fill and the session keeps RUNNING.
 #[tokio::test]
-async fn account_read_ahead_of_our_own_fill_readback_fences_then_pauses() -> TestResult {
+async fn account_read_ahead_of_our_own_fill_readback_keeps_the_session_running() -> TestResult {
     let fixture = live_order_in_flight().await?;
     {
         let mut state = fixture
@@ -3081,6 +3094,55 @@ async fn account_read_ahead_of_our_own_fill_readback_fences_then_pauses() -> Tes
         order.partial_applied = true;
         state.order = Some(order);
     }
+    fixture
+        .service
+        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+        .await?;
+    let ledger = read_ledger(&fixture.service, &fixture.session_id).await?;
+    assert_eq!(ledger["orders"][0]["state"], "FILLED");
+    assert_eq!(
+        fixture.session().await?.state,
+        AutomationSessionState::Running
+    );
+    past_the_recorded_second().await;
+    fixture
+        .service
+        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+        .await?;
+    assert_eq!(
+        fixture.session().await?.state,
+        AutomationSessionState::Running
+    );
+    fixture.finish()
+}
+
+/// A genuine external deposit while our own order is open is not taken for
+/// our fill: it fences once the order is reconciled and a read is comparable.
+#[tokio::test]
+async fn external_deposit_during_an_open_own_order_fences_after_the_order_is_reconciled()
+-> TestResult {
+    let fixture = live_order_in_flight().await?;
+    fixture
+        .venue_state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .quote_free += Decimal::from(250_000);
+    // In flight: the read is not comparable; its readback books one half.
+    fixture
+        .service
+        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+        .await?;
+    assert_eq!(
+        fixture.session().await?.state,
+        AutomationSessionState::Running
+    );
+    let fill = fixture
+        .service
+        .process_due_automation_sessions(UtcTimestamp::now())
+        .await;
+    let ledger = read_ledger(&fixture.service, &fixture.session_id).await?;
+    assert_eq!(ledger["orders"][0]["state"], "FILLED", "{fill:?}");
+    past_the_recorded_second().await;
     let read = fixture
         .service
         .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
@@ -3089,16 +3151,48 @@ async fn account_read_ahead_of_our_own_fill_readback_fences_then_pauses() -> Tes
     let fenced = fixture.session().await?;
     assert_eq!(fenced.state, AutomationSessionState::NeedsReconciliation);
     assert_eq!(fenced.recovery_reason.as_deref(), Some(FLOW_FENCE));
-    fixture
-        .service
-        .process_due_automation_sessions(UtcTimestamp::now())
-        .await?;
+    fixture.finish()
+}
+
+/// A genuine external sale of the held coin fences at the first comparable
+/// read.
+#[tokio::test]
+async fn external_coin_sale_fences() -> TestResult {
+    let fixture = live_order_in_flight().await?;
+    for _ in 0..2 {
+        fixture
+            .service
+            .process_due_automation_sessions(UtcTimestamp::now())
+            .await?;
+    }
     let ledger = read_ledger(&fixture.service, &fixture.session_id).await?;
     assert_eq!(ledger["orders"][0]["state"], "FILLED");
+    past_the_recorded_second().await;
+    fixture
+        .service
+        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+        .await?;
     assert_eq!(
         fixture.session().await?.state,
-        AutomationSessionState::Paused
+        AutomationSessionState::Running
     );
+    {
+        let mut state = fixture
+            .venue_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sold = state.base_free / Decimal::from(2);
+        state.base_free -= sold;
+        state.quote_free += Decimal::from(1_000);
+    }
+    let read = fixture
+        .service
+        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+        .await;
+    assert!(is_flow_fence(&read), "{read:?}");
+    let fenced = fixture.session().await?;
+    assert_eq!(fenced.state, AutomationSessionState::NeedsReconciliation);
+    assert_eq!(fenced.recovery_reason.as_deref(), Some(FLOW_FENCE));
     fixture.finish()
 }
 

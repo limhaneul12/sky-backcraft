@@ -23,6 +23,7 @@ use backcraft_engine::automation::{
     validate_submit_ack_identity, verify_market_rules,
 };
 use backcraft_engine::strategy::StrategyEvaluation;
+use backcraft_storage::storage::{AccountReadOutcome, AccountReadRequest};
 use backcraft_upbit::upbit::client::UpbitOrderDetail;
 use backcraft_upbit::upbit::realtime::{
     PrivateAccountBaseline, PrivateAccountEvent, PrivateAssetObservation,
@@ -1026,15 +1027,135 @@ impl JobService {
                 "private account refresh differs from the configured account scope".into(),
             ));
         }
-        let balances = self
-            .inner
-            .automation_live_venue
-            .get_accounts()
+        // Boxed: the read, its order readback and the second read would
+        // otherwise inline into every caller's future.
+        Box::pin(self.record_account_read(
+            AutomationSessionMode::Live,
+            &identity,
+            AccountReadSource::PrivateClient,
+        ))
+        .await
+    }
+
+    /// Read the account through `source` and record the read under the
+    /// storage comparability rule. A LIVE read that differs from the ledger
+    /// while own orders are in flight is not comparable yet: those orders are
+    /// read back first, then one fresh read is recorded the same way.
+    async fn record_account_read(
+        &self,
+        mode: AutomationSessionMode,
+        account_identity: &str,
+        source: AccountReadSource,
+    ) -> Result<(), LabError> {
+        let first = self
+            .record_one_account_read(mode, account_identity, source)
+            .await?;
+        if first
+            != (AccountReadOutcome::NotComparable {
+                diverges: true,
+                own_orders_in_flight: true,
+            })
+        {
+            return Ok(());
+        }
+        if let Err(error) = self.readback_account_orders(mode, account_identity).await {
+            tracing::warn!(
+                event = "automation_account_read_order_readback_failed",
+                error = %error,
+                disposition = "READ_STAYS_NOT_COMPARABLE"
+            );
+            return Ok(());
+        }
+        self.record_one_account_read(mode, account_identity, source)
             .await
-            .map_err(client_error)?;
+            .map(|_| ())
+    }
+
+    async fn record_one_account_read(
+        &self,
+        mode: AutomationSessionMode,
+        account_identity: &str,
+        source: AccountReadSource,
+    ) -> Result<AccountReadOutcome, LabError> {
+        let requested_at = UtcTimestamp::now();
+        let balances = match source {
+            AccountReadSource::Venue => to_upbit_balances(
+                self.automation_venue(mode)
+                    .account_balances()
+                    .await
+                    .map_err(client_error)?,
+            ),
+            AccountReadSource::PrivateClient => self
+                .inner
+                .automation_live_venue
+                .get_accounts()
+                .await
+                .map_err(client_error)?,
+        };
+        // Private account responses do not carry an authoritative historical
+        // as-of clock; bind the local observation to when the response arrived.
         let observed_at = UtcTimestamp::now();
-        self.persist_private_account_snapshot(&identity, observed_at, balances)
+        let identity = account_identity.to_owned();
+        let live_execution_policy = self.live_execution_policy();
+        self.inner
+            .database
+            .call("automation_record_account_read", move |store| {
+                store.automation_record_account_read_with_policy(
+                    &AccountReadRequest {
+                        account_identity: &identity,
+                        mode,
+                        requested_at,
+                        observed_at,
+                        received_at: observed_at,
+                        balances: &balances,
+                    },
+                    live_execution_policy,
+                )
+            })
             .await
+    }
+
+    /// Read back every own order of the account that is in flight and
+    /// reconcile what the venue reports, without the account refresh a
+    /// terminal readback triggers elsewhere. An order the venue cannot report
+    /// stays in flight.
+    async fn readback_account_orders(
+        &self,
+        mode: AutomationSessionMode,
+        account_identity: &str,
+    ) -> Result<(), LabError> {
+        let account = account_identity.to_owned();
+        let targets = self
+            .inner
+            .database
+            .call("automation_account_order_readback_targets", move |store| {
+                store.automation_account_order_readback_targets(&account)
+            })
+            .await?;
+        let venue = self.automation_venue(mode);
+        for order in targets {
+            if order.account_identity != account_identity {
+                return Err(LabError::DataCorrupt(
+                    "account-scoped order readback returned another account".into(),
+                ));
+            }
+            let Some(detail) = venue
+                .order_by_identifier(&order.request.client_identifier)
+                .await
+                .map_err(client_error)?
+            else {
+                continue;
+            };
+            let detail: UpbitOrderDetail = detail.into();
+            let now = UtcTimestamp::now();
+            self.inner
+                .database
+                .call("automation_account_read_order_reconcile", move |store| {
+                    store.automation_reconcile_order(&detail, now)
+                })
+                .await?;
+        }
+        Ok(())
     }
 
     fn record_live_private_reconciliation(
@@ -1053,30 +1174,6 @@ impl JobService {
             ));
         }
         Ok(())
-    }
-
-    async fn persist_private_account_snapshot(
-        &self,
-        account_identity: &str,
-        observed_at: UtcTimestamp,
-        balances: Vec<backcraft_upbit::upbit::client::UpbitAccountBalance>,
-    ) -> Result<(), LabError> {
-        let identity = account_identity.to_owned();
-        let received_at = UtcTimestamp::now();
-        let live_execution_policy = self.live_execution_policy();
-        self.inner
-            .database
-            .call("automation_private_account_snapshot", move |store| {
-                store.automation_record_account_snapshot_with_policy(
-                    &identity,
-                    AutomationSessionMode::Live,
-                    observed_at,
-                    received_at,
-                    &balances,
-                    live_execution_policy,
-                )
-            })
-            .await
     }
 
     async fn record_private_stream_observation(
@@ -3950,25 +4047,7 @@ impl JobService {
                 "account refresh adapter identity differs from the durable session scope".into(),
             ));
         }
-        let balances = to_upbit_balances(venue.account_balances().await.map_err(client_error)?);
-        // Private account responses do not carry an authoritative historical
-        // as-of clock; bind the local observation to when the response arrived.
-        let observed_at = UtcTimestamp::now();
-        let received_at = observed_at;
-        let live_execution_policy = self.live_execution_policy();
-        self.inner
-            .database
-            .call("automation_record_fresh_account_snapshot", move |store| {
-                store.automation_record_account_snapshot_with_policy(
-                    &identity,
-                    mode,
-                    observed_at,
-                    received_at,
-                    &balances,
-                    live_execution_policy,
-                )
-            })
-            .await
+        Box::pin(self.record_account_read(mode, &identity, AccountReadSource::Venue)).await
     }
 
     async fn read_account_position(
@@ -4903,6 +4982,15 @@ fn replayed_automation_response(
 ) -> AutomationSessionCommandResponse {
     response.receipt.outcome = AutomationCommandOutcome::Replayed;
     response
+}
+
+/// Which client an account read goes through. In production both reach the
+/// same LIVE account; the private client also serves the stream's myAsset
+/// signal.
+#[derive(Clone, Copy)]
+enum AccountReadSource {
+    Venue,
+    PrivateClient,
 }
 
 fn to_upbit_balances(
