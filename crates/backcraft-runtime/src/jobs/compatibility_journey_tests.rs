@@ -9,6 +9,16 @@
 //! the code before the runtime moved out of `spot-lab`. When a migration is
 //! added, the pins here keep reading it through the upgrade; a newer fixture
 //! may be added beside it, never in its place.
+//!
+//! Which tables the readers cover is derived, not declared: every non-empty
+//! table must make the read-back fail when its rows are removed. Tables the
+//! journeys never wrote are empty here and are therefore not covered across
+//! moves. Among them are the real-money tables `trading_control_receipts`,
+//! `live_order_control_intents`, `live_order_control_fail_safe_closures`,
+//! `automation_live_activation_references`,
+//! `automation_account_flow_acknowledgements` and `automation_debrief_receipts`,
+//! as well as `deletion_journal` and the policy-delete, collection-schedule and
+//! provider-absence tables.
 
 use crate::contracts::{
     AttemptState, AutomationIntentId, AutomationOrderIdentifier, AutomationOrderKind,
@@ -858,15 +868,14 @@ fn request(id: &str) -> RequestId {
 }
 
 /// Read every non-empty table of the fixture through the readers the runtime
-/// and its projections use, and return the tables they covered.
+/// and its projections use, asserting what each returns.
 #[expect(
     clippy::too_many_lines,
     reason = "one reader pass over every table the journeys wrote"
 )]
-fn read_back(store: &mut Store) -> Result<Vec<&'static str>, LabError> {
+fn read_back(store: &mut Store) -> Result<(), LabError> {
     use backcraft_storage::storage::ModelSectionRecords;
     let now = at("2026-10-14T03:00:00Z");
-    let mut covered = vec!["schema_migrations"];
 
     // Jobs: the finished run's job, the recovered one and the abandoned one.
     let jobs = store.job_history(None, 10)?;
@@ -891,14 +900,12 @@ fn read_back(store: &mut Store) -> Result<Vec<&'static str>, LabError> {
             ("journey-run".to_owned(), JobStatus::Completed),
         ]
     );
-    covered.extend(["jobs", "job_attempts"]);
 
     // The finished run with its ledger, plan, datasets and raw objects.
     let runs = store.run_history(None, 10)?;
     assert_eq!(runs.total_count, 1);
     let run_id = runs.items[0].run_id.clone();
     assert_eq!(runs.items[0].completed_models, 2);
-    covered.push("job_attempt_run_outputs");
     let bundle = store
         .load_run_bundle(&run_id)?
         .ok_or_else(|| LabError::DataCorrupt("finished run is missing".into()))?;
@@ -914,20 +921,6 @@ fn read_back(store: &mut Store) -> Result<Vec<&'static str>, LabError> {
     assert_eq!(count(|model| model.fills.len()), 4);
     assert_eq!(count(|model| model.account_marks.len()), 16);
     assert_eq!(count(|model| model.order_events.len()), 8);
-    covered.extend([
-        "runs",
-        "run_models",
-        "run_events",
-        "signals",
-        "signal_source_bars",
-        "orders",
-        "order_identities",
-        "order_events",
-        "fills",
-        "account_marks",
-        "validation_results",
-        "run_model_comparisons",
-    ]);
     let summary = store
         .load_run_summary(&run_id)?
         .ok_or_else(|| LabError::DataCorrupt("finished run summary is missing".into()))?;
@@ -949,17 +942,10 @@ fn read_back(store: &mut Store) -> Result<Vec<&'static str>, LabError> {
         }
     }
     assert_eq!(episodes, 2);
-    covered.extend([
-        "episodes",
-        "episode_identities",
-        "episode_orders",
-        "episode_fills",
-    ]);
     let plan = store
         .load_plan(&bundle.plan.id)?
         .ok_or_else(|| LabError::DataCorrupt("finished run plan is missing".into()))?;
     assert_eq!(plan.resolved.id, bundle.plan.id);
-    covered.extend(["plans", "plan_datasets"]);
     assert_eq!(store.list_datasets(10)?.len(), 1);
     for dataset in &bundle.datasets {
         let stored = store
@@ -971,16 +957,6 @@ fn read_back(store: &mut Store) -> Result<Vec<&'static str>, LabError> {
         }
         store.load_collection_raw_objects(&stored.manifest.request.request_id)?;
     }
-    covered.extend([
-        "collections",
-        "datasets",
-        "dataset_members",
-        "dataset_raw_objects",
-        "dataset_observation_raw_objects",
-        "candle_observations",
-        "observation_raw_objects",
-        "raw_objects",
-    ]);
 
     // Policies, including the built-in seed flag.
     let policies = store.list_policies(None, 100)?;
@@ -996,7 +972,6 @@ fn read_back(store: &mut Store) -> Result<Vec<&'static str>, LabError> {
     assert!(
         !store.seed_builtin_policies_once(&crate::contracts::builtin_policy_definitions()?, now)?
     );
-    covered.extend(["policies", "policy_revisions", "application_metadata"]);
 
     // The MOCK session: request, view with its account risk, events,
     // decisions, ledger, day baseline and the durable mock venue.
@@ -1056,41 +1031,18 @@ fn read_back(store: &mut Store) -> Result<Vec<&'static str>, LabError> {
     )?;
     assert!(baseline.baseline.is_some(), "{baseline:?}");
     store.automation_session_stop_facts(&session_id)?;
-    covered.extend([
-        "automation_session_requests",
-        "automation_sessions",
-        "automation_session_events",
-        "automation_candles",
-        "automation_intents",
-        "automation_orders",
-        "automation_risk_reservations",
-        "automation_fills",
-        "automation_fee_accruals",
-        "automation_account_snapshots",
-        "automation_account_days",
-        "automation_account_day_baselines",
-    ]);
     assert_eq!(store.automation_mock_venue_accounts()?.len(), 4);
     assert!(
         store
             .automation_mock_order_by_identifier(&order.client_identifier)?
             .is_some()
     );
-    covered.extend([
-        "automation_mock_venue_seed",
-        "automation_mock_venue_accounts",
-        "automation_mock_venue_identifiers",
-        "automation_mock_venue_orders",
-        "automation_mock_venue_trades",
-    ]);
 
     // The private stream and the two durable controls.
     let observations = store.private_stream_observations("journey-private-account", 0, 100)?;
     assert_eq!(observations.len(), 1);
-    covered.push("private_stream_observations");
     store.trading_control_snapshot()?;
     store.live_order_control_snapshot()?;
-    covered.extend(["trading_control_state", "live_order_control_state"]);
 
     // The paper session: receipts, view and events. Its checkpoint is read
     // by the resume in the caller.
@@ -1108,15 +1060,89 @@ fn read_back(store: &mut Store) -> Result<Vec<&'static str>, LabError> {
     assert_eq!(session.state, crate::contracts::PaperSessionState::Paused);
     let events = store.paper_list_events(&paper_id, None, 100)?;
     assert_eq!(events.total_count, 36);
-    covered.extend([
-        "paper_request_receipts",
-        "paper_sessions",
-        "paper_session_events",
-        "paper_market_checkpoints",
-    ]);
-    covered.sort_unstable();
-    Ok(covered)
+
+    // The MOCK session's account position at its decision mark, read when its
+    // last account snapshot was fresh.
+    let position = store.automation_account_position(
+        &session_id,
+        PriceKrw::new(Decimal::from(10_000))?,
+        at("2026-10-14T01:00:01Z"),
+    )?;
+    assert_eq!(
+        format!(
+            "{} {} {} {}",
+            position.actual_qty.get(),
+            position.equity_krw.get(),
+            position.unreserved_krw.get(),
+            position.account_observed_at.0.to_rfc3339(),
+        ),
+        FIXTURE_POSITION
+    );
+
+    // A delete preview computes a resource's whole dependency scope without
+    // deleting it; its row estimate and scope digest pin every row in scope.
+    let mut resources = vec![
+        crate::contracts::DeleteResource::Run { run_id },
+        crate::contracts::DeleteResource::PaperSession {
+            session_id: paper_id,
+        },
+    ];
+    resources.extend(bundle.datasets.iter().map(|dataset| {
+        crate::contracts::DeleteResource::Dataset {
+            dataset_id: dataset.manifest.id.clone(),
+        }
+    }));
+    resources.extend(
+        jobs.items
+            .iter()
+            .map(|entry| crate::contracts::DeleteResource::Job {
+                job_id: entry.job_id.clone(),
+            }),
+    );
+    resources.extend(policies.items.iter().map(|policy| {
+        crate::contracts::DeleteResource::Policy {
+            policy_id: policy.policy_id.clone(),
+        }
+    }));
+    let previews = resources
+        .iter()
+        .map(|resource| {
+            store.delete_preview(resource, now).map(|preview| {
+                format!(
+                    "{} {} {}",
+                    resource.label(),
+                    preview.db_row_estimate,
+                    preview.scope_digest
+                )
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(previews, FIXTURE_DELETE_PREVIEWS);
+    Ok(())
 }
+
+/// Quantity, equity, unreserved KRW and observation time of the MOCK session's
+/// account position at its decision mark.
+const FIXTURE_POSITION: &str = "5 9999975.0000 9949975.0000 2026-10-14T01:00:01+00:00";
+
+/// `label row-estimate scope-digest` of the delete preview of every run, paper
+/// session, dataset, job and policy in the fixture.
+const FIXTURE_DELETE_PREVIEWS: &[&str] = &[
+    "run:run-f07 97 1c6f21a9b97b15c420d26193869e370f4ca0f811973cef1d111521284562ebcd",
+    "paper_session:paper-session-053a820b410523708d416f201de1e5b18bf1080df750360624c20cfebb5399ed 40 3f6d7a50923c5909b6557549f67cc0a64dbfb7f082121abf8e9dd91002c6e8a1",
+    "dataset:dataset-0ceba6a5e5c52282f504f162bf279d38fd5fe990bd7d870475eb0a570bf151be 140 e03dcac05da0062adb419e5abed24256ffca6629ab1508cd95b65c54a4e374bd",
+    "job:job-4a833875ef49b6f04b2fcd852d412f45f3c4356ba3e1b7d5523c42e1efc4f750 2 af50a9c9350fe077111eeb480d73e2c29f90eb0e2d737bccd8ffaafd32a27e3b",
+    "job:job-79d1a80bbb646d32408c3bb7bcf80d8ef44e5a5f29138f921ad64044421b1a10 2 deecbe2146a094e64bad1356c5856e57770963f6d7dcbba257a2ab2a7a0a6d25",
+    "job:job-0f704a89b7a2b2f52aa17984210beec4b058a21b68eeca466c9e1b640ca33fc4 97 1c6f21a9b97b15c420d26193869e370f4ca0f811973cef1d111521284562ebcd",
+    "policy:builtin-buy-and-hold 2 8824c394ea44b483f24fc882ea149f48468134ec4dd03162c17980f19ebc2942",
+    "policy:builtin-s1 2 c1324deeb53644616b11400dfbb932184c82d7799ca0d3cbff0840bb2f2125d1",
+    "policy:builtin-s1-coverage-control 2 6d22dd642276f6e554c6225fb62a176ecbbb52f194fb03a35eda270357e77e93",
+    "policy:builtin-s2 2 9d76fee75a8575df4d7323a9d86fdce3d590bf8294e3c0bfdd60546a7efcb0f4",
+    "policy:builtin-s3 2 6ef56dfef1a54cbcca78aab6b98f02f603348b0a1aed2780814e6d6ab5b3fde2",
+    "policy:builtin-s4 2 ca1cf83cfb50cfbaf1ed1b8aae312598571f64370904728e48f509ed589da98d",
+    "policy:builtin-s5 2 adf4a26917927f565d4bb57a22c0903e150c10564133152d097d0e335b2a031d",
+    "policy:policy-feedea4063c57375e08a93cd622a04e342b651ff6ba26eea7fac4553b02cd4ee 2 97c5ffd98d5f2c65bce11b412c9e383ac9eaf8d978a8b327e05f1c89d1c6b0a7",
+];
 
 #[test]
 fn the_journey_fixture_reads_back_through_the_production_readers() -> Result<(), LabError> {
@@ -1137,13 +1163,7 @@ fn the_journey_fixture_reads_back_through_the_production_readers() -> Result<(),
     drop(before);
 
     let mut store = Store::open(&root.0)?;
-    let covered = read_back(&mut store)?;
-    let mut written = tables
-        .iter()
-        .map(|(table, _)| table.as_str())
-        .collect::<Vec<_>>();
-    written.sort_unstable();
-    assert_eq!(covered, written, "every written table has a reader");
+    read_back(&mut store)?;
     store.close()?;
 
     // Opening and reading applied no migration and changed no row.
@@ -1173,6 +1193,87 @@ fn the_journey_fixture_reads_back_through_the_production_readers() -> Result<(),
         crate::contracts::PaperSessionState::Running
     );
     store.close()
+}
+
+/// Which tables the reader pass covers is derived, not declared: for every
+/// non-empty table, a fresh copy of the fixture with that table's rows removed
+/// must fail to open or to read back. A table whose rows can vanish without any
+/// reader assertion noticing fails this test by name.
+#[test]
+fn every_written_table_has_a_reader_assertion() -> Result<(), LabError> {
+    let tables = {
+        let root = TempRoot::new("tables")?;
+        restore(&root.0)?;
+        let connection =
+            rusqlite::Connection::open(root.0.join(DATABASE_FILE)).map_err(internal)?;
+        table_rows(&connection)?
+    };
+    let mut unread = Vec::new();
+    for (table, _) in &tables {
+        let root = TempRoot::new("without")?;
+        restore(&root.0)?;
+        remove_rows(&root.0.join(DATABASE_FILE), table)?;
+        let read =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), LabError> {
+                let mut store = Store::open(&root.0)?;
+                read_back(&mut store)?;
+                store.close()
+            }));
+        if matches!(read, Ok(Ok(()))) {
+            unread.push(table.clone());
+        }
+    }
+    let expected = UNREAD_IN_THIS_STATE
+        .iter()
+        .map(|(table, _)| (*table).to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        unread, expected,
+        "non-empty fixture tables whose rows no reader assertion depends on"
+    );
+    Ok(())
+}
+
+/// Non-empty tables that no read-only production reader depends on in the
+/// fixture's state, and why. Any other table without a reader assertion, or a
+/// table here that gains one, fails the test above.
+const UNREAD_IN_THIS_STATE: &[(&str, &str)] = &[
+    (
+        "automation_mock_venue_seed",
+        "read only when a baseline is recorded and when the mock venue submits an order, both writes",
+    ),
+    (
+        "automation_mock_venue_trades",
+        "read only as 'the account day has activity', which the fills and fee accruals of the same day also answer",
+    ),
+    (
+        "automation_risk_reservations",
+        "the fixture's only reservation belongs to a filled order, and readers count only active reservations",
+    ),
+];
+
+/// Delete every row of `table`, dropping its triggers first (append-only
+/// tables refuse deletes) and with foreign keys off.
+fn remove_rows(database: &Path, table: &str) -> Result<(), LabError> {
+    let connection = rusqlite::Connection::open(database).map_err(internal)?;
+    let triggers = connection
+        .prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name=?1")
+        .and_then(|mut statement| {
+            statement
+                .query_map([table], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(internal)?;
+    let mut batch = String::from("PRAGMA foreign_keys=OFF;");
+    for trigger in triggers {
+        batch.push_str("DROP TRIGGER \"");
+        batch.push_str(&trigger);
+        batch.push_str("\";");
+    }
+    batch.push_str("DELETE FROM \"");
+    batch.push_str(table);
+    batch.push_str("\";");
+    connection.execute_batch(&batch).map_err(internal)
 }
 
 /// A job whose attempt was running when the earlier writer died is recovered
