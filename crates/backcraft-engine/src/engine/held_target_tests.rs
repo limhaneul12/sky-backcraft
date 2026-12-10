@@ -138,4 +138,28 @@ fn a_met_target_creates_no_order_and_a_first_entry_rejection_stays() {
     assert!(first_entry.orders.iter().all(|order| {
         order.status == OrderStatus::Rejected && order.reason == ReasonCode::QuantityRoundedToZero
     }));
+
+    // Dust below one step under a flat target is not a met target: the
+    // episode cannot close, and the rejection says why.
+    let (plan, ..) = held_target_fixture("1000000");
+    let mut dust = super::accounting::Account::new(amount("1000000"));
+    dust.reserve(amount("0.5845")).expect("reserve dust cost");
+    dust.apply_fill(
+        backcraft_contracts::Side::Buy,
+        price("116900000"),
+        qty("0.000000005"),
+        amount("0"),
+        amount("0.5845"),
+    )
+    .expect("dust fill");
+    let decision = super::execution::plan_market_request(
+        &dust,
+        Weight::new(decimal("0")).expect("flat target"),
+        price("116000000"),
+        &plan.spec.costs,
+        &plan.spec.market_rules,
+    )
+    .expect("dust sell plan");
+    assert!(decision.fill.is_none() && !decision.target_met);
+    assert_eq!(decision.reason, ReasonCode::QuantityRoundedToZero);
 }

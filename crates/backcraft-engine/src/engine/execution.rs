@@ -106,7 +106,7 @@ pub fn plan_market_request(
     }
 
     let desired_qty = checked_div(desired_notional, price.get(), "target quantity")?;
-    if delta_below_step(account, desired_qty, rules)? {
+    if delta_below_step(account, target, desired_qty, rules)? {
         return Ok(target_met(ReasonCode::QuantityRoundedToZero));
     }
     let cash_limited_qty = match side {
@@ -276,7 +276,7 @@ pub(super) fn plan_passive_buy_request(
     )?;
     let desired_notional = checked_div(numerator, denominator, "passive target notional")?;
     let desired_qty = checked_div(desired_notional, limit, "passive target quantity")?;
-    if delta_below_step(account, desired_qty, rules)? {
+    if delta_below_step(account, target, desired_qty, rules)? {
         return Ok(target_met(ReasonCode::QuantityRoundedToZero));
     }
     let per_unit_debit = checked_mul(
@@ -434,7 +434,7 @@ pub(super) fn plan_passive_sell_request(
     )?;
     let desired_notional = checked_div(numerator, denominator, "passive sell target notional")?;
     let desired_qty = checked_div(desired_notional, limit, "passive sell target quantity")?;
-    if delta_below_step(account, desired_qty, rules)? {
+    if delta_below_step(account, target, desired_qty, rules)? {
         return Ok(target_met(ReasonCode::QuantityRoundedToZero));
     }
     let qty = floor_to_step(desired_qty.min(account.qty()), rules.quantity_step.get())?;
@@ -638,14 +638,16 @@ fn target_met(reason: ReasonCode) -> ExecutionDecision {
 
 /// The held position is at its target within quantity resolution: the whole
 /// wanted change, before any cash or volume cap, is less than one quantity
-/// step. A first entry (nothing held) is never at its target this way.
+/// step. A first entry (nothing held) is never at its target this way, and
+/// neither is a flat target while anything is held: that dust stays a
+/// recorded rejection, since the episode cannot close.
 fn delta_below_step(
     account: &Account,
+    target: Weight,
     desired_qty: Decimal,
     rules: &MarketRuleSnapshot,
 ) -> Result<bool, LabError> {
-    Ok(
-        !account.qty().is_zero()
-            && floor_to_step(desired_qty, rules.quantity_step.get())?.is_zero(),
-    )
+    Ok(!account.qty().is_zero()
+        && !target.get().is_zero()
+        && floor_to_step(desired_qty, rules.quantity_step.get())?.is_zero())
 }
