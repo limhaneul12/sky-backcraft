@@ -431,6 +431,36 @@ mod tests {
         assert!(loaded.balance_privacy_masked);
     }
 
+    /// `mcp-serve --port 0` binds a port the system assigns, which only tests
+    /// use. The packaged app passes its configured port to the server, so this
+    /// validation is what keeps the app off a random port: a port of 0 is
+    /// refused when validated, saved and loaded, each time for the port itself.
+    #[test]
+    fn port_zero_is_refused_on_validate_save_and_load() {
+        const PORT_REFUSAL: &str = "포트는 1부터 65535 사이여야 합니다.";
+        let is_port_refusal = |result: Result<AppConfiguration, HostError>| matches!(result, Err(HostError::Configuration(ref message)) if message == PORT_REFUSAL);
+        let zero = AppConfiguration {
+            port: 0,
+            ..AppConfiguration::default()
+        };
+        assert!(is_port_refusal(zero.validated()));
+
+        let dir = tempdir().expect("tempdir");
+        let store = ConfigurationStore::new(Some(dir.path().to_path_buf())).expect("store");
+        assert!(is_port_refusal(store.save(&zero)));
+        assert!(
+            !store.config_path().exists(),
+            "a refused save wrote the file"
+        );
+
+        fs::write(
+            store.config_path(),
+            r#"{"domain":"","port":0,"authenticationMode":"none"}"#,
+        )
+        .expect("write");
+        assert!(is_port_refusal(store.load()));
+    }
+
     #[test]
     fn isolates_data_directories_by_auth_mode() {
         let dir = tempdir().expect("tempdir");

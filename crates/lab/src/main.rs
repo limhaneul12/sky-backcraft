@@ -1649,6 +1649,9 @@ fn print_help() {
         "  mcp-serve [--bind 127.0.0.1] [--port 8130] [--desktop-port <port>] [--data-root data]"
     );
     println!(
+        "            # --port 0 binds a port the system assigns and reports it in mcp_listening; for tests"
+    );
+    println!(
         "            [--trading-mcp] [--live-order-control] # separate OAuth scopes and explicit default-OFF live effect gate"
     );
     println!("            [--allow-network-bind] # explicit container/network namespace binding");
