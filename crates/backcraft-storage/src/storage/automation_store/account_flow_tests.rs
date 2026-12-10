@@ -1467,8 +1467,10 @@ fn the_unexplained_flow_previews_the_sessions_an_acknowledgement_would_settle()
     Ok(())
 }
 
-/// Rows the compatibility fixture adds through the store connection: a policy
-/// revision, a paper session with one market checkpoint, and a finished run.
+/// Rows the compatibility fixture adds by raw SQL with placeholder `'{}'`
+/// JSON that no test decodes: a policy and its revision, a paper session and
+/// its market checkpoint, a plan, a job and its attempt, a run and its run
+/// models.
 const COMPATIBILITY_FIXTURE_SQL: &str = r#"
 INSERT INTO policies(policy_id,family,origin,created_at_ms,head_revision_id,revision_count,name)
 VALUES ('compat-policy','RULES','OPERATOR',1792152000000,'compat-revision',1,'compat');
@@ -1504,9 +1506,26 @@ VALUES ('compat-run','compat-model','KRW-BTC','S1','{}');
 "#;
 
 /// Writes the gzip-compressed storage compatibility fixture to the path in
-/// `SKY_BACKCRAFT_STORAGE_COMPAT_FIXTURE`. Run it through
-/// `scripts/shell/generate-storage-compat-fixture.sh`; the compatibility pins in
-/// `storage/migrations/compatibility_tests.rs` read the result.
+/// `SKY_BACKCRAFT_STORAGE_COMPAT_FIXTURE`; the compatibility pins in
+/// `storage/migrations/compatibility_tests.rs` read the result. The committed
+/// fixture is never regenerated; this stays so what wrote it can be read.
+///
+/// What the fixture holds:
+/// - written by store calls: the trading control, account reads, an
+///   account-flow acknowledgement and the resume after it, one decided and
+///   admitted order with its intent and risk reservation, and the live-order
+///   control;
+/// - the LIVE automation session row itself: inserted by raw SQL with a real
+///   frozen policy and risk policy, its feed cursors then set by raw SQL;
+/// - written by raw SQL with placeholder `'{}'` JSON that no test decodes: a
+///   policy and its revision, a paper session and its market checkpoint, a
+///   plan, a job and its attempt, a run and its run models;
+/// - no rows at all: automation fills, fee accruals, private-stream
+///   observations, account day baselines, debrief receipts, paper events,
+///   run orders and fills, the run ledger and live-order fail-safe closures.
+///
+/// The journey fixture in the runtime's job tests covers those with real
+/// writes and decodes every row through the production readers.
 #[test]
 #[ignore = "generates the storage compatibility fixture on request"]
 fn generate_storage_compatibility_fixture() -> Result<(), LabError> {

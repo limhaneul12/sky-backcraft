@@ -4,9 +4,12 @@
 //! the migration files and their order, the schema a fresh database gets, the
 //! database identity and migration ledger, and a database written by earlier
 //! storage code that must open with no migration applied and every row
-//! unchanged. A deliberate format change (a new migration) updates these pins
-//! and regenerates the fixture with
-//! `scripts/shell/generate-storage-compat-fixture.sh` in the same change.
+//! unchanged.
+//!
+//! The fixture is never regenerated: it stays the "older database" case. A
+//! change that adds a migration updates the migration and fresh-schema pins and
+//! adds a test that this fixture upgrades through the new migration and reads
+//! back; a newer fixture may be added beside it, never in its place.
 
 use super::{MIGRATIONS, apply};
 use crate::storage::Store;
@@ -171,6 +174,23 @@ const FIXTURE_ROWS_DIGEST: &str =
 
 /// Created, migrated and populated by the storage code before the move; see
 /// `generate_storage_compatibility_fixture` in the account-flow tests.
+///
+/// What the fixture holds:
+/// - written by store calls: the trading control, account reads, an
+///   account-flow acknowledgement and the resume after it, one decided and
+///   admitted order with its intent and risk reservation, and the live-order
+///   control;
+/// - the LIVE automation session row itself: inserted by raw SQL with a real
+///   frozen policy and risk policy, its feed cursors then set by raw SQL;
+/// - written by raw SQL with placeholder `'{}'` JSON that no test decodes: a
+///   policy and its revision, a paper session and its market checkpoint, a
+///   plan, a job and its attempt, a run and its run models;
+/// - no rows at all: automation fills, fee accruals, private-stream
+///   observations, account day baselines, debrief receipts, paper events,
+///   run orders and fills, the run ledger and live-order fail-safe closures.
+///
+/// The journey fixture in the runtime's job tests covers those with real
+/// writes and decodes every row through the production readers.
 const FIXTURE: &[u8] = include_bytes!("compatibility-fixture.sqlite.gz");
 
 struct TempRoot(PathBuf);
