@@ -1614,7 +1614,11 @@ async fn test_chaos_session_stop_cancels_resting_orders_preserves_user_assets()
         .as_str()
         .to_owned();
     let day_utc = now.0.format("%Y-%m-%d").to_string();
-    let baseline_time = UtcTimestamp(now.0 - chrono::Duration::hours(1)).to_rfc3339();
+    // The baseline must be recorded on the read's UTC day: an hour back, but
+    // never before that day's midnight (the seed, two hours back, may be).
+    let day_start = UtcTimestamp::parse_rfc3339(&format!("{day_utc}T00:00:00Z"))?;
+    let baseline_time =
+        UtcTimestamp((now.0 - chrono::Duration::hours(1)).max(day_start.0)).to_rfc3339();
     database
         .call("insert_initial_day_baseline", move |store| {
             store.connection.execute(
@@ -1687,14 +1691,16 @@ async fn test_chaos_session_stop_cancels_resting_orders_preserves_user_assets()
     // too coarse to prove it observed the fill, which the stop report below
     // relies on. Neither the clock from the start of this test nor a fresh
     // clock guarantees that: whether either falls in the fill's second depends
-    // on where the wall clock crosses a second boundary.
+    // on where the wall clock crosses a second boundary. The ledger compares
+    // a read with the fill's trade time, so the read is pinned to that, not
+    // to when the fill was recorded (a later second under load).
     let strat_ident = strat_order.request.client_identifier.clone();
     let fill_clock: String = database
         .call("read_strategy_fill_clock", move |store| {
             store
                 .connection
                 .query_row(
-                    "SELECT MAX(created_at_utc) FROM automation_fills WHERE client_identifier=?1",
+                    "SELECT MAX(trade_time_utc) FROM automation_fills WHERE client_identifier=?1",
                     [strat_ident.as_str()],
                     |r| r.get(0),
                 )
