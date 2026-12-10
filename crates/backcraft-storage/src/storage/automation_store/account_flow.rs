@@ -434,16 +434,10 @@ pub(super) fn external_account_flow_projection(
         && comparison.first_divergence().is_some()
     {
         let differing_currencies = comparison.differing_currencies();
-        let delta_krw = if differing_currencies
-            .iter()
-            .any(|currency| currency == ACKNOWLEDGEABLE_CURRENCY)
-        {
-            Some(SignedAmount::new(
-                comparison.difference(ACKNOWLEDGEABLE_CURRENCY)?,
-            )?)
-        } else {
-            None
-        };
+        // 0 when only coins differ: the request takes it verbatim.
+        let delta_krw = Some(SignedAmount::new(
+            comparison.difference(ACKNOWLEDGEABLE_CURRENCY)?,
+        )?);
         let blocked_reasons = acknowledgement_block_reasons(
             connection,
             account_identity,
@@ -1223,6 +1217,19 @@ impl Store {
                 )),
             );
         }
+        // The market-wide fold must still hold what is released: another
+        // session may already have sold coins this session's fills bought.
+        let attributed =
+            super::account_market_strategy_quantity(&transaction, &account_identity, &market)?;
+        if remaining > attributed {
+            return Err(
+                RefusalReasonCode::ReleaseExceedsAccountPosition.conflict(format_args!(
+                    "releasing {remaining} would exceed the {attributed} the account's \
+                     {} books still attribute to sessions",
+                    market.code()
+                )),
+            );
+        }
         transaction
             .execute(
                 "INSERT INTO automation_position_releases(request_id,session_id,account_identity,\
@@ -1250,7 +1257,7 @@ impl Store {
                 "reason": RELEASED_EVENT_REASON,
                 "request_id": request.request_id.as_str(),
                 "released_quantity": remaining.to_string(),
-                "note": "released by the operator; not sold by the app, no fill recorded",
+                "note": backcraft_contracts::POSITION_RELEASE_NOTE,
             }),
         )?;
         transaction.commit().map_err(sql_error)?;
@@ -1262,6 +1269,7 @@ impl Store {
             reason: reason.to_owned(),
             approval_evidence: approval_evidence.to_owned(),
             released_at_utc: now,
+            note: backcraft_contracts::POSITION_RELEASE_NOTE.to_owned(),
             replayed: false,
         })
     }
@@ -1341,6 +1349,7 @@ fn read_position_release(
             reason,
             approval_evidence: evidence,
             released_at_utc: UtcTimestamp::parse_rfc3339(&at)?,
+            note: backcraft_contracts::POSITION_RELEASE_NOTE.to_owned(),
             replayed: true,
         })
     })

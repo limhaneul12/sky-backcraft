@@ -85,10 +85,13 @@ pub enum RefusalReasonCode {
     NoPositionToRelease,
     /// `expected_quantity` is not the session's remaining position.
     PositionReleaseQuantityMismatch,
+    /// Another session on the market already sold coins this session's
+    /// fills bought, so the account's books no longer hold that much.
+    ReleaseExceedsAccountPosition,
 }
 
 impl RefusalReasonCode {
-    const ALL: [Self; 23] = [
+    const ALL: [Self; 24] = [
         Self::ConfirmationRequired,
         Self::UnknownSession,
         Self::NotLiveSession,
@@ -112,6 +115,7 @@ impl RefusalReasonCode {
         Self::SessionNotStopped,
         Self::NoPositionToRelease,
         Self::PositionReleaseQuantityMismatch,
+        Self::ReleaseExceedsAccountPosition,
     ];
 
     /// The code as it leads a refusal message.
@@ -141,6 +145,7 @@ impl RefusalReasonCode {
             Self::SessionNotStopped => "SESSION_NOT_STOPPED",
             Self::NoPositionToRelease => "NO_POSITION_TO_RELEASE",
             Self::PositionReleaseQuantityMismatch => "POSITION_RELEASE_QUANTITY_MISMATCH",
+            Self::ReleaseExceedsAccountPosition => "RELEASE_EXCEEDS_ACCOUNT_POSITION",
         }
     }
 

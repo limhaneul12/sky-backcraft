@@ -175,6 +175,7 @@ fn project_dashboard(
             strategy_cost_krw: report.remaining_cost_krw,
             cumulative_net_pnl_krw: report.total_pnl_krw,
             max_drawdown_ratio: report.max_drawdown_ratio,
+            position_releases: report.position_releases,
         });
     let entry_readiness = backcraft_reporting::reporting::operational_entry::project(
         &session,

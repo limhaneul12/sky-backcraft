@@ -593,10 +593,11 @@ impl AutomationSessionWrite {
                 expected_asset_deltas,
                 ..
             } => {
-                expected_delta_krw.get().is_sign_negative()
+                // `< 0`, not the sign bit: "-0" is no outflow.
+                expected_delta_krw.get() < rust_decimal::Decimal::ZERO
                     || expected_asset_deltas
                         .iter()
-                        .any(|asset| asset.delta.get().is_sign_negative())
+                        .any(|asset| asset.delta.get() < rust_decimal::Decimal::ZERO)
             }
             _ => false,
         }
@@ -998,9 +999,16 @@ pub struct AutomationPositionRelease {
     /// The approval the release ran under (`OPERATOR_APPROVAL`).
     pub approval_evidence: String,
     pub released_at_utc: UtcTimestamp,
+    /// What the release means for the coins, in one fixed sentence.
+    pub note: String,
     /// The request id was already applied; this is its original record.
     pub replayed: bool,
 }
+
+/// The fixed note on every position release, on its receipt and its event.
+pub const POSITION_RELEASE_NOTE: &str = "Released by the operator: not sold by the app and no \
+     fill recorded. The app no longer manages this quantity and will never sell it; any of it \
+     still on the exchange is the owner's to handle.";
 
 /// LIVE account flows the operator has acknowledged, and the reference
 /// equity the activation loss guard compares against.
@@ -1032,7 +1040,8 @@ pub struct AutomationUnexplainedAccountFlow {
     pub observed_at_utc: UtcTimestamp,
     /// Every currency whose total (balance + locked) differs, sorted.
     pub differing_currencies: Vec<String>,
-    /// Observed minus expected KRW total; send it as `expected_delta_krw`.
+    /// Observed minus expected KRW total, 0 when only coins differ; send it
+    /// as `expected_delta_krw`.
     pub delta_krw: Option<SignedAmount>,
     /// Every differing non-KRW currency with its difference; send them as
     /// `expected_asset_deltas`.

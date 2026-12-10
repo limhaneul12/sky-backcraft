@@ -300,6 +300,9 @@ pub struct AutomationOperationalReview {
     pub strategy_cost_krw: Option<super::QuoteAmount>,
     pub cumulative_net_pnl_krw: super::AutomationReviewMetric,
     pub max_drawdown_ratio: super::AutomationReviewMetric,
+    /// Operator releases: quantities the app no longer manages, never sold by it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub position_releases: Vec<super::AutomationReviewPositionRelease>,
 }
 
 /// Audit observations do not themselves settle balances, orders or fills.

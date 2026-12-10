@@ -655,6 +655,7 @@ fn map_accounting_reason(reason: &str) -> Unavailable {
         "NO_SAVED_COMPLETED_MARK_STRICTLY_AFTER_LAST_FILL" => {
             Unavailable::SessionBoundaryMarkMissing
         }
+        "POSITION_RELEASED_UNPRICED" => Unavailable::PositionReleasedUnpriced,
         _ => Unavailable::SessionAttributionUnavailable,
     }
 }

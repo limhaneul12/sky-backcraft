@@ -966,6 +966,79 @@ fn a_hand_sale_of_a_session_position_is_recovered_by_stop_release_and_acknowledg
     Ok(())
 }
 
+/// Session A stops holding 500 BTC; session B on the same market inherits
+/// and sells those coins. A's own fills still net 500, but the account's
+/// books attribute none to sessions any more, so releasing A is refused
+/// instead of recording a release the market-wide fold cannot hold.
+#[test]
+fn a_release_of_coins_another_session_already_sold_is_refused() -> Result<(), LabError> {
+    let mut fixture = Fixture::new("release-inherited", &[krw(100_000)], None)?;
+    let order = fixture.admit_entry(5, "inherited-entry")?;
+    let identifier = order.client_identifier.as_str().to_owned();
+    let recorded = fixture.at(9).to_rfc3339();
+    let other = fixture.seed_session("release-inherited-other", "RUNNING", None)?;
+    let sold_at = fixture.at(20).to_rfc3339();
+    fixture
+        .store
+        .connection
+        .execute_batch(&format!(
+            "UPDATE automation_orders SET state='FILLED',executed_volume='500',remaining_volume='0',\
+                 paid_fee_krw='0',remaining_fee_krw='0',trades_count=1,updated_at_utc='{recorded}' \
+               WHERE client_identifier='{identifier}';
+             UPDATE automation_risk_reservations SET state='RELEASED',released_at_utc='{recorded}' \
+               WHERE client_identifier='{identifier}';
+             UPDATE automation_intents SET state='ORDER_RECONCILED' \
+               WHERE intent_id=(SELECT intent_id FROM automation_orders WHERE client_identifier='{identifier}');
+             INSERT INTO automation_fills(trade_uuid,client_identifier,session_id,market,side,price_krw,\
+                 volume,funds_krw,trade_time_utc,source_digest,created_at_utc) \
+               VALUES ('inherited-buy','{identifier}','{session}','KRW-BTC','BID','10','500','5000',\
+                       '{recorded}','fixture','{recorded}');
+             CREATE TEMP TABLE sell_intent AS SELECT * FROM automation_intents \
+               WHERE intent_id=(SELECT intent_id FROM automation_orders WHERE client_identifier='{identifier}');
+             CREATE TEMP TABLE sell_candle AS SELECT * FROM automation_candles \
+               WHERE (session_id,observation_id)=(SELECT session_id,observation_id FROM sell_intent);
+             UPDATE sell_candle SET session_id='{other}';
+             INSERT INTO automation_candles SELECT * FROM sell_candle;
+             UPDATE sell_intent SET intent_id='inherited-sell-intent',session_id='{other}',action='SELL';
+             INSERT INTO automation_intents SELECT * FROM sell_intent;
+             CREATE TEMP TABLE sell_order AS SELECT * FROM automation_orders \
+               WHERE client_identifier='{identifier}';
+             UPDATE sell_order SET client_identifier='inherited-sell',intent_id='inherited-sell-intent',\
+               session_id='{other}',side='ASK',venue_order_uuid=NULL;
+             INSERT INTO automation_orders SELECT * FROM sell_order;
+             INSERT INTO automation_fills(trade_uuid,client_identifier,session_id,market,side,price_krw,\
+                 volume,funds_krw,trade_time_utc,source_digest,created_at_utc) \
+               VALUES ('inherited-sell-fill','inherited-sell','{other}','KRW-BTC','ASK','10','500',\
+                       '5000','{sold_at}','fixture','{sold_at}');
+             UPDATE automation_sessions SET state='STOPPED' WHERE session_id='{session}';",
+            session = fixture.session.as_str(),
+            other = other.as_str(),
+        ))
+        .map_err(sql_error)?;
+    let request = AutomationPositionReleaseRequest {
+        request_id: RequestId::new("release-inherited")?,
+        session_id: fixture.session.clone(),
+        expected_quantity: AssetQuantity::new(Decimal::from(500))?,
+        reason: "coins already sold by another session".into(),
+    };
+    let refused = fixture.store.automation_release_session_position(
+        &request,
+        "OPERATOR_APPROVAL",
+        fixture.at(30),
+    );
+    assert_eq!(
+        refused
+            .err()
+            .and_then(|error| error.actionable_hint().reason_code),
+        Some(RefusalReasonCode::ReleaseExceedsAccountPosition)
+    );
+    assert_eq!(
+        fixture.count("SELECT COUNT(*) FROM automation_position_releases")?,
+        0
+    );
+    Ok(())
+}
+
 #[test]
 fn acknowledgement_refuses_reserved_orders_and_the_emergency_latch() -> Result<(), LabError> {
     let mut fixture = Fixture::new("orders", &[krw(100_000)], None)?;

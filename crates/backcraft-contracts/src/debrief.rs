@@ -96,6 +96,9 @@ pub enum AutomationDailyDebriefUnavailableReason {
     SessionBoundaryMarkMismatch,
     AssetValuationMismatch,
     NoMatchingAlexandriaReceipt,
+    /// The operator released part of the session's position: the app never
+    /// sold it, so the day's P&L for that quantity has no exit price.
+    PositionReleasedUnpriced,
 }
 
 /// Dashboard-ready operational daily debrief built only from persisted evidence.
