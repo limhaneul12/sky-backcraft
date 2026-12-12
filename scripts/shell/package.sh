@@ -42,11 +42,31 @@ CARGO_TARGET_DIR="$TARGET_DIRECTORY" cargo build --locked --manifest-path "$REPO
 verify_build_volume
 (
   cd "$REPOSITORY_ROOT/desktop/ui"
-  "$BUN_BIN" install --frozen-lockfile
+  if [ "${SKY_BACKCRAFT_OFFLINE_UI:-0}" = 1 ]; then
+    export BUN_CONFIG_NO_INSTALL=1 npm_config_offline=true
+    test -x node_modules/.bin/vite && test -x node_modules/.bin/tsc || {
+      echo "Offline UI build requires existing local vite and tsc" >&2
+      exit 1
+    }
+  else
+    "$BUN_BIN" install --frozen-lockfile
+  fi
   "$BUN_BIN" run sync-schemas
   "$BUN_BIN" run build
 )
-CARGO_TARGET_DIR="$TARGET_DIRECTORY/desktop" cargo build --locked --manifest-path "$REPOSITORY_ROOT/desktop/src-tauri/Cargo.toml" --release --features custom-protocol --bin SkyBackcraft
+# Bind Keychain delivery to the exact helper packaged with this host.
+HELPER_SHA256=$(shasum -a 256 "$TARGET_DIRECTORY/release/backcraft" | cut -d ' ' -f 1)
+case "$HELPER_SHA256" in
+  ''|*[!0-9a-f]*) echo "Invalid helper digest" >&2; exit 1 ;;
+esac
+[ "${#HELPER_SHA256}" -eq 64 ] || exit 1
+HELPER_CDHASH=$(/usr/bin/codesign --display --verbose=4 "$TARGET_DIRECTORY/release/backcraft" 2>&1 | sed -n 's/^CDHash=//p')
+case "$HELPER_CDHASH" in
+  ''|*[!0-9a-f]*) echo "Invalid signed helper CDHash" >&2; exit 1 ;;
+esac
+[ "${#HELPER_CDHASH}" -eq 40 ] || exit 1
+SKY_BACKCRAFT_HELPER_SHA256="$HELPER_SHA256" SKY_BACKCRAFT_HELPER_CDHASH="$HELPER_CDHASH" \
+  CARGO_TARGET_DIR="$TARGET_DIRECTORY/desktop" cargo build --locked --manifest-path "$REPOSITORY_ROOT/desktop/src-tauri/Cargo.toml" --release --features custom-protocol --bin SkyBackcraft
 verify_build_volume
 
 # FileProvider can asynchronously reapply quarantine inside the repository.

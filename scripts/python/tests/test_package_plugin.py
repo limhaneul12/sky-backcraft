@@ -1,4 +1,5 @@
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -17,6 +18,29 @@ CLI_ONLY_TOOLS = (
 )
 
 
+def supply_test_references(root):
+    """Use the real private docs when provisioned, otherwise a portable fixture."""
+    docs = REPOSITORY / "docs"
+    if docs.is_dir() and any(p.name not in {"research-automation.md", ".DS_Store"} for p in docs.iterdir()):
+        shutil.copytree(docs, root / "docs")
+        return
+
+    # Only operational docs are private. The real skills, CLI references,
+    # scripts, link rewriting and ZIP checks must run even in a clean checkout.
+    targets = {
+        "live-trading-mcp.md", "realtime-feeds.md",
+        "recorded-decisions-and-input-lifetime-2026-10-24.md",
+    }
+    for skill in (root / "skill_backcraft").glob("*/SKILL.md"):
+        targets.update(re.findall(r"\]\(\.\./\.\./docs/([^)#]+)", skill.read_text()))
+    for relative in targets:
+        target = (root / "docs" / relative).resolve()
+        if not target.is_relative_to(root.resolve() / "docs"):
+            raise ValueError("fixture reference escapes docs")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("{}\n" if target.suffix == ".json" else "# Fixture\n")
+
+
 class PackagePluginTest(unittest.TestCase):
     def test_skills_and_cli_references_are_packaged_with_contained_links(self):
         with tempfile.TemporaryDirectory(prefix="package-plugin-test-") as temporary:
@@ -25,7 +49,7 @@ class PackagePluginTest(unittest.TestCase):
             shutil.copytree(REPOSITORY / "scripts/python", root / "scripts/python",
                             ignore=shutil.ignore_patterns("__pycache__", "tests"))
             shutil.copytree(REPOSITORY / "skill_backcraft", root / "skill_backcraft")
-            shutil.copytree(REPOSITORY / "docs", root / "docs")
+            supply_test_references(root)
             archive = root / "out/plugin.zip"
             subprocess.run(
                 [sys.executable, "-B", str(root / "scripts/python/package-plugin.py"),

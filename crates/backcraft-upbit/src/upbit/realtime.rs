@@ -139,6 +139,15 @@ pub struct PrivateRealtimeHealth {
     pub(crate) last_error: Option<PrivateRealtimeFailure>,
 }
 
+impl PrivateRealtimeHealth {
+    /// A stopped or restarted stream may still have historical failures.
+    #[must_use]
+    pub fn authentication_failed(&self) -> bool {
+        self.state == PrivateRealtimeState::Error
+            && self.last_error == Some(PrivateRealtimeFailure::Authentication)
+    }
+}
+
 impl Default for PrivateRealtimeHealth {
     fn default() -> Self {
         Self {

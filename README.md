@@ -210,6 +210,49 @@ inspector collapsed by default (`⌘I`). Its settings are the public domain, loc
 authentication mode, financial MCP exposure, and balance privacy masking. No project
 folder is required. The initial settings are `skybackcraft.store` and port `8130`.
 
+### Registering an Upbit key on macOS
+
+1. Open **서버 · 시스템 → 서버 · 터널**. Stop the server before editing a key.
+   Stopping suspends automated protection and does not cancel open exchange orders.
+2. Choose **API 키 등록**. Enter the Access Key and Secret Key in the native
+   macOS dialog. Grant only the permissions you need. Withdrawal permission
+   is not required. The saved indicator confirms local storage only.
+3. Select **OAuth**, save settings, and start the server. Leave **Trading MCP**
+   off for desktop read-only access. Saving a key never starts the server or
+   authorizes orders. The public no-auth mode does not load a private key.
+4. With the server stopped, **API 키 교체** replaces the pair and **API 키 삭제**
+   removes it from this Mac. Revoke a key separately at Upbit. Changing the
+   Access Key can change the account identity used for existing LIVE sessions.
+   Do not assume open orders or stop-loss coverage transfer to the new identity.
+
+The desktop host stores one non-synchronizing macOS Keychain item outside the
+app's data directory. Reinstalling or removing that directory does not remove
+the item. The app ignores legacy `.env` files and exchange environment variables.
+Standalone CLI credential sources are unchanged. The WebView receives only
+status and never receives or submits key material. On OAuth startup the host
+checks the packaged helper's SHA-256 and signed CodeDirectory hash. It starts
+the helper suspended and verifies the loaded code before it can run. Only
+then does the host resume it and send the desktop token, OAuth owner code
+and any keys through a one-shot pipe. The same identity
+check protects public server startup. An unpackaged development host can run
+`--self-test`, but starting the server requires the matching `make package`
+bundle with both build-time pins. A new registration
+requires fresh OAuth authorization, even for the same pair. Older grant records
+may remain in the list until they expire or are revoked.
+
+For an offline package with already provisioned UI dependencies, use
+`SKY_BACKCRAFT_OFFLINE_UI=1 make package` when local UI tool execution is authorized.
+
+If the OAuth client registry was reset, a previously installed ChatGPT app
+may still reuse its old public client ID. An `invalid_scope` response means
+the requested scopes do not match this server's exposure. For
+`unauthorized_client`, check the registered clients for this issuer. Restore
+only a verified existing client ID and its exact callback in
+`<OAuth data root>/oauth-clients.json` with the server stopped, then restart.
+The operator registry contains only `issuer` and an array of `clients`
+with `client_id`, `client_name` and `redirect_uris`. It never contains secrets
+or grants. Start a fresh connection from the original app after the restart.
+
 The desktop app is the sole settings/launcher path. Legacy browser setup (`setup-gui`),
 `--allow-live-orders`, raw MCP order execution (`upbit_order_execute` /
 `upbit_order_cancel`), MCP `evidence_register`, and `MOCK` mode creation in
@@ -217,8 +260,24 @@ The desktop app is the sole settings/launcher path. Legacy browser setup (`setup
 files are preserved separately and are not imported into desktop settings. The
 `--auth-token` CLI option remains available for local script and Bearer clients.
 
-Settings, logs, and research data live in
-`~/Library/Application Support/Sky Backcraft`, outside the application bundle.
+Settings and logs stay in `~/Library/Application Support/Sky Backcraft`.
+This is also the default data location. With the server stopped, use the data
+folder picker in **서버 · 시스템 → 서버 · 터널** to choose a dedicated parent
+folder, or return to the default location. On the next server start the app
+uses `research` for OAuth and `public-research` for public mode under that parent.
+The picker never moves or deletes data. Switching locations does not transfer
+existing sessions, stop-loss protection, or OAuth grants. Re-select the previous
+parent to access the old database. Protect the folder from other users and
+keep it on a local disk. If the selected parent is offline, reconnect the disk
+or reset the location. The app does not create a replacement default database.
+For a custom OAuth location, pass the displayed full `research` path using
+`--data-root` or `BACKCRAFT_DATA_ROOT` to the CLI.
+
+The desktop waits for the server's readiness event before starting reads.
+The account feed warning distinguishes Upbit WebSocket authentication rejection
+from local server startup errors. Check the key pair, API permissions and
+allowed public IP in Upbit if that warning appears. Keychain storage alone
+does not confirm exchange authentication.
 The app owns the server it starts. It reports a port conflict instead of stopping
 an unrelated service. If Docker already owns port 8130, stop this repository's
 container with `docker compose stop app` before starting the desktop server; its

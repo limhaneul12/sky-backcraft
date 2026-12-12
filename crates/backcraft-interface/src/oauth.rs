@@ -1,7 +1,7 @@
 //! Small, bounded OAuth 2.1 authorization server for the MCP HTTP transport.
 //!
-//! Pending approvals, authorization codes, tokens and refresh grants stay in
-//! process memory. Production composition may persist bounded public DCR client
+//! Pending approvals, authorization codes and access tokens stay in process
+//! memory. Production composition may persist hashed refresh grants, public DCR client
 //! IDs and callback allowlists through `DatabaseOwner`; an optional operator-owned
 //! file can additionally pin configured clients across restarts.
 //! Managed trading consent opens the shared send gate only after a fresh
@@ -17,6 +17,7 @@ use backcraft_storage::storage::owner::DatabaseHandle;
 use backcraft_storage::storage::{
     NewOAuthClientRecord, NewOAuthRefreshGrantRecord, StoredOAuthClientRecord,
 };
+use backcraft_upbit::upbit::auth::DesktopCredentialBinding;
 use backcraft_upbit::upbit::live_order_control::{
     LiveOrderControlAction, LiveOrderControlOutcome, LiveOrderControlRequest,
 };
@@ -172,6 +173,7 @@ pub struct OAuthState {
 }
 
 struct OAuthInner {
+    desktop_binding: Option<DesktopCredentialBinding>,
     consent_policy: OAuthConsentPolicy,
     public_url: String,
     public_host: String,
@@ -339,6 +341,31 @@ struct RegistrationResponse {
 }
 
 impl OAuthState {
+    /// Scope durable refresh to this specific desktop Keychain registration.
+    /// Must run during startup, before sharing the state with any listener.
+    ///
+    /// # Errors
+    /// Rejects an already shared or already bound OAuth state.
+    pub fn bind_desktop_credentials(
+        &mut self,
+        binding: DesktopCredentialBinding,
+    ) -> Result<(), String> {
+        let inner =
+            Arc::get_mut(&mut self.inner).ok_or_else(|| "OAuth state already shared".to_owned())?;
+        if inner.desktop_binding.is_some() {
+            return Err("OAuth desktop credentials already bound".into());
+        }
+        inner.desktop_binding = Some(binding);
+        Ok(())
+    }
+
+    fn persistent_refresh_hash(&self, token: &str) -> String {
+        self.inner.desktop_binding.as_ref().map_or_else(
+            || token_sha256_hex(token),
+            |binding| binding.persistent_token_sha256(token),
+        )
+    }
+
     /// Builds an isolated in-memory OAuth state for one HTTPS MCP origin.
     /// Hermetic callers may use it directly; production servers bind persistent
     /// public-client metadata before exposing the OAuth router.
@@ -651,6 +678,7 @@ impl OAuthState {
         }
         Ok(Self {
             inner: Arc::new(OAuthInner {
+                desktop_binding: None,
                 consent_policy,
                 resource: format!("{public_url}/mcp"),
                 public_url,
@@ -2376,7 +2404,7 @@ async fn persist_refresh_grant(
     let (now_secs, expires_at_epoch_secs) = epoch_now_and_refresh_expiry();
     let record = NewOAuthRefreshGrantRecord {
         issuer: state.inner.public_url.clone(),
-        token_sha256: token_sha256_hex(refresh_token),
+        token_sha256: state.persistent_refresh_hash(refresh_token),
         client_id: client_id.into(),
         resource: resource.into(),
         scope: permissions.scope().into(),
@@ -2411,11 +2439,11 @@ async fn rotate_persistent_refresh_grant(
 > {
     let (now_secs, expires_at_epoch_secs) = epoch_now_and_refresh_expiry();
     let issuer = state.inner.public_url.clone();
-    let old_sha = token_sha256_hex(old_refresh);
+    let old_sha = state.persistent_refresh_hash(old_refresh);
     let requested_scope = requested_permissions.map(|perm| perm.scope().to_owned());
     let next = NewOAuthRefreshGrantRecord {
         issuer: issuer.clone(),
-        token_sha256: token_sha256_hex(next_refresh),
+        token_sha256: state.persistent_refresh_hash(next_refresh),
         client_id: client_id.into(),
         resource: resource.into(),
         scope: String::new(),

@@ -3,6 +3,10 @@
 .agents
 .codegraph
 .omx
+docs/
+plugin-marketplace/
+dist/
+data-gui/
 .env
 .env.*
 !.env.example

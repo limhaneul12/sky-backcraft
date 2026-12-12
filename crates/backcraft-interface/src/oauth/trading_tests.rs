@@ -1715,6 +1715,102 @@ async fn realtime_sse_oauth_expiry_releases_admission_without_body_reads() -> Te
 }
 
 #[tokio::test]
+async fn desktop_refresh_grants_are_scoped_to_the_exact_keychain_save() -> TestResult {
+    use backcraft_storage::storage::owner::DatabaseOwner;
+    use backcraft_upbit::upbit::UpbitExchangeService;
+
+    async fn start(database: &DatabaseHandle, frame: Option<&str>) -> TestResult<OAuthState> {
+        let mut state = enabled_state()?
+            .with_pre_registered_clients(chatgpt_client_registry(PUBLIC_URL))
+            .map_err(test_error)?;
+        if let Some(frame) = frame {
+            let (_, _, binding) =
+                UpbitExchangeService::init_from_desktop_pipe(frame.as_bytes(), None)?;
+            state
+                .bind_desktop_credentials(binding)
+                .map_err(test_error)?;
+        }
+        Ok(state.with_persistent_clients(database.clone()).await?)
+    }
+
+    async fn issue(state: &OAuthState) -> TestResult<String> {
+        let code = approve_authorization_with_redirect(
+            state,
+            CHATGPT_CLIENT_ID,
+            CHATGPT_CALLBACK,
+            "desktop-binding",
+            OAuthPermissions::TradingRead,
+        )
+        .await?;
+        let response = token(
+            State(state.clone()),
+            RawForm(axum::body::Bytes::from(
+                authorization_code_form_with_redirect(&code, CHATGPT_CLIENT_ID, CHATGPT_CALLBACK),
+            )),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        Ok(response_string(&response_json(response).await?, "refresh_token")?.to_owned())
+    }
+
+    async fn refresh(state: &OAuthState, old: &str) -> TestResult<serde_json::Value> {
+        let response = token(
+            State(state.clone()),
+            RawForm(axum::body::Bytes::from(refresh_form(
+                old,
+                CHATGPT_CLIENT_ID,
+                None,
+            ))),
+        )
+        .await;
+        response_json(response).await
+    }
+
+    let root = OAuthTempRoot::new()?;
+    let owner = DatabaseOwner::open(root.0.clone())?;
+    let db = owner.handle();
+    let frame = |secret: &str, generation: &str| {
+        format!(
+            "{}\n{}\n{}\n",
+            "a".repeat(32),
+            secret.repeat(32),
+            generation.repeat(64)
+        )
+    };
+    let original = frame("b", "1");
+    let legacy = issue(&start(&db, None).await?).await?;
+    let first = start(&db, Some(&original)).await?;
+    assert_eq!(refresh(&first, &legacy).await?["error"], "invalid_grant");
+    let grant = issue(&first).await?;
+    drop(first);
+
+    let changed_key = start(&db, Some(&frame("c", "1"))).await?;
+    let resaved_pair = start(&db, Some(&frame("b", "2"))).await?;
+    for state in [&changed_key, &resaved_pair] {
+        assert_eq!(refresh(state, &grant).await?["error"], "invalid_grant");
+    }
+    let restarted = start(&db, Some(&original)).await?;
+    let rotated = refresh(&restarted, &grant).await?;
+    assert_eq!(rotated["scope"], "mcp trading:read");
+    let next = response_string(&rotated, "refresh_token")?;
+    drop(restarted);
+    assert_eq!(
+        refresh(&resaved_pair, next).await?["error"],
+        "invalid_grant"
+    );
+    assert_eq!(
+        refresh(&start(&db, None).await?, next).await?["error"],
+        "invalid_grant"
+    );
+    assert_eq!(
+        refresh(&start(&db, Some(&original)).await?, next).await?["scope"],
+        "mcp trading:read"
+    );
+    owner.shutdown()?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn persistent_refresh_grant_survives_database_owner_restart_without_reopening_live_gate()
 -> TestResult {
     use backcraft_storage::storage::owner::DatabaseOwner;

@@ -341,6 +341,7 @@ impl PublicMarketFeed {
         let status = PublicMarketFeedHealth {
             status: RealtimeFeedStatus {
                 state: RealtimeConnectionState::Idle,
+                failure_code: None,
                 connection_count: 0,
                 subscription_count: 0,
                 last_received_at_utc: None,

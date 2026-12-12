@@ -2,14 +2,14 @@ use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::credentials::{self, CredentialState, ManagedChild};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use zeroize::Zeroizing;
 
 use crate::config::{AppConfiguration, AuthenticationMode, ConfigurationStore};
 use crate::error::HostError;
@@ -23,7 +23,6 @@ const BACKEND_READINESS_TIMEOUT: Duration = Duration::from_secs(60);
 const START_BRIEF_WAIT: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const MONITOR_POLL_INTERVAL: Duration = Duration::from_millis(100);
-const MAX_CREDENTIAL_FILE_BYTES: u64 = 65_536;
 
 pub const ENV_HELPER_BIN: &str = "SKY_BACKCRAFT_HELPER_BIN";
 pub const ENV_CLOUDFLARED_BIN: &str = "SKY_BACKCRAFT_CLOUDFLARED_BIN";
@@ -60,12 +59,16 @@ pub struct RuntimeStatusDto {
     /// current authentication mode. Derived from the store layout, never persisted.
     #[serde(default)]
     pub data_root: Option<String>,
+    #[serde(default)]
+    pub data_root_base: Option<PathBuf>,
     pub pid: Option<u32>,
     pub tunnel_running: bool,
     #[serde(default)]
     pub external_tunnel_detected: bool,
     #[serde(default)]
     pub upbit_credentials_configured: bool,
+    #[serde(default)]
+    pub upbit_credential_state: CredentialState,
     pub oauth_owner_code_available: bool,
     pub last_error: Option<String>,
 }
@@ -115,6 +118,7 @@ type StatusListener = Arc<dyn Fn(RuntimeStatusDto) + Send + Sync>;
 
 struct RuntimeState {
     generation: u64,
+    credential_state: CredentialState,
     phase: RuntimePhase,
     config: AppConfiguration,
     store: ConfigurationStore,
@@ -139,14 +143,16 @@ impl RuntimeState {
             desktop_port: self.desktop_port,
             data_root: Some(
                 self.store
-                    .data_directory(self.config.authentication_mode)
+                    .resolved_root(&self.config)
                     .to_string_lossy()
                     .into_owned(),
             ),
+            data_root_base: self.config.data_root_base.clone(),
             pid: self.pid,
             tunnel_running: self.tunnel_running || external_tunnel,
             external_tunnel_detected: external_tunnel,
-            upbit_credentials_configured: has_valid_upbit_credential_file(self.store.support_dir()),
+            upbit_credentials_configured: self.credential_state == CredentialState::Stored,
+            upbit_credential_state: self.credential_state,
             oauth_owner_code_available: self.owner_code.is_some()
                 && matches!(self.phase, RuntimePhase::Running | RuntimePhase::Starting),
             last_error: self.last_error.clone(),
@@ -156,14 +162,10 @@ impl RuntimeState {
     fn bootstrap_dto(&self) -> DesktopBootstrapDto {
         let (desktop_base_url, desktop_token) =
             match (self.desktop_port, self.desktop_token.as_ref()) {
-                (Some(port), Some(token))
-                    if matches!(self.phase, RuntimePhase::Running | RuntimePhase::Starting) =>
-                {
-                    (
-                        format!("http://127.0.0.1:{port}"),
-                        token.as_str().to_string(),
-                    )
-                }
+                (Some(port), Some(token)) if self.phase == RuntimePhase::Running => (
+                    format!("http://127.0.0.1:{port}"),
+                    token.as_str().to_string(),
+                ),
                 _ => (String::new(), String::new()),
             };
 
@@ -182,10 +184,14 @@ impl RuntimeState {
 
 pub struct RuntimeManager {
     store: ConfigurationStore,
+    // App copies share the same login Keychain item. Only the owner can
+    // start a backend or change keys, even if a second launch failed.
+    desktop_owner: Option<std::fs::File>,
+    settings_prompt: Mutex<()>,
     lifecycle_lock: Mutex<()>,
     state: Arc<RwLock<RuntimeState>>,
-    backend_child: Arc<Mutex<Option<Child>>>,
-    tunnel_child: Arc<Mutex<Option<Child>>>,
+    backend_child: Arc<Mutex<Option<ManagedChild>>>,
+    tunnel_child: Arc<Mutex<Option<ManagedChild>>>,
     log_writer: Arc<Mutex<BoundedLogWriter>>,
     helper_override: Option<PathBuf>,
     cloudflared_override: Option<PathBuf>,
@@ -205,14 +211,20 @@ impl RuntimeManager {
             RuntimePhase::Stopped
         };
         let state_store = store.clone();
+        let desktop_owner = std::fs::File::open(store.support_dir())
+            .ok()
+            .filter(|directory| directory.try_lock().is_ok());
         let log_writer =
             BoundedLogWriter::new(store.log_path().to_path_buf(), DEFAULT_MAX_LOG_BYTES);
 
         Self {
             store,
+            desktop_owner,
+            settings_prompt: Mutex::new(()),
             lifecycle_lock: Mutex::new(()),
             state: Arc::new(RwLock::new(RuntimeState {
                 generation: 0,
+                credential_state: credentials::state(),
                 phase: initial_phase,
                 config,
                 store: state_store,
@@ -268,6 +280,89 @@ impl RuntimeManager {
             .unwrap_or_else(|poisoned| poisoned.into_inner().status_dto())
     }
 
+    fn require_owner(&self) -> Result<(), HostError> {
+        self.desktop_owner.as_ref().map(|_| ()).ok_or_else(||
+            HostError::Runtime("앱 데이터 폴더를 잠글 수 없습니다. 다른 Sky Backcraft를 종료한 뒤 앱을 다시 여세요.".into()))
+    }
+
+    fn stopped_generation(&self) -> Result<u64, HostError> {
+        self.require_owner()?;
+        let busy = || HostError::Runtime("서버를 완전히 중지한 뒤 다시 시도하세요.".into());
+        let state = self.state.read().map_err(|_| busy())?;
+        if !matches!(state.phase, RuntimePhase::Stopped | RuntimePhase::Failed)
+            || state.pid.is_some()
+        {
+            return Err(busy());
+        }
+        let generation = state.generation;
+        drop(state);
+        if self.backend_child.lock().map_err(|_| busy())?.is_some() {
+            return Err(busy());
+        }
+        Ok(generation)
+    }
+
+    pub(crate) fn edit_credentials(
+        &self,
+        prompt: impl FnOnce(bool) -> Result<Option<credentials::Change>, HostError>,
+    ) -> Result<Option<CredentialState>, HostError> {
+        let busy =
+            || HostError::Runtime("다른 작업이 진행 중입니다. 잠시 후 다시 시도하세요.".into());
+        let _dialog = self.settings_prompt.try_lock().map_err(|_| busy())?;
+        let generation = {
+            let _guard = self.lifecycle_lock.try_lock().map_err(|_| busy())?;
+            self.stopped_generation()?
+        };
+        let before = credentials::state();
+        if before == CredentialState::Unavailable {
+            return Err(credentials::unavailable());
+        }
+        // Never hold a runtime lock while waiting for a person or the AppKit event loop.
+        let Some(change) = prompt(before == CredentialState::Stored)? else {
+            return Ok(None);
+        };
+        let _guard = self.lifecycle_lock.try_lock().map_err(|_| busy())?;
+        if self.stopped_generation()? != generation || credentials::state() != before {
+            return Err(busy());
+        }
+        let updated = credentials::apply(change)?;
+        self.state.write().map_err(|_| busy())?.credential_state = updated;
+        self.notify_status();
+        Ok(Some(updated))
+    }
+
+    pub(crate) fn edit_data_root(
+        &self,
+        prompt: impl FnOnce(&AppConfiguration, &Path) -> Result<crate::data_root::Selection, HostError>,
+    ) -> Result<RuntimeStatusDto, HostError> {
+        let busy = || HostError::Runtime("다른 작업이 진행 중입니다. 다시 시도하세요.".into());
+        let _dialog = self.settings_prompt.try_lock().map_err(|_| busy())?;
+        let (generation, old) = {
+            let _guard = self.lifecycle_lock.try_lock().map_err(|_| busy())?;
+            (self.stopped_generation()?, self.store.load()?)
+        };
+        let selection = prompt(&old, self.store.support_dir())?;
+        let selected = match selection {
+            crate::data_root::Selection::Cancel => return Ok(self.status()),
+            crate::data_root::Selection::Default => None,
+            crate::data_root::Selection::Custom(base) => {
+                crate::data_root::check_base(&base)?;
+                Some(base)
+            }
+        };
+        let _guard = self.lifecycle_lock.try_lock().map_err(|_| busy())?;
+        if self.stopped_generation()? != generation || self.store.load()? != old {
+            return Err(busy());
+        }
+        let config = self.store.save(&AppConfiguration {
+            data_root_base: selected,
+            ..old
+        })?;
+        self.state.write().map_err(|_| busy())?.config = config;
+        self.notify_status();
+        Ok(self.status())
+    }
+
     pub fn bootstrap(&self) -> DesktopBootstrapDto {
         self.state
             .read()
@@ -303,8 +398,21 @@ impl RuntimeManager {
 
     pub fn update_config(
         self: &Arc<Self>,
-        next_config: AppConfiguration,
+        mut next_config: AppConfiguration,
     ) -> Result<DesktopBootstrapDto, HostError> {
+        self.require_owner()?;
+        let _guard = self
+            .lifecycle_lock
+            .lock()
+            .map_err(|_| HostError::Runtime("runtime lifecycle lock poisoned".into()))?;
+        // A network/settings save cannot change the root, including from a stale form.
+        let saved = self.store.load()?;
+        if saved != self.current_config() {
+            return Err(HostError::Configuration(
+                "저장된 설정이 변경됐습니다. 앱을 다시 열어 확인하세요.".into(),
+            ));
+        }
+        next_config.data_root_base = saved.data_root_base;
         let validated = self.store.save(&next_config)?;
         let (needs_restart, is_active) = {
             let mut guard = self
@@ -321,7 +429,8 @@ impl RuntimeManager {
         };
 
         if needs_restart && is_active {
-            let _ = self.restart()?;
+            self.stop_locked(None);
+            self.start_locked()?;
         }
         Ok(self.bootstrap())
     }
@@ -359,6 +468,10 @@ impl RuntimeManager {
     }
 
     fn start_locked(self: &Arc<Self>) -> Result<RuntimeStatusDto, HostError> {
+        if let Err(err) = self.require_owner() {
+            self.mark_failed_immediate(&err.to_string());
+            return Err(err);
+        }
         {
             let guard = self
                 .state
@@ -445,7 +558,7 @@ impl RuntimeManager {
             config.domain.clone()
         };
 
-        let data_root = match self.store.ensure_data_directory(config.authentication_mode) {
+        let data_root = match self.store.ensure_data_directory(&config) {
             Ok(path) => path,
             Err(err) => {
                 self.stop_locked(Some(err.to_string()));
@@ -483,40 +596,23 @@ impl RuntimeManager {
         };
 
         let mut command = Command::new(&helper_bin);
-        command
-            .args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .env("SERVICE_DESKTOP_ACCESS_TOKEN", desktop_token.as_str());
-
-        if let Some(code) = owner_code.as_ref() {
-            command.env("BACKCRAFT_OAUTH_OWNER_CODE", code.as_str());
-        } else {
-            command.env_remove("BACKCRAFT_OAUTH_OWNER_CODE");
-        }
-
-        if std::env::var_os("SERVICE_UPBIT_CREDENTIAL_FILE").is_none()
-            && let Some(cred_path) = discover_credential_file(self.store.support_dir())
-        {
-            command.env("SERVICE_UPBIT_CREDENTIAL_FILE", cred_path);
-        }
-
-        let mut child = match command.spawn() {
-            Ok(child) => child,
+        let pair = match self.prepare_credentials(&config, &mut command) {
+            Ok(pair) => pair,
             Err(err) => {
-                let host_err = HostError::Runtime(format!(
-                    "backcraft 프로세스를 시작하지 못했습니다 ({}): {err}",
-                    helper_bin.display()
-                ));
-                self.stop_locked(Some(host_err.to_string()));
-                return Err(host_err);
+                self.stop_locked(Some(err.to_string()));
+                return Err(err);
             }
         };
-
+        command.args(&args);
+        let (child, stdout, stderr) =
+            match credentials::launch(&command, &desktop_token, owner_code.as_ref(), pair) {
+                Ok(child) => child,
+                Err(err) => {
+                    self.stop_locked(Some(err.to_string()));
+                    return Err(err);
+                }
+            };
         let pid = child.id();
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
 
         if let Ok(mut slot) = self.backend_child.lock() {
             *slot = Some(child);
@@ -539,18 +635,45 @@ impl RuntimeManager {
 
         let (ready_tx, ready_rx) = mpsc::channel::<bool>();
 
-        if let Some(out) = stdout {
-            self.spawn_backend_stream_reader(out, generation, ready_tx.clone());
-        }
-        if let Some(err_stream) = stderr {
-            self.spawn_backend_stream_reader(err_stream, generation, ready_tx);
-        }
+        self.spawn_backend_stream_reader(stdout, generation, ready_tx.clone());
+        self.spawn_backend_stream_reader(stderr, generation, ready_tx);
 
         self.spawn_child_monitor(ChildRole::Backend, generation);
         self.spawn_readiness_watchdog(generation);
 
         let _ = ready_rx.recv_timeout(START_BRIEF_WAIT);
         Ok(self.status())
+    }
+
+    fn prepare_credentials(
+        &self,
+        config: &AppConfiguration,
+        command: &mut Command,
+    ) -> Result<Option<credentials::Pair>, HostError> {
+        let pair = if config.authentication_mode == AuthenticationMode::Oauth {
+            credentials::load()
+        } else {
+            Ok(None)
+        };
+        let state = match &pair {
+            Ok(Some(_)) => CredentialState::Stored,
+            // Malformed records must be replaceable even after an OAuth
+            // autostart failure. Metadata lookup never reads the key bytes.
+            Ok(None) | Err(HostError::Configuration(_)) => credentials::state(),
+            Err(_) => CredentialState::Unavailable,
+        };
+        self.state
+            .write()
+            .map_err(|_| HostError::Runtime("runtime state lock poisoned".into()))?
+            .credential_state = state;
+        let pair = pair?;
+        if config.trading_mcp_enabled && pair.is_none() {
+            return Err(HostError::Configuration(
+                "Trading MCP를 켜려면 먼저 업비트 API 키를 등록하세요.".into(),
+            ));
+        }
+        credentials::prepare(command, pair.as_ref())?;
+        Ok(pair)
     }
 
     fn start_quick_tunnel_locked(
@@ -585,7 +708,7 @@ impl RuntimeManager {
         let stderr = child.stderr.take();
 
         if let Ok(mut slot) = self.tunnel_child.lock() {
-            *slot = Some(child);
+            *slot = Some(ManagedChild::Tunnel(child));
         }
         if let Ok(mut guard) = self.state.write() {
             guard.tunnel_running = true;
@@ -673,7 +796,7 @@ impl RuntimeManager {
         let stderr = child.stderr.take();
 
         if let Ok(mut slot) = self.tunnel_child.lock() {
-            *slot = Some(child);
+            *slot = Some(ManagedChild::Tunnel(child));
         }
         if let Ok(mut guard) = self.state.write() {
             guard.tunnel_running = true;
@@ -1220,124 +1343,6 @@ pub fn build_backend_arguments(
     Ok(args)
 }
 
-fn discover_credential_file(support_dir: &Path) -> Option<PathBuf> {
-    let mut candidates = vec![support_dir.join(".env")];
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join(".env"));
-    }
-    if let Some(home) = dirs::home_dir() {
-        candidates.push(
-            home.join("Documents")
-                .join("sky-financial-system")
-                .join("sky-backcraft")
-                .join(".env"),
-        );
-    }
-    candidates.into_iter().find(|path| path.is_file())
-}
-
-fn resolve_upbit_credential_candidate(support_dir: &Path) -> Option<PathBuf> {
-    #[cfg(test)]
-    {
-        Some(support_dir.join(".env"))
-    }
-    #[cfg(not(test))]
-    {
-        std::env::var_os("SERVICE_UPBIT_CREDENTIAL_FILE")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| discover_credential_file(support_dir))
-    }
-}
-
-/// Inspects the resolved Upbit `.env` credential file without storing, returning,
-/// or logging any secret values. Enforces non-symlink regular file, Unix `0600`
-/// (or stricter) permissions, bounded size (`1..=65536`), and non-empty values for
-/// both `SERVICE_UPBIT_PRIVATE_ACCESS_KEY` and `SERVICE_UPBIT_PRIVATE_SECRET_KEY`.
-pub fn has_valid_upbit_credential_file(support_dir: &Path) -> bool {
-    const KEY_ACCESS: &str = "SERVICE_UPBIT_PRIVATE_ACCESS_KEY";
-    const KEY_SECRET: &str = "SERVICE_UPBIT_PRIVATE_SECRET_KEY";
-
-    let Some(path) = resolve_upbit_credential_candidate(support_dir) else {
-        return false;
-    };
-
-    let Ok(symlink_meta) = std::fs::symlink_metadata(&path) else {
-        return false;
-    };
-    if symlink_meta.file_type().is_symlink() || !symlink_meta.is_file() {
-        return false;
-    }
-
-    let mut open_options = std::fs::OpenOptions::new();
-    open_options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        open_options.custom_flags(libc::O_NOFOLLOW);
-    }
-
-    let Ok(file) = open_options.open(&path) else {
-        return false;
-    };
-    let Ok(metadata) = file.metadata() else {
-        return false;
-    };
-    if !metadata.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if (metadata.mode() & 0o077) != 0 {
-            return false;
-        }
-    }
-    if !(1..=MAX_CREDENTIAL_FILE_BYTES).contains(&metadata.len()) {
-        return false;
-    }
-
-    let initial_cap = usize::try_from(metadata.len())
-        .unwrap_or(0)
-        .min(MAX_CREDENTIAL_FILE_BYTES as usize);
-    let mut bytes = Zeroizing::new(Vec::with_capacity(initial_cap));
-    if file
-        .take(MAX_CREDENTIAL_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .is_err()
-    {
-        return false;
-    }
-    if bytes.is_empty() || bytes.len() as u64 > MAX_CREDENTIAL_FILE_BYTES {
-        return false;
-    }
-
-    let Ok(content) = std::str::from_utf8(&bytes) else {
-        return false;
-    };
-
-    let mut has_access = false;
-    let mut has_secret = false;
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let Some((raw_key, raw_value)) = trimmed.split_once('=') else {
-            continue;
-        };
-        let key = raw_key.trim();
-        let value = raw_value.trim().trim_matches('"').trim_matches('\'').trim();
-        if key == KEY_ACCESS {
-            has_access = !value.is_empty();
-        } else if key == KEY_SECRET {
-            has_secret = !value.is_empty();
-        }
-    }
-
-    has_access && has_secret
-}
-
 fn detect_external_cloudflared_daemon() -> bool {
     #[cfg(all(unix, not(test)))]
     {
@@ -1603,6 +1608,153 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn settings_save_never_overwrites_a_broken_or_externally_changed_root() {
+        let tmp = tempdir().expect("fixture");
+        let store = ConfigurationStore::new(Some(tmp.path().into())).expect("store");
+        let manager = Arc::new(RuntimeManager::new(store.clone()));
+        fs::write(store.config_path(), b"{broken").expect("malformed fixture");
+        assert!(manager.update_config(AppConfiguration::default()).is_err());
+        assert_eq!(fs::read(store.config_path()).expect("original"), b"{broken");
+        let changed = AppConfiguration {
+            data_root_base: Some(tmp.path().canonicalize().expect("existing parent")),
+            ..AppConfiguration::default()
+        };
+        store.save(&changed).expect("external change");
+        assert!(manager.update_config(AppConfiguration::default()).is_err());
+        assert_eq!(store.load().expect("read"), changed);
+    }
+
+    #[test]
+    fn bootstrap_waits_for_listener_before_giving_the_webview_a_token() {
+        let dir = tempdir().expect("temporary root");
+        let manager = RuntimeManager::new(
+            ConfigurationStore::new(Some(dir.path().into())).expect("configuration"),
+        );
+        {
+            let mut state = manager.state.write().expect("state");
+            state.phase = RuntimePhase::Starting;
+            state.desktop_port = Some(54321);
+            state.desktop_token = Some(SecretToken::generate_hex_64().expect("fixture token"));
+        }
+        let starting = manager.bootstrap();
+        assert!(starting.desktop_base_url.is_empty() && starting.desktop_token.is_empty());
+        manager.state.write().expect("state").phase = RuntimePhase::Running;
+        let ready = manager.bootstrap();
+        assert_eq!(ready.desktop_base_url, "http://127.0.0.1:54321");
+        assert_eq!(ready.desktop_token.len(), 64);
+    }
+
+    #[test]
+    fn root_choice_is_stopped_only_and_survives_settings_reload_and_reset() {
+        use crate::data_root::Selection;
+        let home = tempdir().expect("support");
+        let parent = tempdir().expect("external location");
+        let base = parent.path().canonicalize().expect("canonical folder");
+        let store = ConfigurationStore::new(Some(home.path().to_owned())).expect("store");
+        let manager = Arc::new(RuntimeManager::new(store.clone()));
+        assert!(
+            manager
+                .edit_data_root(|_, _| Ok(Selection::Cancel))
+                .expect("cancel")
+                .data_root_base
+                .is_none()
+        );
+        assert!(!store.config_path().exists());
+        manager.state.write().expect("state").phase = RuntimePhase::Running;
+        assert!(
+            manager
+                .edit_data_root(|_, _| panic!("running server must not present the picker"))
+                .is_err()
+        );
+        manager.state.write().expect("state").phase = RuntimePhase::Stopped;
+        assert!(
+            manager
+                .edit_data_root(|_, _| {
+                    manager.state.write().expect("state").generation += 1;
+                    Ok(Selection::Custom(base.clone()))
+                })
+                .is_err()
+        );
+        assert!(!store.config_path().exists());
+        let chosen = manager
+            .edit_data_root(|_, _| Ok(Selection::Custom(base.clone())))
+            .expect("select");
+        assert_eq!(chosen.data_root_base.as_deref(), Some(base.as_path()));
+        assert_eq!(
+            chosen.data_root.as_deref(),
+            base.join("public-research").to_str()
+        );
+        assert!(!base.join("public-research").exists());
+        let oauth = AppConfiguration {
+            authentication_mode: AuthenticationMode::Oauth,
+            ..Default::default()
+        };
+        let current = manager.update_config(oauth).expect("save network settings");
+        assert_eq!(current.runtime.state, "stopped");
+        assert_eq!(
+            current.runtime.data_root.as_deref(),
+            base.join("research").to_str()
+        );
+        let saved = store.load().expect("persisted");
+        assert_eq!(saved.data_root_base, Some(base.clone()));
+        let data = store.ensure_data_directory(&saved).expect("new root");
+        assert_eq!(data, base.join("research"));
+        fs::write(data.join("keep"), "original").expect("fixture");
+        let reset = manager
+            .edit_data_root(|_, _| Ok(Selection::Default))
+            .expect("reset");
+        assert_eq!(
+            reset.data_root.as_deref(),
+            home.path().join("research").to_str()
+        );
+        assert!(store.load().expect("default").data_root_base.is_none());
+        assert_eq!(
+            fs::read_to_string(data.join("keep")).expect("preserved"),
+            "original"
+        );
+        assert_eq!(
+            store.load().expect("mode").authentication_mode,
+            AuthenticationMode::Oauth
+        );
+    }
+
+    #[test]
+    fn credential_change_is_rechecked_after_the_native_prompt() {
+        let dir = tempdir().expect("tempdir");
+        let store = ConfigurationStore::new(Some(dir.path().to_owned())).expect("store");
+        let manager = RuntimeManager::new(store);
+        let result = manager.edit_credentials(|_| {
+            assert!(
+                manager
+                    .edit_credentials(|_| panic!("nested prompt"))
+                    .is_err()
+            );
+            manager.state.write().expect("state").generation += 1;
+            Ok(Some(credentials::Change::Delete))
+        });
+        assert!(result.is_err());
+        for phase in [
+            RuntimePhase::Starting,
+            RuntimePhase::Running,
+            RuntimePhase::Stopping,
+        ] {
+            manager.state.write().expect("state").phase = phase;
+            assert!(
+                manager
+                    .edit_credentials(|_| panic!("active server prompted"))
+                    .is_err()
+            );
+        }
+        manager.state.write().expect("state").phase = RuntimePhase::Failed;
+        manager.state.write().expect("state").pid = Some(1);
+        assert!(
+            manager
+                .edit_credentials(|_| panic!("live pid prompted"))
+                .is_err()
+        );
+    }
+
+    #[test]
     fn builds_backend_arguments_for_all_modes_without_allow_live_orders() {
         let dir = tempdir().expect("tempdir");
         let store = ConfigurationStore::new(Some(dir.path().to_path_buf())).expect("store");
@@ -1624,6 +1776,7 @@ mod tests {
         assert!(!none_args.contains(&"--allow-live-orders".to_string()));
 
         let oauth_cfg = AppConfiguration {
+            data_root_base: None,
             domain: "oauth.example".to_string(),
             port: 8130,
             authentication_mode: AuthenticationMode::Oauth,
@@ -1721,6 +1874,7 @@ mod tests {
         let store = ConfigurationStore::new(Some(dir.path().to_path_buf())).expect("store");
         store
             .save(&AppConfiguration {
+                data_root_base: None,
                 domain: "local.test".to_string(),
                 port: public_port,
                 authentication_mode: AuthenticationMode::Oauth,
@@ -1782,6 +1936,7 @@ mod tests {
         let store = ConfigurationStore::new(Some(dir.path().to_path_buf())).expect("store");
         store
             .save(&AppConfiguration {
+                data_root_base: None,
                 domain: "local.test".to_string(),
                 port: public_port,
                 authentication_mode: AuthenticationMode::None,
@@ -1816,75 +1971,6 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn validates_upbit_credential_file_permissions_shape_and_status_projection() {
-        use std::os::unix::fs::{PermissionsExt, symlink};
-
-        let dir = tempdir().expect("tempdir");
-        let store = ConfigurationStore::new(Some(dir.path().to_path_buf())).expect("store");
-        let manager = RuntimeManager::new(store);
-        let env_path = dir.path().join(".env");
-
-        // 1. Missing .env -> false
-        assert!(!has_valid_upbit_credential_file(dir.path()));
-        assert!(!manager.status().upbit_credentials_configured);
-
-        // 2. Permissive 0644 .env with both keys -> false
-        let valid_payload = "# Upbit private API credentials\n\
-            SERVICE_UPBIT_PRIVATE_ACCESS_KEY=\"test-access-key\"\n\
-            SERVICE_UPBIT_PRIVATE_SECRET_KEY='test-secret-key'\n";
-        fs::write(&env_path, valid_payload).expect("write 0644 env");
-        fs::set_permissions(&env_path, fs::Permissions::from_mode(0o644)).expect("chmod 0644");
-        assert!(!has_valid_upbit_credential_file(dir.path()));
-        assert!(!manager.status().upbit_credentials_configured);
-
-        // 3. 0600 .env missing one key -> false
-        fs::write(
-            &env_path,
-            "SERVICE_UPBIT_PRIVATE_ACCESS_KEY=only-access\nSERVICE_UPBIT_PRIVATE_SECRET_KEY=\"\"\n",
-        )
-        .expect("write missing-key env");
-        fs::set_permissions(&env_path, fs::Permissions::from_mode(0o600)).expect("chmod 0600");
-        assert!(!has_valid_upbit_credential_file(dir.path()));
-        assert!(!manager.status().upbit_credentials_configured);
-
-        // 4. 0600 empty .env -> false
-        fs::write(&env_path, "").expect("write empty env");
-        fs::set_permissions(&env_path, fs::Permissions::from_mode(0o600)).expect("chmod 0600");
-        assert!(!has_valid_upbit_credential_file(dir.path()));
-
-        // 5. 0600 oversized .env (> 65536 bytes) -> false
-        let oversized = format!("{valid_payload}# {}\n", "x".repeat(66_000));
-        fs::write(&env_path, oversized).expect("write oversized env");
-        fs::set_permissions(&env_path, fs::Permissions::from_mode(0o600)).expect("chmod 0600");
-        assert!(!has_valid_upbit_credential_file(dir.path()));
-
-        // 6. Symlink .env pointing to a valid 0600 target -> false
-        let real_target = dir.path().join("real.env");
-        fs::write(&real_target, valid_payload).expect("write target env");
-        fs::set_permissions(&real_target, fs::Permissions::from_mode(0o600)).expect("chmod target");
-        fs::remove_file(&env_path).expect("remove env before symlink");
-        symlink(&real_target, &env_path).expect("create symlink");
-        assert!(!has_valid_upbit_credential_file(dir.path()));
-        assert!(!manager.status().upbit_credentials_configured);
-
-        // 7. Regular 0600 .env with both keys -> true (reflected in manager.status())
-        fs::remove_file(&env_path).expect("remove symlink");
-        fs::write(&env_path, valid_payload).expect("write valid 0600 env");
-        fs::set_permissions(&env_path, fs::Permissions::from_mode(0o600)).expect("chmod 0600");
-        assert!(has_valid_upbit_credential_file(dir.path()));
-        let status = manager.status();
-        assert!(status.upbit_credentials_configured);
-        assert!(!status.external_tunnel_detected);
-        assert!(manager.bootstrap().runtime.upbit_credentials_configured);
-
-        // 8. Stricter 0400 .env with both keys -> true
-        fs::set_permissions(&env_path, fs::Permissions::from_mode(0o400)).expect("chmod 0400");
-        assert!(has_valid_upbit_credential_file(dir.path()));
-        // Restore writable mode for clean teardown
-        fs::set_permissions(&env_path, fs::Permissions::from_mode(0o600)).expect("restore chmod");
-    }
-
     #[test]
     fn status_projects_the_data_root_passed_to_the_backend_for_the_current_mode() {
         let dir = tempdir().expect("tempdir");

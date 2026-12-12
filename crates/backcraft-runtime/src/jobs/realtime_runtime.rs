@@ -491,6 +491,9 @@ fn private_status(client: &UpbitPrivateClient) -> RealtimeFeedStatus {
     };
     RealtimeFeedStatus {
         state,
+        failure_code: health
+            .authentication_failed()
+            .then_some(crate::contracts::RealtimeFeedFailureCode::Authentication),
         connection_count: health.connection_count,
         subscription_count: health.subscription_count,
         last_received_at_utc: health.last_received_at_utc,
@@ -515,8 +518,41 @@ fn same_material_health(left: &RealtimeStatus, right: &RealtimeStatus) -> bool {
     same_feed_health(&left.market, &right.market) && same_feed_health(&left.private, &right.private)
 }
 
+#[cfg(test)]
+#[test]
+fn private_status_only_reports_an_active_authentication_failure()
+-> Result<(), Box<dyn std::error::Error>> {
+    use backcraft_upbit::upbit::realtime::PrivateRealtimeFailure;
+
+    let client = UpbitPrivateClient::new_mock();
+    let fence = client.private_readiness_fence();
+    let generation = fence.prepare_manual_restart()?;
+    assert!(fence.mark_owner_failure(generation, PrivateRealtimeFailure::Authentication));
+    let failed = private_status(&client);
+    assert_eq!(failed.state, RealtimeConnectionState::Error);
+    assert_eq!(
+        serde_json::to_value(&failed)?["failure_code"],
+        "AUTHENTICATION"
+    );
+
+    fence.mark_stopped(generation);
+    assert!(
+        serde_json::to_value(private_status(&client))?
+            .get("failure_code")
+            .is_none()
+    );
+    let next = fence.prepare_manual_restart()?;
+    assert!(fence.mark_owner_failure(next, PrivateRealtimeFailure::InternalState));
+    let other = private_status(&client);
+    assert_eq!(other.state, RealtimeConnectionState::Error);
+    assert!(other.failure_code.is_none());
+    assert!(!same_feed_health(&failed, &other));
+    Ok(())
+}
+
 fn same_feed_health(left: &RealtimeFeedStatus, right: &RealtimeFeedStatus) -> bool {
     left.state == right.state
+        && left.failure_code == right.failure_code
         && left.connection_count == right.connection_count
         && left.subscription_count == right.subscription_count
         && left.last_reconciled_at_utc == right.last_reconciled_at_utc

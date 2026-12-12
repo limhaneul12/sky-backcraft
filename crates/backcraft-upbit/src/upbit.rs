@@ -65,6 +65,38 @@ impl ExchangeControllers {
 }
 
 impl UpbitExchangeService {
+    /// Construct the managed desktop's private exchange from one pipe frame,
+    /// never consulting CLI credentials or falling back to a mock client.
+    ///
+    /// # Errors
+    /// Rejects any failed or malformed read and HTTP client construction failure.
+    pub fn init_from_desktop_pipe(
+        pipe: impl std::io::Read,
+        control_policy: Option<LiveExecutionPolicy>,
+    ) -> Result<(Self, ExchangeControllers, auth::DesktopCredentialBinding), ClientError> {
+        let (credentials, binding) =
+            UpbitCredentials::read_desktop_pipe(pipe).map_err(ClientError::Auth)?;
+        let (exchange, controllers) = Self::from_credentials(credentials, control_policy)?;
+        Ok((exchange, controllers, binding))
+    }
+
+    fn from_credentials(
+        credentials: UpbitCredentials,
+        control_policy: Option<LiveExecutionPolicy>,
+    ) -> Result<(Self, ExchangeControllers), ClientError> {
+        let Some(policy) = control_policy else {
+            return Ok(Self::from_client(
+                UpbitPrivateClient::new_live(credentials)?,
+                None,
+            ));
+        };
+        let (send_gate, send_control) = LiveOrderSendGate::new_disabled();
+        Ok(Self::from_client(
+            UpbitPrivateClient::new_live_with_policy_and_send_gate(credentials, policy, send_gate)?,
+            Some(send_control),
+        ))
+    }
+
     /// Initialize the exchange service, attempting to load credentials from the environment or `.env`.
     /// Falls back to Mock mode if credentials are not configured.
     ///
@@ -103,10 +135,7 @@ impl UpbitExchangeService {
     ) -> Result<(Self, ExchangeControllers), ClientError> {
         let credentials =
             UpbitCredentials::load_from_env_or_file(optional_root).map_err(ClientError::Auth)?;
-        Ok(Self::from_client(
-            UpbitPrivateClient::new_live_with_policy(credentials, LiveExecutionPolicy::Disabled)?,
-            None,
-        ))
+        Self::from_credentials(credentials, None)
     }
 
     /// Initialize runtime control with required LIVE credentials, without reading
@@ -120,11 +149,7 @@ impl UpbitExchangeService {
     ) -> Result<(Self, ExchangeControllers), ClientError> {
         let credentials = UpbitCredentials::load_from_env_or_root_file(optional_root)
             .map_err(ClientError::Auth)?;
-        let (send_gate, send_control) = LiveOrderSendGate::new_disabled();
-        Ok(Self::from_client(
-            UpbitPrivateClient::new_live_with_policy_and_send_gate(credentials, policy, send_gate)?,
-            Some(send_control),
-        ))
+        Self::from_credentials(credentials, Some(policy))
     }
 
     /// Initialize managed control as LIVE when configured, otherwise MOCK. The

@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::config::{AppConfiguration, AuthenticationMode};
+use crate::credentials::{self, CredentialState};
+use crate::data_root;
 use crate::runtime::{DesktopBootstrapDto, RuntimeManager, RuntimeStatusDto, copy_to_clipboard};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -48,6 +50,81 @@ pub fn get_runtime_status(
 }
 
 #[tauri::command]
+pub async fn manage_upbit_credentials(
+    window: tauri::WebviewWindow,
+    runtime: State<'_, Arc<RuntimeManager>>,
+    action: credentials::Action,
+) -> Result<RuntimeStatusDto, String> {
+    let failed = || "키 관리 창을 열 수 없습니다.".to_string();
+    let url = window.url().map_err(|_| failed())?;
+    if window.label() != "main" || url.scheme() != "tauri" || url.host_str() != Some("localhost") {
+        return Err(failed());
+    }
+    let manager = Arc::clone(runtime.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let outcome = manager.edit_credentials(|stored| {
+            if action == credentials::Action::Delete && !stored {
+                return Err(credentials::unavailable());
+            }
+            let (send, recv) = std::sync::mpsc::sync_channel(1);
+            window.run_on_main_thread(move || {
+                let _ = send.send(credentials::prompt(action, stored));
+            }).map_err(|_| credentials::unavailable())?;
+            recv.recv().map_err(|_| credentials::unavailable())?
+        });
+        let message = match &outcome {
+            Ok(None) => return Ok(manager.status()),
+            Ok(Some(CredentialState::Stored)) => "키체인에 저장했습니다. OAuth 모드로 서버를 시작하면 적용됩니다. 거래소 인증은 아직 확인하지 않았습니다.".to_string(),
+            Ok(Some(CredentialState::Missing)) => "이 Mac의 키체인에서 업비트 API 키를 삭제했습니다.".to_string(),
+            Ok(Some(CredentialState::Unavailable)) => failed(),
+            Err(crate::error::HostError::Configuration(reason) | crate::error::HostError::Runtime(reason)) => reason.clone(),
+            Err(_) => failed(),
+        };
+        let _ = window.run_on_main_thread(move || credentials::report(&message));
+        outcome.map(|_| manager.status()).map_err(|_| failed())
+    }).await.map_err(|_| failed())?
+}
+
+#[tauri::command]
+pub async fn manage_data_root(
+    window: tauri::WebviewWindow,
+    runtime: State<'_, Arc<RuntimeManager>>,
+    action: data_root::Action,
+) -> Result<RuntimeStatusDto, String> {
+    let failed = || "데이터 위치를 변경하지 못했습니다.".to_string();
+    let url = window.url().map_err(|_| failed())?;
+    if window.label() != "main" || url.scheme() != "tauri" || url.host_str() != Some("localhost") {
+        return Err(failed());
+    }
+    let manager = Arc::clone(runtime.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let outcome = manager.edit_data_root(|config, default_base| {
+            let config = config.clone();
+            let default_base = default_base.to_owned();
+            let (send, recv) = std::sync::mpsc::sync_channel(1);
+            let unavailable = || crate::error::HostError::Runtime(failed());
+            window
+                .run_on_main_thread(move || {
+                    let _ = send.send(data_root::prompt(action, &config, &default_base));
+                })
+                .map_err(|_| unavailable())?;
+            recv.recv().map_err(|_| unavailable())?
+        });
+        if let Err(err) = &outcome {
+            let message = match err {
+                crate::error::HostError::Configuration(reason)
+                | crate::error::HostError::Runtime(reason) => reason.clone(),
+                _ => failed(),
+            };
+            let _ = window.run_on_main_thread(move || data_root::report(&message));
+        }
+        outcome.map_err(|_| failed())
+    })
+    .await
+    .map_err(|_| failed())?
+}
+
+#[tauri::command]
 pub async fn update_runtime_config(
     runtime: State<'_, Arc<RuntimeManager>>,
     config: AppConfigDto,
@@ -55,6 +132,7 @@ pub async fn update_runtime_config(
     let auth_mode = AuthenticationMode::parse(&config.auth_mode).map_err(String::from)?;
     let existing = runtime.current_config();
     let next_config = AppConfiguration {
+        data_root_base: existing.data_root_base,
         domain: config.domain,
         port: config.public_port,
         authentication_mode: auth_mode,

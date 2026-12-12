@@ -2015,13 +2015,14 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
 
     const standaloneStrip = await screen.findByTestId('system-connectivity-strip');
     expect(within(standaloneStrip).getByText('루프백 진단 모드')).toHaveClass('badge-muted');
-    expect(within(standaloneStrip).getByText('Upbit API 연결됨 (실계좌 조회 전용)')).toHaveClass('badge-ok');
+    expect(within(standaloneStrip).getByText('실계좌 조회 모드')).toHaveClass('badge-ok');
+    expect(within(standaloneStrip).queryByRole('group', { name: '업비트 API 키 관리' })).toBeNull();
     expect(within(standaloneStrip).getByText('http://127.0.0.1:49200')).toBeInTheDocument();
     // Shared TanStack Query cache: switching to Tab 4 adds zero redundant trading_control requests
     expect(tradingControlCalls).toBe(1);
     standaloneRender.unmount();
 
-    // 2. Tauri host mode (inTauri) with external cloudflared daemon + .env 0600 + LIVE_READ
+    // 2. Tauri with external cloudflared daemon, a stored key and LIVE_READ
     const prevTauriInternals = window.__TAURI_INTERNALS__;
     window.__TAURI_INTERNALS__ = {};
     const makeIdleSseFetch = () =>
@@ -2081,6 +2082,7 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
           tunnelRunning: true,
           externalTunnelDetected: true,
           upbitCredentialsConfigured: true,
+          upbitCredentialState: 'stored',
           oauthOwnerCodeAvailable: true,
           lastError: null,
         },
@@ -2126,10 +2128,11 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
       const tauriLiveStrip = await screen.findByTestId('system-connectivity-strip');
       await waitFor(() =>
         expect(
-          within(tauriLiveStrip).getByText('Upbit API 연결됨 · .env 0600 · 실계좌 조회'),
+          within(tauriLiveStrip).getByText('실계좌 조회 모드'),
         ).toHaveClass('badge-ok'),
       );
       expect(within(tauriLiveStrip).getByText('터널 연결됨 (외부 데몬)')).toHaveClass('badge-ok');
+      expect(within(tauriLiveStrip).getByRole('button', { name: 'API 키 교체' })).toBeDisabled();
       expect(within(tauriLiveStrip).getByText('https://skybackcraft.store')).toBeInTheDocument();
       expect(within(tauriLiveStrip).getByText('Desktop 루프백 127.0.0.1:49200')).toBeInTheDocument();
       tauriLiveRender.unmount();
@@ -2151,6 +2154,7 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
           tunnelRunning: false,
           externalTunnelDetected: false,
           upbitCredentialsConfigured: false,
+          upbitCredentialState: 'missing',
           oauthOwnerCodeAvailable: false,
           lastError: null,
         },
@@ -2198,7 +2202,8 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
         expect(within(tauriMockStrip).getByText('Desktop 루프백 127.0.0.1:49201')).toBeInTheDocument(),
       );
       expect(within(tauriMockStrip).getByText('터널 미감지')).toHaveClass('badge-muted');
-      expect(within(tauriMockStrip).getByText('Upbit API 미연결 (.env 0600 확인)')).toHaveClass('badge-warn');
+      expect(await within(tauriMockStrip).findByText('실계좌 조회 꺼짐')).toHaveClass('badge-warn');
+      expect(within(tauriMockStrip).getByRole('button', { name: 'API 키 등록' })).toBeDisabled();
       tauriMockRender.unmount();
 
       // 4. Tauri host mode with child-managed tunnel (tunnelRunning: true, externalTunnelDetected: false)
@@ -2250,6 +2255,30 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
     } finally {
       consoleErrorSpy.mockRestore();
     }
+  });
+
+  it('recovers a system read when the loopback transport is briefly unavailable at startup', async () => {
+    let attempts = 0;
+    const client = createMockDesktopClient({
+      storage_maintenance: ({ action }) => {
+        if (action !== 'list_backups') return {};
+        if (++attempts === 1) throw new TypeError('Load failed');
+        return { backups: [] };
+      },
+    });
+    render(
+      <App
+        queryClient={createTestQueryClient()}
+        workbenchProps={{
+          initialClient: client,
+          initialTransportMode: 'TAURI_CONNECTED',
+          initialWorkspace: 'system',
+          disableAutoBootstrap: true,
+        }}
+      />,
+    );
+    expect(await screen.findByText('관리 백업 목록 조회됨 (0건)', {}, { timeout: 2500 })).toBeInTheDocument();
+    expect(attempts).toBe(2);
   });
 
   it('shows the host-reported data root with copy and mode-specific CLI helper in 서버 · 시스템', async () => {

@@ -40,6 +40,14 @@ impl Drop for TempDirGuard {
 
 /// Runs the isolated headless `--self-test` verification required by `scripts/shell/package.sh`.
 pub fn run_self_test() -> Result<(), HostError> {
+    // Validate the actual staged/archived sibling, without opening Keychain.
+    let executable = std::env::current_exe()?;
+    if executable
+        .parent()
+        .is_some_and(|dir| dir.ends_with("Contents/MacOS"))
+    {
+        crate::credentials::verify_packaged_helper(&executable.with_file_name("backcraft"))?;
+    }
     let temp_dir = TempDirGuard::create()?;
     let store = ConfigurationStore::new(Some(temp_dir.path().to_path_buf()))?;
 
@@ -118,6 +126,7 @@ fn verify_configuration_invariants(store: &ConfigurationStore) -> Result<(), Hos
 
     // Save/load roundtrip and 0600 permissions
     let trading_cfg = AppConfiguration {
+        data_root_base: None,
         domain: "OAuth.Example".to_string(),
         port: 8130,
         authentication_mode: AuthenticationMode::Oauth,

@@ -178,11 +178,20 @@ pub struct RealtimeThroughputSample {
     pub disconnected: bool,
 }
 
+/// Allowlisted current failure categories, never arbitrary provider text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RealtimeFeedFailureCode {
+    Authentication,
+}
+
 /// Bounded aggregate health. This contains no prices, account identifiers or secrets.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RealtimeFeedStatus {
     pub state: RealtimeConnectionState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_code: Option<RealtimeFeedFailureCode>,
     pub connection_count: u32,
     pub subscription_count: u32,
     pub last_received_at_utc: Option<UtcTimestamp>,
@@ -220,6 +229,7 @@ impl RealtimeFeedStatus {
     pub const fn unavailable() -> Self {
         Self {
             state: RealtimeConnectionState::Unavailable,
+            failure_code: None,
             connection_count: 0,
             subscription_count: 0,
             last_received_at_utc: None,

@@ -52,7 +52,7 @@ function FeedKpiCard({
       <div className="flex items-center justify-between gap-2">
         <span className="text-section font-semibold text-[var(--foreground)] truncate">{title}</span>
         <StatusBadge tone={feedStateTone(state)} glyph={feedStateGlyph(state)} mono={false}>
-          {feedStateLabel(state, kind)}
+          {feedStateLabel(state, kind, feed?.failure_code)}
         </StatusBadge>
       </div>
       <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-caption">
@@ -208,9 +208,9 @@ export function TelemetryFooterAndWsDrawer() {
   // series shown, and it is labelled as merged (per-feed buckets for it are backend request B2).
   const perFeed = deriveThroughputBucketsByFeed(status);
 
-  const rail = realtimeChip({ hasClient: Boolean(client), authExpired, streamHealth, status: realtimeStatus });
+  const rail = realtimeChip({ hasClient: Boolean(client), authExpired, streamHealth, status });
   const server = serverStreamView(streamHealth);
-  const account = accountFeedView(priv?.state);
+  const account = accountFeedView(priv?.state, priv?.failure_code);
 
   const handleRestartPrivate = async () => {
     if (!client) return;
@@ -250,7 +250,7 @@ export function TelemetryFooterAndWsDrawer() {
                 시세 · {feedStateLabel(market?.state, 'market')}
               </StatusBadge>
               <StatusBadge tone={feedStateTone(priv?.state)} glyph={feedStateGlyph(priv?.state)} mono={false}>
-                계좌 · {feedStateLabel(priv?.state, 'account')}
+                계좌 · {feedStateLabel(priv?.state, 'account', priv?.failure_code)}
               </StatusBadge>
             </div>
             <div className="flex items-center gap-1.5">
@@ -288,6 +288,12 @@ export function TelemetryFooterAndWsDrawer() {
               </button>
             </div>
           </div>
+
+          {account.hint ? (
+            <p role="status" className="shrink-0 px-4 py-2 text-caption bg-[var(--err-tint)] text-[var(--error-text)]">
+              {account.hint}
+            </p>
+          ) : null}
 
           {pollRealtimeQuery.isError ? (
             <div className="shrink-0">

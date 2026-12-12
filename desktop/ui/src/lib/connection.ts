@@ -13,6 +13,10 @@ export interface ConnectionView {
   label: string;
 }
 
+function isAccountAuthFailure(state: RealtimeConnectionState | undefined, code?: string | null) {
+  return state === 'ERROR' && code === 'AUTHENTICATION';
+}
+
 /** Combined chip: the backend event stream first, then whether Upbit is reachable. */
 export function realtimeChip(input: {
   hasClient: boolean;
@@ -24,6 +28,9 @@ export function realtimeChip(input: {
   if (!input.hasClient) return { glyph: 'off', label: '서버 미연결' };
   switch (input.streamHealth) {
     case 'OPEN':
+      if (isAccountAuthFailure(input.status?.private.state, input.status?.private.failure_code)) {
+        return { glyph: 'error', label: '업비트 계좌 인증 실패' };
+      }
       return isRealtimeStatusDisconnected(input.status)
         ? { glyph: 'warn', label: '업비트 연결 이상' }
         : { glyph: 'ok', label: '실시간 수신 중' };
@@ -64,7 +71,11 @@ export type FeedKind = 'market' | 'account';
  * Korean state name of one feed. `RECOVERING` means a market feed is refilling the candles it
  * missed; an account feed has no candles, so it is only "복구 중".
  */
-export function feedStateLabel(state: RealtimeConnectionState | undefined, feed: FeedKind): string {
+export function feedStateLabel(
+  state: RealtimeConnectionState | undefined,
+  feed: FeedKind,
+  failureCode?: string | null,
+): string {
   switch (state) {
     case 'READY':
       return '정상';
@@ -77,7 +88,7 @@ export function feedStateLabel(state: RealtimeConnectionState | undefined, feed:
     case 'STALE':
       return '수신 지연';
     case 'ERROR':
-      return '오류';
+      return feed === 'account' && isAccountAuthFailure(state, failureCode) ? '인증 실패' : '오류';
     default:
       return '미확인';
   }
@@ -119,7 +130,17 @@ export function feedStateTone(state: RealtimeConnectionState | undefined): Badge
 }
 
 /** Footer view of the account feed: what it means for orders, not only its state. */
-export function accountFeedView(state: RealtimeConnectionState | undefined): ConnectionView {
+export function accountFeedView(
+  state: RealtimeConnectionState | undefined,
+  failureCode?: string | null,
+): ConnectionView & { hint?: string } {
+  if (isAccountAuthFailure(state, failureCode)) {
+    return {
+      glyph: 'error',
+      label: '계좌 인증 실패 · 주문 반영 지연 가능',
+      hint: '업비트 계좌 실시간 연결 인증에 실패했습니다. 업비트 Open API의 Access Key와 Secret Key가 한 쌍인지, 허용 IP와 조회 권한이 맞는지 확인하세요.',
+    };
+  }
   if (state === 'READY') return { glyph: 'ok', label: '계좌 연결됨' };
   if (isRealtimeChannelDisconnected(state)) {
     return { glyph: 'warn', label: '계좌 연결 끊김 · 주문 반영 지연 가능' };

@@ -1,7 +1,7 @@
 //! Upbit private API authentication, credential management, and JWT signing.
 //!
 //! Enforces:
-//! - Secure credential loading from process environment or `.env` file.
+//! - Secure credential loading from a desktop pipe or explicit CLI sources.
 //! - Strict secret redaction in all Debug/Display/logging output.
 //! - Nonce generation from cryptographically secure random bytes.
 //! - Canonical query hash generation using SHA-512 per Upbit specification.
@@ -15,6 +15,7 @@ use std::fs::File;
 use std::io::{Read, Take};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use zeroize::{Zeroize, Zeroizing};
 
 const MAX_CREDENTIAL_FILE_BYTES: u64 = 64 * 1024;
 // Linux arm64 uses a different fcntl ABI from the generic Linux definition.
@@ -36,6 +37,8 @@ pub(crate) const UPBIT_PRIVATE_WEBSOCKET_ENDPOINT: &str =
 /// Authentication errors.
 #[derive(Debug, thiserror::Error)]
 pub enum AuthError {
+    #[error("invalid desktop Upbit credential payload")]
+    InvalidDesktopCredentials,
     #[error("Missing Upbit API credentials: {0}")]
     MissingCredentials(String),
     #[error("Disallowed target host: '{0}' (expected strictly '{1}')")]
@@ -53,6 +56,24 @@ pub enum AuthError {
 pub struct UpbitCredentials {
     access_key: String,
     secret_key: String,
+}
+
+/// Opaque namespace for durable OAuth grants issued to one Keychain save.
+/// A replacement invalidates prior grants even if the same keys are supplied.
+pub struct DesktopCredentialBinding(Zeroizing<[u8; 32]>);
+
+impl DesktopCredentialBinding {
+    /// Bind a stored grant to the credential generation without persisting
+    /// either the generation, a key fingerprint, or the refresh token itself.
+    #[must_use]
+    pub fn persistent_token_sha256(&self, token: &str) -> String {
+        let digest = Sha256::new()
+            .chain_update(b"sky-backcraft/desktop-refresh/v1\0")
+            .chain_update(Sha256::digest(token.as_bytes()))
+            .chain_update(self.0.as_slice())
+            .finalize();
+        hex_encode(&digest)
+    }
 }
 
 impl UpbitCredentials {
@@ -81,6 +102,61 @@ impl UpbitCredentials {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn generated_for_test() -> Result<Self, AuthError> {
         Ok(Self::new(generate_nonce()?, generate_nonce()?))
+    }
+
+    /// Read the desktop's one-shot frame without a reusable stdio buffer.
+    /// Validate all three fields and EOF before allocating either credential.
+    pub(super) fn read_desktop_pipe(
+        mut pipe: impl Read,
+    ) -> Result<(Self, DesktopCredentialBinding), AuthError> {
+        let mut frame = Zeroizing::new([0_u8; 1024]);
+        let mut len = 0;
+        loop {
+            if len == frame.len() {
+                return Err(AuthError::InvalidDesktopCredentials);
+            }
+            match pipe.read(&mut frame[len..]) {
+                Ok(0) => break,
+                Ok(n) => len += n,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => return Err(AuthError::Io("read desktop credential pipe".into())),
+            }
+        }
+        let (pair, generation) = std::str::from_utf8(&frame[..len])
+            .ok()
+            .and_then(|payload| payload.strip_suffix('\n'))
+            .and_then(|payload| payload.rsplit_once('\n'))
+            .ok_or(AuthError::InvalidDesktopCredentials)?;
+        if generation.len() != 64
+            || !generation
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(AuthError::InvalidDesktopCredentials);
+        }
+        let (access, secret) = pair
+            .split_once('\n')
+            .ok_or(AuthError::InvalidDesktopCredentials)?;
+        if access == secret {
+            return Err(AuthError::InvalidDesktopCredentials);
+        }
+        for key in [access, secret] {
+            if !(16..=256).contains(&key.len())
+                || !key
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            {
+                return Err(AuthError::InvalidDesktopCredentials);
+            }
+        }
+        let digest = Sha256::new()
+            .chain_update(b"sky-backcraft/desktop-keychain/v1\0")
+            .chain_update(&frame[..len])
+            .finalize();
+        Ok((
+            Self::new(access.to_owned(), secret.to_owned()),
+            DesktopCredentialBinding(Zeroizing::new(digest.into())),
+        ))
     }
 
     /// Attempt to load credentials from process environment or `.env` files.
@@ -138,8 +214,7 @@ impl UpbitCredentials {
             }
         }
 
-        // 2. The native parent passes only a file locator; Rust remains the sole
-        // authority that reads and parses credential values.
+        // 2. Explicit file locator for standalone CLI deployments.
         match std::env::var("SERVICE_UPBIT_CREDENTIAL_FILE") {
             Ok(value) if !value.trim().is_empty() => {
                 let path = std::path::PathBuf::from(value);
@@ -333,11 +408,8 @@ impl fmt::Display for UpbitCredentials {
 
 impl Drop for UpbitCredentials {
     fn drop(&mut self) {
-        self.access_key
-            .replace_range(.., &"\0".repeat(self.access_key.len()));
-        self.secret_key
-            .replace_range(.., &"\0".repeat(self.secret_key.len()));
-        std::hint::black_box((self.access_key.as_str(), self.secret_key.as_str()));
+        self.access_key.zeroize();
+        self.secret_key.zeroize();
     }
 }
 
@@ -465,6 +537,80 @@ pub fn base64url_encode(input: &[u8]) -> String {
     }
 
     out
+}
+
+#[cfg(test)]
+mod desktop_pipe_tests {
+    use super::*;
+
+    #[test]
+    fn reads_one_complete_frame_and_redacts_it() -> Result<(), Box<dyn std::error::Error>> {
+        for size in [16, 256] {
+            let access = "a_B-".repeat(size / 4);
+            let secret = "1_y-".repeat(size / 4);
+            let frame = format!("{access}\n{secret}\n{}\n", "f".repeat(64));
+            let (credentials, _) = UpbitCredentials::read_desktop_pipe(frame.as_bytes())?;
+            assert_eq!(credentials.access_key(), access);
+            assert_eq!(credentials.secret_key_bytes(), secret.as_bytes());
+            assert!(!format!("{credentials:?}").contains(&access));
+            assert!(!credentials.to_string().contains(&secret));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pipe_error_after_valid_pair_is_redacted_and_rejects_the_frame() {
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("sensitive input"))
+            }
+        }
+        let pair = format!(
+            "{}\n{}\n{}\n",
+            "A".repeat(32),
+            "B".repeat(32),
+            "0".repeat(64)
+        );
+        let result = UpbitCredentials::read_desktop_pipe(pair.as_bytes().chain(Broken));
+        assert!(matches!(
+            result, Err(AuthError::Io(message)) if !message.contains("sensitive input")
+        ));
+    }
+
+    #[test]
+    fn rejects_malformed_frames_without_echo_or_unbounded_reads() {
+        let access = "A".repeat(32);
+        let secret = "b".repeat(32);
+        let generation = "a".repeat(64);
+        for frame in [
+            String::new(),
+            format!("{access}\n"),
+            format!("{access}\n{secret}"),
+            format!("{access}\n{secret}\n"),
+            format!("{access}\n{access}\n{generation}\n"),
+            format!("{access}\n{secret}\n{generation}"),
+            format!("{access}\n{secret}\n{generation}\n\n"),
+            format!("{access}\r\n{secret}\n{generation}\n"),
+            format!("{access}\n {secret}\n{generation}\n"),
+            format!("{access}\n{secret}\0\n{generation}\n"),
+            format!("{access}\n{}\n{generation}\n", "x".repeat(257)),
+            format!("{}\n{secret}\n{generation}\n", "x".repeat(15)),
+            format!("{access}\n{secret}\nextra\n{generation}\n"),
+            format!("{access}\n{secret}\n{}\n", "F".repeat(64)),
+            format!("{access}\n{secret}\n{}\n", "g".repeat(64)),
+            format!("{access}\n{secret}\n{}\n", "1".repeat(63)),
+        ] {
+            assert!(matches!(
+                UpbitCredentials::read_desktop_pipe(frame.as_bytes()),
+                Err(AuthError::InvalidDesktopCredentials)
+            ));
+        }
+        let mut oversized = std::io::repeat(b'a').take(4096);
+        assert!(UpbitCredentials::read_desktop_pipe(&mut oversized).is_err());
+        assert!(oversized.limit() >= 3072);
+        assert!(UpbitCredentials::read_desktop_pipe(&[0xff; 64][..]).is_err());
+    }
 }
 
 #[cfg(test)]

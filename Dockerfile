@@ -15,6 +15,7 @@ COPY xtask xtask
 FROM source AS ci
 COPY Makefile ./
 COPY scripts scripts
+COPY skill_backcraft skill_backcraft
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends python3 \
     && rm -rf /var/lib/apt/lists/* \

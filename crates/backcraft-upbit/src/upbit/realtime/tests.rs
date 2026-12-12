@@ -751,11 +751,13 @@ async fn manual_restart_recovers_a_terminal_private_authentication_error() {
         Err(PrivateRealtimeError::Authentication)
     );
     assert_eq!(readiness.snapshot().state, PrivateRealtimeState::Error);
+    assert!(readiness.snapshot().authentication_failed());
     assert!(!consumer.events.is_closed());
 
     let rest = tokio::spawn(serve_manual_restart_baseline(rest_listener));
     let generation = readiness.prepare_manual_restart().unwrap();
     assert_eq!(readiness.snapshot().state, PrivateRealtimeState::Connecting);
+    assert!(!readiness.snapshot().authentication_failed());
     let cancellation = CancellationToken::new();
     let replacement = tokio::spawn(run_private_account_stream_for_generation_test(
         client,

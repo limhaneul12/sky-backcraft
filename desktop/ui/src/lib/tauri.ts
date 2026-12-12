@@ -41,6 +41,16 @@ export async function controlRuntime(action: 'start' | 'stop' | 'restart'): Prom
   return tauriInvoke<RuntimeStatusDto>('control_runtime', { action });
 }
 
+/** The native host owns both secure input and confirmation. Never pass key material through IPC. */
+export async function manageUpbitCredentials(action: 'save' | 'delete'): Promise<RuntimeStatusDto> {
+  return tauriInvoke<RuntimeStatusDto>('manage_upbit_credentials', { action });
+}
+
+/** Only the native picker supplies a directory. No path is accepted from the webview. */
+export async function manageDataRoot(action: 'choose' | 'reset'): Promise<RuntimeStatusDto> {
+  return tauriInvoke<RuntimeStatusDto>('manage_data_root', { action });
+}
+
 export async function copyOAuthOwnerCode(): Promise<{ copied: boolean }> {
   return tauriInvoke<{ copied: boolean }>('copy_oauth_owner_code');
 }

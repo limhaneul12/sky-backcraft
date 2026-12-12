@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Archive,
-  Check,
   Clock,
   Copy,
   Database,
@@ -15,7 +14,6 @@ import {
   RefreshCw,
   RotateCw,
   Server,
-  ShieldCheck,
   Sparkles,
   Square,
   Trash2,
@@ -39,22 +37,13 @@ import {
   readRuntimeLogs,
   updateRuntimeConfig,
 } from '@/lib/tauri';
-import { tradingControlStatusQuery } from '@/lib/liveops/queries';
 import { useWorkbench } from '@/state/workbench';
+import { retryStartupRead } from '@/state/startupRead';
 import { ErrorBanner, StatusBadge } from '@/components/ui/Primitives';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { deriveQueryStatus, QueryState } from '@/components/ui/QueryState';
-
-/** Keep the head flexible and the tail (the distinguishing leaf) rigid so the middle is what gets cut. */
-const DATA_ROOT_TAIL_CHARS = 28;
-
-function splitMiddleTruncation(value: string): { head: string; tail: string } {
-  if (value.length <= DATA_ROOT_TAIL_CHARS * 2) return { head: '', tail: value };
-  return {
-    head: value.slice(0, value.length - DATA_ROOT_TAIL_CHARS),
-    tail: value.slice(-DATA_ROOT_TAIL_CHARS),
-  };
-}
+import { UpbitConnection } from './UpbitConnection';
+import { DataRootControl } from './DataRootControl';
 
 const TRANSPORT_LABEL_KO: Record<string, string> = {
   TAURI_CONNECTED: 'Tauri 호스트 연결됨',
@@ -106,10 +95,14 @@ export function SystemGuardStorageWorkspace() {
   const [standaloneToken, setStandaloneToken] = useState('');
 
   // Tauri runtime config state
-  const [domain, setDomain] = useState(bootstrap?.domain ?? 'skybackcraft.store');
-  const [publicPort, setPublicPort] = useState(bootstrap?.publicPort ?? 8130);
-  const [authMode, setAuthMode] = useState(bootstrap?.authMode ?? 'oauth');
-  const [tradingMcpEnabled, setTradingMcpEnabled] = useState(bootstrap?.tradingMcpEnabled ?? false);
+  const savedDomain = bootstrap?.domain ?? 'skybackcraft.store';
+  const savedPort = bootstrap?.publicPort ?? 8130;
+  const savedAuth = bootstrap?.authMode ?? 'oauth';
+  const savedTrading = bootstrap?.tradingMcpEnabled ?? false;
+  const [domain, setDomain] = useState(savedDomain);
+  const [publicPort, setPublicPort] = useState(savedPort);
+  const [authMode, setAuthMode] = useState(savedAuth);
+  const [tradingMcpEnabled, setTradingMcpEnabled] = useState(savedTrading);
   const [logsText, setLogsText] = useState('');
   const [logPath, setLogPath] = useState('');
   const [hostBusy, setHostBusy] = useState(false);
@@ -120,16 +113,15 @@ export function SystemGuardStorageWorkspace() {
   const [pruneOutcome, setPruneOutcome] = useState<StoragePruneOutcome | null>(null);
   const [storageBusy, setStorageBusy] = useState(false);
   const [oauthBusy, setOauthBusy] = useState(false);
-  const [dataRootCopied, setDataRootCopied] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  // A Keychain status refresh must not discard edits to the network settings.
   useEffect(() => {
-    if (!bootstrap) return;
-    setDomain(bootstrap.domain);
-    setPublicPort(bootstrap.publicPort);
-    setAuthMode(bootstrap.authMode);
-    setTradingMcpEnabled(bootstrap.tradingMcpEnabled);
-  }, [bootstrap]);
+    setDomain(savedDomain);
+    setPublicPort(savedPort);
+    setAuthMode(savedAuth);
+    setTradingMcpEnabled(savedTrading);
+  }, [savedDomain, savedPort, savedAuth, savedTrading]);
 
   const [scheduleBusy, setScheduleBusy] = useState(false);
 
@@ -144,14 +136,32 @@ export function SystemGuardStorageWorkspace() {
     | { kind: 'delete-dataset'; datasetId: string; label: string };
   const [confirm, setConfirm] = useState<SystemConfirm | null>(null);
 
-  const tradingControlQuery = useQuery(tradingControlStatusQuery(client));
-  const tradingControl = tradingControlQuery.data ?? null;
+  // Host settings survive a folder change. Data and confirmations belong to the old server.
+  const dataRoot = runtimeStatus?.dataRoot;
+  const activeScope = useRef({ client, dataRoot });
+  const stillCurrent = () =>
+    client !== null && activeScope.current.client === client && activeScope.current.dataRoot === dataRoot;
+  useLayoutEffect(() => {
+    activeScope.current = { client, dataRoot };
+    setEarlierSample(null);
+    setGrowthResult(null);
+    setPruneOutcome(null);
+    setConfirm(null);
+    setErrorMsg(null);
+    setStorageBusy(false);
+    setOauthBusy(false);
+    setScheduleBusy(false);
+    return () => {
+      activeScope.current = { client: null, dataRoot: null };
+    };
+  }, [client, dataRoot]);
 
   const storageUsageQuery = useQuery({
     queryKey: ['storage-usage', client?.getBaseUrl()],
     queryFn: ({ signal }) => client!.storageMaintenanceUsage(signal),
     enabled: Boolean(client),
-    retry: false,
+    retry: retryStartupRead,
+    retryDelay: 400,
   });
 
   const backupsQuery = useQuery({
@@ -159,21 +169,24 @@ export function SystemGuardStorageWorkspace() {
     queryFn: ({ signal }) =>
       client!.callTool<Record<string, unknown>>('storage_maintenance', { action: 'list_backups' }, { signal }),
     enabled: Boolean(client),
-    retry: false,
+    retry: retryStartupRead,
+    retryDelay: 400,
   });
 
   const oauthGrantsQuery = useQuery({
     queryKey: ['oauth-grants', client?.getBaseUrl()],
     queryFn: ({ signal }) => client!.fetchOAuthGrants(signal),
     enabled: Boolean(client),
-    retry: false,
+    retry: retryStartupRead,
+    retryDelay: 400,
   });
 
   const datasetsCatalogQuery = useQuery({
     queryKey: ['datasets-catalog', client?.getBaseUrl()],
     queryFn: ({ signal }) => client!.fetchDatasetsCatalog(signal),
     enabled: Boolean(client),
-    retry: false,
+    retry: retryStartupRead,
+    retryDelay: 400,
   });
 
   const schedulesQuery = useQuery({
@@ -181,7 +194,8 @@ export function SystemGuardStorageWorkspace() {
     queryFn: ({ signal }) =>
       client!.collectionSchedule({ action: 'list', offset: 0, limit: 50 }, signal),
     enabled: Boolean(client),
-    retry: false,
+    retry: retryStartupRead,
+    retryDelay: 400,
   });
 
   const schedules: CollectionScheduleRecord[] = useMemo(() => {
@@ -235,16 +249,6 @@ export function SystemGuardStorageWorkspace() {
     }
   };
 
-  const handleCopyDataRoot = async (path: string) => {
-    try {
-      await navigator.clipboard.writeText(path);
-      setDataRootCopied(true);
-      window.setTimeout(() => setDataRootCopied(false), 1400);
-    } catch {
-      pushToast('데이터 루트를 클립보드에 복사하지 못했습니다.', 'warn');
-    }
-  };
-
   const handleReadLogs = async () => {
     setHostBusy(true);
     setErrorMsg(null);
@@ -265,8 +269,11 @@ export function SystemGuardStorageWorkspace() {
     setErrorMsg(null);
     try {
       const res = await client.revokeOAuthGrants(clientId, purgeClients);
+      if (!stillCurrent()) return;
       await queryClient.invalidateQueries({ queryKey: ['oauth-grants'] });
+      if (!stillCurrent()) return;
       await oauthGrantsQuery.refetch();
+      if (!stillCurrent()) return;
       inspectEvidence({
         kind: 'OAUTH REVOKE',
         title: clientId
@@ -290,9 +297,9 @@ export function SystemGuardStorageWorkspace() {
         'ok',
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'OAuth 회수 실패');
+      if (stillCurrent()) setErrorMsg(err instanceof Error ? err.message : 'OAuth 회수 실패');
     } finally {
-      setOauthBusy(false);
+      if (stillCurrent()) setOauthBusy(false);
     }
   };
 
@@ -302,6 +309,7 @@ export function SystemGuardStorageWorkspace() {
     setErrorMsg(null);
     try {
       const res = await client.pruneStorage({ target: 'all', keep_recent: 5, compact: true });
+      if (!stillCurrent()) return;
       setPruneOutcome(res);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['storage-usage'] }),
@@ -312,15 +320,16 @@ export function SystemGuardStorageWorkspace() {
         queryClient.invalidateQueries({ queryKey: ['paper-sessions'] }),
         queryClient.invalidateQueries({ queryKey: ['history-runs'] }),
       ]);
+      if (!stillCurrent()) return;
       inspectEvidence({ kind: 'STORAGE PRUNE ALL', title: 'SQLite 일괄 정리 + VACUUM 완료', rawJson: res }, true);
       pushToast(
         `SQLite 정리 완료! ${formatBytes(res.reclaimed_bytes)} 회수 (데이터셋 ${res.deleted_datasets}건 · 작업 ${res.deleted_jobs}건 삭제)`,
         'ok',
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'SQLite 일괄 정리 실패');
+      if (stillCurrent()) setErrorMsg(err instanceof Error ? err.message : 'SQLite 일괄 정리 실패');
     } finally {
-      setStorageBusy(false);
+      if (stillCurrent()) setStorageBusy(false);
     }
   };
 
@@ -330,6 +339,7 @@ export function SystemGuardStorageWorkspace() {
     setErrorMsg(null);
     try {
       const res = await client.storageMaintenanceGrowth(earlierSample);
+      if (!stillCurrent()) return;
       setGrowthResult(res);
       setEarlierSample(res.sample);
       inspectEvidence({ kind: 'STORAGE GROWTH', title: '저장소 증가율 샘플링', rawJson: res });
@@ -340,9 +350,9 @@ export function SystemGuardStorageWorkspace() {
         'info',
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '저장소 증가율 조회 실패');
+      if (stillCurrent()) setErrorMsg(err instanceof Error ? err.message : '저장소 증가율 조회 실패');
     } finally {
-      setStorageBusy(false);
+      if (stillCurrent()) setStorageBusy(false);
     }
   };
 
@@ -355,14 +365,16 @@ export function SystemGuardStorageWorkspace() {
     setErrorMsg(null);
     try {
       const res = await client.storageMaintenanceAction(payload);
+      if (!stillCurrent()) return;
       await queryClient.invalidateQueries({ queryKey: ['storage-usage'] });
       await queryClient.invalidateQueries({ queryKey: ['storage-backups'] });
+      if (!stillCurrent()) return;
       inspectEvidence({ kind: 'STORAGE MAINTENANCE', title: label, rawJson: res }, true);
       pushToast(`${label} 완료`, 'ok');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : `${label} 실패`);
+      if (stillCurrent()) setErrorMsg(err instanceof Error ? err.message : `${label} 실패`);
     } finally {
-      setStorageBusy(false);
+      if (stillCurrent()) setStorageBusy(false);
     }
   };
 
@@ -372,15 +384,17 @@ export function SystemGuardStorageWorkspace() {
     setErrorMsg(null);
     try {
       await client.collectionSchedule({ action, schedule_id: sched.id });
+      if (!stillCurrent()) return;
       await queryClient.invalidateQueries({ queryKey: ['collection-schedules'] });
+      if (!stillCurrent()) return;
       pushToast(
         action === 'pause' ? '정기 수집 스케줄을 일시중지했습니다.' : '정기 수집 스케줄을 재개했습니다.',
         'ok',
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '정기 수집 스케줄 상태 변경 실패');
+      if (stillCurrent()) setErrorMsg(err instanceof Error ? err.message : '정기 수집 스케줄 상태 변경 실패');
     } finally {
-      setScheduleBusy(false);
+      if (stillCurrent()) setScheduleBusy(false);
     }
   };
 
@@ -391,17 +405,19 @@ export function SystemGuardStorageWorkspace() {
     try {
       if (sched.status === 'active') {
         await client.collectionSchedule({ action: 'pause', schedule_id: sched.id });
+        if (!stillCurrent()) return;
       }
       await client.deleteResource('schedule', sched.id);
+      if (!stillCurrent()) return;
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['collection-schedules'] }),
         queryClient.invalidateQueries({ queryKey: ['storage-usage'] }),
       ]);
-      pushToast(`정기 수집 스케줄을 삭제했습니다 (${sched.request.markets.join(', ')})`, 'ok');
+      if (stillCurrent()) pushToast(`정기 수집 스케줄을 삭제했습니다 (${sched.request.markets.join(', ')})`, 'ok');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '정기 수집 스케줄 삭제 실패');
+      if (stillCurrent()) setErrorMsg(err instanceof Error ? err.message : '정기 수집 스케줄 삭제 실패');
     } finally {
-      setScheduleBusy(false);
+      if (stillCurrent()) setScheduleBusy(false);
     }
   };
 
@@ -415,15 +431,16 @@ export function SystemGuardStorageWorkspace() {
         keep_recent: 0,
         compact: false,
       });
+      if (!stillCurrent()) return;
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['collection-schedules'] }),
         queryClient.invalidateQueries({ queryKey: ['storage-usage'] }),
       ]);
-      pushToast(`비활성 스케줄 ${res.deleted_schedules}건을 정리했습니다.`, 'ok');
+      if (stillCurrent()) pushToast(`비활성 스케줄 ${res.deleted_schedules}건을 정리했습니다.`, 'ok');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '비활성 스케줄 정리 실패');
+      if (stillCurrent()) setErrorMsg(err instanceof Error ? err.message : '비활성 스케줄 정리 실패');
     } finally {
-      setScheduleBusy(false);
+      if (stillCurrent()) setScheduleBusy(false);
     }
   };
 
@@ -437,18 +454,20 @@ export function SystemGuardStorageWorkspace() {
         keep_recent: 0,
         compact: false,
       });
+      if (!stillCurrent()) return;
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['datasets-catalog'] }),
         queryClient.invalidateQueries({ queryKey: ['storage-usage'] }),
       ]);
+      if (!stillCurrent()) return;
       pushToast(
         `미참조 데이터셋 ${res.deleted_datasets}건을 정리했습니다 (${formatBytes(res.reclaimed_bytes)} 회수).`,
         'ok',
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '미참조 데이터셋 정리 실패');
+      if (stillCurrent()) setErrorMsg(err instanceof Error ? err.message : '미참조 데이터셋 정리 실패');
     } finally {
-      setScheduleBusy(false);
+      if (stillCurrent()) setScheduleBusy(false);
     }
   };
 
@@ -458,15 +477,16 @@ export function SystemGuardStorageWorkspace() {
     setErrorMsg(null);
     try {
       await client.deleteResource('dataset', datasetId);
+      if (!stillCurrent()) return;
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['datasets-catalog'] }),
         queryClient.invalidateQueries({ queryKey: ['storage-usage'] }),
       ]);
-      pushToast(`데이터셋을 삭제했습니다: ${datasetId.slice(0, 18)}…`, 'ok');
+      if (stillCurrent()) pushToast(`데이터셋을 삭제했습니다: ${datasetId.slice(0, 18)}…`, 'ok');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '데이터셋 삭제 실패');
+      if (stillCurrent()) setErrorMsg(err instanceof Error ? err.message : '데이터셋 삭제 실패');
     } finally {
-      setScheduleBusy(false);
+      if (stillCurrent()) setScheduleBusy(false);
     }
   };
 
@@ -582,7 +602,7 @@ export function SystemGuardStorageWorkspace() {
   })();
   const runConfirmed = async () => {
     const pending = confirm;
-    if (!pending) return;
+    if (!pending || !stillCurrent()) return;
     switch (pending.kind) {
       case 'prune-all':
         await handlePruneAllStorage();
@@ -606,7 +626,7 @@ export function SystemGuardStorageWorkspace() {
         await handleDeleteDataset(pending.datasetId);
         break;
     }
-    setConfirm(null);
+    if (stillCurrent()) setConfirm(null);
   };
 
   const tunnelStatus: { tone: 'ok' | 'muted'; label: string } = !inTauri
@@ -617,31 +637,6 @@ export function SystemGuardStorageWorkspace() {
         ? { tone: 'ok', label: '터널 실행 중' }
         : { tone: 'muted', label: '터널 미감지' };
 
-  const exchangeReadMode = tradingControl?.exchange_read_mode;
-  const upbitCredsConfigured = runtimeStatus?.upbitCredentialsConfigured;
-  const upbitStatus: { tone: 'ok' | 'warn' | 'muted'; label: string } = (() => {
-    if (inTauri && upbitCredsConfigured === true && exchangeReadMode === 'LIVE_READ') {
-      return { tone: 'ok', label: 'Upbit API 연결됨 · .env 0600 · 실계좌 조회' };
-    }
-    if (exchangeReadMode === 'MOCK') {
-      return { tone: 'warn', label: 'Upbit API 미연결 (.env 0600 확인)' };
-    }
-    if (exchangeReadMode === 'LIVE_READ' || upbitCredsConfigured === true) {
-      return { tone: 'ok', label: 'Upbit API 연결됨 (실계좌 조회 전용)' };
-    }
-    if (upbitCredsConfigured === false) {
-      return { tone: 'warn', label: 'Upbit API 미연결 (.env 0600 확인)' };
-    }
-    if (client && tradingControlQuery.isLoading) {
-      return { tone: 'muted', label: 'Upbit API 상태 확인 중' };
-    }
-    // A failed control read says nothing about the credentials; never report it as "not connected".
-    if (client && tradingControlQuery.isError) {
-      return { tone: 'warn', label: 'Upbit API 상태를 확인하지 못했습니다 (제어 조회 실패)' };
-    }
-    return { tone: 'warn', label: 'Upbit API 미연결 (.env 0600 확인)' };
-  })();
-
   const desktopPort =
     typeof runtimeStatus?.desktopPort === 'number' && runtimeStatus.desktopPort > 0
       ? runtimeStatus.desktopPort
@@ -649,20 +644,6 @@ export function SystemGuardStorageWorkspace() {
   const controlChannelLabel = desktopPort
     ? `Desktop 루프백 127.0.0.1:${desktopPort}`
     : client?.getBaseUrl() || null;
-
-  // The host reports the root it passes to the backend; absent means unknown, not empty.
-  const dataRoot =
-    typeof runtimeStatus?.dataRoot === 'string' && runtimeStatus.dataRoot.length > 0
-      ? runtimeStatus.dataRoot
-      : null;
-  const dataRootParts = dataRoot ? splitMiddleTruncation(dataRoot) : null;
-  // Mode comes from the host's saved configuration, not from the unsaved form selection.
-  const dataRootHelper =
-    bootstrap?.authMode === 'none'
-      ? '공개(no-auth) 모드에서는 CLI 통로가 열리지 않습니다'
-      : bootstrap?.authMode === 'oauth'
-        ? 'backcraft CLI가 이 경로를 자동으로 사용합니다 (BACKCRAFT_DATA_ROOT로 바꿀 수 있음)'
-        : null;
 
   return (
     <section className="flex-1 flex flex-col min-h-0 overflow-hidden text-body">
@@ -753,15 +734,7 @@ export function SystemGuardStorageWorkspace() {
               </div>
             </div>
 
-            <div className="py-2 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-[var(--muted-foreground)] font-medium">
-                <ShieldCheck className="w-3.5 h-3.5 text-[var(--primary)] shrink-0" />
-                <span>Upbit 실계좌 API</span>
-              </div>
-              <StatusBadge tone={upbitStatus.tone} mono={false}>
-                {upbitStatus.label}
-              </StatusBadge>
-            </div>
+            <UpbitConnection hostBusy={hostBusy} setHostBusy={setHostBusy} />
 
             <div className="py-2 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-[var(--muted-foreground)] font-medium">
@@ -779,53 +752,7 @@ export function SystemGuardStorageWorkspace() {
               )}
             </div>
 
-            <div data-testid="system-data-root-row" className="pt-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-              <div className="flex items-center gap-1.5 text-[var(--muted-foreground)] font-medium">
-                <HardDrive className="w-3.5 h-3.5 text-[var(--primary)] shrink-0" />
-                <span>데이터 루트</span>
-              </div>
-              {dataRoot && dataRootParts ? (
-                <div className="flex items-center justify-end gap-1.5 min-w-0 flex-1">
-                  <span
-                    data-testid="system-data-root-value"
-                    className="num text-caption text-[var(--foreground)] min-w-0 flex"
-                    title={dataRoot}
-                  >
-                    {dataRootParts.head ? (
-                      <span className="truncate min-w-0">{dataRootParts.head}</span>
-                    ) : null}
-                    <span className={dataRootParts.head ? 'shrink-0 whitespace-pre' : 'truncate min-w-0'}>
-                      {dataRootParts.tail}
-                    </span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyDataRoot(dataRoot)}
-                    title="데이터 루트 경로 복사"
-                    aria-label="데이터 루트 경로 복사"
-                    className="h-5 w-5 shrink-0 rounded border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] inline-flex items-center justify-center"
-                  >
-                    {dataRootCopied ? (
-                      <Check className="w-3 h-3 text-[var(--success)]" strokeWidth={1.75} />
-                    ) : (
-                      <Copy className="w-3 h-3 text-[var(--muted-foreground)]" strokeWidth={1.5} />
-                    )}
-                  </button>
-                </div>
-              ) : (
-                <StatusBadge tone="muted" mono={false}>
-                  미확인
-                </StatusBadge>
-              )}
-              {dataRoot && dataRootHelper ? (
-                <div
-                  data-testid="system-data-root-helper"
-                  className="basis-full text-caption text-[var(--muted-foreground)]"
-                >
-                  {dataRootHelper}
-                </div>
-              ) : null}
-            </div>
+            <DataRootControl hostBusy={hostBusy} setHostBusy={setHostBusy} />
           </div>
 
           {!inTauri ? (

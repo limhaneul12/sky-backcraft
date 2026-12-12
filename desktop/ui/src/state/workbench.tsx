@@ -262,6 +262,14 @@ export const WORKSPACE_META: Record<WorkspaceId, { label: string; authorityLabel
 
 export const RAIL_MODE_STORAGE_KEY = 'sky-backcraft.railMode';
 export const REALTIME_FALLBACK_POLL_MS = 10_000;
+const STARTING_BOOTSTRAP_POLL_MS = 500;
+// Allow the host's 60 s readiness watchdog to report a terminal result.
+const STARTING_BOOTSTRAP_LIMIT = 130;
+const INITIAL_BOOTSTRAP_LIMIT = 10;
+
+function runtimeIsReady(status: RuntimeStatusDto): boolean {
+  return status.state === 'running' || status.state === 'READY';
+}
 
 function readStoredRailMode(): RailMode | null {
   if (typeof window === 'undefined') return null;
@@ -314,6 +322,7 @@ export function WorkbenchProvider({
   const [bootstrap, setBootstrap] = useState<DesktopBootstrapDto | null>(null);
   const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatusDto | null>(null);
   const [bootstrapError, setBootstrapError] = useState<string | null>(null);
+  const [hostEventsUnavailable, setHostEventsUnavailable] = useState(false);
   const [client, setClient] = useState<McpDesktopClient | null>(initialClient);
 
   const [workspace, setWorkspace] = useState<WorkspaceId>(initialWorkspace);
@@ -353,7 +362,8 @@ export function WorkbenchProvider({
   // 1) single-flight promise, 2) monotonic sequence counter, 3) credential value equality, 4) 1 retry per expired token
   const inFlightBootstrapRef = useRef<Promise<void> | null>(null);
   const bootstrapSeqRef = useRef<number>(0);
-  const activeCredentialsRef = useRef<{ baseUrl: string; token: string } | null>(
+  const runtimeRevisionRef = useRef(0);
+  const activeCredentialsRef = useRef<{ baseUrl: string; token: string; dataRoot?: string | null } | null>(
     initialClient
       ? {
           baseUrl: normalizeBaseUrl(initialClient.getBaseUrl()),
@@ -430,6 +440,27 @@ export function WorkbenchProvider({
     ]);
   }, []);
 
+  const retireDesktopClient = useCallback(() => {
+    if (activeCredentialsRef.current) {
+      // Query keys can share an old port even when the host token or database changed.
+      // Removing the reads aborts their signals without replaying or dropping mutations.
+      queryClient.removeQueries();
+      activeCredentialsRef.current = null;
+      setClient(null);
+      setAuthExpired(false);
+      setRealtimeStatus(null);
+      setThroughputSeries([]);
+      setLastStreamEventAtMs(null);
+      setSsePhase('DISCONNECTED');
+      setSseDetail(null);
+      setEvidence(null);
+      setFocusedPolicyId(null);
+      setFocusedRunId(null);
+      setFocusedSessionId(null);
+    }
+    setTransportMode('OFFLINE_DISCONNECTED');
+  }, [queryClient]);
+
   const refreshBootstrap = useCallback((): Promise<void> => {
     // Guard 1: Single-flight coalescing
     if (inFlightBootstrapRef.current) {
@@ -449,9 +480,19 @@ export function WorkbenchProvider({
     let runPromise: Promise<void> | null = null;
     runPromise = (async () => {
       try {
-        const dto = await loader();
-        if (seq !== bootstrapSeqRef.current) {
-          return;
+        // A ready/stop event may arrive while an earlier snapshot is in flight.
+        // Coalesce the events, then load once more instead of publishing stale state.
+        let dto: DesktopBootstrapDto;
+        while (true) {
+          const revision = runtimeRevisionRef.current;
+          try {
+            dto = await loader();
+          } catch (error) {
+            if (seq === bootstrapSeqRef.current && revision !== runtimeRevisionRef.current) continue;
+            throw error;
+          }
+          if (seq !== bootstrapSeqRef.current) return;
+          if (revision === runtimeRevisionRef.current) break;
         }
         setBootstrap(dto);
         setRuntimeStatus(dto.runtime);
@@ -461,11 +502,17 @@ export function WorkbenchProvider({
         const nextBaseUrl = dto.desktopBaseUrl ? normalizeBaseUrl(dto.desktopBaseUrl) : '';
         const nextToken = dto.desktopToken ? dto.desktopToken.trim() : '';
 
-        if (nextBaseUrl && nextToken) {
+        if (runtimeIsReady(dto.runtime) && nextBaseUrl && nextToken) {
           const current = activeCredentialsRef.current;
-          // Guard 3: Value equality — do NOT recreate McpDesktopClient if baseUrl & token are unchanged
-          if (!current || current.baseUrl !== nextBaseUrl || current.token !== nextToken) {
-            activeCredentialsRef.current = { baseUrl: nextBaseUrl, token: nextToken };
+          const dataRoot = dto.runtime.dataRoot;
+          if (
+            !current ||
+            current.baseUrl !== nextBaseUrl ||
+            current.token !== nextToken ||
+            current.dataRoot !== dataRoot
+          ) {
+            if (current) retireDesktopClient();
+            activeCredentialsRef.current = { baseUrl: nextBaseUrl, token: nextToken, dataRoot };
             setAuthExpired(false);
             setClient(
               new McpDesktopClient({
@@ -477,9 +524,7 @@ export function WorkbenchProvider({
           }
           setTransportMode('TAURI_CONNECTED');
         } else {
-          activeCredentialsRef.current = null;
-          setClient(null);
-          setTransportMode('OFFLINE_DISCONNECTED');
+          retireDesktopClient();
         }
       } catch (err) {
         if (seq !== bootstrapSeqRef.current) {
@@ -487,7 +532,7 @@ export function WorkbenchProvider({
         }
         const msg = err instanceof Error ? err.message : 'Tauri bootstrap failed';
         setBootstrapError(msg);
-        setTransportMode('OFFLINE_DISCONNECTED');
+        retireDesktopClient();
       } finally {
         if (inFlightBootstrapRef.current === runPromise) {
           inFlightBootstrapRef.current = null;
@@ -497,7 +542,7 @@ export function WorkbenchProvider({
 
     inFlightBootstrapRef.current = runPromise;
     return runPromise;
-  }, [bootstrapLoader, clientFetchFn]);
+  }, [bootstrapLoader, clientFetchFn, retireDesktopClient]);
 
   const connectStandalone = useCallback(
     (baseUrl: string, token: string) => {
@@ -546,19 +591,33 @@ export function WorkbenchProvider({
   useEffect(() => {
     return () => {
       bootstrapSeqRef.current += 1;
+      inFlightBootstrapRef.current = null;
     };
   }, []);
 
+  // A host without event delivery can still report Stopped before the autostart
+  // thread runs. Retry metadata for a short grace period, including IPC failures.
+  // A Starting snapshot keeps its original watchdog budget across failed reads.
+  const bootstrapPollLimit = bootstrap?.runtime.state === 'starting'
+    ? STARTING_BOOTSTRAP_LIMIT
+    : bootstrapError !== null || (hostEventsUnavailable && bootstrap?.runtime.state === 'stopped')
+      ? INITIAL_BOOTSTRAP_LIMIT
+      : 0;
   useEffect(() => {
-    if (disableAutoBootstrap || initialClient) {
-      return;
-    }
-    void refreshBootstrap();
-  }, [disableAutoBootstrap, initialClient, refreshBootstrap]);
+    if (disableAutoBootstrap || !bootstrapPollLimit || transportMode === 'STANDALONE_CONNECTED') return;
+    let remaining = bootstrapPollLimit;
+    const timer = window.setInterval(() => {
+      if (--remaining === 0) window.clearInterval(timer);
+      void refreshBootstrap();
+    }, STARTING_BOOTSTRAP_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [bootstrapPollLimit, disableAutoBootstrap, refreshBootstrap, transportMode]);
 
-  // Listen for Tauri host "runtime-status-changed" transitions when running inside desktop shell
+  // Subscribe before the first snapshot so no host transition can fall between them.
   useEffect(() => {
-    if (disableAutoBootstrap || !isTauriEnvironment()) {
+    if (disableAutoBootstrap) return;
+    if (!isTauriEnvironment()) {
+      if (!initialClient) void refreshBootstrap();
       return;
     }
     let unlisten: (() => void) | null = null;
@@ -567,6 +626,9 @@ export function WorkbenchProvider({
       try {
         const events = await import('@tauri-apps/api/event');
         const stop = await events.listen<RuntimeStatusDto>('runtime-status-changed', (evt) => {
+          if (disposed) return;
+          runtimeRevisionRef.current += 1;
+          if (!runtimeIsReady(evt.payload)) retireDesktopClient();
           setRuntimeStatus(evt.payload);
           void refreshBootstrap();
         });
@@ -574,16 +636,18 @@ export function WorkbenchProvider({
           stop();
         } else {
           unlisten = stop;
+          setHostEventsUnavailable(false);
         }
       } catch {
-        // Ignore if event plugin is unavailable
+        if (!disposed) setHostEventsUnavailable(true);
       }
+      if (!disposed && !initialClient) void refreshBootstrap();
     })();
     return () => {
       disposed = true;
       unlisten?.();
     };
-  }, [disableAutoBootstrap, refreshBootstrap]);
+  }, [disableAutoBootstrap, initialClient, refreshBootstrap, retireDesktopClient]);
 
   const realtimeEnabled = Boolean(client) && (!disableAutoBootstrap || Boolean(sseFetchFn));
 
@@ -614,6 +678,7 @@ export function WorkbenchProvider({
       fetchFn: sseFetchFn,
       callbacks: {
         onStatus: (status, eventType) => {
+          if (cancelled) return;
           recordRealtimeObservation(status);
           if (eventType === 'status') {
             void queryClient.invalidateQueries({ queryKey: ['realtime-status'] });
@@ -623,13 +688,16 @@ export function WorkbenchProvider({
           }
         },
         onActivity: (tsMs) => {
+          if (cancelled) return;
           setLastStreamEventAtMs(tsMs);
         },
         onWatchdogTimeout: () => {
+          if (cancelled) return;
           // > 35s idle abort -> single realtimeStatus() probe alongside RECONNECTING
           void probeSingleStatus();
         },
         onPhaseChange: (phase, detail) => {
+          if (cancelled) return;
           setSsePhase(phase);
           setSseDetail(detail ?? null);
           if (phase === 'OPEN') {
@@ -637,6 +705,7 @@ export function WorkbenchProvider({
           }
         },
         onAuthExpired: () => {
+          if (cancelled) return;
           setAuthExpired(true);
           const tokenKey = `${baseUrl}::${token}`;
           // Guard 4: Retry bootstrap at most ONCE per expired token

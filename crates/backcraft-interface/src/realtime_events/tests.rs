@@ -101,7 +101,10 @@ async fn nine_recovered_subscriptions_fit_the_public_event_budget() {
 
 #[tokio::test]
 async fn latest_state_coalesces_without_exposing_private_health() {
-    let (sender, receiver) = watch::channel(snapshot(1));
+    let mut status = snapshot(1);
+    status.private.state = RealtimeConnectionState::Error;
+    status.private.failure_code = Some(crate::contracts::RealtimeFeedFailureCode::Authentication);
+    let (sender, receiver) = watch::channel(status);
     let budget = Arc::new(Semaphore::new(1));
     let state = Subscriber {
         latest: receiver,
@@ -121,6 +124,7 @@ async fn latest_state_coalesces_without_exposing_private_health() {
     )
     .expect("typed JSON projection");
     assert_eq!(first["private"]["state"], "UNAVAILABLE");
+    assert!(first["private"].get("failure_code").is_none());
     for count in 2..=100 {
         sender.send_replace(snapshot(count));
     }

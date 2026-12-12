@@ -405,6 +405,38 @@ describe('realtime health drawer', () => {
     return Array.from(label.closest('div.space-y-1')!.querySelectorAll('[title*="건/분"]'));
   };
 
+  it('shows private authentication guidance without diagnosing a particular key, IP or permission', () => {
+    renderShell(<TelemetryFooterAndWsDrawer />, {
+      client: null,
+      wsDrawerOpen: true,
+      realtimeStatus: status(feed('READY', []), { ...feed('ERROR', []), failure_code: 'AUTHENTICATION' }),
+    });
+    const drawer = screen.getByRole('region', { name: '전역 WebSocket 실시간 헬스 모니터' });
+    expect(drawer).toHaveTextContent('계좌 · 인증 실패');
+    expect(drawer).toHaveTextContent('Access Key와 Secret Key가 한 쌍인지');
+    expect(drawer).toHaveTextContent('허용 IP와 조회 권한');
+    expect(drawer).not.toHaveTextContent('AUTHENTICATION');
+    expect(screen.getByRole('contentinfo')).toHaveTextContent('계좌 인증 실패 · 주문 반영 지연 가능');
+  });
+
+  it.each([
+    { state: 'READY', code: 'AUTHENTICATION' },
+    { state: 'ERROR', code: 'UNRECOGNIZED_DETAIL' },
+    { state: 'ERROR', code: undefined },
+  ] as const)('does not infer private authentication failure from other status, history or unknown codes ($state, $code)', ({ state, code }) => {
+    renderShell(<TelemetryFooterAndWsDrawer />, {
+      client: null,
+      wsDrawerOpen: true,
+      realtimeStatus: status(
+        { ...feed('ERROR', []), failure_code: 'AUTHENTICATION' },
+        { ...feed(state, []), failure_code: code },
+      ),
+    });
+    expect(document.body).not.toHaveTextContent('계좌 인증 실패');
+    expect(document.body).not.toHaveTextContent('허용 IP');
+    expect(document.body).not.toHaveTextContent('UNRECOGNIZED_DETAIL');
+  });
+
   it('never paints healthy market throughput as a fault because the account feed is down', () => {
     renderShell(<TelemetryFooterAndWsDrawer />, {
       client: null,

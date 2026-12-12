@@ -58,6 +58,9 @@ fn default_balance_privacy_masked() -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfiguration {
+    /// The native picker owns this setting, never a path supplied by the WebView.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_root_base: Option<PathBuf>,
     pub domain: String,
     #[serde(alias = "publicPort")]
     pub port: u16,
@@ -72,6 +75,7 @@ pub struct AppConfiguration {
 impl Default for AppConfiguration {
     fn default() -> Self {
         Self {
+            data_root_base: None,
             domain: DEFAULT_DOMAIN.to_string(),
             port: DEFAULT_PORT,
             authentication_mode: AuthenticationMode::None,
@@ -83,6 +87,9 @@ impl Default for AppConfiguration {
 
 impl AppConfiguration {
     pub fn validated(&self) -> Result<Self, HostError> {
+        if let Some(path) = &self.data_root_base {
+            crate::data_root::validate_path(path)?;
+        }
         let normalized_domain = self.domain.trim().to_ascii_lowercase();
         if self.trading_mcp_enabled && self.authentication_mode != AuthenticationMode::Oauth {
             return Err(HostError::Configuration(
@@ -100,6 +107,7 @@ impl AppConfiguration {
             ));
         }
         Ok(Self {
+            data_root_base: self.data_root_base.clone(),
             domain: normalized_domain,
             port: self.port,
             authentication_mode: self.authentication_mode,
@@ -185,15 +193,34 @@ impl ConfigurationStore {
         }
     }
 
-    pub fn ensure_data_directory(&self, mode: AuthenticationMode) -> Result<PathBuf, HostError> {
-        let dir = self.data_directory(mode).to_path_buf();
-        fs::create_dir_all(&dir)?;
+    pub fn resolved_root(&self, config: &AppConfiguration) -> PathBuf {
+        match &config.data_root_base {
+            Some(base) => crate::data_root::directory(base, config.authentication_mode),
+            None => self.data_directory(config.authentication_mode).to_owned(),
+        }
+    }
+
+    pub fn ensure_data_directory(&self, config: &AppConfiguration) -> Result<PathBuf, HostError> {
+        let dir = self.resolved_root(config);
+        if let Some(base) = &config.data_root_base {
+            crate::data_root::ensure(base, config.authentication_mode)?;
+        } else {
+            fs::create_dir_all(&dir)?;
+        }
         Ok(dir)
     }
 
     pub fn load(&self) -> Result<AppConfiguration, HostError> {
-        if !self.config_path.exists() {
-            return Ok(AppConfiguration::default());
+        match fs::symlink_metadata(&self.config_path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(AppConfiguration::default());
+            }
+            Ok(meta) if meta.is_file() => {}
+            _ => {
+                return Err(HostError::Configuration(
+                    "설정 파일을 안전하게 열 수 없습니다.".into(),
+                ));
+            }
         }
         let raw = fs::read(&self.config_path).map_err(|err| {
             HostError::Configuration(format!("저장된 설정을 읽을 수 없습니다: {err}"))
@@ -320,6 +347,7 @@ mod tests {
         assert!(!AppConfiguration::default().trading_mcp_enabled);
 
         let oauth_cfg = AppConfiguration {
+            data_root_base: None,
             domain: "  Example.COM  ".to_string(),
             port: 8443,
             authentication_mode: AuthenticationMode::Oauth,

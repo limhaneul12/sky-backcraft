@@ -11,6 +11,7 @@ use backcraft_interface::realtime_events::{
 };
 use backcraft_market::market_data::UpbitClient;
 use backcraft_storage::storage::owner::{DatabaseHandle, DatabaseOwner};
+use backcraft_upbit::upbit::{ExchangeControllers, UpbitExchangeService};
 
 use backcraft_interface::observability::{LifecyclePhase, record_lifecycle_phase};
 use std::collections::HashSet;
@@ -346,7 +347,8 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
                 ],
                 &["--allow-host"],
             )?;
-            let config = McpServeConfig::parse(&args[1..])?;
+            let mut config = McpServeConfig::parse(&args[1..])?;
+            let private_exchange = config.private_exchange()?;
             prepare_server_root(&config)?;
             let upbit = UpbitClient::new(backcraft_cli::identity::UPBIT_PUBLIC_USER_AGENT)?;
             let git_revision = backcraft_cli::identity::build_git_revision();
@@ -354,8 +356,13 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
                 config.data_root.clone(),
                 config.live_order_control,
             )?;
-            let result =
-                runtime()?.block_on(run_mcp_serve(config, upbit, git_revision, owner.handle()));
+            let result = runtime()?.block_on(run_mcp_serve(
+                config,
+                upbit,
+                git_revision,
+                owner.handle(),
+                private_exchange,
+            ));
             finish_database(result, Some(owner))
         }
         Some("mcp-selfcheck") => {
@@ -1168,6 +1175,82 @@ struct McpServeConfig {
 }
 
 impl McpServeConfig {
+    /// Resolve credentials synchronously, before opening the DB or binding any
+    /// listener. A managed desktop launch opts out of all ambient CLI sources.
+    fn private_exchange(
+        &mut self,
+    ) -> Result<Option<(UpbitExchangeService, ExchangeControllers)>, LabError> {
+        let source = std::env::var_os("SKY_BACKCRAFT_UPBIT_SOURCE");
+        if self.desktop_access_token.is_none() {
+            if source.is_some() {
+                return Err(LabError::InvalidConfig(
+                    "desktop Upbit source requires desktop authentication".into(),
+                ));
+            }
+            if !self.trading_mcp {
+                return Ok(None);
+            }
+        }
+        let root = Some(self.data_root.as_path());
+        let exchange = match source.as_deref() {
+            Some(mode) if mode == "stdin" => {
+                let (ServerAuth::OAuth(oauth), Some(_)) = (&mut self.auth, self.desktop_port)
+                else {
+                    return Err(LabError::InvalidConfig(
+                        "desktop Upbit credentials require OAuth and a dedicated desktop port"
+                            .into(),
+                    ));
+                };
+                let (service, controllers, binding) = UpbitExchangeService::init_from_desktop_pipe(
+                    desktop_credential_pipe()?,
+                    self.live_order_control.then_some(self.live_policy),
+                )
+                .map_err(|error| {
+                    LabError::InvalidConfig(format!("initialize private Upbit service: {error}"))
+                })?;
+                oauth
+                    .bind_desktop_credentials(binding)
+                    .map_err(LabError::InvalidConfig)?;
+                return Ok(Some((service, controllers)));
+            }
+            Some(mode) if mode == "disabled" => {
+                if self.trading_mcp {
+                    return Err(LabError::InvalidConfig(
+                        "trading MCP requires registered Upbit credentials".into(),
+                    ));
+                }
+                Ok(if self.live_order_control {
+                    UpbitExchangeService::new_mock_with_policy_and_send_gate(self.live_policy)
+                } else {
+                    UpbitExchangeService::credential_free_mock()
+                })
+            }
+            Some(_) => {
+                return Err(LabError::InvalidConfig(
+                    "unknown desktop Upbit source".into(),
+                ));
+            }
+            None if self.live_order_control && self.trading_mcp => {
+                UpbitExchangeService::init_from_env_with_policy_and_send_gate(
+                    root,
+                    self.live_policy,
+                )
+            }
+            None if self.live_order_control => {
+                UpbitExchangeService::init_from_env_or_mock_with_policy_and_send_gate(
+                    root,
+                    self.live_policy,
+                )
+            }
+            None if self.trading_mcp => UpbitExchangeService::init_from_env_read_only(root),
+            None => UpbitExchangeService::init_from_env_or_mock(root),
+        }
+        .map_err(|error| {
+            LabError::InvalidConfig(format!("initialize private Upbit service: {error}"))
+        })?;
+        Ok(Some(exchange))
+    }
+
     fn parse(args: &[String]) -> Result<Self, LabError> {
         let bind_address: std::net::IpAddr = flag_value(args, "--bind")
             .unwrap_or_else(|| "127.0.0.1".into())
@@ -1207,8 +1290,7 @@ impl McpServeConfig {
         } else {
             backcraft_upbit::upbit::execution::LiveExecutionPolicy::Disabled
         };
-        let auth = server_auth_config(args)?;
-        let desktop_access_token = desktop_access_token_from_env()?;
+        let (auth, desktop_access_token) = startup_auth(args, bind_address, desktop_port)?;
         if desktop_port.is_some() && desktop_access_token.is_none() {
             return Err(LabError::InvalidConfig(
                 "--desktop-port requires SERVICE_DESKTOP_ACCESS_TOKEN in the environment".into(),
@@ -1276,6 +1358,97 @@ fn parse_allow_hosts(args: &[String]) -> Result<Vec<String>, LabError> {
         .collect()
 }
 
+/// Read the shared pipe directly. `StdinLock` would retain a copy in the
+/// global stdio buffer and could consume the following Upbit frame.
+fn desktop_credential_pipe() -> Result<std::fs::File, LabError> {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::FileTypeExt;
+
+    let fd = std::io::stdin()
+        .as_fd()
+        .try_clone_to_owned()
+        .map_err(|_| LabError::InvalidConfig("cannot open desktop credential pipe".into()))?;
+    let pipe = std::fs::File::from(fd);
+    if !pipe.metadata().is_ok_and(|meta| meta.file_type().is_fifo()) {
+        return Err(LabError::InvalidConfig(
+            "desktop credentials require a pipe".into(),
+        ));
+    }
+    Ok(pipe)
+}
+
+fn read_bootstrap_secret(pipe: &mut std::fs::File) -> Result<String, LabError> {
+    use std::io::Read as _;
+
+    // Transfer ownership of the allocation to the existing token owner.
+    let mut bytes = vec![0_u8; 64];
+    if pipe.read_exact(&mut bytes).is_err()
+        || !bytes
+            .iter()
+            .all(|&b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        bytes.fill(0);
+        std::hint::black_box(&bytes);
+        return Err(LabError::InvalidConfig(
+            "invalid desktop bootstrap secret".into(),
+        ));
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| LabError::InvalidConfig("invalid desktop bootstrap encoding".into()))
+}
+
+fn startup_auth(
+    args: &[String],
+    bind: std::net::IpAddr,
+    desktop_port: Option<u16>,
+) -> Result<(ServerAuth, Option<String>), LabError> {
+    use std::io::Read as _;
+
+    let Some(marker) = std::env::var_os("SKY_BACKCRAFT_DESKTOP_BOOTSTRAP") else {
+        let owner_code = if flag_flag(args, "--oauth") {
+            std::env::var("BACKCRAFT_OAUTH_OWNER_CODE").ok()
+        } else {
+            None
+        };
+        return Ok((
+            server_auth_config(args, owner_code)?,
+            desktop_access_token_from_env()?,
+        ));
+    };
+    if marker != "stdin-v1"
+        || !bind.is_loopback()
+        || desktop_port.is_none()
+        || flag_value(args, "--auth-token").is_some()
+        || std::env::var_os("SERVICE_DESKTOP_ACCESS_TOKEN").is_some()
+        || std::env::var_os("BACKCRAFT_OAUTH_OWNER_CODE").is_some()
+    {
+        return Err(LabError::InvalidConfig(
+            "invalid desktop bootstrap configuration".into(),
+        ));
+    }
+    let oauth = flag_flag(args, "--oauth");
+    let has_keys = match std::env::var("SKY_BACKCRAFT_UPBIT_SOURCE").as_deref() {
+        Ok("stdin") if oauth => true,
+        Ok("disabled") => false,
+        _ => {
+            return Err(LabError::InvalidConfig(
+                "invalid desktop bootstrap credential source".into(),
+            ));
+        }
+    };
+    let mut pipe = desktop_credential_pipe()?;
+    let desktop_token = read_bootstrap_secret(&mut pipe)?;
+    let owner_code = oauth
+        .then(|| read_bootstrap_secret(&mut pipe))
+        .transpose()?;
+    if !has_keys && !matches!(pipe.read(&mut [0]), Ok(0)) {
+        return Err(LabError::InvalidConfig(
+            "unexpected desktop bootstrap data".into(),
+        ));
+    }
+    Ok((server_auth_config(args, owner_code)?, Some(desktop_token)))
+}
+
 fn desktop_access_token_from_env() -> Result<Option<String>, LabError> {
     let Some(token) = std::env::var_os("SERVICE_DESKTOP_ACCESS_TOKEN") else {
         return Ok(None);
@@ -1296,7 +1469,7 @@ fn validate_desktop_access_token(token: &str) -> Result<(), LabError> {
     Ok(())
 }
 
-fn server_auth_config(args: &[String]) -> Result<ServerAuth, LabError> {
+fn server_auth_config(args: &[String], owner_code: Option<String>) -> Result<ServerAuth, LabError> {
     let public = flag_flag(args, "--public-no-auth");
     let oauth = flag_flag(args, "--oauth");
     let auth_token = flag_value(args, "--auth-token");
@@ -1328,7 +1501,7 @@ fn server_auth_config(args: &[String]) -> Result<ServerAuth, LabError> {
     let public_url = public_url.ok_or_else(|| {
         LabError::InvalidConfig("--oauth requires --public-url https://HOST".into())
     })?;
-    let owner_code = std::env::var("BACKCRAFT_OAUTH_OWNER_CODE").map_err(|_| {
+    let owner_code = owner_code.ok_or_else(|| {
         LabError::InvalidConfig(
             "--oauth requires BACKCRAFT_OAUTH_OWNER_CODE in the environment".into(),
         )
@@ -1798,6 +1971,7 @@ async fn run_mcp_serve(
     upbit: UpbitClient,
     git_revision: Option<String>,
     database: DatabaseHandle,
+    private_exchange: Option<(UpbitExchangeService, ExchangeControllers)>,
 ) -> Result<(), LabError> {
     use rmcp::transport::streamable_http_server::StreamableHttpServerConfig;
 
@@ -1811,7 +1985,7 @@ async fn run_mcp_serve(
         desktop_access_token,
         trading_mcp,
         live_order_control,
-        live_policy,
+        live_policy: _,
     } = server;
     let server_auth = match server_auth {
         ServerAuth::OAuth(oauth) => {
@@ -1875,27 +2049,7 @@ async fn run_mcp_serve(
         (public_exchange, &public_controllers),
         &approval_issuer,
     );
-    let desktop_upbit_exchange = if desktop_access_token.is_some() || trading_mcp {
-        // The exchange constructor builds the send gate and returns its only
-        // controller; start-up hands it to the control services below.
-        let (exchange, controllers) = if live_order_control {
-            if trading_mcp {
-                backcraft_upbit::upbit::UpbitExchangeService::init_from_env_with_policy_and_send_gate(
-                    Some(&data_root), live_policy,
-                )
-            } else {
-                backcraft_upbit::upbit::UpbitExchangeService::init_from_env_or_mock_with_policy_and_send_gate(
-                    Some(&data_root), live_policy,
-                )
-            }
-        } else if trading_mcp {
-            backcraft_upbit::upbit::UpbitExchangeService::init_from_env_read_only(Some(&data_root))
-        } else {
-            backcraft_upbit::upbit::UpbitExchangeService::init_from_env_or_mock(Some(&data_root))
-        }
-        .map_err(|error| {
-            LabError::InvalidConfig(format!("initialize private Upbit service: {error}"))
-        })?;
+    let desktop_upbit_exchange = if let Some((exchange, controllers)) = private_exchange {
         let controlled =
             ControlledExchange::new(&database, (exchange, &controllers), &approval_issuer);
         controlled
@@ -3996,23 +4150,30 @@ mod tests {
 
     #[test]
     fn server_auth_modes_reject_conflicts_before_runtime_effects() {
-        assert!(server_auth_config(&strings(&["--public-no-auth", "--oauth"])).is_err());
+        assert!(server_auth_config(&strings(&["--public-no-auth", "--oauth"]), None).is_err());
         assert!(
-            server_auth_config(&strings(&["--public-url", "https://skybackcraft.store"])).is_err()
-        );
-        assert!(
-            server_auth_config(&strings(&[
-                "--oauth",
-                "--public-url",
-                "https://skybackcraft.store",
-                "--allow-host",
-                "other.example",
-            ]))
+            server_auth_config(
+                &strings(&["--public-url", "https://skybackcraft.store"]),
+                None
+            )
             .is_err()
         );
-        assert!(server_auth_config(&strings(&["--auth-token", "too-short"])).is_err());
+        assert!(
+            server_auth_config(
+                &strings(&[
+                    "--oauth",
+                    "--public-url",
+                    "https://skybackcraft.store",
+                    "--allow-host",
+                    "other.example",
+                ]),
+                Some("synthetic-owner-code-123456".into())
+            )
+            .is_err()
+        );
+        assert!(server_auth_config(&strings(&["--auth-token", "too-short"]), None).is_err());
         assert!(matches!(
-            server_auth_config(&strings(&["--auth-token", "long-enough-secret"])),
+            server_auth_config(&strings(&["--auth-token", "long-enough-secret"]), None),
             Ok(ServerAuth::Bearer(_))
         ));
         assert!(
@@ -4163,6 +4324,260 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_bootstrap_child() -> Result<(), Box<dyn std::error::Error>> {
+        let Ok(case) = std::env::var("SKY_TEST_BOOTSTRAP") else {
+            return Ok(());
+        };
+        let mut args = strings(&["--data-root", "isolated"]);
+        if case != "merged" {
+            args.extend(strings(&["--desktop-port", "0"]));
+        }
+        if case == "network" {
+            args.extend(strings(&["--bind", "0.0.0.0", "--allow-network-bind"]));
+        }
+        if case == "public" {
+            args.push("--public-no-auth".into());
+        } else {
+            args.extend(strings(&[
+                "--oauth",
+                "--public-url",
+                "https://fixture.invalid",
+                "--allow-host",
+                "fixture.invalid",
+            ]));
+        }
+        let parsed = McpServeConfig::parse(&args);
+        if matches!(case.as_str(), "public" | "oauth" | "keys") {
+            let mut config = parsed?;
+            assert_eq!(config.desktop_access_token, Some("a".repeat(64)));
+            assert_eq!(
+                matches!(config.auth, ServerAuth::OAuth(_)),
+                case != "public"
+            );
+            let (service, _) = config
+                .private_exchange()?
+                .ok_or("missing desktop service")?;
+            assert_eq!(service.client().is_live(), case == "keys");
+        } else {
+            let Err(error) = parsed else {
+                return Err("invalid desktop bootstrap was accepted".into());
+            };
+            for secret in ["a".repeat(64), "b".repeat(64), "C".repeat(64)] {
+                assert!(!error.to_string().contains(&secret));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_bootstrap_consumes_only_the_expected_prefix_and_rejects_mixed_sources()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::Write as _;
+        use std::process::Command;
+
+        let root = TempRoot::new("desktop-bootstrap")?;
+        let marker = "SKY_BACKCRAFT_DESKTOP_BOOTSTRAP";
+        let source = "SKY_BACKCRAFT_UPBIT_SOURCE";
+        let token = "a".repeat(64);
+        let prefix = format!("{token}{}", "b".repeat(64));
+        for case in [
+            "public",
+            "oauth",
+            "keys",
+            "bad-token",
+            "bad-owner",
+            "short",
+            "trailing",
+            "marker",
+            "source",
+            "absent-source",
+            "merged",
+            "network",
+            "env-token",
+            "env-owner",
+            "file",
+        ] {
+            let mut command = Command::new(std::env::current_exe()?);
+            command
+                .args(["--exact", "tests::desktop_bootstrap_child", "--nocapture"])
+                .current_dir(&root.0)
+                .env_clear()
+                .env("SKY_TEST_BOOTSTRAP", case)
+                .env(marker, "stdin-v1")
+                .env(source, "disabled");
+            match case {
+                "marker" => command.env(marker, "bad"),
+                "source" => command.env(source, "unknown"),
+                "keys" => command.env(source, "stdin"),
+                "absent-source" => command.env_remove(source),
+                "env-token" => command.env("SERVICE_DESKTOP_ACCESS_TOKEN", &token),
+                "env-owner" => command.env("BACKCRAFT_OAUTH_OWNER_CODE", &token),
+                "file" => {
+                    let path = root.0.join("synthetic-prefix");
+                    std::fs::write(&path, &prefix)?;
+                    command.stdin(std::fs::File::open(path)?)
+                }
+                _ => &mut command,
+            };
+            let frame = match case {
+                "keys" => format!(
+                    "{prefix}{}\n{}\n{}\n",
+                    "d".repeat(32),
+                    "e".repeat(32),
+                    "f".repeat(64)
+                ),
+                "bad-token" => format!("{}{}", "C".repeat(64), "b".repeat(64)),
+                "bad-owner" => format!("{token}{}", "C".repeat(64)),
+                "short" => prefix[..127].to_owned(),
+                "trailing" => format!("{prefix}\n"),
+                "public" => token.clone(),
+                _ => prefix.clone(),
+            };
+            if case != "file" {
+                // No race with a child refusing malformed metadata before
+                // the parent writes its short synthetic frame.
+                let (reader, mut writer) = std::io::pipe()?;
+                writer.write_all(frame.as_bytes())?;
+                command.stdin(reader);
+            }
+            let output = command.output()?;
+            assert!(
+                output.status.success(),
+                "{case}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_upbit_source_child() -> Result<(), Box<dyn std::error::Error>> {
+        let Ok(case) = std::env::var("SKY_TEST_UPBIT_PIPE") else {
+            return Ok(());
+        };
+        let mut args = strings(&[
+            "--oauth",
+            "--public-url",
+            "https://fixture.invalid",
+            "--allow-host",
+            "fixture.invalid",
+        ]);
+        if case == "registered" {
+            // Both refusals happen before consuming the one-shot frame.
+            assert!(McpServeConfig::parse(&args)?.private_exchange().is_err());
+            assert!(
+                McpServeConfig::parse(&strings(&[
+                    "--desktop-port",
+                    "0",
+                    "--public-no-auth",
+                    "--data-root",
+                    "public",
+                ]))?
+                .private_exchange()
+                .is_err()
+            );
+        }
+        args.extend(strings(&["--desktop-port", "0"]));
+        if case != "read-only" {
+            args.push("--live-order-control".into());
+        }
+        let mut config = McpServeConfig::parse(&args)?;
+        match case.as_str() {
+            "registered" | "disabled" => {
+                let (service, controllers) = config.private_exchange()?.ok_or("desktop service")?;
+                assert_eq!(service.client().is_live(), case == "registered");
+                assert!(
+                    !controllers
+                        .send()
+                        .ok_or("send controller")?
+                        .gate()
+                        .is_enabled()
+                );
+                if case == "disabled" {
+                    args.push("--trading-mcp".into());
+                    assert!(McpServeConfig::parse(&args)?.private_exchange().is_err());
+                }
+            }
+            "read-only" => {
+                let (service, controllers) = config.private_exchange()?.ok_or("desktop service")?;
+                assert!(service.client().is_live());
+                assert!(!service.live_execution_policy().is_enabled());
+                assert!(controllers.send().is_none());
+            }
+            _ => {
+                let Err(error) = config.private_exchange() else {
+                    return Err("bad desktop input silently selected another source".into());
+                };
+                assert!(!error.to_string().contains("invalid-value"));
+                let expected = if case == "malformed" {
+                    "invalid desktop Upbit credential payload"
+                } else {
+                    "unknown desktop Upbit source"
+                };
+                assert!(error.to_string().contains(expected));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_upbit_source_preempts_environment_and_never_downgrades_bad_input()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::Write as _;
+        let temporary = TempRoot::new("desktop-credentials")?;
+        std::fs::write(temporary.0.join(".env"), b"not credentials")?;
+        for (case, mode) in [
+            ("registered", "stdin"),
+            ("read-only", "stdin"),
+            ("malformed", "stdin"),
+            ("disabled", "disabled"),
+            ("unknown", "invalid-value"),
+        ] {
+            let mut child = std::process::Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "tests::desktop_upbit_source_child",
+                    "--nocapture",
+                ])
+                .current_dir(&temporary.0)
+                .env_clear()
+                .env("SKY_TEST_UPBIT_PIPE", case)
+                .env("SKY_BACKCRAFT_UPBIT_SOURCE", mode)
+                .env("SERVICE_DESKTOP_ACCESS_TOKEN", "a".repeat(64))
+                .env("BACKCRAFT_OAUTH_OWNER_CODE", "synthetic-owner-code-123456")
+                // A partial legacy pair would force normal CLI discovery to fail.
+                .env("SERVICE_UPBIT_PRIVATE_ACCESS_KEY", "synthetic-partial")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()?;
+            if mode == "stdin" {
+                let mut pipe = child.stdin.take().ok_or("missing pipe")?;
+                if case == "malformed" {
+                    pipe.write_all(b"invalid-value\n")?;
+                } else {
+                    writeln!(
+                        pipe,
+                        "{}\n{}\n{}",
+                        "a".repeat(32),
+                        "b".repeat(32),
+                        "c".repeat(64)
+                    )?;
+                }
+            }
+            let output = child.wait_with_output()?;
+            assert!(
+                output.status.success(),
+                "{case}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        }
         Ok(())
     }
 

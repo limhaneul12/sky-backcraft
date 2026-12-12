@@ -787,6 +787,133 @@ fn a_window_requires_a_hard_stop() -> TestResult {
 }
 
 #[test]
+fn set_window_committed_after_the_last_bar_wins_over_a_stale_auto_stop() -> TestResult {
+    let desk = Desk::open_windowed(
+        "window-extended-before-stop",
+        policy(Some(0.005)),
+        risk(100_000, 3_600)?,
+        12,
+        (None, Some(1)),
+    )?;
+    let mut bars = vec![flat(desk.slot(0), 10_000), flat(desk.slot(1), 10_000)];
+    desk.serve(&bars);
+    // Split the coordinator tick at the auto-stop boundary. Its snapshot
+    // really is flat and caught up to the old deadline.
+    let stale = desk.runtime.block_on(async {
+        let mut record = desk
+            .service
+            .load_runtime_record(&desk.session_id, UtcTimestamp::now())
+            .await?;
+        desk.service
+            .process_next_decision_batch(&mut record, false)
+            .await?;
+        desk.service
+            .load_runtime_record(&desk.session_id, UtcTimestamp::now())
+            .await
+    })?;
+    assert_eq!(stale.view.state, AutomationSessionState::Running);
+    assert_eq!(stale.view.active_until, Some(ts(desk.slot(1) + 60)));
+    assert_eq!(stale.view.last_finalized_candle_at, stale.view.active_until);
+    assert_eq!(desk.btc()?, Decimal::ZERO);
+    let until = ts(UtcTimestamp::now().0.timestamp() + 3_600);
+    let extended = desk.write(AutomationSessionWrite::SetWindow {
+        request_id: RequestId::new("extend-before-auto-stop")?,
+        session_id: desk.session_id.clone(),
+        expected_sequence: stale.view.sequence,
+        active_from: None,
+        active_until: Some(until),
+    })?;
+    desk.runtime
+        .block_on(desk.service.stop_flat_session_past_window(&stale))?;
+    let current = desk.session()?;
+    assert_eq!(current.state, AutomationSessionState::Running);
+    assert_eq!(current.active_until, Some(until));
+    assert_eq!(current.sequence, extended.sequence);
+
+    bars.push(flat(desk.slot(2), 10_000));
+    desk.serve(&bars);
+    desk.settle()?;
+    assert_eq!(desk.btc()?, Decimal::from(5));
+    desk.finish()
+}
+
+#[test]
+fn an_expired_pending_set_window_is_rejected_without_blocking_restart() -> TestResult {
+    use crate::contracts::AutomationRequestReadbackState;
+    use crate::jobs::JobRuntime;
+
+    let mut desk = Desk::open(
+        "window-expired-on-restart",
+        policy(None),
+        risk(100_000, 3_600)?,
+    )?;
+    let initial = desk.session()?;
+    let window_id = RequestId::new("window-expires-while-down")?;
+    let pause_id = RequestId::new("pause-after-pending-window")?;
+    let window = AutomationSessionWrite::SetWindow {
+        request_id: window_id.clone(),
+        session_id: desk.session_id.clone(),
+        expected_sequence: initial.sequence,
+        active_from: None,
+        active_until: Some(ts(desk.slot(5))),
+    };
+    let pause = AutomationSessionWrite::Pause {
+        request_id: pause_id.clone(),
+        session_id: desk.session_id.clone(),
+        expected_sequence: initial.sequence,
+    };
+    // Both requests reached durable admission, but the process was lost
+    // before either CAS. Only the window has lapsed by the next startup.
+    let admitted = ts(desk.slot(3));
+    let later = ts(desk.slot(4));
+    desk.runtime.block_on(
+        desk.database
+            .call("test_pending_window_and_pause", move |store| {
+                store.automation_begin_request(&window, None, admitted)?;
+                store.automation_begin_request(&pause, None, later)?;
+                Ok(())
+            }),
+    )?;
+    desk.owner
+        .take()
+        .ok_or("fixture database owner")?
+        .shutdown()?;
+    let reopened = DatabaseOwner::open(desk.root.clone())?;
+    desk.database = reopened.handle();
+    desk.owner = Some(reopened);
+    desk.runtime.block_on(async {
+        let started = JobRuntime::start(
+            desk.database.clone(),
+            desk.service.inner.upbit.clone(),
+            desk.root.clone(),
+            None,
+        )
+        .await?;
+        let rejected = started
+            .service()
+            .read_automation_request(&window_id)
+            .await?;
+        let applied = started.service().read_automation_request(&pause_id).await?;
+        started.shutdown().await?;
+        assert_eq!(rejected.state, AutomationRequestReadbackState::Rejected);
+        assert!(
+            rejected
+                .reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("active_until must be in the future"))
+        );
+        assert_eq!(applied.state, AutomationRequestReadbackState::Applied);
+        TestResult::Ok(())
+    })?;
+    let current = desk.session()?;
+    assert_eq!(current.state, AutomationSessionState::Paused);
+    assert_eq!(current.active_until, None);
+    assert_eq!(current.sequence, initial.sequence + 1);
+    assert!(desk.intents()?.is_empty());
+    desk.finish()
+}
+
+#[test]
 fn a_flat_session_past_its_window_is_stopped() -> TestResult {
     // The window ends at slot 1's close, the first post-start decision.
     let desk = Desk::open_windowed(
@@ -1124,20 +1251,8 @@ fn an_unconfirmed_absence_wait_is_recorded_once_while_within_the_bound() -> Test
 
 #[test]
 fn downtime_longer_than_one_feed_page_enters_recovery_naming_the_backlog() -> TestResult {
-    let desk = Desk::open_with_history("backlog", policy(None), risk(100_000, 3_600)?, 205)?;
-    desk.serve(&[flat(desk.slot(0), 10_000), flat(desk.slot(1), 10_000)]);
-    desk.settle()?;
-    assert_eq!(
-        desk.session()?.last_finalized_candle_at,
-        Some(ts(desk.slot(1) + 60))
-    );
-    // More than 199 minutes later the newest bounded page holds only real
-    // candles after the cursor; nothing says any candle is missing.
-    let page: Vec<Bar> = (3..202)
-        .map(|index| flat(desk.slot(index), 10_000))
-        .collect();
-    desk.serve(&page);
-    desk.settle()?;
+    let desk = desk_before_long_downtime("backlog")?;
+    serve_unreachable_cursor(&desk)?;
     let view = desk.session()?;
     assert_eq!(
         view.state,
@@ -1149,6 +1264,105 @@ fn downtime_longer_than_one_feed_page_enters_recovery_naming_the_backlog() -> Te
         Some("CANDLE_BACKLOG_EXCEEDS_FEED_PAGE")
     );
     assert_eq!(view.last_finalized_candle_at, Some(ts(desk.slot(1) + 60)));
+    desk.finish()
+}
+
+fn desk_before_long_downtime(label: &str) -> Result<Desk, Box<dyn std::error::Error>> {
+    let desk = Desk::open_with_history(label, policy(None), risk(100_000, 3_600)?, 205)?;
+    desk.serve(&[flat(desk.slot(0), 10_000), flat(desk.slot(1), 10_000)]);
+    desk.settle()?;
+    assert_eq!(
+        desk.session()?.last_finalized_candle_at,
+        Some(ts(desk.slot(1) + 60))
+    );
+    Ok(desk)
+}
+
+fn serve_unreachable_cursor(desk: &Desk) -> TestResult {
+    let before = desk.intents()?;
+    // More than 199 minutes later the newest bounded page holds only real
+    // candles after the cursor; nothing says any candle is missing.
+    let page: Vec<Bar> = (3..202)
+        .map(|index| flat(desk.slot(index), 10_000))
+        .collect();
+    desk.serve(&page);
+    desk.settle()?;
+    assert_eq!(desk.intents()?, before);
+    assert_eq!(desk.btc()?, Decimal::ZERO);
+    Ok(())
+}
+
+#[test]
+fn a_paused_session_cannot_resume_across_a_backlog_larger_than_one_page() -> TestResult {
+    let desk = desk_before_long_downtime("paused-backlog")?;
+    desk.write(AutomationSessionWrite::Pause {
+        request_id: RequestId::new("pause-before-backlog")?,
+        session_id: desk.session_id.clone(),
+        expected_sequence: desk.session()?.sequence,
+    })?;
+    serve_unreachable_cursor(&desk)?;
+    let view = desk.session()?;
+    assert_eq!(
+        view.state,
+        AutomationSessionState::NeedsReconciliation,
+        "{view:?}"
+    );
+    assert_eq!(
+        view.recovery_reason.as_deref(),
+        Some("CANDLE_BACKLOG_EXCEEDS_FEED_PAGE")
+    );
+    assert_eq!(view.last_finalized_candle_at, Some(ts(desk.slot(1) + 60)));
+    let resume = desk.write(AutomationSessionWrite::Resume {
+        request_id: RequestId::new("resume-over-backlog")?,
+        session_id: desk.session_id.clone(),
+        expected_sequence: view.sequence,
+    });
+    assert!(matches!(resume, Err(LabError::Conflict(_))), "{resume:?}");
+    assert_eq!(
+        desk.session()?.state,
+        AutomationSessionState::NeedsReconciliation
+    );
+    desk.finish()
+}
+
+#[test]
+fn a_backlog_under_an_account_flow_fence_is_reported_once_without_replacing_the_fence() -> TestResult
+{
+    let desk = desk_before_long_downtime("flow-backlog")?;
+    // Seed the durable fence directly. This test exercises candle recovery
+    // while an account discrepancy is outstanding, not its detection.
+    let session = desk.session()?;
+    desk.runtime.block_on(
+        desk.database
+            .call("test_seed_account_flow_fence", move |store| {
+                store.automation_hold_source_gap(
+                    &session.session_id,
+                    session.sequence,
+                    super::ACCOUNT_FLOW_FENCE_REASON,
+                    UtcTimestamp::now(),
+                )
+            }),
+    )?;
+    serve_unreachable_cursor(&desk)?;
+    let view = desk.session()?;
+    assert_eq!(view.state, AutomationSessionState::NeedsReconciliation);
+    assert_eq!(
+        view.recovery_reason.as_deref(),
+        Some(super::ACCOUNT_FLOW_FENCE_REASON)
+    );
+    assert_eq!(view.last_finalized_candle_at, Some(ts(desk.slot(1) + 60)));
+    let (_, blocked) = desk.checkpoint_and_events("RECOVERY_BLOCKED")?;
+    assert_eq!(
+        blocked.len(),
+        1,
+        "one event across three passes: {blocked:?}"
+    );
+    assert_eq!(blocked[0]["reason"], "CANDLE_BACKLOG_EXCEEDS_FEED_PAGE");
+    assert_eq!(blocked[0]["stage"], "FEED_GAP_DURING_ACCOUNT_FLOW_FENCE");
+    assert_eq!(
+        blocked[0]["blocked_candle_open_utc"],
+        ts(desk.slot(3)).to_rfc3339()
+    );
     desk.finish()
 }
 

@@ -55,10 +55,14 @@ export interface RuntimeStatusDto {
   desktopPort?: number | null;
   /** Absolute `--data-root` the host passes to the backend for the current auth mode (derived, not persisted). */
   dataRoot?: string | null;
+  /** Chosen parent directory. Null means the default, omission means this host lacks the picker. */
+  dataRootBase?: string | null;
   pid?: number | null;
   tunnelRunning: boolean;
   externalTunnelDetected?: boolean;
   upbitCredentialsConfigured?: boolean;
+  /** Local Keychain metadata only. Exchange read mode is reported separately by trading_control. */
+  upbitCredentialState?: 'missing' | 'stored' | 'unavailable';
   oauthOwnerCodeAvailable: boolean;
   lastError?: string | null;
 }
@@ -147,6 +151,8 @@ export interface RealtimeSubscriptionReadiness {
 
 export interface RealtimeFeedStatus {
   state: RealtimeConnectionState;
+  /** Current sanitized failure category. Never display unknown codes or infer a cause from history. */
+  failure_code?: string | null;
   connection_count: number;
   subscription_count: number;
   last_received_at_utc: UtcTimestamp | null;

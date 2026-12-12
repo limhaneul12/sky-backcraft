@@ -2,6 +2,8 @@
 
 mod commands;
 mod config;
+mod credentials;
+mod data_root;
 mod error;
 mod log_writer;
 mod runtime;
@@ -53,6 +55,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::get_desktop_bootstrap,
             commands::get_runtime_status,
+            commands::manage_upbit_credentials,
+            commands::manage_data_root,
             commands::update_runtime_config,
             commands::control_runtime,
             commands::copy_oauth_owner_code,
