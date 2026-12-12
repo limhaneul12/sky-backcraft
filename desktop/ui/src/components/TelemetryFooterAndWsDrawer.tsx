@@ -1,8 +1,9 @@
-import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useEffect, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { QueryState } from './ui/QueryState';
 import { ChevronDown, ChevronUp, RefreshCw, Wifi } from 'lucide-react';
-import type { RealtimeFeedStatus } from '@/lib/contracts';
+import { McpToolError } from '@/lib/api';
+import type { RealtimeFeedStatus, RealtimeStatus } from '@/lib/contracts';
 import {
   accountFeedView,
   feedStateGlyph,
@@ -55,6 +56,11 @@ function FeedKpiCard({
           {feedStateLabel(state, kind, feed?.failure_code)}
         </StatusBadge>
       </div>
+      {kind === 'market' && state === 'IDLE' && feed?.subscription_count === 0 ? (
+        <p className="text-caption text-[var(--muted-foreground)]">
+          구독 중인 시세가 없어 정상 대기 중입니다. 모의투자나 실투자 세션이 시세를 요청하면 자동으로 연결됩니다.
+        </p>
+      ) : null}
       <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-caption">
         <FeedRow label="누적 이벤트" value={feed?.received_event_count !== undefined ? feed.received_event_count.toLocaleString() : '—'} />
         <FeedRow label="최근 60초" value={feed?.events_last_60s !== undefined ? `${feed.events_last_60s}건` : '—'} />
@@ -155,7 +161,18 @@ export function TelemetryFooterAndWsDrawer() {
   } = useWorkbench();
   const control = useControlSnapshot();
 
-  const [restartingPrivate, setRestartingPrivate] = useState(false);
+  const queryClient = useQueryClient();
+  const restartRef = useRef<AbortController | null>(null);
+  const [restartProgress, setRestartProgress] = useState<string | null>(null);
+  const restartingPrivate = restartProgress !== null;
+
+  useEffect(() => {
+    setRestartProgress(null);
+    return () => {
+      restartRef.current?.abort();
+      restartRef.current = null;
+    };
+  }, [client, authExpired]);
 
   const pollRealtimeQuery = useQuery({
     queryKey: ['realtime-status', client?.getBaseUrl()],
@@ -183,9 +200,11 @@ export function TelemetryFooterAndWsDrawer() {
 
   const polled = pollRealtimeQuery.data ?? null;
   const status =
-    polled && (!realtimeStatus || polled.observed_at_utc > realtimeStatus.observed_at_utc)
+    polled && (!realtimeStatus || Date.parse(polled.observed_at_utc) > Date.parse(realtimeStatus.observed_at_utc))
       ? polled
       : realtimeStatus;
+  const latestStatus = useRef(status);
+  useEffect(() => { latestStatus.current = status; }, [status]);
   const market = status?.market ?? null;
   const priv = status?.private ?? null;
 
@@ -213,19 +232,82 @@ export function TelemetryFooterAndWsDrawer() {
   const account = accountFeedView(priv?.state, priv?.failure_code);
 
   const handleRestartPrivate = async () => {
-    if (!client) return;
-    setRestartingPrivate(true);
+    if (!client || authExpired || restartRef.current) return;
+    const controller = new AbortController();
+    restartRef.current = controller;
+    const { signal } = controller;
+    setRestartProgress('계좌 연결 재시작을 요청하고 있습니다.');
+    const finish = (message: string, tone: 'warn' | 'err' | 'ok') => {
+      if (signal.aborted) return;
+      controller.abort();
+      restartRef.current = null;
+      setRestartProgress(null);
+      pushToast(message, tone);
+    };
+    const timeout = window.setTimeout(() => {
+      finish('계좌 연결 재시작 결과를 확인하지 못했습니다. 즉시 갱신으로 상태를 확인하세요.', 'warn');
+    }, 15_000);
+    let nextRead: number | undefined;
+    signal.addEventListener('abort', () => {
+      window.clearTimeout(timeout);
+      window.clearTimeout(nextRead);
+    }, { once: true });
+
+    // Acknowledgement means a new generation has started, not that it is ready.
+    // Only poll the read endpoint while it is still connecting. Never replay the command.
+    const verify = async () => {
+      try {
+        const fresh = await client.realtimeStatus(signal);
+        if (signal.aborted) return;
+        const observed = Date.parse(fresh.observed_at_utc);
+        const latest = latestStatus.current;
+        if (
+          Number.isFinite(observed) &&
+          (!status || observed > Date.parse(status.observed_at_utc)) &&
+          (!latest || observed >= Date.parse(latest.observed_at_utc))
+        ) {
+          const displayed = queryClient.setQueryData<RealtimeStatus>(['realtime-status', client.getBaseUrl()], (old) =>
+            old && Date.parse(old.observed_at_utc) > observed ? old : fresh,
+          );
+          if (displayed && Date.parse(displayed.observed_at_utc) > observed) {
+            nextRead = window.setTimeout(() => void verify(), 1_000);
+            return;
+          }
+          const current = fresh.private;
+          if (current.state === 'READY') {
+            finish('계좌 연결이 정상입니다.', 'ok');
+            return;
+          }
+          if (current.state === 'ERROR') {
+            finish(accountFeedView(current.state, current.failure_code).hint ? '업비트 계좌 인증에 실패했습니다.' : '계좌 연결에 실패했습니다.', 'err');
+            return;
+          }
+          if (current.state !== 'CONNECTING' && current.state !== 'RECOVERING') {
+            finish('계좌 연결이 준비되지 않았습니다. 연결 상태를 확인하세요.', 'warn');
+            return;
+          }
+          setRestartProgress('재시작 요청 접수 · 계좌 연결을 확인하고 있습니다.');
+        }
+        nextRead = window.setTimeout(() => void verify(), 1_000);
+      } catch {
+        finish('재시작 요청은 접수됐지만 계좌 연결 상태를 확인하지 못했습니다.', 'warn');
+      }
+    };
     try {
-      await client.realtimePrivateRestart();
-      pushToast('계좌 WebSocket 재시작을 요청했습니다.', 'ok');
-      void pollRealtimeQuery.refetch();
+      const receipt = await client.realtimePrivateRestart(signal);
+      if (signal.aborted) return;
+      if (receipt?.accepted !== true) {
+        finish(receipt?.accepted === false ? '계좌 연결 재시작이 거절됐습니다.' : '계좌 연결 재시작 접수 여부를 확인하지 못했습니다.', 'err');
+        return;
+      }
+      setRestartProgress('재시작 요청 접수 · 계좌 연결 상태 조회 중');
+      await verify();
     } catch (err) {
-      pushToast(
-        err instanceof Error ? err.message : '계좌 WebSocket 재시작에 실패했습니다.',
-        'err',
-      );
-    } finally {
-      setRestartingPrivate(false);
+      if (err instanceof McpToolError && err.code === 'TOOL_ERROR') {
+        finish('계좌 연결 재시작이 거절됐습니다. 계좌 설정과 서버 상태를 확인하세요.', 'err');
+      } else {
+        finish('계좌 연결 재시작 접수 여부를 확인하지 못했습니다. 즉시 갱신으로 상태를 확인하세요.', 'warn');
+      }
     }
   };
 
@@ -256,11 +338,8 @@ export function TelemetryFooterAndWsDrawer() {
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                disabled={!client}
-                onClick={() => {
-                  void pollRealtimeQuery.refetch();
-                  pushToast('연결 상태를 즉시 새로고침했습니다.', 'info');
-                }}
+                disabled={!client || authExpired || restartingPrivate || pollRealtimeQuery.isFetching}
+                onClick={() => void pollRealtimeQuery.refetch()}
                 className={drawerButton}
               >
                 <RefreshCw className="w-3 h-3" strokeWidth={1.6} />
@@ -268,7 +347,7 @@ export function TelemetryFooterAndWsDrawer() {
               </button>
               <button
                 type="button"
-                disabled={!client || restartingPrivate}
+                disabled={!client || authExpired || restartingPrivate || priv?.state === 'UNAVAILABLE'}
                 onClick={() => void handleRestartPrivate()}
                 className={drawerButton}
               >
@@ -289,7 +368,9 @@ export function TelemetryFooterAndWsDrawer() {
             </div>
           </div>
 
-          {account.hint ? (
+          {restartProgress ? (
+            <p role="status" className="shrink-0 px-4 py-2 text-caption text-[var(--primary)]">{restartProgress}</p>
+          ) : account.hint ? (
             <p role="status" className="shrink-0 px-4 py-2 text-caption bg-[var(--err-tint)] text-[var(--error-text)]">
               {account.hint}
             </p>

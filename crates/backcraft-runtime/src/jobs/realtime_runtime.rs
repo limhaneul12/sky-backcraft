@@ -491,9 +491,7 @@ fn private_status(client: &UpbitPrivateClient) -> RealtimeFeedStatus {
     };
     RealtimeFeedStatus {
         state,
-        failure_code: health
-            .authentication_failed()
-            .then_some(crate::contracts::RealtimeFeedFailureCode::Authentication),
+        failure_code: health.authentication_failure_code(),
         connection_count: health.connection_count,
         subscription_count: health.subscription_count,
         last_received_at_utc: health.last_received_at_utc,
@@ -547,6 +545,21 @@ fn private_status_only_reports_an_active_authentication_failure()
     assert_eq!(other.state, RealtimeConnectionState::Error);
     assert!(other.failure_code.is_none());
     assert!(!same_feed_health(&failed, &other));
+    let retry = fence.prepare_manual_restart()?;
+    assert!(fence.mark_owner_failure(
+        retry,
+        PrivateRealtimeFailure::AuthorizationRejected(
+            crate::contracts::RealtimeFeedFailureCode::AuthenticationIp,
+        )
+    ));
+    let denied = private_status(&client);
+    assert_eq!(
+        serde_json::to_value(&denied)?["failure_code"],
+        "AUTHENTICATION_IP"
+    );
+    assert!(!same_feed_health(&failed, &denied));
+    fence.prepare_manual_restart()?;
+    assert!(private_status(&client).failure_code.is_none());
     Ok(())
 }
 

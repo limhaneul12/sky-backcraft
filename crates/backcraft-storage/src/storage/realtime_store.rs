@@ -18,6 +18,13 @@ const MAX_ACTIVE_SESSION_SCAN: i64 = 1024;
 const MAX_PRIVATE_STREAM_PAYLOAD_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PRIVATE_PAYLOAD_NODES: usize = 50_000;
 
+// The subscription union and recovery boundary must agree. A paused LIVE
+// session still consumes HOLD bars in the states allowed by
+// records_candles_while_fenced. Historical paused MOCK rows stay inactive.
+const AUTOMATION_FEED_CONSUMER: &str = "(state IN ('RUNNING','NEEDS_RECONCILIATION') \
+    OR (mode='LIVE' AND state='PAUSED' AND (recovery_reason IS NULL \
+        OR recovery_reason='PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK')))";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActiveFeedConsumerBoundary {
     /// No active paper or automation session subscribes to this key.
@@ -79,10 +86,10 @@ impl Store {
         }
         let mut statement = self
             .connection
-            .prepare(
+            .prepare(&format!(
                 "SELECT market,decision_interval,frozen_policy_json FROM automation_sessions \
-             WHERE state IN ('RUNNING','NEEDS_RECONCILIATION') ORDER BY session_id LIMIT ?1",
-            )
+                 WHERE {AUTOMATION_FEED_CONSUMER} ORDER BY session_id LIMIT ?1"
+            ))
             .map_err(sql_error)?;
         let rows = statement
             .query_map([MAX_ACTIVE_SESSION_SCAN + 1], |row| {
@@ -207,11 +214,10 @@ impl Store {
     ) -> Result<bool, LabError> {
         let mut statement = self
             .connection
-            .prepare(
+            .prepare(&format!(
                 "SELECT decision_interval,frozen_policy_json FROM automation_sessions \
-                 WHERE state IN ('RUNNING','NEEDS_RECONCILIATION') AND market=?1 \
-                 ORDER BY session_id LIMIT ?2",
-            )
+                 WHERE {AUTOMATION_FEED_CONSUMER} AND market=?1 ORDER BY session_id LIMIT ?2"
+            ))
             .map_err(sql_error)?;
         let rows = statement
             .query_map(params![market.code(), MAX_ACTIVE_SESSION_SCAN + 1], |row| {

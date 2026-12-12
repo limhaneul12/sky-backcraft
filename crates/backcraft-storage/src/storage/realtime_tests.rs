@@ -927,28 +927,17 @@ fn inactive_paper_sessions_ignore_hidden_corruption() {
     assert_eq!(realtime_input_state_digest(&store), state_before);
 }
 
-#[test]
-fn active_mtf_automation_contributes_decision_and_source_intervals_in_order() {
-    use backcraft_contracts::{AutomationRiskPolicy, AutomationSessionState};
-
-    let root = TempRoot::new("feed-mtf-automation-requirements");
-    let mut store = Store::open(&root.0).expect("open isolated automation database");
-    let at = realtime_fixture_time("2025-01-01T00:01:00Z");
-    let policy = write_feed_observer_policy(
-        &mut store,
-        "feed-mtf-automation-policy",
-        "feed_mtf_automation_fixture",
-        Some(CandleInterval::M5),
-        None,
-        realtime_fixture_time("2025-01-01T00:00:00Z"),
-    );
-    let start = AutomationSessionWrite::Start {
+fn automation_observer_start(
+    policy: &FrozenPolicyRevision,
+    mode: AutomationSessionMode,
+) -> AutomationSessionWrite {
+    AutomationSessionWrite::Start {
         request_id: RequestId::new("feed-mtf-automation-start").expect("automation request"),
         policy_ref: policy.reference.clone(),
         market: MarketId::parse_upbit("KRW-BTC").expect("BTC market"),
         decision_interval: CandleInterval::M1,
-        mode: AutomationSessionMode::Mock,
-        risk: AutomationRiskPolicy {
+        mode,
+        risk: backcraft_contracts::AutomationRiskPolicy {
             max_order_notional_krw: QuoteAmount::new(Decimal::from(100_000)).expect("order limit"),
             max_daily_notional_krw: QuoteAmount::new(Decimal::from(1_000_000))
                 .expect("daily limit"),
@@ -965,7 +954,117 @@ fn active_mtf_automation_contributes_decision_and_source_intervals_in_order() {
         },
         active_from: None,
         active_until: None,
-    };
+    }
+}
+
+#[test]
+fn sole_paused_live_session_keeps_its_feed_until_stopped() -> Result<(), LabError> {
+    use backcraft_contracts::AutomationSessionState;
+    use backcraft_upbit::upbit::control::{ControlDecisionContext, TradingControlAction};
+    use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
+
+    let root = TempRoot::new("feed-paused-automation");
+    let mut store = Store::open(&root.0)?;
+    let at = realtime_fixture_time("2025-01-01T00:01:00Z");
+    let btc = MarketId::parse_upbit("KRW-BTC")?;
+    let policy = write_feed_observer_policy(
+        &mut store,
+        "feed-paused-policy",
+        "feed_paused_fixture",
+        Some(CandleInterval::D1),
+        None,
+        at,
+    );
+    // Storage only. No venue, network client, or runtime order gate.
+    store.apply_trading_control(
+        TradingControlAction::Start,
+        "feed-synthetic-control",
+        0,
+        ControlDecisionContext {
+            live_trading_enabled: true,
+            approval_valid: true,
+        },
+        &at.to_rfc3339(),
+    )?;
+    let started = store
+        .automation_write_with_policy(
+            &automation_observer_start(&policy, AutomationSessionMode::Live),
+            Some(policy),
+            Some(format!("live:upbit:{}", "a".repeat(64))),
+            at,
+            LiveExecutionPolicy::OperatorEnabled,
+        )?
+        .session;
+    assert_eq!(started.state, AutomationSessionState::Running);
+    let paused = store
+        .automation_write(
+            &AutomationSessionWrite::Pause {
+                request_id: RequestId::new("pause-only-consumer")?,
+                session_id: started.session_id,
+                expected_sequence: started.sequence,
+            },
+            None,
+            None,
+            at,
+        )?
+        .session;
+    assert_eq!(paused.state, AutomationSessionState::Paused);
+    let before = realtime_input_state_digest(&store);
+    let intervals = [CandleInterval::M1, CandleInterval::D1];
+    assert_eq!(
+        store.active_realtime_market_requirements()?,
+        intervals
+            .map(|interval| (btc.clone(), interval))
+            .into_iter()
+            .collect()
+    );
+    for interval in intervals {
+        assert_eq!(
+            store.active_feed_consumer_boundary(&btc, interval)?,
+            crate::storage::ActiveFeedConsumerBoundary::UnbootstrappedConsumers
+        );
+    }
+    assert_eq!(realtime_input_state_digest(&store), before);
+    let current = store.automation_get_session(&paused.session_id, at)?;
+    assert_eq!(current.state, AutomationSessionState::Paused);
+    assert_eq!(current.unresolved_order_count, 0);
+    assert_eq!(current.fill_count, 0);
+    store.automation_write(
+        &AutomationSessionWrite::Stop {
+            request_id: RequestId::new("stop-only-consumer")?,
+            session_id: paused.session_id,
+            expected_sequence: paused.sequence,
+        },
+        None,
+        None,
+        at,
+    )?;
+    assert!(store.active_realtime_market_requirements()?.is_empty());
+    for interval in intervals {
+        assert_eq!(
+            store.active_feed_consumer_boundary(&btc, interval)?,
+            crate::storage::ActiveFeedConsumerBoundary::NoActiveConsumers
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn active_mtf_automation_contributes_decision_and_source_intervals_in_order() {
+    use backcraft_contracts::AutomationSessionState;
+
+    let root = TempRoot::new("feed-mtf-automation-requirements");
+    let mut store = Store::open(&root.0).expect("open isolated automation database");
+    let at = realtime_fixture_time("2025-01-01T00:01:00Z");
+    let policy = write_feed_observer_policy(
+        &mut store,
+        "feed-mtf-automation-policy",
+        "feed_mtf_automation_fixture",
+        Some(CandleInterval::M5),
+        None,
+        realtime_fixture_time("2025-01-01T00:00:00Z"),
+    );
+    let start = automation_observer_start(&policy, AutomationSessionMode::Mock);
     let response = store
         .automation_write(&start, Some(policy), Some("mock:upbit-default".into()), at)
         .expect("start synthetic MOCK automation only in the isolated database");

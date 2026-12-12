@@ -13,8 +13,25 @@ export interface ConnectionView {
   label: string;
 }
 
-function isAccountAuthFailure(state: RealtimeConnectionState | undefined, code?: string | null) {
-  return state === 'ERROR' && code === 'AUTHENTICATION';
+/** Only server-classified, current failures. The same signal may originate in REST or WebSocket. */
+function accountAuthHint(state: RealtimeConnectionState | undefined, code?: string | null) {
+  if (state !== 'ERROR') return undefined;
+  switch (code) {
+    case 'AUTHENTICATION_IP':
+      return '업비트가 접속 IP를 허용하지 않았습니다. 업비트 Open API에서 이 Mac의 현재 공인 IP를 허용한 뒤 ‘계좌 연결 재시작’을 누르세요.';
+    case 'AUTHENTICATION_SCOPE':
+      return '업비트 API 키의 권한이 부족합니다. 계좌와 주문 조회 권한을 확인한 뒤 ‘계좌 연결 재시작’을 누르세요.';
+    case 'AUTHENTICATION_KEY':
+      return '업비트가 API 키 또는 서명을 확인하지 못했습니다. Access Key와 Secret Key가 한 쌍인지 확인하고, 교체가 필요하면 서버를 중지한 뒤 ‘서버 · 시스템’에서 변경하세요.';
+    case 'AUTHENTICATION_EXPIRED':
+      return '업비트 API 키가 만료됐습니다. 새 키를 발급한 뒤 서버를 중지하고 ‘서버 · 시스템’에서 교체하세요.';
+    case 'AUTHENTICATION_TOKEN':
+      return '업비트가 요청 인증을 거부했습니다. ‘계좌 연결 재시작’ 후에도 반복되면 API 키와 앱의 서명 처리를 확인하세요.';
+    case 'AUTHENTICATION':
+      return '업비트 계좌 인증에 실패했습니다. Access Key와 Secret Key가 한 쌍인지, 허용 IP와 조회 권한이 맞는지 확인하세요. 허용 IP를 변경했다면 ‘계좌 연결 재시작’을 누르세요.';
+    default:
+      return undefined;
+  }
 }
 
 /** Combined chip: the backend event stream first, then whether Upbit is reachable. */
@@ -28,7 +45,7 @@ export function realtimeChip(input: {
   if (!input.hasClient) return { glyph: 'off', label: '서버 미연결' };
   switch (input.streamHealth) {
     case 'OPEN':
-      if (isAccountAuthFailure(input.status?.private.state, input.status?.private.failure_code)) {
+      if (accountAuthHint(input.status?.private.state, input.status?.private.failure_code)) {
         return { glyph: 'error', label: '업비트 계좌 인증 실패' };
       }
       return isRealtimeStatusDisconnected(input.status)
@@ -88,7 +105,7 @@ export function feedStateLabel(
     case 'STALE':
       return '수신 지연';
     case 'ERROR':
-      return feed === 'account' && isAccountAuthFailure(state, failureCode) ? '인증 실패' : '오류';
+      return feed === 'account' && accountAuthHint(state, failureCode) ? '인증 실패' : '오류';
     default:
       return '미확인';
   }
@@ -134,11 +151,12 @@ export function accountFeedView(
   state: RealtimeConnectionState | undefined,
   failureCode?: string | null,
 ): ConnectionView & { hint?: string } {
-  if (isAccountAuthFailure(state, failureCode)) {
+  const hint = accountAuthHint(state, failureCode);
+  if (hint) {
     return {
       glyph: 'error',
       label: '계좌 인증 실패 · 주문 반영 지연 가능',
-      hint: '업비트 계좌 실시간 연결 인증에 실패했습니다. 업비트 Open API의 Access Key와 Secret Key가 한 쌍인지, 허용 IP와 조회 권한이 맞는지 확인하세요.',
+      hint: hint + ' ‘즉시 갱신’은 상태만 조회합니다.',
     };
   }
   if (state === 'READY') return { glyph: 'ok', label: '계좌 연결됨' };

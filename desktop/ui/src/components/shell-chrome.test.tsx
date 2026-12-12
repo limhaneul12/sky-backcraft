@@ -405,6 +405,120 @@ describe('realtime health drawer', () => {
     return Array.from(label.closest('div.space-y-1')!.querySelectorAll('[title*="건/분"]'));
   };
 
+  it('explains an idle public market only when there are no subscriptions', () => {
+    renderShell(<TelemetryFooterAndWsDrawer />, {
+      client: null,
+      wsDrawerOpen: true,
+      realtimeStatus: status({ ...feed('IDLE', []), subscription_count: 0, connection_count: 0 }, feed('READY', [])),
+    });
+    expect(screen.getByText(/구독 중인 시세가 없어 정상 대기/)).toHaveTextContent('시세를 요청하면 자동으로 연결됩니다');
+  });
+
+  it.each([
+    ['AUTHENTICATION_IP', '현재 공인 IP'],
+    ['AUTHENTICATION_KEY', 'API 키 또는 서명'],
+    ['AUTHENTICATION_EXPIRED', '키가 만료'],
+    ['AUTHENTICATION_SCOPE', '권한이 부족'],
+    ['AUTHENTICATION_TOKEN', '요청 인증을 거부'],
+  ])('explains the reported account error %s and separates refresh from restart', (code, explanation) => {
+    renderShell(<TelemetryFooterAndWsDrawer />, {
+      client: null,
+      wsDrawerOpen: true,
+      realtimeStatus: status(feed('READY', []), { ...feed('ERROR', []), failure_code: code }),
+    });
+    const drawer = screen.getByRole('region', { name: '전역 WebSocket 실시간 헬스 모니터' });
+    expect(drawer).toHaveTextContent(explanation);
+    expect(drawer).toHaveTextContent('‘즉시 갱신’은 상태만 조회합니다');
+    expect(drawer).not.toHaveTextContent(code);
+    if (code === 'AUTHENTICATION_IP') expect(drawer).toHaveTextContent('허용한 뒤 ‘계좌 연결 재시작’');
+  });
+
+  function mountRestart(restart: Reply, read: Reply) {
+    const client = Object.assign(fakeClient(never), {
+      realtimePrivateRestart: restart,
+      realtimeStatus: read,
+      historyQueryJobs: never,
+      storageMaintenanceUsage: never,
+    });
+    const pushToast = vi.fn();
+    const view = renderShell(<TelemetryFooterAndWsDrawer />, {
+      client,
+      wsDrawerOpen: true,
+      realtimeStatus: status(feed('READY', []), { ...feed('ERROR', []), failure_code: 'AUTHENTICATION' }),
+      pushToast,
+    });
+    const button = screen.getByRole('button', { name: '계좌 연결 재시작' });
+    return { button, pushToast, ...view };
+  }
+
+  it('disables duplicate restarts through acknowledgement and connecting, and reports a fresh failure', async () => {
+    vi.useFakeTimers();
+    const restart = vi.fn(replying({ accepted: true }));
+    const read = vi.fn<Reply>()
+      .mockResolvedValueOnce(status(feed('READY', []), feed('ERROR', [])))
+      .mockResolvedValueOnce({ ...status(feed('READY', []), feed('CONNECTING', [])), observed_at_utc: '2026-12-09T15:00:31Z' })
+      .mockResolvedValueOnce({ ...status(feed('READY', []), { ...feed('ERROR', []), failure_code: 'AUTHENTICATION_IP' }), observed_at_utc: '2026-12-09T15:00:32Z' });
+    const { button, pushToast } = mountRestart(restart, read);
+    await act(async () => { fireEvent.click(button); });
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    expect(restart).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/재시작 요청 접수/)).toBeInTheDocument();
+    expect(pushToast).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+    expect(pushToast).toHaveBeenCalledWith('업비트 계좌 인증에 실패했습니다.', 'err');
+    expect(screen.getByText(/현재 공인 IP/)).toBeInTheDocument();
+    expect(button).toBeEnabled();
+  });
+
+  it('requires a fresh READY read before reporting success', async () => {
+    const restart = vi.fn(replying({ accepted: true }));
+    const read = vi.fn<Reply>()
+      .mockResolvedValueOnce(status(feed('READY', []), feed('ERROR', [])))
+      .mockResolvedValueOnce({ ...status(feed('READY', []), feed('READY', [])), observed_at_utc: '2026-12-09T15:00:31Z' });
+    const { button, pushToast } = mountRestart(restart, read);
+    await act(async () => { fireEvent.click(button); });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(pushToast).toHaveBeenCalledWith('계좌 연결이 정상입니다.', 'ok');
+  });
+
+  it('reports a rejected request without showing confirmation or starting status polling', async () => {
+    const restart = vi.fn(replying({ accepted: false }));
+    const read = vi.fn(never);
+    const { button, pushToast } = mountRestart(restart, read);
+    await act(async () => { fireEvent.click(button); });
+    expect(pushToast).toHaveBeenCalledWith('계좌 연결 재시작이 거절됐습니다.', 'err');
+    expect(button).toBeEnabled();
+    expect(read).toHaveBeenCalledTimes(1); // initial drawer read only
+  });
+
+  it('aborts a pending connection check when the desktop client goes away', async () => {
+    vi.useFakeTimers();
+    const restart = vi.fn(replying({ accepted: true }));
+    const read = vi.fn((_signal?: AbortSignal) => never());
+    const { button, pushToast, unmount } = mountRestart(restart, read);
+    await act(async () => { fireEvent.click(button); });
+    expect(button).toBeDisabled();
+    const signal = read.mock.calls[1]?.[0];
+    unmount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(signal?.aborted).toBe(true);
+    expect(pushToast).not.toHaveBeenCalled();
+  });
+
+  it('ends an unconfirmed restart after timeout without repeating the command or showing stale success', async () => {
+    vi.useFakeTimers();
+    const restart = vi.fn(replying({ accepted: true }));
+    const read = vi.fn<Reply>().mockResolvedValue(status(feed('READY', []), feed('READY', [])));
+    const { button, pushToast } = mountRestart(restart, read);
+    await act(async () => { fireEvent.click(button); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_100); });
+    expect(button).toBeEnabled();
+    expect(restart).toHaveBeenCalledTimes(1);
+    expect(pushToast).toHaveBeenCalledTimes(1);
+    expect(pushToast).toHaveBeenCalledWith(expect.stringContaining('확인하지 못했습니다'), 'warn');
+  });
+
   it('shows private authentication guidance without diagnosing a particular key, IP or permission', () => {
     renderShell(<TelemetryFooterAndWsDrawer />, {
       client: null,

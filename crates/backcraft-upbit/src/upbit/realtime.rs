@@ -12,7 +12,8 @@ use crate::upbit::client::{
     UpbitOrderDetail, UpbitPrivateClient,
 };
 use backcraft_contracts::{
-    MarketId, RealtimeReconnectSample, RealtimeThroughputSample, UtcTimestamp,
+    MarketId, RealtimeFeedFailureCode, RealtimeReconnectSample, RealtimeThroughputSample,
+    UtcTimestamp,
 };
 use backcraft_market::telemetry::FeedTelemetry;
 use chrono::{DateTime, Utc};
@@ -77,6 +78,7 @@ pub enum PrivateRealtimeState {
 pub enum PrivateRealtimeFailure {
     Connect,
     Authentication,
+    AuthorizationRejected(RealtimeFeedFailureCode),
     Subscription,
     Protocol,
     Baseline,
@@ -94,7 +96,7 @@ impl PrivateRealtimeFailure {
     const fn as_str(self) -> &'static str {
         match self {
             Self::Connect => "CONNECT",
-            Self::Authentication => "AUTHENTICATION",
+            Self::Authentication | Self::AuthorizationRejected(_) => "AUTHENTICATION",
             Self::Subscription => "SUBSCRIPTION",
             Self::Protocol => "PROTOCOL",
             Self::Baseline => "BASELINE",
@@ -143,8 +145,20 @@ impl PrivateRealtimeHealth {
     /// A stopped or restarted stream may still have historical failures.
     #[must_use]
     pub fn authentication_failed(&self) -> bool {
-        self.state == PrivateRealtimeState::Error
-            && self.last_error == Some(PrivateRealtimeFailure::Authentication)
+        self.authentication_failure_code().is_some()
+    }
+
+    /// Expose only a current, allowlisted reason. Never return the provider body.
+    #[must_use]
+    pub fn authentication_failure_code(&self) -> Option<RealtimeFeedFailureCode> {
+        if self.state != PrivateRealtimeState::Error {
+            return None;
+        }
+        match self.last_error? {
+            PrivateRealtimeFailure::Authentication => Some(RealtimeFeedFailureCode::Authentication),
+            PrivateRealtimeFailure::AuthorizationRejected(code) => Some(code),
+            _ => None,
+        }
     }
 }
 
@@ -398,13 +412,8 @@ impl PrivateReadinessFence {
         if state.health.generation != generation {
             return false;
         }
-        let now = UtcTimestamp::now();
-        state.health.state = PrivateRealtimeState::Ready;
-        state.health.ready_for_decisions = true;
-        state.health.last_reconciled_at_utc = Some(now);
-        state.health.last_error = None;
-        state.health.connection_count = 1;
-        state.health.subscription_count = 2;
+        // The stream may have failed or stopped during the REST readbacks.
+        // A late completion must leave the winning transition intact.
         if self
             .shared
             .gate
@@ -416,19 +425,15 @@ impl PrivateReadinessFence {
             )
             .is_err()
         {
-            state.health.ready_for_decisions = false;
-            let gate = self.shared.gate.load(Ordering::Acquire);
-            state.health.generation = gate >> GATE_GENERATION_SHIFT;
-            state.health.state = if gate & GATE_PHASE_MASK == GATE_CONNECTING {
-                PrivateRealtimeState::Connecting
-            } else {
-                PrivateRealtimeState::Recovering
-            };
-            let snapshot = state.health.clone();
-            drop(state);
-            self.shared.health_sender.send_replace(snapshot);
             return false;
         }
+        let now = UtcTimestamp::now();
+        state.health.state = PrivateRealtimeState::Ready;
+        state.health.ready_for_decisions = true;
+        state.health.last_reconciled_at_utc = Some(now);
+        state.health.last_error = None;
+        state.health.connection_count = 1;
+        state.health.subscription_count = 2;
         state.telemetry.record_reconnected(now);
         state.sync_telemetry(now);
         let snapshot = state.health.clone();
@@ -575,11 +580,15 @@ impl PrivateReadinessFence {
             if inner.health.generation != generation {
                 return Err(PrivateRealtimeError::StaleGeneration);
             }
-            if inner.health.state == PrivateRealtimeState::Error
-                && !matches!(
-                    state,
-                    PrivateRealtimeState::Error | PrivateRealtimeState::Stopped
-                )
+            // Keep the first terminal failure. A readback that finishes after
+            // shutdown must not turn a stopped stream into an auth failure.
+            if (inner.health.state == PrivateRealtimeState::Error
+                && state != PrivateRealtimeState::Stopped)
+                || (inner.health.state == PrivateRealtimeState::Stopped
+                    && matches!(
+                        error,
+                        Some(PrivateRealtimeFailure::AuthorizationRejected(_))
+                    ))
             {
                 return Err(PrivateRealtimeError::OwnerDisabled);
             }
@@ -655,7 +664,10 @@ impl PrivateReadinessFence {
             .health
             .lock()
             .map_err(|_| PrivateRealtimeError::InternalState)?;
-        if inner.health.state == PrivateRealtimeState::Error && !manual_restart {
+        if !manual_restart
+            && (inner.health.state == PrivateRealtimeState::Error
+                || (reconnect && inner.health.state == PrivateRealtimeState::Stopped))
+        {
             return Err(PrivateRealtimeError::OwnerDisabled);
         }
         let next_generation = loop {
@@ -1184,8 +1196,26 @@ async fn run_private_account_stream_at_with_generation(
         };
         let mut socket = match connect_result {
             Ok(Ok((socket, _response))) => socket,
-            Ok(Err(error)) if is_authentication_failure(&error) => {
-                readiness.mark_error(generation, PrivateRealtimeFailure::Authentication);
+            Ok(Err(tokio_tungstenite::tungstenite::Error::Http(response)))
+                if matches!(response.status().as_u16(), 401 | 403) =>
+            {
+                let mut code =
+                    authorization_failure(response.body().as_deref().unwrap_or_default());
+                // Only the user-requested generation may check a rejected upgrade
+                // whose error body was absent or inconclusive. Never retry the WS.
+                if initial_generation == Some(generation)
+                    && matches!(
+                        code,
+                        RealtimeFeedFailureCode::Authentication
+                            | RealtimeFeedFailureCode::AuthenticationKey
+                    )
+                {
+                    code = diagnose_rejected_upgrade(&client, &cancellation, code).await;
+                }
+                readiness.mark_error(
+                    generation,
+                    PrivateRealtimeFailure::AuthorizationRejected(code),
+                );
                 return Err(PrivateRealtimeError::Authentication);
             }
             Ok(Err(_)) | Err(_) => {
@@ -1220,8 +1250,11 @@ async fn run_private_account_stream_at_with_generation(
                 close_socket(&mut socket).await;
                 return Ok(());
             }
-            if error == SessionFailure::Authentication {
-                readiness.mark_error(generation, PrivateRealtimeFailure::Authentication);
+            if let SessionFailure::Authentication(code) = error {
+                readiness.mark_error(
+                    generation,
+                    PrivateRealtimeFailure::AuthorizationRejected(code),
+                );
                 return Err(PrivateRealtimeError::Authentication);
             }
             generation = recover_from_session(
@@ -1255,8 +1288,11 @@ async fn run_private_account_stream_at_with_generation(
                 close_socket(&mut socket).await;
                 return Ok(());
             }
-            Err(SessionFailure::Authentication) => {
-                readiness.mark_error(generation, PrivateRealtimeFailure::Authentication);
+            Err(SessionFailure::Authentication(code)) => {
+                readiness.mark_error(
+                    generation,
+                    PrivateRealtimeFailure::AuthorizationRejected(code),
+                );
                 return Err(PrivateRealtimeError::Authentication);
             }
             Err(SessionFailure::OwnerDisabled) => {
@@ -1319,8 +1355,11 @@ async fn run_private_account_stream_at_with_generation(
                 close_socket(&mut socket).await;
                 return Ok(());
             }
-            Err(SessionFailure::Authentication) => {
-                readiness.mark_error(generation, PrivateRealtimeFailure::Authentication);
+            Err(SessionFailure::Authentication(code)) => {
+                readiness.mark_error(
+                    generation,
+                    PrivateRealtimeFailure::AuthorizationRejected(code),
+                );
                 return Err(PrivateRealtimeError::Authentication);
             }
             Err(SessionFailure::OwnerDisabled) => {
@@ -1410,7 +1449,7 @@ enum SessionFailure {
     BootstrapByteLimit,
     OutputBackpressure,
     PongTimeout,
-    Authentication,
+    Authentication(RealtimeFeedFailureCode),
     ConsumerClosed,
     OwnerDisabled,
     ExternallyInvalidated,
@@ -1419,6 +1458,13 @@ enum SessionFailure {
 
 fn map_baseline_error(error: &ClientError) -> SessionFailure {
     match error {
+        ClientError::Api {
+            status: 401 | 403,
+            body,
+        } => SessionFailure::Authentication(authorization_failure(body.as_bytes())),
+        ClientError::Auth(_) => {
+            SessionFailure::Authentication(RealtimeFeedFailureCode::Authentication)
+        }
         ClientError::PrivateBaselineByteLimit { .. } => SessionFailure::BaselineByteLimit,
         ClientError::PrivateBaselineLimit { .. } => SessionFailure::BaselineRecordLimit,
         _ => SessionFailure::Baseline,
@@ -1437,7 +1483,7 @@ impl SessionFailure {
             Self::BootstrapByteLimit => PrivateRealtimeFailure::BootstrapByteLimit,
             Self::OutputBackpressure => PrivateRealtimeFailure::OutputBackpressure,
             Self::PongTimeout => PrivateRealtimeFailure::PongTimeout,
-            Self::Authentication => PrivateRealtimeFailure::Authentication,
+            Self::Authentication(code) => PrivateRealtimeFailure::AuthorizationRejected(code),
             Self::ConsumerClosed => PrivateRealtimeFailure::ConsumerClosed,
             Self::ExternallyInvalidated => PrivateRealtimeFailure::Reconciliation,
             Self::OwnerDisabled | Self::Cancelled => PrivateRealtimeFailure::InternalState,
@@ -1554,12 +1600,57 @@ fn websocket_config() -> WebSocketConfig {
         .max_write_buffer_size(8 * 1024)
 }
 
-fn is_authentication_failure(error: &tokio_tungstenite::tungstenite::Error) -> bool {
-    matches!(
-        error,
-        tokio_tungstenite::tungstenite::Error::Http(response)
-            if response.status().as_u16() == 401 || response.status().as_u16() == 403
-    )
+/// Classify a private Upbit HTTP 401/403. A failed WebSocket upgrade can have
+/// an empty or partial body. Never guess a cause from free-form messages.
+#[must_use]
+pub fn authorization_failure(body: &[u8]) -> RealtimeFeedFailureCode {
+    if body.len() <= MAX_PRIVATE_MESSAGE_BYTES
+        && let Ok(value) = serde_json::from_slice::<serde_json::Value>(body)
+        && let Some(name) = value
+            .pointer("/error/name")
+            .and_then(serde_json::Value::as_str)
+        && let Some(code) = authorization_code(name)
+    {
+        return code;
+    }
+    RealtimeFeedFailureCode::Authentication
+}
+
+fn authorization_code(name: &str) -> Option<RealtimeFeedFailureCode> {
+    Some(match name {
+        "no_authorization_ip" => RealtimeFeedFailureCode::AuthenticationIp,
+        "out_of_scope" => RealtimeFeedFailureCode::AuthenticationScope,
+        "invalid_access_key" | "jwt_verification" => RealtimeFeedFailureCode::AuthenticationKey,
+        "expired_access_key" => RealtimeFeedFailureCode::AuthenticationExpired,
+        "invalid_jwt" | "no_authorization_token" | "nonce_used" => {
+            RealtimeFeedFailureCode::AuthenticationToken
+        }
+        "INVALID_AUTH" => RealtimeFeedFailureCode::Authentication,
+        _ => return None,
+    })
+}
+
+// The WS client may receive only the rejection headers. Ask the existing
+// signed read-only account endpoint once for a specific authorization reason.
+// A successful GET cannot reopen the gate or certify a failed WebSocket.
+async fn diagnose_rejected_upgrade(
+    client: &UpbitPrivateClient,
+    cancellation: &CancellationToken,
+    original: RealtimeFeedFailureCode,
+) -> RealtimeFeedFailureCode {
+    tokio::select! {
+        biased;
+        () = cancellation.cancelled() => original,
+        result = timeout(Duration::from_secs(3), client.get_accounts()) => {
+            if let Ok(Err(ClientError::Api { status: 401 | 403, body })) = result {
+                let detail = authorization_failure(body.as_bytes());
+                if detail != RealtimeFeedFailureCode::Authentication {
+                    return detail;
+                }
+            }
+            original
+        }
+    }
 }
 
 async fn send_subscription(
@@ -1926,14 +2017,14 @@ fn read_private_message(
 #[derive(Debug)]
 enum DecodeFailure {
     Protocol,
-    Authentication,
+    Authentication(RealtimeFeedFailureCode),
 }
 
 impl DecodeFailure {
     const fn session_failure(self) -> SessionFailure {
         match self {
             Self::Protocol => SessionFailure::Protocol,
-            Self::Authentication => SessionFailure::Authentication,
+            Self::Authentication(code) => SessionFailure::Authentication(code),
         }
     }
 }
@@ -1952,11 +2043,8 @@ fn decode_event(
         .pointer("/error/name")
         .and_then(serde_json::Value::as_str)
     {
-        return if error_name == "INVALID_AUTH" {
-            Err(DecodeFailure::Authentication)
-        } else {
-            Err(DecodeFailure::Protocol)
-        };
+        return Err(authorization_code(error_name)
+            .map_or(DecodeFailure::Protocol, DecodeFailure::Authentication));
     }
     let kind = value
         .get("type")

@@ -553,7 +553,8 @@ export class McpDesktopClient {
   }
 
   realtimePrivateRestart(signal?: AbortSignal) {
-    return this.callTool<RealtimeStatus>('realtime_private_restart', {}, { signal });
+    // Non-idempotent: a failed response must not replay the restart.
+    return this.callTool<{ accepted: boolean }>('realtime_private_restart', {}, { signal, retryOnSessionReset: false });
   }
 
   probeUpbit(params: { market: string; interval: CandleInterval; count: number; save_raw: boolean }) {

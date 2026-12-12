@@ -10,7 +10,9 @@ use crate::contracts::{
 };
 use crate::realtime::PublicMarketSubscription;
 use backcraft_engine::scheduling::ScheduleTick;
-use backcraft_upbit::upbit::realtime::{PrivateAccountEvent, PrivateRealtimeConsumer};
+use backcraft_upbit::upbit::realtime::{
+    PrivateAccountEvent, PrivateRealtimeConsumer, PrivateRealtimeError,
+};
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 
@@ -39,7 +41,11 @@ fn invalidate_private_generation(
 ) -> Result<Option<u64>, LabError> {
     match readiness.invalidate_for_recovery(generation) {
         Ok(next_generation) => Ok(Some(next_generation)),
-        Err(backcraft_upbit::upbit::realtime::PrivateRealtimeError::StaleGeneration) => Ok(None),
+        // A late readback can outlive the private stream. Its owner already
+        // closed admission; there is no active generation left to recover.
+        Err(PrivateRealtimeError::StaleGeneration | PrivateRealtimeError::OwnerDisabled) => {
+            Ok(None)
+        }
         Err(error) => Err(LabError::Internal(format!(
             "private readiness invalidation failed: {error}"
         ))),

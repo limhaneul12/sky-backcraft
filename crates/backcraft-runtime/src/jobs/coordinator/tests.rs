@@ -127,6 +127,40 @@ async fn start_request_aware_fixture(
     start_fixture_with_mode(false, true, temporary_failures).await
 }
 
+#[test]
+fn late_private_bootstrap_invalidation_leaves_terminal_generations_closed() -> Result<(), LabError>
+{
+    use backcraft_upbit::upbit::client::UpbitPrivateClient;
+    use backcraft_upbit::upbit::realtime::{PrivateRealtimeFailure, PrivateRealtimeState};
+
+    let readiness = UpbitPrivateClient::new_mock().private_readiness_fence();
+    let failed = readiness.prepare_manual_restart().unwrap();
+    assert!(readiness.mark_owner_failure(failed, PrivateRealtimeFailure::Authentication));
+    let late = PrivateRealtimeFailure::AuthorizationRejected(
+        crate::contracts::RealtimeFeedFailureCode::AuthenticationScope,
+    );
+    assert!(!readiness.mark_owner_failure(failed, late));
+    assert_eq!(
+        readiness.snapshot().authentication_failure_code(),
+        Some(crate::contracts::RealtimeFeedFailureCode::Authentication)
+    );
+    assert_eq!(invalidate_private_generation(&readiness, failed)?, None);
+    assert!(readiness.snapshot().authentication_failed());
+    assert_eq!(readiness.generation(), failed);
+
+    let restarted = readiness.prepare_manual_restart().unwrap();
+    assert_eq!(invalidate_private_generation(&readiness, failed)?, None);
+    let recovering = invalidate_private_generation(&readiness, restarted)?.unwrap();
+    assert!(recovering > restarted);
+    readiness.mark_stopped(recovering);
+    assert!(!readiness.mark_owner_failure(recovering, late));
+    assert_eq!(invalidate_private_generation(&readiness, recovering)?, None);
+    assert_eq!(readiness.generation(), recovering);
+    assert_eq!(readiness.snapshot().state, PrivateRealtimeState::Stopped);
+    assert!(!readiness.is_ready());
+    Ok(())
+}
+
 #[tokio::test]
 async fn synthetic_job_runtime_does_not_open_the_production_public_feed() -> Result<(), LabError> {
     use crate::contracts::RealtimeConnectionState;

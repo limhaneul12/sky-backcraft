@@ -1411,6 +1411,108 @@ async fn private_account_not_ready_releases_claimed_live_order_without_venue_eff
 }
 
 #[tokio::test]
+async fn private_readback_rejection_closes_only_the_denied_generation() -> TestResult {
+    use crate::contracts::{LabError, RealtimeFeedFailureCode};
+    use axum::http::{StatusCode, Uri};
+    use backcraft_upbit::upbit::realtime::{PrivateAssetObservation, PrivateRealtimeState};
+
+    for (path, status, asset_event) in [
+        ("/v1/orders/closed", StatusCode::UNAUTHORIZED, false),
+        ("/v1/accounts", StatusCode::FORBIDDEN, false),
+        ("/v1/accounts", StatusCode::UNAUTHORIZED, true),
+        ("/v1/orders/closed", StatusCode::SERVICE_UNAVAILABLE, false),
+    ] {
+        let root = TestRoot::new()?;
+        let owner = DatabaseOwner::open(root.0.clone())?;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let client = UpbitPrivateClient::loopback_fixture(
+            &format!("http://{}", listener.local_addr()?),
+            LiveExecutionPolicy::Disabled,
+        )?;
+        let fence = client.private_readiness_fence();
+        let generation = if asset_event {
+            fence.generation()
+        } else {
+            fence.invalidate_for_recovery(fence.generation())?
+        };
+        let service = live_service_with_private_client(
+            owner.handle(),
+            root.0.clone(),
+            Arc::new(Mutex::new(SyntheticVenueState::new())),
+            RiskGuard::new(RiskConfig::default()).0,
+            client,
+        )?;
+        let denied = r#"{"error":{"name":"out_of_scope","message":"private-marker"}}"#;
+        let app = axum::Router::new().fallback(move |uri: Uri| async move {
+            if uri.path() == path {
+                (status, denied)
+            } else {
+                (StatusCode::OK, "[]")
+            }
+        });
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = stopped.await;
+                })
+                .await
+        });
+        let result = if asset_event {
+            let now = UtcTimestamp::now();
+            service
+                .consume_private_stream_event(&PrivateAccountEvent::AssetObserved(
+                    PrivateAssetObservation {
+                        generation,
+                        stream_sequence: 1,
+                        asset_uuid: "test-asset-change".into(),
+                        event_payload_hash: "test-asset-hash".into(),
+                        assets: Vec::new(),
+                        provider_asset_at_utc: now,
+                        provider_at_utc: now,
+                        received_at_utc: now,
+                    },
+                ))
+                .await
+                .map(|_| ())
+        } else {
+            service
+                .complete_private_stream_bootstrap(generation, true, true, false)
+                .await
+        };
+        let _ = stop.send(());
+        server.await??;
+        let error = result.unwrap_err();
+        assert!(!error.to_string().contains("private-marker"));
+        let health = fence.snapshot();
+        assert_eq!(health.generation, generation);
+        if status == StatusCode::SERVICE_UNAVAILABLE {
+            assert!(matches!(error, LabError::NetworkUnavailable(_)));
+            assert_eq!(health.state, PrivateRealtimeState::Recovering);
+            assert!(fence.invalidate_for_recovery(generation).is_ok());
+        } else {
+            assert!(matches!(error, LabError::BlockedEvidence(_)));
+            assert_eq!(
+                health.authentication_failure_code(),
+                Some(RealtimeFeedFailureCode::AuthenticationScope)
+            );
+            assert!(!fence.is_ready());
+            let replacement = fence.prepare_manual_restart()?;
+            let stale = VenueClientError::Api {
+                status: 401,
+                body: denied.into(),
+            };
+            let _ = service.private_readback_error(generation, stale);
+            assert_eq!(fence.generation(), replacement);
+            assert_eq!(fence.snapshot().state, PrivateRealtimeState::Connecting);
+        }
+        drop(service);
+        owner.shutdown()?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn duplicate_private_trade_is_durably_deduplicated_without_creating_manual_intent()
 -> TestResult {
     let root = TestRoot::new()?;

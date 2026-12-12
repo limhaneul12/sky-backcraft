@@ -183,6 +183,11 @@ pub struct RealtimeThroughputSample {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum RealtimeFeedFailureCode {
     Authentication,
+    AuthenticationIp,
+    AuthenticationScope,
+    AuthenticationKey,
+    AuthenticationExpired,
+    AuthenticationToken,
 }
 
 /// Bounded aggregate health. This contains no prices, account identifiers or secrets.

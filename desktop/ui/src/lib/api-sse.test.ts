@@ -5,6 +5,24 @@ import type { RealtimeStatus } from './contracts';
 import { deriveThroughputSeriesFromStatus } from '@/state/workbench';
 
 describe('McpDesktopClient & SSE Streamable HTTP parsing', () => {
+  it('does not replay a private restart on a session rejection', async () => {
+    let requests = 0;
+    const client = new McpDesktopClient({
+      baseUrl: 'http://127.0.0.1:49200',
+      token: 'fixture',
+      fetchFn: async (_, init) => {
+        const call = JSON.parse(String(init?.body));
+        if (call.method === 'initialize') return new Response('{}', { headers: { 'mcp-session-id': 'fixture' } });
+        if (call.method === 'notifications/initialized') return new Response(null, { status: 202 });
+        expect(call.params.name).toBe('realtime_private_restart');
+        requests++;
+        return new Response(null, { status: 404 });
+      },
+    });
+    await expect(client.realtimePrivateRestart()).rejects.toMatchObject({ httpStatus: 404 });
+    expect(requests).toBe(1);
+  });
+
   it('initializes once and reuses mcp-session-id so subsequent tool calls take 1 HTTP POST', async () => {
     const calls: Array<{ url: string; method: string; headers: Record<string, string>; body: unknown }> = [];
 

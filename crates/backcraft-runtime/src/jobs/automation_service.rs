@@ -28,6 +28,7 @@ use backcraft_upbit::upbit::client::UpbitOrderDetail;
 use backcraft_upbit::upbit::realtime::{
     PrivateAccountBaseline, PrivateAccountEvent, PrivateAssetObservation,
     PrivateOrderEventIdentity, PrivateOrderHistoryScope, PrivateOrderObservation,
+    PrivateRealtimeFailure, authorization_failure,
 };
 use rust_decimal::Decimal;
 use serde_json::Value;
@@ -646,8 +647,11 @@ impl JobService {
                     .private_readiness_fence()
                     .is_ready()
                 {
-                    self.refresh_private_account_snapshot(&account_identity)
-                        .await?;
+                    self.refresh_private_account_snapshot(
+                        &account_identity,
+                        observation.generation,
+                    )
+                    .await?;
                 }
                 self.record_live_private_reconciliation(observation.generation, readiness)?;
                 Ok(None)
@@ -697,7 +701,7 @@ impl JobService {
             .await?;
         self.reconcile_private_closed_order_history(generation)
             .await?;
-        self.refresh_private_account_snapshot(&account_identity)
+        self.refresh_private_account_snapshot(&account_identity, generation)
             .await?;
         ensure_private_stream_generation(&self.inner.automation_live_venue, generation)?;
         Ok(())
@@ -723,41 +727,13 @@ impl JobService {
                     "account-scoped private readback returned another account".into(),
                 ));
             }
-            let identifier = order.request.client_identifier.clone();
-            match self
-                .inner
-                .automation_live_venue
-                .automation_order_by_identifier(&identifier)
-                .await
-            {
-                Ok(Some(detail)) => {
-                    self.reconcile_private_venue_detail(
-                        &identifier,
-                        detail,
-                        expected_account_identity,
-                        false,
-                    )
-                    .await?;
-                }
-                Ok(None) => {
-                    self.mark_order_needs_reconciliation(
-                        &identifier,
-                        "VENUE_IDENTIFIER_NOT_FOUND_OUTCOME_REMAINS_UNKNOWN",
-                    )
-                    .await?;
-                    return Err(LabError::BlockedEvidence(
-                        "known LIVE order is not yet exactly readable; private readiness remains closed".into(),
-                    ));
-                }
-                Err(error) => {
-                    self.mark_order_needs_reconciliation(
-                        &identifier,
-                        &bounded_reason(&error.to_string()),
-                    )
-                    .await?;
-                    return Err(client_error(error));
-                }
-            }
+            self.readback_private_order_target(
+                &order.request.client_identifier,
+                expected_account_identity,
+                generation,
+                false,
+            )
+            .await?;
         }
         ensure_private_stream_generation(&self.inner.automation_live_venue, generation)?;
         Ok(())
@@ -876,7 +852,7 @@ impl JobService {
                     Some(PRIVATE_CLOSED_ORDER_LIMIT),
                 )
                 .await
-                .map_err(client_error)?;
+                .map_err(|error| self.private_readback_error(generation, error))?;
             request_count = request_count.saturating_add(1);
             if Self::split_private_closed_order_window(start, end, orders.len(), windows)? {
                 continue;
@@ -1010,24 +986,40 @@ impl JobService {
             // an owned order for this configured private connection.
             return Ok(());
         }
-        match self
-            .inner
-            .automation_live_venue
-            .automation_order_by_identifier(&identifier)
-            .await
-        {
+        self.readback_private_order_target(
+            &identifier,
+            expected_account_identity,
+            generation,
+            refresh_account_after_terminal,
+        )
+        .await
+    }
+
+    async fn readback_private_order_target(
+        &self,
+        identifier: &AutomationOrderIdentifier,
+        expected_account_identity: &str,
+        generation: u64,
+        refresh_account_after_terminal: bool,
+    ) -> Result<(), LabError> {
+        let client = &self.inner.automation_live_venue;
+        ensure_private_stream_generation(client, generation)?;
+        let result = client.automation_order_by_identifier(identifier).await;
+        ensure_private_stream_generation(client, generation)?;
+        match result {
             Ok(Some(detail)) => {
                 self.reconcile_private_venue_detail(
-                    &identifier,
+                    identifier,
                     detail,
                     expected_account_identity,
+                    generation,
                     refresh_account_after_terminal,
                 )
                 .await
             }
             Ok(None) => {
                 self.mark_order_needs_reconciliation(
-                    &identifier,
+                    identifier,
                     "VENUE_IDENTIFIER_NOT_FOUND_OUTCOME_REMAINS_UNKNOWN",
                 )
                 .await?;
@@ -1036,12 +1028,13 @@ impl JobService {
                 ))
             }
             Err(error) => {
+                let error = self.private_readback_error(generation, error);
                 self.mark_order_needs_reconciliation(
-                    &identifier,
+                    identifier,
                     &bounded_reason(&error.to_string()),
                 )
                 .await?;
-                Err(client_error(error))
+                Err(error)
             }
         }
     }
@@ -1051,6 +1044,7 @@ impl JobService {
         identifier: &AutomationOrderIdentifier,
         detail: UpbitOrderDetail,
         expected_account_identity: &str,
+        generation: u64,
         refresh_account_after_terminal: bool,
     ) -> Result<(), LabError> {
         if detail.identifier.as_deref() != Some(identifier.as_str()) {
@@ -1090,7 +1084,7 @@ impl JobService {
                     | AutomationOrderState::Rejected
             )
         {
-            self.refresh_private_account_snapshot(expected_account_identity)
+            self.refresh_private_account_snapshot(expected_account_identity, generation)
                 .await?;
         }
         Ok(())
@@ -1099,7 +1093,9 @@ impl JobService {
     async fn refresh_private_account_snapshot(
         &self,
         expected_account_identity: &str,
+        generation: u64,
     ) -> Result<(), LabError> {
+        ensure_private_stream_generation(&self.inner.automation_live_venue, generation)?;
         let identity = self.inner.automation_live_venue.account_identity();
         if identity != expected_account_identity {
             return Err(LabError::Conflict(
@@ -1111,9 +1107,35 @@ impl JobService {
         Box::pin(self.record_account_read(
             AutomationSessionMode::Live,
             &identity,
-            AccountReadSource::PrivateClient,
+            AccountReadSource::PrivateClient { generation },
         ))
         .await
+    }
+
+    /// Reject only the stream generation whose REST request was denied.
+    /// Keep provider text out of both the account diagnostics and order journal.
+    fn private_readback_error(
+        &self,
+        generation: u64,
+        error: impl Into<VenueClientError>,
+    ) -> LabError {
+        let error = error.into();
+        if let VenueClientError::Api {
+            status: 401 | 403,
+            body,
+        } = &error
+        {
+            let code = authorization_failure(body.as_bytes());
+            self.inner
+                .automation_live_venue
+                .private_readiness_fence()
+                .mark_owner_failure(
+                    generation,
+                    PrivateRealtimeFailure::AuthorizationRejected(code),
+                );
+            return LabError::BlockedEvidence("PRIVATE_STREAM_AUTHORIZATION_REJECTED".into());
+        }
+        client_error(error)
     }
 
     /// Read the account through `source` and record the read under the
@@ -1142,7 +1164,10 @@ impl JobService {
         // Only a transient venue failure is tolerated: the fresh read below is
         // then still not comparable within the bound and is judged past it.
         // Corrupt responses, scope violations and storage failures propagate.
-        match self.readback_account_orders(mode, account_identity).await {
+        match self
+            .readback_account_orders(mode, account_identity, source)
+            .await
+        {
             Ok(()) => {}
             Err(
                 error @ (LabError::NetworkUnavailable(_)
@@ -1176,12 +1201,12 @@ impl JobService {
                     .await
                     .map_err(client_error)?,
             ),
-            AccountReadSource::PrivateClient => self
+            AccountReadSource::PrivateClient { generation } => self
                 .inner
                 .automation_live_venue
                 .get_accounts()
                 .await
-                .map_err(client_error)?,
+                .map_err(|error| self.private_readback_error(generation, error))?,
         };
         // Private account responses do not carry an authoritative historical
         // as-of clock; bind the local observation to when the response arrived.
@@ -1215,6 +1240,7 @@ impl JobService {
         &self,
         mode: AutomationSessionMode,
         account_identity: &str,
+        source: AccountReadSource,
     ) -> Result<(), LabError> {
         let account = account_identity.to_owned();
         let targets = self
@@ -1234,7 +1260,12 @@ impl JobService {
             let Some(detail) = venue
                 .order_by_identifier(&order.request.client_identifier)
                 .await
-                .map_err(client_error)?
+                .map_err(|error| match source {
+                    AccountReadSource::Venue => client_error(error),
+                    AccountReadSource::PrivateClient { generation } => {
+                        self.private_readback_error(generation, error)
+                    }
+                })?
             else {
                 continue;
             };
@@ -5313,7 +5344,7 @@ fn replayed_automation_response(
 #[derive(Clone, Copy)]
 enum AccountReadSource {
     Venue,
-    PrivateClient,
+    PrivateClient { generation: u64 },
 }
 
 fn to_upbit_balances(

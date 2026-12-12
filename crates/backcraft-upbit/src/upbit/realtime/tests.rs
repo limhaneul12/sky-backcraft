@@ -27,6 +27,52 @@ fn my_order_trade_frame_for(index: usize) -> String {
         .replace("provider-trade", &format!("provider-trade-{index}"))
 }
 
+#[test]
+fn provider_auth_rejections_use_only_the_allowlisted_name() {
+    use RealtimeFeedFailureCode as Code;
+    for (name, expected) in [
+        ("no_authorization_ip", Code::AuthenticationIp),
+        ("out_of_scope", Code::AuthenticationScope),
+        ("invalid_access_key", Code::AuthenticationKey),
+        ("jwt_verification", Code::AuthenticationKey),
+        ("expired_access_key", Code::AuthenticationExpired),
+        ("invalid_jwt", Code::AuthenticationToken),
+        ("nonce_used", Code::AuthenticationToken),
+        ("no_authorization_token", Code::AuthenticationToken),
+        ("INVALID_AUTH", Code::Authentication),
+    ] {
+        let body =
+            serde_json::json!({"error":{"name":name,"message":"SENSITIVE_FIXTURE"}}).to_string();
+        assert_eq!(authorization_failure(body.as_bytes()), expected);
+        assert!(matches!(
+            decode_event(body.as_bytes(), 1, UtcTimestamp::now()),
+            Err(DecodeFailure::Authentication(code)) if code == expected
+        ));
+        for status in [401, 403] {
+            let reason = map_baseline_error(&ClientError::Api {
+                status,
+                body: body.clone(),
+            });
+            assert_eq!(reason, SessionFailure::Authentication(expected));
+            assert!(!format!("{reason:?}").contains("SENSITIVE_FIXTURE"));
+        }
+    }
+    for body in [
+        "",
+        "not json",
+        r#"{"error":{"name":"unknown","message":"no_authorization_ip"}}"#,
+    ] {
+        assert_eq!(authorization_failure(body.as_bytes()), Code::Authentication);
+    }
+    assert_eq!(
+        map_baseline_error(&ClientError::Api {
+            status: 503,
+            body: r#"{"error":{"name":"out_of_scope"}}"#.to_owned(),
+        }),
+        SessionFailure::Baseline
+    );
+}
+
 fn my_asset_frame() -> &'static [u8] {
     br#"{"type":"myAsset","asset_uuid":"provider-asset","assets":[{"currency":"KRW","balance":1000.123456789123456789,"locked":0.000000000000000001}],"asset_timestamp":1781668800003,"timestamp":1781668800004,"stream_type":"REALTIME"}"#
 }
@@ -255,6 +301,31 @@ fn supervised_failure_closes_the_exact_generation_and_marks_health_error() {
     assert!(next_generation > generation);
     assert!(!readiness.mark_owner_failure(generation, PrivateRealtimeFailure::InternalState));
     assert_eq!(readiness.snapshot().generation, next_generation);
+    assert!(!readiness.is_ready());
+}
+
+#[test]
+fn late_private_bootstrap_preserves_terminal_health_and_manual_restart() {
+    let readiness = PrivateReadinessFence::new();
+    let generation = readiness.begin_initial().unwrap();
+    readiness.mark_recovering(generation).unwrap();
+    assert!(readiness.mark_owner_failure(generation, PrivateRealtimeFailure::Authentication));
+
+    assert!(!readiness.mark_ready(generation));
+    let failed = readiness.snapshot();
+    assert!(failed.authentication_failed());
+    assert_eq!(failed.connection_count, 0);
+    assert_eq!(failed.subscription_count, 0);
+    assert_eq!(failed.last_reconciled_at_utc, None);
+    assert!(!readiness.is_ready());
+
+    let next = readiness.prepare_manual_restart().unwrap();
+    readiness.mark_recovering(next).unwrap();
+    assert!(!readiness.mark_ready(generation));
+    assert!(readiness.mark_ready(next));
+    readiness.mark_stopped(next);
+    assert!(!readiness.mark_ready(next));
+    assert_eq!(readiness.snapshot().state, PrivateRealtimeState::Stopped);
     assert!(!readiness.is_ready());
 }
 
@@ -808,6 +879,98 @@ async fn manual_restart_recovers_a_terminal_private_authentication_error() {
     assert!(!consumer.events.is_closed());
     drop(producer);
     assert!(consumer.events.is_closed());
+}
+
+#[tokio::test]
+async fn manual_restart_checks_one_signed_get_on_an_empty_401_and_stays_closed() {
+    let rest = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ws = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = UpbitPrivateClient::loopback_fixture_with_credentials(
+        &format!("http://{}", rest.local_addr().unwrap()),
+        LiveExecutionPolicy::Disabled,
+        UpbitCredentials::generated_for_test().unwrap(),
+    )
+    .unwrap();
+    let endpoint = format!("ws://{}/websocket/v1/private", ws.local_addr().unwrap());
+    let (producer, _consumer) = private_account_realtime_channels(&client).unwrap();
+    let readiness = client.private_readiness_fence();
+    let generation = readiness.prepare_manual_restart().unwrap();
+    let provider = async {
+        let (mut socket, _) = ws.accept().await.unwrap();
+        assert!(
+            read_request_headers(&mut socket)
+                .await
+                .starts_with("GET /websocket/v1/private ")
+        );
+        socket
+            .write_all(
+                b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        socket.shutdown().await.unwrap();
+        let (mut stream, _) = rest.accept().await.unwrap();
+        let request = read_request_headers(&mut stream).await;
+        assert!(request.starts_with("GET /v1/accounts "));
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("authorization: bearer ")
+        );
+        let body = r#"{"error":{"name":"no_authorization_ip","message":"SENSITIVE_FIXTURE"}}"#;
+        let response = format!(
+            "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).await.unwrap();
+        stream.shutdown().await.unwrap();
+    };
+    let run = Box::pin(run_private_account_stream_for_generation_test(
+        client.clone(),
+        CancellationToken::new(),
+        producer,
+        endpoint,
+        SessionTiming::test(),
+        generation,
+    ));
+    let ((), result) = timeout(Duration::from_secs(5), async {
+        tokio::join!(provider, run)
+    })
+    .await
+    .unwrap();
+    assert_eq!(result, Err(PrivateRealtimeError::Authentication));
+    assert_eq!(
+        readiness.snapshot().authentication_failure_code(),
+        Some(RealtimeFeedFailureCode::AuthenticationIp)
+    );
+    assert!(!readiness.is_ready());
+    assert!(
+        !serde_json::to_string(&readiness.snapshot())
+            .unwrap()
+            .contains("SENSITIVE_FIXTURE")
+    );
+    let good_get = async {
+        let (mut stream, _) = rest.accept().await.unwrap();
+        assert!(
+            read_request_headers(&mut stream)
+                .await
+                .starts_with("GET /v1/accounts ")
+        );
+        write_json_response(&mut stream, b"[]").await;
+    };
+    let cancellation = CancellationToken::new();
+    let check = diagnose_rejected_upgrade(
+        &client,
+        &cancellation,
+        RealtimeFeedFailureCode::Authentication,
+    );
+    let ((), code) = timeout(Duration::from_secs(5), async {
+        tokio::join!(good_get, check)
+    })
+    .await
+    .unwrap();
+    assert_eq!(code, RealtimeFeedFailureCode::Authentication);
+    assert!(!readiness.is_ready());
 }
 
 async fn serve_manual_restart_baseline(listener: TcpListener) {
