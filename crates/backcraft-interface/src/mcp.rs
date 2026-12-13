@@ -12,14 +12,16 @@ mod operator_approval;
 pub use operator_approval::DesktopGateAttestation;
 
 use crate::contracts::{
-    ArtifactId, AttemptState, AutomationSessionMode, AutomationSessionQuery,
+    AlexandriaDebriefReceipt, ArtifactId, AttemptState, AutomationAdoptionEnforcementMode,
+    AutomationAdoptionWrite, AutomationCapitalWrite, AutomationSessionMode, AutomationSessionQuery,
     AutomationSessionWrite, CandleInterval, CandleObservation, CollectRequest, ContentHash,
     DatasetId, DatasetManifest, DatasetStatus, DecisionAnalysisQuery, DeleteResource,
     HardDeleteRequest, HistoryQuery, JobAttempt, JobControl, JobId, JobPayload, JobRecord,
     JobSubmission, LabError, MarketDataOrigin, MarketId, McpDiagnosticError,
     McpDiagnosticErrorCode, PaperReviewQuery, PaperSessionQuery, PaperSessionWrite, PlanRequest,
     PolicyDeleteQueryRequest, PolicyDeleteWriteRequest, PolicyQuery, PolicyWrite, ProbeCount,
-    RequestId, ResultQuery, RunId, RunRequest, UtcRange,
+    RequestId, ResultQuery, RunId, RunRequest, UtcRange, alexandria_daily_debrief_logical_key,
+    validate_automation_account_identity,
 };
 use crate::oauth::OAuthPermissions;
 use backcraft_market::market_data::UpbitClient;
@@ -61,6 +63,8 @@ const TRADING_READ_TOOL_NAMES: &[&str] = &[
     "automation_session_query",
 ];
 const TRADING_CONTROL_TOOL_NAMES: &[&str] = &[
+    "automation_adoption_write",
+    "automation_capital_write",
     "automation_session_write",
     "live_order_control",
     "trading_control",
@@ -71,6 +75,7 @@ const CLI_TOOL_NAMES: &[&str] = &[
     "artifact_query",
     "collect_data",
     "collection_schedule",
+    "daily_debrief_receipt",
     "dataset_query",
     "decision_analysis_query",
     "export_report",
@@ -102,6 +107,7 @@ const CLI_TOOL_NAMES: &[&str] = &[
 /// from the router, so they are neither listed nor callable there.
 const CLI_ONLY_TOOL_NAMES: &[&str] = &[
     "collection_schedule",
+    "daily_debrief_receipt",
     "paper_review_query",
     "paper_session_write",
     "plan_backtest",
@@ -116,10 +122,13 @@ const CLI_ONLY_TOOL_NAMES: &[&str] = &[
 const TRADING_ACCESS_DENIED_MESSAGE: &str = "private Upbit account, order and control tools require the native desktop capability or an explicitly scoped OAuth trading grant";
 const DESKTOP_TOOL_NAMES: &[&str] = &[
     "artifact_query",
+    "automation_adoption_write",
+    "automation_capital_write",
     "automation_session_query",
     "automation_session_write",
     "collect_data",
     "collection_schedule",
+    "daily_debrief_receipt",
     "dataset_query",
     "decision_analysis_query",
     "export_report",
@@ -3524,7 +3533,7 @@ impl LabMcpService {
     }
 
     #[tool(
-        description = "Read private strategy automation sessions, the bounded dashboard summary, daily starting baseline, exact decision candles and saved evaluations, linked order/fill events, deterministic performance reports, and hash-pinned CSV/JSON export chunks",
+        description = "Read private strategy automation sessions, the bounded dashboard summary, account-level composite KST daily settlements (daily_settlement), daily starting baseline, exact decision candles and saved evaluations, linked order/fill events, deterministic performance reports, individual trade episodes (trade_episodes), version-pinned bounded period reviews, strategy adoption approval checks/records/policy/audit (approval_check, approval_get, approvals, adoption_policy, adoption_audit), and hash-pinned CSV/JSON export chunks",
         input_schema = tagged_schema::<AutomationSessionQuery>(),
         annotations(
             title = "Strategy Automation Query",
@@ -3548,7 +3557,95 @@ impl LabMcpService {
     }
 
     #[tool(
-        description = "Start a frozen-policy LIVE strategy automation session (MOCK mode is retired; real-time paper trading uses paper_session_write on the desktop or via `backcraft call`), record/verify an account daily starting baseline, acknowledge an exact external KRW or coin flow on a LIVE account (acknowledge_account_flow: fresh account read, confirmation ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW, coins named in expected_asset_deltas; outflows such as a withdrawal or a coin sold outside the app only from the desktop app; every running or flow-fenced LIVE session on the account becomes PAUSED and needs an explicit resume, listed in account_flow_acknowledgement.affected_sessions; sessions holding a position are unprotected while paused, so resume them (or close the position) right after acknowledging), or pause, resume, stop, or cancel an owned automation order. Optional active_from/active_until (UTC) on start, or set_window on any non-stopped session (replaces both; omitted = unbounded; starts or resumes nothing), bound when the strategy acts (setting either bound requires risk hard_stop_loss_bps; clearing both does not): a decision candle closing outside [active_from, active_until) holds with reason OUTSIDE_ACTIVE_WINDOW (no entry, no strategy exit) while the hard stop-loss is still judged, and a buy is sent only while now is inside the window; once past active_until a session with no position and no open order is stopped, one holding a position keeps running and is never force-sold",
+        description = "Verify an Alexandria daily debrief receipt against the server's persisted KST daily settlement digest and session_digests coverage, then import it idempotently through the sole database owner (CLI loopback and Desktop only; never exposed on remote OAuth or public exposures)",
+        input_schema = tagged_schema::<AlexandriaDebriefReceipt>(),
+        annotations(
+            title = "Import Alexandria Daily Debrief Receipt",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn daily_debrief_receipt(
+        &self,
+        arguments: JsonObject,
+    ) -> Result<CallToolResult, McpError> {
+        if self.exposure.public_no_auth() {
+            return tool_error(&LabError::Conflict(
+                "daily debrief receipt import is disabled when public_no_auth is enabled; authenticated local, desktop, or CLI owner access required".into(),
+            ));
+        }
+        let receipt: AlexandriaDebriefReceipt = parse_arguments(arguments)?;
+        receipt.validate().map_err(|error| invalid_params(&error))?;
+        validate_automation_account_identity(receipt.mode, &receipt.account_identity)
+            .map_err(|error| invalid_params(&error))?;
+        result_or_error(self.jobs.import_daily_debrief_receipt(receipt).await)
+    }
+
+    #[tool(
+        description = "Register an immutable strategy adoption approval (register_approval: freezes policy revision, dataset digest, market, interval, cost assumptions, capital, warmup, window, stop-loss/cooldown, risk ceilings, pre-result criteria timestamp <= evaluation timestamp, and validity range), update per-account adoption enforcement policy (set_adoption_policy: OBSERVE_LEGACY vs ENFORCE_LIVE_APPROVAL; relaxing back to OBSERVE_LEGACY requires Desktop authority), or explicitly bind an existing non-stopped session to a matching valid approval under expected_sequence CAS (bind_approval after observe-first approval_check). Independent of live_order_control send permission.",
+        input_schema = tagged_schema::<AutomationAdoptionWrite>(),
+        annotations(
+            title = "Strategy Adoption Approval Write",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn automation_adoption_write(
+        &self,
+        arguments: JsonObject,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, McpError> {
+        if let Err(error) = self.require_trading_permission(&context, true) {
+            return self.trading_permission_error(error);
+        }
+        let write: AutomationAdoptionWrite = parse_arguments(arguments)?;
+        if !matches!(self.exposure, McpExposure::Desktop)
+            && matches!(
+                &write,
+                AutomationAdoptionWrite::SetAdoptionPolicy {
+                    enforcement: AutomationAdoptionEnforcementMode::ObserveLegacy,
+                    ..
+                }
+            )
+        {
+            return tool_error(&LabError::Conflict(
+                "relaxing adoption enforcement policy to OBSERVE_LEGACY requires Desktop authority"
+                    .into(),
+            ));
+        }
+        result_or_error(self.jobs.automation_adoption_write(write).await)
+    }
+
+    #[tool(
+        description = "Configure account-wide shared capital caps and held funds (set_account_cap: hard upper bound over active strategy allocations + account_held_funds_krw, monotonic version CAS), allocate approval-backed per-strategy capital and risk limits (allocate_capital: verified against Stage D Item 08 approval_id and account cap), update an active allocation (update_allocation), recall unreserved strategy capital (recall_capital: refused atomically if exceeding unreserved cash or while unresolved orders exist), or bind an unassigned allocation to a fresh matching session (bind_allocation_session).",
+        input_schema = tagged_schema::<AutomationCapitalWrite>(),
+        annotations(
+            title = "Strategy Capital Allocation Write",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn automation_capital_write(
+        &self,
+        arguments: JsonObject,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, McpError> {
+        if let Err(error) = self.require_trading_permission(&context, true) {
+            return self.trading_permission_error(error);
+        }
+        let write: AutomationCapitalWrite = parse_arguments(arguments)?;
+        write.validate().map_err(|error| invalid_params(&error))?;
+        result_or_error(self.jobs.automation_capital_write(write).await)
+    }
+
+    #[tool(
+        description = "Start a frozen-policy LIVE strategy automation session (MOCK mode is retired; real-time paper trading uses paper_session_write on the desktop or via `backcraft call`; optional approval_id is verified field-by-field before session creation and required when ENFORCE_LIVE_APPROVAL policy is active), record/verify an account daily starting baseline, acknowledge an exact external KRW or coin flow on a LIVE account (acknowledge_account_flow: fresh account read, confirmation ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW, coins named in expected_asset_deltas; outflows such as a withdrawal or a coin sold outside the app only from the desktop app; every running or flow-fenced LIVE session on the account becomes PAUSED and needs an explicit resume, listed in account_flow_acknowledgement.affected_sessions; sessions holding a position are unprotected while paused, so resume them (or close the position) right after acknowledging), or pause, resume, stop, or cancel an owned automation order. Optional active_from/active_until (UTC) on start, or set_window on any non-stopped session (replaces both; omitted = unbounded; starts or resumes nothing), bound when the strategy acts (setting either bound requires risk hard_stop_loss_bps; clearing both does not): a decision candle closing outside [active_from, active_until) holds with reason OUTSIDE_ACTIVE_WINDOW (no entry, no strategy exit) while the hard stop-loss is still judged, and a buy is sent only while now is inside the window; once past active_until a session with no position and no open order is stopped, one holding a position keeps running and is never force-sold",
         input_schema = tagged_schema::<AutomationSessionWrite>(),
         annotations(
             title = "Strategy Automation Write",
@@ -3860,9 +3957,35 @@ fn validate_automation_query(query: &AutomationSessionQuery) -> Result<(), LabEr
             kst_date: Some(date),
             ..
         } => backcraft_reporting::reporting::metrics::kst_day_utc_bounds(date).map(|_| ()),
+        AutomationSessionQuery::DailySettlement {
+            account_identity,
+            mode,
+            kst_date,
+        } => {
+            validate_automation_account_identity(*mode, account_identity)?;
+            if let Some(date) = kst_date.as_deref() {
+                backcraft_reporting::reporting::metrics::kst_day_utc_bounds(date)?;
+                alexandria_daily_debrief_logical_key(account_identity, date)?;
+            } else {
+                alexandria_daily_debrief_logical_key(account_identity, "2026-01-01")?;
+            }
+            Ok(())
+        }
         AutomationSessionQuery::List { limit, .. }
         | AutomationSessionQuery::Events { limit, .. }
-        | AutomationSessionQuery::Ledger { limit, .. } => validate_history_limit(*limit),
+        | AutomationSessionQuery::Ledger { limit, .. }
+        | AutomationSessionQuery::Approvals { limit, .. }
+        | AutomationSessionQuery::AdoptionAudit { limit, .. }
+        | AutomationSessionQuery::CapitalAllocations { limit, .. }
+        | AutomationSessionQuery::CapitalEvents { limit, .. } => validate_history_limit(*limit),
+        AutomationSessionQuery::AdoptionPolicy {
+            account_identity,
+            mode,
+        }
+        | AutomationSessionQuery::AccountCapitalCap {
+            account_identity,
+            mode,
+        } => validate_automation_account_identity(*mode, account_identity),
         AutomationSessionQuery::Decisions { limit, .. } => {
             if (1..=100).contains(limit) {
                 Ok(())
@@ -3872,14 +3995,33 @@ fn validate_automation_query(query: &AutomationSessionQuery) -> Result<(), LabEr
                 ))
             }
         }
+        AutomationSessionQuery::PeriodReview {
+            kst_date,
+            period_start_utc,
+            period_end_utc,
+            offset,
+            limit,
+            ..
+        } => backcraft_contracts::validate_period_review_window(
+            kst_date.as_deref(),
+            *period_start_utc,
+            *period_end_utc,
+            *offset,
+            *limit,
+        )
+        .map(|_| ()),
         AutomationSessionQuery::Get { .. }
         | AutomationSessionQuery::Request { .. }
         | AutomationSessionQuery::Baseline { .. }
         | AutomationSessionQuery::Decision { .. }
         | AutomationSessionQuery::Performance { .. }
+        | AutomationSessionQuery::TradeEpisodes { .. }
         | AutomationSessionQuery::Dashboard { .. }
         | AutomationSessionQuery::ExportManifest { .. }
-        | AutomationSessionQuery::ExportRead { .. } => Ok(()),
+        | AutomationSessionQuery::ExportRead { .. }
+        | AutomationSessionQuery::ApprovalCheck { .. }
+        | AutomationSessionQuery::ApprovalGet { .. }
+        | AutomationSessionQuery::SessionCapital { .. } => Ok(()),
     }
 }
 
@@ -4128,7 +4270,10 @@ fn mcp_tool_is_open_world(tool_name: &str) -> bool {
 fn mcp_tool_is_state_write(tool_name: &str) -> bool {
     matches!(
         tool_name,
-        "policy_write"
+        "automation_adoption_write"
+            | "automation_capital_write"
+            | "daily_debrief_receipt"
+            | "policy_write"
             | "plan_backtest"
             | "run_backtests"
             | "portfolio_backtest"
@@ -4145,6 +4290,7 @@ fn mcp_tool_state_write_is_idempotent(tool_name: &str) -> bool {
     matches!(
         tool_name,
         "collect_data"
+            | "daily_debrief_receipt"
             | "portfolio_backtest"
             | "policy_write"
             | "policy_delete_write"
@@ -4153,6 +4299,8 @@ fn mcp_tool_state_write_is_idempotent(tool_name: &str) -> bool {
             | "verify_run"
             | "export_report"
             | "paper_session_write"
+            | "automation_adoption_write"
+            | "automation_capital_write"
             | "automation_session_write"
             | "live_order_control"
             | "trading_control"

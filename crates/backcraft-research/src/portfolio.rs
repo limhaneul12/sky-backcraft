@@ -276,6 +276,12 @@ struct Signal {
     raw_target: Decimal,
 }
 
+/// Explicit execution constraints currently enforced by [`run_portfolio`].
+#[must_use]
+pub const fn execution_constraints() -> backcraft_contracts::PortfolioExecutionConstraints {
+    backcraft_contracts::PortfolioExecutionConstraints::current_v1()
+}
+
 /// Execute one shared-capital portfolio run against frozen inputs.
 ///
 /// # Errors

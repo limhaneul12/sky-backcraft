@@ -954,6 +954,7 @@ fn automation_observer_start(
         },
         active_from: None,
         active_until: None,
+        approval_id: None,
     }
 }
 

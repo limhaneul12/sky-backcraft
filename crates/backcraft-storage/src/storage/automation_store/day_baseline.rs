@@ -372,7 +372,7 @@ fn validate_balances_against_prior_day_baseline(
         .prepare(
             "SELECT f.market,f.side,f.volume,f.funds_krw,f.trade_time_utc FROM automation_fills f \
              JOIN automation_orders o USING(client_identifier) WHERE o.account_identity=?1 \
-             ORDER BY f.trade_time_utc,f.trade_uuid",
+             ORDER BY f.trade_time_utc,f.receipt_sequence",
         )
         .map_err(sql_error)?;
     let fills = statement

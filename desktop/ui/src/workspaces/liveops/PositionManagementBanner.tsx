@@ -9,6 +9,7 @@ import {
   type PositionManagement,
 } from '@/lib/liveops/positionManagement';
 import { renderRemedyShort } from '@/lib/liveops/remedy';
+import type { ProtectionView } from '@/lib/liveops/protection';
 
 const HEADLINE: Record<ManagementStatus, string> = {
   unmanaged: '포지션이 관리되지 않고 있습니다 · 손절이 평가되지 않습니다',
@@ -74,11 +75,23 @@ const HEADLINE_TONE: Record<ManagementStatus, string> = {
  * status to alert is a new node and is announced. Its text is stable between
  * ticks; the ticking age sits beside it.
  */
-export function PositionManagementBanner({ management }: { management: PositionManagement }) {
+export function PositionManagementBanner({
+  management,
+  availability,
+}: {
+  management: PositionManagement;
+  availability?: ProtectionView | null;
+}) {
   const { status } = management;
   const warning = status === 'unmanaged' || status === 'at-risk';
   const held = management.position !== 'none';
-  const stopLossLine = held ? STOP_LOSS_LINE[management.stopLoss] : null;
+  const stopLossLine = held && !availability ? STOP_LOSS_LINE[management.stopLoss] : null;
+  // Account balance may differ from this session's position. Leave dispatch
+  // and configuration claims to the matching server assessment below.
+  const accountOnly = availability && availability.status !== 'READY' && !warning;
+  const headline = accountOnly
+    ? status === 'flat' ? '계좌 보유량 없음' : '계좌에 보유 수량이 있습니다'
+    : HEADLINE[status];
   const rawCode = management.recoveryReason ? `복구 사유 코드: ${management.recoveryReason}` : undefined;
 
   const unevaluated = unevaluatedHeldCopy(management);
@@ -111,7 +124,7 @@ export function PositionManagementBanner({ management }: { management: PositionM
           </p>
         ) : (
           <p className={`text-body font-semibold ${HEADLINE_TONE[status]}`}>
-            <StatusGlyph kind={GLYPH[status]} label={HEADLINE[status]} className="items-start [&>span:last-child]:whitespace-normal" />
+            <StatusGlyph kind={accountOnly ? 'off' : GLYPH[status]} label={headline} className="items-start [&>span:last-child]:whitespace-normal" />
           </p>
         )}
         {warning ? (

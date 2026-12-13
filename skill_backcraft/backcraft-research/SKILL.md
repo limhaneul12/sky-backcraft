@@ -11,8 +11,9 @@ Do only the requested stages. If only a plan is requested, do not continue to cr
 
 ## Connection and request check
 
-- Confirm the actual tool names on the connected MCP and read limits with `lab_status`.
+- First verify live exposed tool names on the connected MCP, then call `lab_status` to check `scope.private_api`, `cli_only_tools`, and limits.
   Tools in `lab_status.cli_only_tools` follow "Tools run through the CLI" below.
+  Research work requires only `scope="mcp"` (`UNAVAILABLE_ON_THIS_EXPOSURE`) or read-only `scope="mcp trading:read"` (`SCOPED_OAUTH_TRADING_READ`); never escalate to `trading:control` or perform a full-trading OAuth re-approval merely for research or inspection convenience (full-trading consent turns the shared managed live-order send switch ON).
   Do not invent temporary tunnel addresses or past run/dataset/policy IDs.
 - Confirm the current server's schema/actions and build identity. Do not carry a past CI VERIFIED over to the current server. Do not run an action the server does not offer just because a document mentions it.
 - research suite accepts only the **v3 template** (`schema_version: "3.0"`, `strategies: []`,
@@ -26,11 +27,11 @@ Do only the requested stages. If only a plan is requested, do not continue to cr
 - `policy_write`, `plan_backtest`, `preflight_backtest`, used together with this skill's `research_suite` and `portfolio_backtest`, are not in the public MCP list (`lab_status.cli_only_tools`). Run them with the `backcraft` CLI in a shell on the computer that hosts the server. On a connection where `cli_only_tools` is empty, call them directly over MCP. Call `result_query`, `job_control` etc. over MCP; the same names also work with `backcraft call`.
 - If `backcraft` is not on `PATH`, the desktop app's copy is `~/Applications/Sky Backcraft.app/Contents/MacOS/backcraft`.
 - `backcraft tools`: prints one line per tool: name, `read`/`write`/`destructive`, summary.
-- `backcraft tool-schema <tool> [--action <name>]`: input JSON Schema on one line. `research_suite` is about 17 KB, so view only the variant you need, e.g. `--action plan`.
-- `backcraft call <tool> --request <file | ->`: write the request JSON to a temp file and pass its path, or pass it on stdin with `--request -`. On success it writes one line of result JSON to stdout and exits 0 (`--pretty` indents). A tool error writes JSON to stderr (`{"error","hint","tool"}` or `{"code":-32602,"message",...}`) and exits 1. `admission: rejected` from `plan` is not an error; it is a normal response with exit code 0.
+- `backcraft tool-schema <tool> [--action <name>] [--pretty]`: input JSON Schema on one line (`--pretty` indents). `research_suite` is about 17 KB, so view only the variant you need, e.g. `--action plan`.
+- `backcraft call <tool> --request <file | -> [--pretty]`: write the request JSON to a temp file and pass its path, or pass it on stdin with `--request -`. On success it writes one line of result JSON to stdout and exits 0 (`--pretty` indents). A tool error writes JSON to stderr (`{"error","hint","tool"}` or `{"code":-32602,"message",...}`) and exits 1. `admission: rejected` from `plan` is not an error; it is a normal response with exit code 0.
 - The data root is `--data-root`, else a non-empty `BACKCRAFT_DATA_ROOT`, else `data` if a server runs there (`data/.cli-endpoint.json` exists), else the desktop app's root `~/Library/Application Support/Sky Backcraft/research` if its server runs, so the desktop app needs no flag or variable. The CLI finds the running server through `.cli-endpoint.json` in that root. With no server you get `NETWORK_UNAVAILABLE: no running backcraft server owns data root …`; tell the user. If HTTP proxy variables are set, `NO_PROXY=127.0.0.1` is required.
 - Read the tool's reference before the first call: [research_suite](references/cli-research_suite.md), [portfolio_backtest](references/cli-portfolio_backtest.md), [policy_write](../backcraft-experiment/references/cli-policy_write.md), [plan_backtest](../backcraft-experiment/references/cli-plan_backtest.md), [preflight_backtest](../backcraft-experiment/references/cli-preflight_backtest.md).
-- An agent without a shell gives the user or operator the exact command and request JSON and asks them to paste the result. Do not pretend to have run it or substitute another MCP tool.
+- Separate CLI-capable host agents (which run `backcraft tools`, `backcraft tool-schema`, and `backcraft call` on the server host) from remote-MCP-only agents: an agent without a shell on the server host delegates CLI-only steps to the designated host executor with the exact command, typed request JSON, and prior plan/policy references, and asks them to paste back the result. Do not pretend to have run it or substitute another MCP tool, and **never** include trading tokens, Upbit API keys, or owner approval codes in handoff artifacts.
 
 ## 1. Parameter sweep — preflight before creation
 
@@ -78,9 +79,9 @@ The tuples wire format is `{"kind":"tuples","tuples":[{"entry_length":{"integer"
 3. If running was also requested and admission allows it, run `action: "create"` with the same request. If the template has a dynamic
    cost model (`costs.dynamic`), it cannot be combined with a cost sweep (create
    rejects it) — sweep with a fixed model or omit the sweep.
-4. Progress reads: `get` (summary: status/completed_runs/selected_folds and `winner_consistency_ratio` — consistency ratio of the most-selected candidate across completed evaluation folds), `cases`,
+4. Progress reads: `get` (summary: `status`, `completed_runs`, `total_candidates`, `assumptions_provenance` — frozen cost model, fill model, participation cap, latency, and market-rule provenance — `selected_folds` with `total_candidates`, `eligible_candidates`, `eliminated_candidates[]` (`reason_code`, `detail`, `selection_rank`), and `winner_consistency_ratio` — consistency ratio of the most-selected candidate across completed evaluation folds), `cases`,
    `comparisons` (net_pnl/MDD/turnover per fold, scenario and candidate), `pause`,
-   `resume`. Walk-forward fixes the winner per fold through selection, then
+   `resume`. Walk-forward fixes the winner per fold strictly on the selection window (future-bar invariant), then
    runs evaluation. Evaluation of a fold whose winner is fixed is
    reinterpreted without changing the winner.
 
@@ -102,13 +103,13 @@ The tuples wire format is `{"kind":"tuples","tuples":[{"entry_length":{"integer"
    `{kind:"ENABLED"}` | `{kind:"DISABLED"}` | `{kind:"REDUCED_EXPOSURE",max_weight:"..."}`). Intervals before warmup completes use the UNKNOWN rule.
    The gate only turns strategies on/off and caps exposure; it creates no arbitrary
    orders. For safe cash, set DISABLED on unknown; do not change a gate the user froze. The full classifier parameters are part of identity, so do not treat a matching revision string alone as the same classification.
-4. For a submitted job, read the terminal output of that attempt in `job_control(get)` to get the portfolio run_id. Confirm a lost response by durable readback of the same request_id/job. Do not resubmit or cancel on observation expiry alone.
+4. For a submitted job, read the terminal output of that attempt in `job_control(get)` to get the portfolio run_id. On uncertain outcomes (`OUTCOME_UNKNOWN`/timeout), reuse the original `request_id` and perform durable readback (`job_control(get)` / `action: "request"`). Do not resubmit under a new `request_id` or cancel on observation expiry alone.
 5. Existing reads: `get` (summary: status, totals — terminal_equity/total_return/
    max_drawdown/turnover/total_fees/price_cost_drag/exposure_seconds/
    rejected_signals/rejection_reasons — and benchmarks: CASH, per-asset
    B&H, static allocation), `facts` (kind: intent/fill/rejection/mark,
    offset/limit pages), `list`.
-6. Read research projections through public `result_query` `portfolio_summary`, `portfolio_equity`, `portfolio_allocations`, `portfolio_rebalances`, `portfolio_contributions`, `regime_timeline`, `regime_summary`. Follow the page's next_offset. Distinguish AVAILABLE data from UNAVAILABLE reason; do not read a missing existing projection or an unset regime as zero P&L. Detailed accounting and file receipt follow [backcraft-results](../backcraft-results/SKILL.md).
+6. Read research projections through public `result_query` `portfolio_summary` (which explicitly discloses `execution_constraints`: `fill_model: "NEXT_BAR_OPEN"`, `configured_latency_bars: 0`, `passive_limit_supported: false`), `portfolio_equity`, `portfolio_allocations`, `portfolio_rebalances`, `portfolio_contributions`, `regime_timeline`, `regime_summary`. Follow the page's next_offset. Distinguish AVAILABLE data from UNAVAILABLE reason; do not read a missing existing projection or an unset regime as zero P&L. Detailed accounting and file receipt follow [backcraft-results](../backcraft-results/SKILL.md).
 
 ## 4. Interpretation rules
 
@@ -123,9 +124,9 @@ The tuples wire format is `{"kind":"tuples","tuples":[{"entry_length":{"integer"
 
 ## 5. Safety rules
 
-- Do not request real orders, account access or private APIs.
+- Do not request real orders, account access or private APIs, and never perform full-trading OAuth re-approval for research/inspection.
 - External Evidence registration through MCP is retired and not offered; do not try to call it.
-- To validate a research strategy against the live market, use `paper_session_write` (Upbit WebSocket realtime + automatic REST backfill on disconnect/restart). **Never start `MOCK` mode in `automation_session_write`** (`automation_session_write` is for real-account `LIVE` only; `MOCK` creation is retired).
+- To validate a research strategy against the live market, use CLI/Desktop `paper_session_write` and `paper_review_query` (Upbit WebSocket realtime + automatic REST backfill on disconnect/restart). **Never start `MOCK` mode in `automation_session_write`** (`automation_session_write` is for real-account `LIVE` only; `MOCK` creation is retired).
 - If a server is running on the same data root, use only `backcraft call`/`tools`/`tool-schema`, which send requests to that server.
   Do not run `backcraft research-suite`, `policy-write`, `storage-maintenance` etc., which open the root directly, and do not
   modify SQLite directly.
@@ -139,4 +140,4 @@ The tuples wire format is `{"kind":"tuples","tuples":[{"entry_length":{"integer"
 - Candidate request and preflight: [policy-write](../../docs/schema/policy-write.json), [preflight report](../../docs/schema/sweep-preflight-report.json).
 - Suite plan and run: [action](../../docs/schema/research-suite-action.json), [request](../../docs/schema/research-suite-request.json).
 - Shared results: [result-query](../../docs/schema/mcp-result-query.json), [summary](../../docs/schema/portfolio-result-summary.json), [regime summary](../../docs/schema/portfolio-regime-summary.json).
-- MTF data and warmup follow [backcraft-experiment](../backcraft-experiment/SKILL.md). Outside the repository, read the actual MCP contract and do not assume relative documents that are absent.
+- MTF data and warmup follow [backcraft-experiment](../backcraft-experiment/SKILL.md); OAuth scopes, CLI routing, and LIVE connection checks follow [backcraft-connect](../backcraft-connect/SKILL.md). Outside the repository, read the actual MCP contract and do not assume relative documents that are absent.

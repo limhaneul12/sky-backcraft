@@ -493,6 +493,7 @@ async fn shared_public_feed_drives_paper_and_mock_from_one_confirmed_candle()
         },
         active_from: None,
         active_until: None,
+        approval_id: None,
     };
     let policy_snapshot = policy.snapshot;
     let automation_session = database

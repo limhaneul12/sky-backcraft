@@ -15,6 +15,19 @@ mod shadow;
 pub use build_identity::install_build_identity;
 
 const AUTOMATION_REVIEW_WORK_CAPACITY: usize = 2;
+const MAX_LIVE_MARKET_RULES_CACHE: usize = 64;
+
+#[derive(Clone)]
+pub(super) enum LiveMarketRulesState {
+    Verified(Box<backcraft_engine::automation::VerifiedMarketRules>),
+    Invalidated { observed_at_utc: UtcTimestamp },
+}
+
+#[derive(Clone)]
+struct LiveMarketRulesCacheEntry {
+    state: Option<LiveMarketRulesState>,
+    last_attempt_at: UtcTimestamp,
+}
 
 use crate::contracts::{
     AccountMark, AdmissionStatus, ArtifactId, AttemptId, AttemptState, ContentHash,
@@ -85,6 +98,9 @@ struct Inner {
     automation_mock_venue: PersistentMockVenue,
     risk_guard: RiskGuard,
     automation_due_cursor: Mutex<Option<AutomationDueSessionCursor>>,
+    live_market_rules: Mutex<
+        std::collections::BTreeMap<(String, crate::contracts::MarketId), LiveMarketRulesCacheEntry>,
+    >,
     #[cfg(any(test, feature = "test-support"))]
     automation_mock_venue_override: Option<Arc<dyn VenueAdapter>>,
     #[cfg(any(test, feature = "test-support"))]
@@ -111,6 +127,26 @@ struct PrivateRealtimeRestartRequest {
 
 fn new_realtime_status_channel() -> tokio::sync::watch::Sender<RealtimeStatus> {
     realtime_runtime::status_channel()
+}
+
+fn insert_live_market_rules_entry(
+    cache: &mut std::collections::BTreeMap<
+        (String, crate::contracts::MarketId),
+        LiveMarketRulesCacheEntry,
+    >,
+    key: (String, crate::contracts::MarketId),
+    entry: LiveMarketRulesCacheEntry,
+) {
+    if !cache.contains_key(&key)
+        && cache.len() >= MAX_LIVE_MARKET_RULES_CACHE
+        && let Some(oldest) = cache
+            .iter()
+            .min_by_key(|(_, existing)| existing.last_attempt_at)
+            .map(|(existing_key, _)| existing_key.clone())
+    {
+        cache.remove(&oldest);
+    }
+    cache.insert(key, entry);
 }
 
 /// Point-in-time runtime ownership and persisted queue counts.
@@ -292,6 +328,7 @@ impl JobRuntime {
                 automation_mock_venue,
                 risk_guard,
                 automation_due_cursor: Mutex::new(None),
+                live_market_rules: Mutex::new(std::collections::BTreeMap::new()),
                 #[cfg(any(test, feature = "test-support"))]
                 automation_mock_venue_override: None,
                 #[cfg(any(test, feature = "test-support"))]
@@ -519,6 +556,109 @@ impl JobService {
 
     pub(super) fn live_execution_policy(&self) -> LiveExecutionPolicy {
         self.inner.automation_live_venue.live_execution_policy()
+    }
+
+    pub(super) fn live_market_rules_state(
+        &self,
+        account_identity: &str,
+        market: &crate::contracts::MarketId,
+    ) -> Option<LiveMarketRulesState> {
+        let guard = self.inner.live_market_rules.lock().ok()?;
+        guard
+            .get(&(account_identity.to_owned(), market.clone()))
+            .and_then(|entry| entry.state.clone())
+    }
+
+    pub(super) fn record_live_market_rules(
+        &self,
+        account_identity: &str,
+        market: &crate::contracts::MarketId,
+        rules: backcraft_engine::automation::VerifiedMarketRules,
+    ) {
+        let Ok(mut guard) = self.inner.live_market_rules.lock() else {
+            return;
+        };
+        let observed_at = rules.observed_at_utc;
+        insert_live_market_rules_entry(
+            &mut guard,
+            (account_identity.to_owned(), market.clone()),
+            LiveMarketRulesCacheEntry {
+                state: Some(LiveMarketRulesState::Verified(Box::new(rules))),
+                last_attempt_at: observed_at,
+            },
+        );
+    }
+
+    pub(super) fn invalidate_live_market_rules(
+        &self,
+        account_identity: &str,
+        market: &crate::contracts::MarketId,
+        observed_at_utc: UtcTimestamp,
+    ) {
+        let Ok(mut guard) = self.inner.live_market_rules.lock() else {
+            return;
+        };
+        insert_live_market_rules_entry(
+            &mut guard,
+            (account_identity.to_owned(), market.clone()),
+            LiveMarketRulesCacheEntry {
+                state: Some(LiveMarketRulesState::Invalidated { observed_at_utc }),
+                last_attempt_at: observed_at_utc,
+            },
+        );
+    }
+
+    pub(super) fn record_live_market_rules_attempt(
+        &self,
+        account_identity: &str,
+        market: &crate::contracts::MarketId,
+        attempted_at: UtcTimestamp,
+    ) {
+        let Ok(mut guard) = self.inner.live_market_rules.lock() else {
+            return;
+        };
+        let key = (account_identity.to_owned(), market.clone());
+        if let Some(entry) = guard.get_mut(&key) {
+            entry.last_attempt_at = attempted_at;
+        } else {
+            insert_live_market_rules_entry(
+                &mut guard,
+                key,
+                LiveMarketRulesCacheEntry {
+                    state: None,
+                    last_attempt_at: attempted_at,
+                },
+            );
+        }
+    }
+
+    pub(super) fn should_refresh_live_market_rules(
+        &self,
+        account_identity: &str,
+        market: &crate::contracts::MarketId,
+        max_balance_age_seconds: u32,
+        now: UtcTimestamp,
+    ) -> bool {
+        let Ok(guard) = self.inner.live_market_rules.lock() else {
+            return false;
+        };
+        let Some(entry) = guard.get(&(account_identity.to_owned(), market.clone())) else {
+            return true;
+        };
+        let refresh_after = i64::from(max_balance_age_seconds / 2).max(1);
+        let retry_cooldown = (refresh_after / 2).clamp(1, 10);
+        if entry.last_attempt_at <= now
+            && (now.0 - entry.last_attempt_at.0).num_seconds() < retry_cooldown
+        {
+            return false;
+        }
+        match &entry.state {
+            Some(LiveMarketRulesState::Verified(rules)) => {
+                rules.observed_at_utc > now
+                    || (now.0 - rules.observed_at_utc.0).num_seconds() >= refresh_after
+            }
+            Some(LiveMarketRulesState::Invalidated { .. }) | None => true,
+        }
     }
 
     pub(super) fn automation_venue(

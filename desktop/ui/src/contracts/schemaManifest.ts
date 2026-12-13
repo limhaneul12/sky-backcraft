@@ -2,13 +2,13 @@
 // Do not edit manually.
 
 export const SCHEMA_MANIFEST = {
-  schemaCount: 110,
-  combinedSha256: "81063e8b00502fa6b2e83ce0ccace0f47f0513b2768d605587386490d707b269",
+  schemaCount: 119,
+  combinedSha256: "b44d126b1d3d4fc251b865a4962f8629c7f8f99ea4e8b9979582d3a88506f5b6",
   requiredPresent: true,
   files: {
-    "automation-operational-dashboard.json": "cb912f44f71edead65e30dddec2a36449f7acc13b8cc53a686614e069f77aace",
-    "automation-session-query.json": "59183a54c54156137036ac894f50a4ffc10f3f2bfd598d0b457d5c0fcee3d59d",
-    "automation-session-write.json": "fa958dc288ad1e08953125368a9910d2bef7097b13cd59cc2302daa0f6c94dc1",
+    "automation-operational-dashboard.json": "cccf70c459baef5bc8a27acf66bbf98631dedf2eea6072481faec217d118b58a",
+    "automation-session-query.json": "c07b35146dc8ce74eb634e897c54123c6b8362511f6002f44138fc42e815a67c",
+    "automation-session-write.json": "1fee911289cdfd6224ce696b4c37dafadbc45044cc22fdbc5452546fa8baa908",
     "backtest-preflight-response.json": "73590e40fbd3be61cbe4beafa3157f3848f47ee28877b101978af7d312b75313",
     "mcp-dataset-query.json": "e3251871a86818c99ef1f87033aa7a5b1791d39ba5474601301399e3e3d3c28f",
     "mcp-result-query.json": "1690f3a5802b7cf2e082c08a465e8bd1619155f38c07f5c4281429a0743dbc25",

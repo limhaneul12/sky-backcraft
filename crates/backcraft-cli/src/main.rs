@@ -146,16 +146,8 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
             })?;
             let receipt: backcraft_cli::contracts::AlexandriaDebriefReceipt = read_config(&path)?;
             receipt.validate()?;
-            let owner = DatabaseOwner::open(data_root(&args[1..]))?;
-            let result = owner
-                .handle()
-                .call_blocking("daily_debrief_receipt", move |store| {
-                    let stored =
-                        store.automation_import_debrief_receipt(&receipt, UtcTimestamp::now())?;
-                    Ok(serde_json::json!({"stored": stored, "logical_key": receipt.logical_key}))
-                })
-                .and_then(|result| print_json(&result));
-            finish_database(result, Some(owner))
+            let result = execute_daily_debrief_receipt(&args[1..], receipt)?;
+            print_json(&result)
         }
         Some("plan" | "job" | "job-control" | "evidence-register") => {
             validate_args(&args[1..], &["--request", "--data-root"], &["--wait"], &[])?;
@@ -1679,6 +1671,104 @@ fn run_cli_client_command(args: &[String]) -> Result<(), LabError> {
             write_output(std::io::stdout().lock(), &lines)
         }
     }
+}
+
+/// Route `daily-debrief-receipt` through the running server owner whenever a
+/// `.cli-endpoint.json` descriptor exists on the resolved data root, falling back
+/// to verified direct `DatabaseOwner::open` only when no server endpoint exists.
+fn execute_daily_debrief_receipt(
+    options: &[String],
+    receipt: backcraft_cli::contracts::AlexandriaDebriefReceipt,
+) -> Result<serde_json::Value, LabError> {
+    let flag = flag_value(options, "--data-root");
+    let environment = std::env::var_os(CLI_DATA_ROOT_ENV).filter(|value| !value.is_empty());
+    let local = std::path::Path::new("data");
+    let desktop = desktop_data_root(std::env::var_os("HOME"));
+    if flag.is_none()
+        && environment.is_none()
+        && let Some(desktop) = shadowed_desktop_root(local, desktop.as_deref())
+    {
+        eprintln!(
+            "backcraft: both {} and the desktop app's data root {} have a CLI endpoint; using {}. Pass --data-root or set {CLI_DATA_ROOT_ENV} to choose.",
+            local.display(),
+            desktop.display(),
+            local.display()
+        );
+    }
+    let (root, use_endpoint) = resolve_debrief_receipt_target(flag, environment, local, desktop);
+    if use_endpoint {
+        let serde_json::Value::Object(arguments) = serde_json::to_value(&receipt)? else {
+            return Err(LabError::Internal(
+                "Alexandria debrief receipt must serialize as a JSON object".into(),
+            ));
+        };
+        return match runtime()?.block_on(backcraft_cli::cli_endpoint::client::call_tool(
+            &root,
+            "daily_debrief_receipt",
+            arguments,
+        ))? {
+            backcraft_cli::cli_endpoint::client::CallOutcome::Success(value) => Ok(value),
+            backcraft_cli::cli_endpoint::client::CallOutcome::ToolError(payload) => {
+                Err(LabError::Conflict(format_cli_endpoint_tool_error(&payload)))
+            }
+        };
+    }
+
+    let owner = DatabaseOwner::open(root)?;
+    let result = owner
+        .handle()
+        .call_blocking("daily_debrief_receipt", move |store| {
+            let outcome = store.automation_verify_and_import_debrief_receipt(
+                &receipt,
+                UtcTimestamp::now(),
+                backcraft_upbit::upbit::execution::LiveExecutionPolicy::Disabled,
+                false,
+            )?;
+            serde_json::to_value(outcome).map_err(LabError::from)
+        });
+    match (result, owner.shutdown()) {
+        (Ok(value), Ok(())) => Ok(value),
+        (Err(error), _) => Err(error),
+        (Ok(_), Err(close_error)) => Err(close_error),
+    }
+}
+
+fn resolve_debrief_receipt_target(
+    flag: Option<String>,
+    environment: Option<std::ffi::OsString>,
+    local: &std::path::Path,
+    desktop: Option<PathBuf>,
+) -> (PathBuf, bool) {
+    use backcraft_cli::cli_endpoint::ENDPOINT_FILE_NAME;
+    let has_endpoint =
+        |root: &std::path::Path| std::fs::symlink_metadata(root.join(ENDPOINT_FILE_NAME)).is_ok();
+    if let Some(flag) = flag {
+        let root = PathBuf::from(flag);
+        let endpoint = has_endpoint(&root);
+        return (root, endpoint);
+    }
+    if let Some(environment) = environment.filter(|value| !value.is_empty()) {
+        let root = PathBuf::from(environment);
+        let endpoint = has_endpoint(&root);
+        return (root, endpoint);
+    }
+    if has_endpoint(local) {
+        return (local.to_path_buf(), true);
+    }
+    if let Some(desktop) = desktop
+        && has_endpoint(&desktop)
+    {
+        return (desktop, true);
+    }
+    (local.to_path_buf(), false)
+}
+
+fn format_cli_endpoint_tool_error(payload: &serde_json::Value) -> String {
+    payload
+        .get("message")
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| payload.get("error").and_then(serde_json::Value::as_str))
+        .map_or_else(|| payload.to_string(), ToOwned::to_owned)
 }
 
 /// Environment fallback for the thin-client data root, so repeated `backcraft call`
@@ -3558,6 +3648,42 @@ fn run_schemas(args: &[String]) -> Result<(), LabError> {
             ))?,
         ),
         (
+            "automation-adoption-write",
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::AutomationAdoptionWrite
+            ))?,
+        ),
+        (
+            "automation-adoption-write-response",
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::AutomationAdoptionWriteResponse
+            ))?,
+        ),
+        (
+            "automation-adoption-approval",
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::AutomationAdoptionApproval
+            ))?,
+        ),
+        (
+            "automation-capital-write",
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::AutomationCapitalWrite
+            ))?,
+        ),
+        (
+            "automation-capital-write-response",
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::AutomationCapitalWriteResponse
+            ))?,
+        ),
+        (
+            "automation-capital-allocation-projection",
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::AutomationCapitalAllocationProjection
+            ))?,
+        ),
+        (
             "automation-session-query",
             schema_json(&schemars::schema_for!(
                 backcraft_cli::contracts::AutomationSessionQuery
@@ -3609,6 +3735,12 @@ fn run_schemas(args: &[String]) -> Result<(), LabError> {
             "automation-performance-report",
             schema_json(&schemars::schema_for!(
                 backcraft_cli::contracts::AutomationPerformanceReport
+            ))?,
+        ),
+        (
+            "automation-trade-episodes-report",
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::AutomationTradeEpisodesReport
             ))?,
         ),
         (
@@ -3796,6 +3928,18 @@ fn run_schemas(args: &[String]) -> Result<(), LabError> {
             "alexandria-debrief-receipt",
             schema_json(&schemars::schema_for!(
                 backcraft_cli::contracts::AlexandriaDebriefReceipt
+            ))?,
+        ),
+        (
+            "automation-account-daily-settlement",
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::AutomationAccountDailySettlement
+            ))?,
+        ),
+        (
+            "debrief-receipt-import-result",
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::DebriefReceiptImportResult
             ))?,
         ),
         (
@@ -5453,6 +5597,246 @@ mod tests {
         realtime_tasks.shutdown().await?;
         jobs.shutdown().await?;
         owner.shutdown()?;
+        Ok(())
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "proves backcraft daily-debrief-receipt routes through a live CLI endpoint server holding the exclusive DB lock and fails closed on forged or partial receipts"
+    )]
+    fn daily_debrief_receipt_routes_through_running_cli_endpoint_owner_while_db_locked()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use backcraft_cli::contracts::{
+            AlexandriaDebriefReceipt, AlexandriaSessionDigest, AutomationAccountDailySettlement,
+            AutomationRiskPolicy, AutomationSessionId, AutomationSessionMode,
+            AutomationSessionQuery, ContentHash, DebriefSourceDigestVersion, FrozenPolicyRevision,
+            PolicyId, PolicyOrigin, PolicyRevisionId, PolicyRevisionRef, QuoteAmount,
+            alexandria_daily_debrief_logical_key,
+        };
+        use rust_decimal::Decimal;
+        use std::str::FromStr as _;
+
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let root = TempRoot::new("daily-debrief-cli-owner")?;
+        let data_dir = root.0.clone();
+
+        // Seed 2 MOCK sessions before starting the server owner.
+        {
+            let store = backcraft_storage::storage::Store::open(&data_dir)?;
+            let (_, family, definition) = backcraft_cli::contracts::builtin_policy_definitions()?
+                .into_iter()
+                .next()
+                .ok_or("missing builtin policy")?;
+            let policy = FrozenPolicyRevision {
+                reference: PolicyRevisionRef {
+                    policy_id: PolicyId::new("cli-owner-policy")?,
+                    revision_id: PolicyRevisionId::new("cli-owner-rev")?,
+                    definition_digest: ContentHash::of_value(&definition)?,
+                },
+                revision_number: 1,
+                parent_revision_id: None,
+                family,
+                origin: PolicyOrigin::Builtin,
+                definition,
+            };
+            let risk = AutomationRiskPolicy {
+                activation_loss_limit_krw: None,
+                hard_stop_loss_bps: None,
+                reentry_cooldown_bars: None,
+                max_order_notional_krw: QuoteAmount::new(Decimal::from_str("50000")?)?,
+                max_daily_notional_krw: QuoteAmount::new(Decimal::from_str("500000")?)?,
+                max_asset_exposure_krw: QuoteAmount::new(Decimal::from_str("100000")?)?,
+                max_daily_loss_krw: QuoteAmount::new(Decimal::from_str("10000")?)?,
+                max_open_orders: 2,
+                max_orders_per_interval: 1,
+                max_balance_age_seconds: 3_600,
+                max_feed_age_seconds: 3_600,
+            };
+            let conn = rusqlite::Connection::open(data_dir.join("lab.sqlite"))?;
+            for (sid, market) in [("cli-sess-btc", "KRW-BTC"), ("cli-sess-eth", "KRW-ETH")] {
+                conn.execute(
+                    "INSERT INTO automation_sessions(\
+                         session_id,start_request_id,account_identity,mode,state,sequence,policy_ref_json,\
+                         frozen_policy_json,market,decision_interval,risk_json,checkpoint_json,created_at_utc,updated_at_utc\
+                     ) VALUES (?1,?2,'mock:upbit-default','MOCK','RUNNING',1,?3,?4,?5,'h1',?6,'{}',\
+                               '2026-10-14T00:00:00Z','2026-10-14T16:00:00Z')",
+                    rusqlite::params![
+                        sid,
+                        format!("start-{sid}"),
+                        serde_json::to_string(&policy.reference)?,
+                        serde_json::to_string(&policy)?,
+                        market,
+                        serde_json::to_string(&risk)?,
+                    ],
+                )?;
+            }
+            drop(conn);
+            store.close()?;
+        }
+
+        // Start a real server owner holding the exclusive DatabaseOwner lock and publishing `.cli-endpoint.json`.
+        let (ready_tx, ready_rx) =
+            std::sync::mpsc::channel::<Result<AutomationAccountDailySettlement, String>>();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let server_root = data_dir.clone();
+        let server_thread = std::thread::spawn(move || -> Result<(), String> {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| error.to_string())?;
+            rt.block_on(async move {
+                let owner = DatabaseOwner::open(server_root.clone()).map_err(|e| e.to_string())?;
+                let upbit = UpbitClient::synthetic_local("http://127.0.0.1:9")
+                    .map_err(|e| e.to_string())?;
+                let jobs = backcraft_runtime::jobs::JobRuntime::start(
+                    owner.handle(),
+                    upbit.clone(),
+                    server_root.clone(),
+                    None,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                let issuer = std::sync::Arc::new(
+                    backcraft_runtime::control_services::OperatorApprovalIssuer::claim()
+                        .map_err(|e| e.to_string())?,
+                );
+                let (exchange, controllers) = UpbitExchangeService::credential_free_mock();
+                let controlled =
+                    ControlledExchange::new(&owner.handle(), (exchange, &controllers), &issuer);
+                let (listener, port, published) = bind_cli_endpoint(&server_root)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let token: std::sync::Arc<str> = std::sync::Arc::from(published.token());
+                let cancellation = tokio_util::sync::CancellationToken::new();
+                let app = apply_cli_access_layer(
+                    build_cli_router(
+                        port,
+                        &owner.handle(),
+                        &upbit,
+                        &jobs.service(),
+                        &controlled,
+                        &cancellation,
+                    ),
+                    port,
+                    token,
+                );
+                let cancel_serve = cancellation.clone();
+                let server = tokio::spawn(async move {
+                    axum::serve(listener, app)
+                        .with_graceful_shutdown(cancel_serve.cancelled_owned())
+                        .await
+                });
+                let settlement_raw = jobs
+                    .service()
+                    .automation_session_query(AutomationSessionQuery::DailySettlement {
+                        account_identity: "mock:upbit-default".into(),
+                        mode: AutomationSessionMode::Mock,
+                        kst_date: Some("2026-10-14".into()),
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let settlement: AutomationAccountDailySettlement =
+                    serde_json::from_value(settlement_raw).map_err(|e| e.to_string())?;
+                let _ = ready_tx.send(Ok(settlement));
+                let _ = stop_rx.await;
+                cancellation.cancel();
+                let _ = server.await;
+                published.remove().map_err(|e| e.to_string())?;
+                jobs.shutdown().await.map_err(|e| e.to_string())?;
+                owner.shutdown().map_err(|e| e.to_string())?;
+                Ok(())
+            })
+        });
+
+        let settlement = ready_rx.recv()?.map_err(LabError::Internal)?;
+        assert!(
+            data_dir
+                .join(backcraft_cli::cli_endpoint::ENDPOINT_FILE_NAME)
+                .exists()
+        );
+        // Confirm direct DB open fails while the server holds the exclusive owner lock!
+        assert!(DatabaseOwner::open(data_dir.clone()).is_err());
+
+        let options = vec!["--data-root".to_owned(), data_dir.display().to_string()];
+        let logical_key = alexandria_daily_debrief_logical_key("mock:upbit-default", "2026-10-14")?;
+        let now = UtcTimestamp::now();
+
+        // 1. Forged digest is rejected fail-closed through the running CLI endpoint server.
+        let forged = AlexandriaDebriefReceipt {
+            mode: AutomationSessionMode::Mock,
+            account_identity: "mock:upbit-default".into(),
+            kst_date: "2026-10-14".into(),
+            logical_key: logical_key.clone(),
+            source_digest: ContentHash::of_bytes(b"forged digest"),
+            source_digest_version: Some(DebriefSourceDigestVersion::AccountCompositeV1),
+            session_digests: Vec::new(),
+            supersedes_source_digest: None,
+            note_id: "alex-cli-owner-note".into(),
+            note_content_hash: ContentHash::of_bytes(b"forged note"),
+            canonical_identity_resolved: Some(true),
+            source_readable: Some(true),
+            indexed: Some(true),
+            duplicate_safe: Some(true),
+            vector_indexed: None,
+            graph_linked: None,
+            temporal_linked: None,
+            provider_verified_at_utc: Some(now),
+            observed_at_utc: now,
+        };
+        assert!(execute_daily_debrief_receipt(&options, forged.clone()).is_err());
+
+        // 2. Partial session coverage (1 of 2 sessions) is rejected fail-closed through the server.
+        let partial = AlexandriaDebriefReceipt {
+            source_digest: settlement.sessions[0].source_digest.clone(),
+            source_digest_version: Some(settlement.sessions[0].source_digest_version),
+            session_digests: vec![AlexandriaSessionDigest {
+                session_id: AutomationSessionId::new("cli-sess-btc")?,
+                source_digest: settlement.sessions[0].source_digest.clone(),
+                source_digest_version: Some(settlement.sessions[0].source_digest_version),
+            }],
+            ..forged.clone()
+        };
+        assert!(execute_daily_debrief_receipt(&options, partial).is_err());
+
+        // 3. Valid composite receipt succeeds while the server owns the SQLite DB lock!
+        let valid = AlexandriaDebriefReceipt {
+            source_digest: settlement.source_digest.clone(),
+            source_digest_version: Some(DebriefSourceDigestVersion::AccountCompositeV1),
+            session_digests: settlement
+                .sessions
+                .iter()
+                .map(|item| AlexandriaSessionDigest {
+                    session_id: item.session_id.clone(),
+                    source_digest: item.source_digest.clone(),
+                    source_digest_version: Some(item.source_digest_version),
+                })
+                .collect(),
+            note_content_hash: ContentHash::of_bytes(b"valid composite note"),
+            ..forged.clone()
+        };
+        let first = execute_daily_debrief_receipt(&options, valid.clone())?;
+        assert_eq!(first["stored"], true);
+        assert_eq!(first["session_count"], 2);
+        assert_eq!(first["logical_key"], logical_key);
+
+        // 4. Re-importing the exact same receipt through the server is idempotent (`stored: false`).
+        let second = execute_daily_debrief_receipt(&options, valid)?;
+        assert_eq!(second["stored"], false);
+
+        // Shut down the server (removing `.cli-endpoint.json`) and verify offline fallback also rejects forged digests.
+        let _ = stop_tx.send(());
+        server_thread
+            .join()
+            .map_err(|_| "server thread panicked")?
+            .map_err(LabError::Internal)?;
+        assert!(
+            !data_dir
+                .join(backcraft_cli::cli_endpoint::ENDPOINT_FILE_NAME)
+                .exists()
+        );
+        assert!(execute_daily_debrief_receipt(&options, forged).is_err());
+
         Ok(())
     }
 }

@@ -1,10 +1,11 @@
 //! Durable research suites reuse frozen plans and ordinary job attempts.
 
 use super::{
-    AttemptId, BasisPoints, ContentHash, CostPolicy, ExperimentSpec, FailureRecord,
-    FrozenPolicyRevision, JobId, LabError, MAX_RUN_EVENTS, MarketId, MetricValue, ModelId,
-    ModelStatus, PlanId, PolicyRevisionRef, QuoteAmount, RequestId, RunId, SignedAmount,
-    SuiteCaseId, SuiteId, UtcRange, UtcTimestamp,
+    AssetQuantity, AttemptId, BasisPoints, ContentHash, CostPolicy, ExecutionPolicy,
+    ExperimentSpec, FailureRecord, FrozenPolicyRevision, JobId, LabError, MAX_RUN_EVENTS, MarketId,
+    MetricValue, ModelId, ModelStatus, PlanId, PolicyRevisionRef, QuoteAmount, RequestId,
+    RuleProvenance, RuleSnapshotId, RunId, SignedAmount, SuiteCaseId, SuiteId, TickBand, UtcRange,
+    UtcTimestamp, Weight,
 };
 use chrono::Duration;
 use schemars::JsonSchema;
@@ -99,6 +100,122 @@ pub struct UnavailableCandidate {
     pub reason: String,
 }
 
+/// Execution fill model recorded in frozen research provenance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ResearchFillModel {
+    NextBarOpen,
+    PassiveBuy,
+    PassiveLimit,
+}
+
+/// Cost model family recorded in frozen research provenance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ResearchCostModelKind {
+    FixedBps,
+    DynamicProxy,
+}
+
+/// Frozen cost, execution, and market-rule assumptions and provenance preserved
+/// with a research suite and its summary.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ResearchAssumptionsProvenance {
+    pub cost_assumption_label: String,
+    pub cost_model_kind: ResearchCostModelKind,
+    pub fee_bps_sweep: Vec<BasisPoints>,
+    pub slippage_bps_sweep: Vec<BasisPoints>,
+    pub half_spread_bps: BasisPoints,
+    pub impact_bps: BasisPoints,
+    pub fill_model: ResearchFillModel,
+    pub participation_cap: Weight,
+    pub latency_ms: u64,
+    pub market_rule_snapshot_id: RuleSnapshotId,
+    pub market_rule_provenance: RuleProvenance,
+    pub market_rule_observed_at: UtcTimestamp,
+    pub market_rule_source_refs: Vec<String>,
+    pub market_rule_assumption_label: String,
+    pub min_notional: QuoteAmount,
+    pub quantity_step: AssetQuantity,
+    pub tick_bands: Vec<TickBand>,
+    pub historical_rule_segments: u32,
+}
+
+impl ResearchAssumptionsProvenance {
+    /// Extract explicit cost, execution, and market-rule provenance from a
+    /// frozen suite request.
+    #[must_use]
+    pub fn from_request(request: &ResearchSuiteRequest) -> Self {
+        let (fill_model, participation_cap) = match request.template.execution {
+            ExecutionPolicy::NextBarOpen { participation_cap } => {
+                (ResearchFillModel::NextBarOpen, participation_cap)
+            }
+            ExecutionPolicy::PassiveBuy {
+                participation_cap, ..
+            } => (ResearchFillModel::PassiveBuy, participation_cap),
+            ExecutionPolicy::PassiveLimit {
+                participation_cap, ..
+            } => (ResearchFillModel::PassiveLimit, participation_cap),
+        };
+        let cost_model_kind = if request.template.costs.dynamic.is_some() {
+            ResearchCostModelKind::DynamicProxy
+        } else {
+            ResearchCostModelKind::FixedBps
+        };
+        let rules = &request.template.market_rules;
+        Self {
+            cost_assumption_label: request.template.costs.assumption_label.clone(),
+            cost_model_kind,
+            fee_bps_sweep: request.cost_sweep.fee_bps.clone(),
+            slippage_bps_sweep: request.cost_sweep.slippage_bps.clone(),
+            half_spread_bps: request.template.costs.half_spread_bps,
+            impact_bps: request.template.costs.impact_bps,
+            fill_model,
+            participation_cap,
+            latency_ms: request.template.latency_ms,
+            market_rule_snapshot_id: rules.id.clone(),
+            market_rule_provenance: rules.provenance,
+            market_rule_observed_at: rules.observed_at,
+            market_rule_source_refs: rules.source_refs.clone(),
+            market_rule_assumption_label: rules.assumption_label.clone(),
+            min_notional: rules.min_notional,
+            quantity_step: rules.quantity_step,
+            tick_bands: rules.ticks.clone(),
+            historical_rule_segments: u32::try_from(request.template.market_rules_history.len())
+                .unwrap_or(u32::MAX),
+        }
+    }
+}
+
+/// Deterministic reason code explaining why a frozen candidate did not win a
+/// walk-forward selection fold.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CandidateEliminationReason {
+    RankedBelowWinner,
+    BlockedStatus,
+    IncompleteStatus,
+    MissingCell,
+    MissingRun,
+    MetricUnavailable,
+    AccountingInvalid,
+    OtherUnavailable,
+}
+
+/// Explicit elimination record for one non-selected candidate in a fold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EliminatedCandidate {
+    pub candidate: PolicyRevisionRef,
+    pub reason_code: CandidateEliminationReason,
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection_rank: Option<u32>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WalkForwardFold {
@@ -108,6 +225,15 @@ pub struct WalkForwardFold {
     pub winner: Option<PolicyRevisionRef>,
     pub selection_digest: Option<ContentHash>,
     pub unavailable_candidates: Vec<UnavailableCandidate>,
+    /// Total frozen candidates considered for this fold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_candidates: Option<u32>,
+    /// Number of candidates that produced complete, valid selection scores.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eligible_candidates: Option<u32>,
+    /// Deterministic elimination records for every non-winning candidate.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub eliminated_candidates: Vec<EliminatedCandidate>,
 }
 
 /// Immutable request, policy bodies and scenario geometry; never a worker owner.
@@ -124,6 +250,9 @@ pub struct FrozenResearchSuite {
     pub planned_comparison_cells: u32,
     pub estimated_events: u64,
     pub unused_tail: Option<UtcRange>,
+    /// Frozen cost, execution, and market-rule assumptions and provenance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assumptions_provenance: Option<ResearchAssumptionsProvenance>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -210,6 +339,12 @@ pub struct SuiteSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub winner_consistency_ratio: Option<f64>,
     pub unused_tail: Option<UtcRange>,
+    /// Total candidate policies declared in the frozen suite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_candidates: Option<u32>,
+    /// Frozen cost, execution, and market-rule assumptions and provenance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assumptions_provenance: Option<ResearchAssumptionsProvenance>,
 }
 
 /// Overfitting-defense and cross-scenario stability metrics computed from

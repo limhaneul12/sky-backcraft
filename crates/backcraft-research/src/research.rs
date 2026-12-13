@@ -3,10 +3,11 @@
 pub mod counterfactual;
 
 use backcraft_contracts::{
-    ContentHash, CostPolicy, DatasetSnapshot, EligibleEvidence, EvidenceSnapshot, ExperimentSpec,
-    FrozenPolicyRevision, FrozenResearchSuite, LabError, MAX_RUN_EVENTS, MAX_SUITE_CELLS,
-    MAX_SUITE_FOLDS, MAX_SUITE_RUNS, MAX_SUITE_SCENARIOS, ModelStatus, ObservationId,
-    PolicyRevisionRef, ResearchDesign, ResearchSuiteRequest, ResolvedPlan, RunId,
+    CandidateEliminationReason, ContentHash, CostPolicy, DatasetSnapshot, EligibleEvidence,
+    EliminatedCandidate, EvidenceSnapshot, ExperimentSpec, FrozenPolicyRevision,
+    FrozenResearchSuite, LabError, MAX_RUN_EVENTS, MAX_SUITE_CELLS, MAX_SUITE_FOLDS,
+    MAX_SUITE_RUNS, MAX_SUITE_SCENARIOS, ModelStatus, ObservationId, PolicyRevisionRef,
+    ResearchAssumptionsProvenance, ResearchDesign, ResearchSuiteRequest, ResolvedPlan, RunId,
     RunModelComparison, SuiteCase, SuiteCaseId, SuiteCaseStatus, SuiteId, SuitePhase, SuiteRecord,
     SuiteSummary, UtcRange, Weight, add_bars, plan_suite_shape, strategy_binding,
     validate_frozen_policy,
@@ -16,7 +17,11 @@ use rust_decimal::Decimal;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub use backcraft_contracts::{PLANNED_BYTES_PER_EVENT, UnavailableCandidate};
+pub use backcraft_contracts::{
+    CandidateEliminationReason as ResearchEliminationReason,
+    EliminatedCandidate as FoldElimination, PLANNED_BYTES_PER_EVENT,
+    ResearchAssumptionsProvenance as SuiteAssumptionsProvenance, UnavailableCandidate,
+};
 
 #[cfg(test)]
 mod cross_market_tests;
@@ -73,6 +78,42 @@ pub struct SelectionOutcome {
     pub winner: Option<PolicyRevisionRef>,
     pub selection_digest: ContentHash,
     pub unavailable: Vec<UnavailableCandidate>,
+    pub total_candidates: u32,
+    pub eligible_candidates: u32,
+    pub eliminated: Vec<EliminatedCandidate>,
+}
+
+/// Apply a deterministic [`SelectionOutcome`] onto its uncommitted fold.
+pub fn apply_selection_outcome(
+    fold: &mut backcraft_contracts::WalkForwardFold,
+    outcome: &SelectionOutcome,
+) {
+    fold.winner.clone_from(&outcome.winner);
+    fold.selection_digest = Some(outcome.selection_digest.clone());
+    fold.unavailable_candidates.clone_from(&outcome.unavailable);
+    fold.total_candidates = Some(outcome.total_candidates);
+    fold.eligible_candidates = Some(outcome.eligible_candidates);
+    fold.eliminated_candidates.clone_from(&outcome.eliminated);
+}
+
+#[derive(Serialize)]
+struct FrozenFoldDigestView<'a> {
+    index: u32,
+    selection_range: UtcRange,
+    evaluation_range: UtcRange,
+    winner: &'a Option<PolicyRevisionRef>,
+    selection_digest: &'a Option<ContentHash>,
+    unavailable_candidates: &'a [UnavailableCandidate],
+}
+
+#[derive(Serialize)]
+struct FrozenGeometryDigestView<'a> {
+    scenarios: &'a [CostPolicy],
+    folds: Vec<FrozenFoldDigestView<'a>>,
+    planned_runs: u32,
+    planned_comparison_cells: u32,
+    estimated_events: u64,
+    unused_tail: Option<UtcRange>,
 }
 
 #[derive(Serialize)]
@@ -80,7 +121,7 @@ struct FrozenProjection<'a> {
     version: &'static str,
     request: &'a ResearchSuiteRequest,
     policy_revisions: &'a [FrozenPolicyRevision],
-    geometry: &'a ResearchGeometry,
+    geometry: FrozenGeometryDigestView<'a>,
 }
 
 #[derive(Serialize)]
@@ -251,11 +292,31 @@ pub fn freeze(
             ));
         }
     }
+    let assumptions_provenance = ResearchAssumptionsProvenance::from_request(&request);
+    let geometry_digest_view = FrozenGeometryDigestView {
+        scenarios: &geometry.scenarios,
+        folds: geometry
+            .folds
+            .iter()
+            .map(|fold| FrozenFoldDigestView {
+                index: fold.index,
+                selection_range: fold.selection_range,
+                evaluation_range: fold.evaluation_range,
+                winner: &fold.winner,
+                selection_digest: &fold.selection_digest,
+                unavailable_candidates: &fold.unavailable_candidates,
+            })
+            .collect(),
+        planned_runs: geometry.planned_runs,
+        planned_comparison_cells: geometry.planned_comparison_cells,
+        estimated_events: geometry.estimated_events,
+        unused_tail: geometry.unused_tail,
+    };
     let input_digest = ContentHash::of_value(&FrozenProjection {
         version: "research-suite-v1",
         request: &request,
         policy_revisions: &policy_revisions,
-        geometry: &geometry,
+        geometry: geometry_digest_view,
     })?;
     Ok(FrozenResearchSuite {
         id: SuiteId::from_seed(input_digest.as_str()),
@@ -268,6 +329,7 @@ pub fn freeze(
         planned_comparison_cells: geometry.planned_comparison_cells,
         estimated_events: geometry.estimated_events,
         unused_tail: geometry.unused_tail,
+        assumptions_provenance: Some(assumptions_provenance),
     })
 }
 
@@ -621,7 +683,45 @@ pub fn select_winner(
             .then_with(|| left.reference.policy_id.cmp(&right.reference.policy_id))
             .then_with(|| left.reference.revision_id.cmp(&right.reference.revision_id))
     });
+    let total_candidates = u32_count(
+        record.frozen.request.template.policy_selections.len(),
+        "selection candidate count",
+    )?;
+    let eligible_candidates = u32_count(scores.len(), "eligible candidate count")?;
     let winner = scores.first().map(|score| score.reference.clone());
+    let mut eliminated = Vec::with_capacity(
+        scores
+            .len()
+            .saturating_sub(1)
+            .saturating_add(unavailable.len()),
+    );
+    if let Some(winner_score) = scores.first() {
+        for (offset, runner_up) in scores.iter().skip(1).enumerate() {
+            let rank = u32_count(offset + 2, "selection rank")?;
+            eliminated.push(EliminatedCandidate {
+                candidate: runner_up.reference.clone(),
+                reason_code: CandidateEliminationReason::RankedBelowWinner,
+                detail: format!(
+                    "ranked #{rank} below winner {}@{} (exact_pnl_sum={} vs {}, drawdown_sum={:.6} vs {:.6})",
+                    winner_score.reference.policy_id,
+                    winner_score.reference.revision_id,
+                    runner_up.exact_pnl_sum,
+                    winner_score.exact_pnl_sum,
+                    runner_up.drawdown_sum,
+                    winner_score.drawdown_sum,
+                ),
+                selection_rank: Some(rank),
+            });
+        }
+    }
+    for item in &unavailable {
+        eliminated.push(EliminatedCandidate {
+            candidate: item.candidate.clone(),
+            reason_code: classify_unavailable_reason(&item.reason),
+            detail: item.reason.clone(),
+            selection_rank: None,
+        });
+    }
     let selection_cases = selection_cases
         .iter()
         .map(|case| {
@@ -646,6 +746,9 @@ pub fn select_winner(
         winner,
         selection_digest,
         unavailable,
+        total_candidates,
+        eligible_candidates,
+        eliminated,
     })
 }
 
@@ -670,6 +773,23 @@ pub fn summarize(record: &SuiteRecord) -> SuiteSummary {
             )
         })
         .count();
+    let candidates = &record.frozen.request.template.policy_selections;
+    let total_candidates = u32::try_from(candidates.len()).unwrap_or(u32::MAX);
+    let selected_folds = record
+        .folds
+        .iter()
+        .filter(|fold| fold.selection_digest.is_some())
+        .cloned()
+        .map(|mut fold| {
+            enrich_selected_fold_provenance(&mut fold, candidates);
+            fold
+        })
+        .collect();
+    let assumptions_provenance = record
+        .frozen
+        .assumptions_provenance
+        .clone()
+        .unwrap_or_else(|| ResearchAssumptionsProvenance::from_request(&record.frozen.request));
     SuiteSummary {
         id: record.frozen.id.clone(),
         request_id: record.frozen.request.request_id.clone(),
@@ -679,19 +799,87 @@ pub fn summarize(record: &SuiteRecord) -> SuiteSummary {
         failure: record.failure.clone(),
         created_at: record.created_at,
         planned_runs: record.frozen.planned_runs,
-        candidate_refs: record.frozen.request.template.policy_selections.clone(),
+        candidate_refs: candidates.clone(),
         cost_scenarios: record.frozen.scenarios.clone(),
         completed_runs: u32::try_from(completed_runs).unwrap_or(u32::MAX),
         blocked_or_failed_runs: u32::try_from(blocked_or_failed_runs).unwrap_or(u32::MAX),
-        selected_folds: record
-            .folds
-            .iter()
-            .filter(|fold| fold.selection_digest.is_some())
-            .cloned()
-            .collect(),
+        selected_folds,
         winner_consistency_ratio: fold_winner_consistency(&record.folds),
         unused_tail: record.frozen.unused_tail,
+        total_candidates: Some(total_candidates),
+        assumptions_provenance: Some(assumptions_provenance),
     }
+}
+
+/// Classify a deterministic candidate-unavailable detail string into a closed
+/// elimination reason code.
+#[must_use]
+pub fn classify_unavailable_reason(reason: &str) -> CandidateEliminationReason {
+    if reason.contains("Blocked") {
+        CandidateEliminationReason::BlockedStatus
+    } else if reason.starts_with("cell status is ") {
+        CandidateEliminationReason::IncompleteStatus
+    } else if reason.starts_with("missing completed cell") {
+        CandidateEliminationReason::MissingCell
+    } else if reason.contains("selection case has no run") {
+        CandidateEliminationReason::MissingRun
+    } else if reason.contains("is unavailable") || reason.contains("non-finite") {
+        CandidateEliminationReason::MetricUnavailable
+    } else if reason.contains("initial equity")
+        || reason.contains("final equity")
+        || reason.contains("overflow")
+    {
+        CandidateEliminationReason::AccountingInvalid
+    } else {
+        CandidateEliminationReason::OtherUnavailable
+    }
+}
+
+fn enrich_selected_fold_provenance(
+    fold: &mut backcraft_contracts::WalkForwardFold,
+    candidates: &[PolicyRevisionRef],
+) {
+    let total = u32::try_from(candidates.len()).unwrap_or(u32::MAX);
+    if fold.total_candidates.is_none() {
+        fold.total_candidates = Some(total);
+    }
+    let unavailable_count = u32::try_from(fold.unavailable_candidates.len()).unwrap_or(u32::MAX);
+    if fold.eligible_candidates.is_none() {
+        fold.eligible_candidates = Some(total.saturating_sub(unavailable_count));
+    }
+    let expected_eliminated = candidates
+        .len()
+        .saturating_sub(usize::from(fold.winner.is_some()));
+    if fold.eliminated_candidates.len() == expected_eliminated {
+        return;
+    }
+    let unavailable_map: BTreeMap<&PolicyRevisionRef, &str> = fold
+        .unavailable_candidates
+        .iter()
+        .map(|item| (&item.candidate, item.reason.as_str()))
+        .collect();
+    let mut derived = Vec::with_capacity(expected_eliminated);
+    for candidate in candidates {
+        if fold.winner.as_ref() == Some(candidate) {
+            continue;
+        }
+        if let Some(reason) = unavailable_map.get(candidate) {
+            derived.push(EliminatedCandidate {
+                candidate: candidate.clone(),
+                reason_code: classify_unavailable_reason(reason),
+                detail: (*reason).to_owned(),
+                selection_rank: None,
+            });
+        } else {
+            derived.push(EliminatedCandidate {
+                candidate: candidate.clone(),
+                reason_code: CandidateEliminationReason::RankedBelowWinner,
+                detail: "eligible candidate ranked below committed fold winner".to_owned(),
+                selection_rank: None,
+            });
+        }
+    }
+    fold.eliminated_candidates = derived;
 }
 
 fn fold_winner_consistency(folds: &[backcraft_contracts::WalkForwardFold]) -> Option<f64> {
@@ -899,6 +1087,10 @@ fn walk_forward_folds(
             break;
         }
         let index = u32_count(folds.len(), "walk-forward folds")?;
+        let total_candidates = u32_count(
+            template.policy_selections.len(),
+            "walk-forward candidate count",
+        )?;
         folds.push(backcraft_contracts::WalkForwardFold {
             index,
             selection_range: UtcRange::new(selection_start, selection_end)?,
@@ -906,6 +1098,9 @@ fn walk_forward_folds(
             winner: None,
             selection_digest: None,
             unavailable_candidates: Vec::new(),
+            total_candidates: Some(total_candidates),
+            eligible_candidates: None,
+            eliminated_candidates: Vec::new(),
         });
         if folds.len() > MAX_SUITE_FOLDS {
             return Err(LabError::ResourceLimit(format!(

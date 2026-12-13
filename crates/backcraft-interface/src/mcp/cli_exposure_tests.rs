@@ -14,6 +14,8 @@ use std::collections::BTreeSet;
 /// Private Upbit account, order and control tools, named literally so a change to
 /// the shared constants cannot silently widen the CLI surface.
 const PRIVATE_TOOLS: &[&str] = &[
+    "automation_adoption_write",
+    "automation_capital_write",
     "automation_session_query",
     "automation_session_write",
     "live_order_control",
@@ -34,6 +36,7 @@ const CLI_TOOLS: &[&str] = &[
     "artifact_query",
     "collect_data",
     "collection_schedule",
+    "daily_debrief_receipt",
     "dataset_query",
     "decision_analysis_query",
     "export_report",
@@ -64,6 +67,7 @@ const CLI_TOOLS: &[&str] = &[
 /// Authoring/maintenance tools removed from every public exposure, named literally.
 const AUTHORING_TOOLS: &[&str] = &[
     "collection_schedule",
+    "daily_debrief_receipt",
     "paper_review_query",
     "paper_session_write",
     "plan_backtest",

@@ -1094,11 +1094,7 @@ fn a_release_applies_after_a_fill_recorded_before_it_whatever_its_trade_time()
     Ok(())
 }
 
-/// Venue trade times and local record times are whole seconds, so a buy and
-/// the sale of it can tie on both. The trade UUIDs then sort the sale first;
-/// the fold must follow the order the fills were recorded in instead.
-#[test]
-fn a_sale_in_the_same_second_as_its_buy_folds_after_it() -> Result<(), LabError> {
+fn same_second_round_trip() -> Result<Fixture, LabError> {
     let mut fixture = Fixture::new("same-second", &[krw(100_000)], None)?;
     let order = fixture.admit_entry(5, "same-second-entry")?;
     let identifier = order.client_identifier.as_str().to_owned();
@@ -1130,7 +1126,7 @@ fn a_sale_in_the_same_second_as_its_buy_folds_after_it() -> Result<(), LabError>
              CREATE TEMP TABLE sell_order AS SELECT * FROM automation_orders \
                WHERE client_identifier='{identifier}';
              UPDATE sell_order SET client_identifier='same-second-sell',\
-               intent_id='same-second-sell-intent',side='ASK',venue_order_uuid=NULL;
+               intent_id='same-second-sell-intent',side='ASK',locked_currency='BTC',venue_order_uuid=NULL;
              INSERT INTO automation_orders SELECT * FROM sell_order;
              INSERT INTO automation_fills(trade_uuid,client_identifier,session_id,market,side,price_krw,\
                  volume,funds_krw,trade_time_utc,source_digest,created_at_utc) \
@@ -1139,10 +1135,69 @@ fn a_sale_in_the_same_second_as_its_buy_folds_after_it() -> Result<(), LabError>
             session = fixture.session.as_str(),
         ))
         .map_err(sql_error)?;
+    Ok(fixture)
+}
+
+/// Venue trade times and local record times are whole seconds, so a buy and
+/// the sale of it can tie on both. The trade UUIDs then sort the sale first;
+/// the fold must follow the order the fills were recorded in instead.
+#[test]
+fn a_sale_in_the_same_second_as_its_buy_folds_after_it() -> Result<(), LabError> {
+    let fixture = same_second_round_trip()?;
     let market = MarketId::parse_upbit("KRW-BTC")?;
+    let check = |store: &Store| -> Result<(), LabError> {
+        let episode =
+            account_market_episode(&store.connection, &fixture.account, &market, Decimal::ZERO)?;
+        assert_eq!(episode.strategy_qty, Decimal::ZERO);
+        assert_eq!(episode.cumulative_realized_pnl_krw, Decimal::ZERO);
+        assert_eq!(episode.cumulative_fees_krw, Decimal::ZERO);
+        let first = store.automation_ledger(&fixture.session, None, 1)?;
+        let second = store.automation_ledger(&fixture.session, first.next_sequence, 1)?;
+        assert_eq!(first.fills[0].trade_uuid, "ffff-buy");
+        assert_eq!(second.fills[0].trade_uuid, "0000-sell");
+        Ok(())
+    };
+    check(&fixture.store)?;
+    fixture
+        .store
+        .connection
+        .execute_batch("VACUUM")
+        .map_err(sql_error)?;
+    fixture.store.close()?;
+    let reopened = Store::open(&fixture.root.0)?;
+    check(&reopened)?;
+    reopened.close()?;
+    Ok(())
+}
+
+#[test]
+fn late_partial_fill_keeps_only_its_funds_weighted_fee_after_the_first_lot_closed()
+-> Result<(), LabError> {
+    let fixture = same_second_round_trip()?;
+    // One order bought two lots of 500 for 5,000 and 10,000. The first
+    // was sold between the two receipts. A quantity split gives 0.5 per
+    // lot, whereas the second actually carries 1 minus the first third.
+    fixture.store.connection.execute_batch(&format!(
+        "UPDATE automation_orders SET executed_volume='1000',paid_fee_krw='1',trades_count=2 \
+         WHERE side='BID';
+         INSERT INTO automation_fills(trade_uuid,client_identifier,session_id,market,side,price_krw,\
+             volume,funds_krw,trade_time_utc,source_digest,created_at_utc) \
+         SELECT '0001-late-buy',client_identifier,session_id,market,side,'20','500','10000',\
+             trade_time_utc,source_digest,'{}' FROM automation_fills WHERE trade_uuid='ffff-buy';",
+        fixture.at(12).to_rfc3339(),
+    )).map_err(sql_error)?;
+    let episode = account_market_episode(
+        &fixture.store.connection,
+        &fixture.account,
+        &MarketId::parse_upbit("KRW-BTC")?,
+        Decimal::from(500),
+    )?;
+    assert_eq!(episode.strategy_qty, Decimal::from(500));
+    assert_eq!(episode.price_basis_krw, Decimal::from(10_000));
+    assert_eq!(episode.cumulative_fees_krw, Decimal::ONE);
     assert_eq!(
-        account_market_strategy_quantity(&fixture.store.connection, &fixture.account, &market)?,
-        Decimal::ZERO
+        episode.allocated_entry_fee_krw,
+        Decimal::ONE - Decimal::ONE / Decimal::from(3)
     );
     Ok(())
 }

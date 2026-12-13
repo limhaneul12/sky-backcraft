@@ -17,7 +17,7 @@ Not in the public MCP list. Run with `backcraft call research_suite --request <f
 |---|---|---|
 | `plan` | `request` | Size/limit verdict. Creates nothing |
 | `create` | `request` | Creates the suite and starts running. Same `request_id` = same suite |
-| `get` | `suite_id` | Summary: `status`, `completed_runs`/`planned_runs`, `selected_folds`, `winner_consistency_ratio` |
+| `get` | `suite_id` | Summary: `status`, `completed_runs`/`planned_runs`, `total_candidates`, `assumptions_provenance`, `selected_folds` (`eligible_candidates`, `eliminated_candidates[]`), `winner_consistency_ratio` |
 | `list` | `offset`, `limit` | Suite list |
 | `cases` | `suite_id`, `offset`, `limit` | Individual runs (cases): `phase`, `fold_index`, `scenario_index`, `plan_id`, `run_id`, `status` |
 | `comparisons` | `suite_id`, `offset`, `limit` | Per fold, scenario and candidate: `net_pnl`, `max_drawdown`, `turnover`, `cumulative_fees` |

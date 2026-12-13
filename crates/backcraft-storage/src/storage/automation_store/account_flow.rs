@@ -33,7 +33,8 @@ use super::{
     settle_account_snapshot, sql_error, to_sql_u64,
 };
 use backcraft_contracts::{
-    ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION, AssetQuantity, AutomationAccountAssetDelta,
+    ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION, AccountExternalAssetFlow,
+    AccountExternalFlowEvidence, AssetQuantity, AutomationAccountAssetDelta,
     AutomationAccountFlowAcknowledgementView, AutomationAccountFlowAffectedSession,
     AutomationAccountFlowSessionPreview, AutomationAcknowledgedAssetFlow,
     AutomationExternalAccountFlowProjection, AutomationPositionRelease,
@@ -162,6 +163,109 @@ pub(super) fn current_acknowledged_account_flow(
     acknowledged_account_flow(connection, account_identity, None, i64::MAX - 1)
 }
 
+/// Net acknowledged external KRW and non-KRW asset flows recorded strictly inside
+/// `(after_snapshot_sequence, through_snapshot_sequence]` for a KST daily settlement window.
+pub(super) fn acknowledged_account_flow_between(
+    connection: &Connection,
+    account_identity: &str,
+    after_snapshot_sequence: u64,
+    through_snapshot_sequence: u64,
+    cap: i64,
+) -> Result<AccountExternalFlowEvidence, LabError> {
+    if through_snapshot_sequence < after_snapshot_sequence {
+        return Err(LabError::InvalidConfig(
+            "daily settlement snapshot range is inverted".into(),
+        ));
+    }
+    if through_snapshot_sequence == after_snapshot_sequence {
+        return AccountExternalFlowEvidence::zero();
+    }
+    let after = to_sql_u64(after_snapshot_sequence)?;
+    let through = to_sql_u64(through_snapshot_sequence)?;
+    let rows = connection
+        .prepare(
+            "SELECT request_id,'KRW',amount_krw,amount_krw,snapshot_sequence \
+             FROM automation_account_flow_acknowledgements \
+             WHERE account_identity=?1 AND snapshot_sequence>?2 AND snapshot_sequence<=?3 \
+             UNION ALL \
+             SELECT request_id,currency,quantity,value_krw,snapshot_sequence \
+             FROM automation_account_asset_flow_acknowledgements \
+             WHERE account_identity=?1 AND snapshot_sequence>?2 AND snapshot_sequence<=?3 \
+             ORDER BY 5,2 LIMIT ?4",
+        )
+        .map_err(sql_error)?
+        .query_map(
+            params![account_identity, after, through, cap.saturating_add(1)],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            },
+        )
+        .map_err(sql_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(sql_error)?;
+    if i64::try_from(rows.len()).unwrap_or(i64::MAX) > cap {
+        return Err(LabError::ResourceLimit(
+            "account settlement acknowledged-flow budget exceeded".into(),
+        ));
+    }
+    let overflow =
+        || LabError::DataCorrupt("acknowledged account flows exceed decimal capacity".into());
+    let parse = |raw: &str| {
+        Decimal::from_str_exact(raw).map_err(|error| {
+            LabError::DataCorrupt(format!("invalid acknowledged account flow: {error}"))
+        })
+    };
+    let mut krw_flow = Decimal::ZERO;
+    let mut asset_totals = BTreeMap::<String, (Decimal, Decimal)>::new();
+    let mut net_total = Decimal::ZERO;
+    let mut requests = BTreeSet::new();
+    for (request_id, currency, raw_quantity, raw_value) in &rows {
+        let quantity = parse(raw_quantity)?;
+        let value = parse(raw_value)?;
+        if quantity.is_zero() {
+            return Err(LabError::DataCorrupt(
+                "acknowledged account flow is zero".into(),
+            ));
+        }
+        if currency == ACKNOWLEDGEABLE_CURRENCY {
+            krw_flow = krw_flow.checked_add(quantity).ok_or_else(overflow)?;
+        } else {
+            let entry = asset_totals
+                .entry(currency.clone())
+                .or_insert((Decimal::ZERO, Decimal::ZERO));
+            entry.0 = entry.0.checked_add(quantity).ok_or_else(overflow)?;
+            entry.1 = entry.1.checked_add(value).ok_or_else(overflow)?;
+        }
+        net_total = net_total.checked_add(value).ok_or_else(overflow)?;
+        requests.insert(request_id.as_str());
+    }
+    let asset_flows = asset_totals
+        .into_iter()
+        .map(|(currency, (quantity, value_krw))| {
+            Ok(AccountExternalAssetFlow {
+                currency,
+                quantity: SignedAmount::new(quantity)?,
+                value_krw: SignedAmount::new(value_krw)?,
+            })
+        })
+        .collect::<Result<Vec<_>, LabError>>()?;
+    let acknowledgement_count = u32::try_from(requests.len())
+        .map_err(|_| LabError::ResourceLimit("acknowledged account flow count overflow".into()))?;
+    let evidence = AccountExternalFlowEvidence {
+        krw_flow_krw: SignedAmount::new(krw_flow)?,
+        asset_flows,
+        net_external_flows_krw: SignedAmount::new(net_total)?,
+        acknowledgement_count,
+    };
+    evidence.validate()?;
+    Ok(evidence)
+}
+
 fn has_active_reservations(
     connection: &Connection,
     account_identity: &str,
@@ -195,7 +299,7 @@ fn reference_is_verified(reference: Option<&StoredLiveActivationReference>) -> b
 /// The account's own position in `currency`: every session's net fills in
 /// that asset's KRW market minus its operator release, and each session
 /// holding a positive part. A stopped session keeps its claim until released.
-fn session_positions(
+pub(super) fn session_positions(
     connection: &Connection,
     account_identity: &str,
     currency: &str,

@@ -55,6 +55,43 @@ pub struct PortfolioPolicySource {
     pub policy_ref: Option<PolicyRevisionRef>,
 }
 
+/// Fill model enforced by the shared-capital portfolio backtest runner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PortfolioFillModel {
+    #[default]
+    NextBarOpen,
+}
+
+/// Explicit disclosure of the execution constraints active on a shared-capital
+/// portfolio backtest run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PortfolioExecutionConstraints {
+    pub fill_model: PortfolioFillModel,
+    pub configured_latency_bars: u32,
+    pub passive_limit_supported: bool,
+}
+
+impl Default for PortfolioExecutionConstraints {
+    fn default() -> Self {
+        Self::current_v1()
+    }
+}
+
+impl PortfolioExecutionConstraints {
+    /// Current v1 shared-capital execution constraints: next-bar open fills,
+    /// zero configured latency, and passive limit execution unsupported.
+    #[must_use]
+    pub const fn current_v1() -> Self {
+        Self {
+            fill_model: PortfolioFillModel::NextBarOpen,
+            configured_latency_bars: 0,
+            passive_limit_supported: false,
+        }
+    }
+}
+
 /// Exact terminal projection of one shared cash pool.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -74,6 +111,9 @@ pub struct PortfolioResultSummary {
     pub embedded_cost: SignedAmount,
     pub portfolio_pnl: SignedAmount,
     pub policy_sources: Vec<PortfolioPolicySource>,
+    /// Explicit shared-capital execution constraints active for this run.
+    #[serde(default)]
+    pub execution_constraints: PortfolioExecutionConstraints,
 }
 
 /// One completed shared-account mark.

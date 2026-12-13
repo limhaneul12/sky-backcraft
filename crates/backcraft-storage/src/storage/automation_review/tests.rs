@@ -490,6 +490,8 @@ fn review_details_preserve_decisions_partial_fills_and_restart_identity() -> Res
     );
     assert!(snapshot.opening_inventory.is_none());
     assert_eq!(snapshot.fills[0].fill.volume.get(), Decimal::from(2));
+    assert_eq!(snapshot.fills[0].receipt_sequence, Some(1));
+    assert!(!snapshot.fills[0].receipt_order_inferred);
     assert_eq!(
         snapshot.fee_accruals[0].cumulative_paid_fee_krw.get(),
         Decimal::new(2, 1)
@@ -971,4 +973,2071 @@ fn review_snapshot_fails_closed_at_fact_and_encoded_size_limits() -> Result<(), 
     ));
     fixture.close()?;
     Ok(())
+}
+
+mod period_review_acceptance_tests {
+    use super::*;
+    use crate::storage::{json_error, sql_error};
+    use backcraft_contracts::{
+        AutomationPeriodCompleteness, AutomationPeriodReviewPage, AutomationSessionQuery,
+        SignedAmount,
+    };
+    use backcraft_reporting::reporting::automation_review::build_performance;
+    use backcraft_reporting::reporting::debrief::project_bounded_automation_debrief;
+    use backcraft_reporting::reporting::metrics::kst_day_utc_bounds;
+    use std::str::FromStr;
+
+    struct SeedFill<'a> {
+        trade_uuid: &'a str,
+        price_krw: &'a str,
+        volume: &'a str,
+        funds_krw: &'a str,
+        trade_time_utc: &'a str,
+        recorded_at_utc: &'a str,
+        inferred: bool,
+    }
+
+    struct SeedOrder<'a> {
+        intent_id: &'a AutomationIntentId,
+        client_id: &'a str,
+        side: &'a str,
+        state: &'a str,
+        requested_notional: &'a str,
+        executed_volume: &'a str,
+        paid_fee_krw: &'a str,
+        created_at_utc: &'a str,
+        updated_at_utc: &'a str,
+        fills: &'a [SeedFill<'a>],
+        accruals: &'a [(&'a str, &'a str, &'a str)],
+    }
+
+    fn dec(raw: &str) -> Decimal {
+        Decimal::from_str(raw).expect("valid test decimal")
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "test helper seeds linked candle, intent, and signal/candle events atomically"
+    )]
+    fn seed_decision_at_close(
+        fixture: &mut ReviewFixture,
+        seed: &str,
+        close_at_utc: &str,
+        recorded_at_utc: &str,
+        action: &str,
+        close_price: Decimal,
+        evaluation: &serde_json::Value,
+    ) -> Result<AutomationIntentId, LabError> {
+        let close = time(close_at_utc)?;
+        let open = UtcTimestamp(close.0 - CandleInterval::H1.duration());
+        let observation = observation_at(&open.to_rfc3339(), close_at_utc, close_price)?;
+        let intent_id = AutomationIntentId::from_seed(seed);
+        let intent_state = if action == "HOLD" {
+            "NO_ACTION"
+        } else {
+            "PENDING"
+        };
+        let eval_digest = ContentHash::of_value(evaluation)?;
+        let candle_json = serde_json::to_string(&observation).map_err(json_error)?;
+        let eval_json = serde_json::to_string(evaluation).map_err(json_error)?;
+        fixture
+            .store
+            .connection
+            .execute(
+                "INSERT INTO automation_candles(\
+                     session_id,observation_id,close_time_utc,content_digest,candle_json,checkpoint_json\
+                 ) VALUES (?1,?2,?3,?4,?5,'{}')",
+                params![
+                    fixture.session_id.as_str(),
+                    observation.id.as_str(),
+                    close_at_utc,
+                    observation.content_digest.as_str(),
+                    candle_json,
+                ],
+            )
+            .map_err(sql_error)?;
+        fixture
+            .store
+            .connection
+            .execute(
+                "INSERT INTO automation_intents(\
+                     intent_id,session_id,observation_id,decision_time_utc,action,state,evaluation_json,created_at_utc\
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![
+                    intent_id.as_str(),
+                    fixture.session_id.as_str(),
+                    observation.id.as_str(),
+                    close_at_utc,
+                    action,
+                    intent_state,
+                    eval_json,
+                    recorded_at_utc,
+                ],
+            )
+            .map_err(sql_error)?;
+        let mut next_seq: i64 = fixture
+            .store
+            .connection
+            .query_row(
+                "SELECT COALESCE(MAX(sequence),0)+1 FROM automation_session_events WHERE session_id=?1",
+                [fixture.session_id.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(sql_error)?;
+        fixture
+            .store
+            .connection
+            .execute(
+                "INSERT INTO automation_session_events(session_id,sequence,kind,at_utc,detail_json) \
+                 VALUES (?1,?2,'CANDLE_OBSERVED',?3,?4)",
+                params![
+                    fixture.session_id.as_str(),
+                    next_seq,
+                    recorded_at_utc,
+                    serde_json::json!({
+                        "observation_id": observation.id,
+                        "close_time_utc": observation.candle.close_time_utc,
+                        "content_digest": observation.content_digest,
+                    })
+                    .to_string(),
+                ],
+            )
+            .map_err(sql_error)?;
+        next_seq += 1;
+        fixture
+            .store
+            .connection
+            .execute(
+                "INSERT INTO automation_session_events(session_id,sequence,kind,at_utc,detail_json) \
+                 VALUES (?1,?2,'SIGNAL_OBSERVED',?3,?4)",
+                params![
+                    fixture.session_id.as_str(),
+                    next_seq,
+                    recorded_at_utc,
+                    serde_json::json!({
+                        "intent_id": intent_id,
+                        "action": action,
+                        "decision_time_utc": observation.candle.close_time_utc,
+                        "evaluation_digest": eval_digest,
+                    })
+                    .to_string(),
+                ],
+            )
+            .map_err(sql_error)?;
+        fixture
+            .store
+            .connection
+            .execute(
+                "UPDATE automation_sessions \
+                 SET last_finalized_candle_at_utc=MAX(COALESCE(last_finalized_candle_at_utc,''),?2), \
+                     updated_at_utc=MAX(updated_at_utc,?3) \
+                 WHERE session_id=?1",
+                params![fixture.session_id.as_str(), close_at_utc, recorded_at_utc],
+            )
+            .map_err(sql_error)?;
+        Ok(intent_id)
+    }
+
+    fn seed_zero_opening_snapshot(
+        fixture: &mut ReviewFixture,
+        sequence: i64,
+        observed_at: &str,
+        recorded_at: &str,
+    ) -> Result<(), LabError> {
+        fixture.add_account_snapshot(
+            sequence,
+            observed_at,
+            recorded_at,
+            Decimal::ZERO,
+            Decimal::ZERO,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "test helper seeds linked order, fill, accrual, and reconciliation event rows atomically"
+    )]
+    fn seed_order_with_fills(
+        fixture: &mut ReviewFixture,
+        order: &SeedOrder<'_>,
+    ) -> Result<(), LabError> {
+        let intent_state = match order.state {
+            "FILLED" | "CANCELLED" | "REJECTED" => "ORDER_RECONCILED",
+            "RESERVED" => "ORDER_RESERVED",
+            _ => "ORDER_SUBMITTED",
+        };
+        let locked_currency = if order.side == "BID" { "KRW" } else { "BTC" };
+        let trade_count = i64::try_from(order.fills.len())
+            .map_err(|_| LabError::Internal("fill len overflow".into()))?;
+        fixture
+            .store
+            .connection
+            .execute(
+                "INSERT INTO automation_orders(\
+                     client_identifier,intent_id,session_id,account_identity,order_request_json,\
+                     rules_snapshot_json,request_digest,market,side,state,requested_notional_krw,\
+                     decision_mark_krw,reserve_quote_krw,reserve_asset,reserved_asset_volume,\
+                     reserved_fee_krw,remaining_fee_krw,executed_volume,remaining_volume,paid_fee_krw,\
+                     locked_amount,locked_currency,trades_count,venue_created_at_utc,created_at_utc,updated_at_utc\
+                 ) VALUES (?1,?2,?3,'mock:review-account','{}','{}',?4,'KRW-BTC',?5,?6,?7,\
+                           '100','0','BTC','0',?8,'0',?9,'0',?8,'0',?10,?11,?12,?12,?13)",
+                params![
+                    order.client_id,
+                    order.intent_id.as_str(),
+                    fixture.session_id.as_str(),
+                    ContentHash::of_bytes(order.client_id.as_bytes()).as_str(),
+                    order.side,
+                    order.state,
+                    order.requested_notional,
+                    order.paid_fee_krw,
+                    order.executed_volume,
+                    locked_currency,
+                    trade_count,
+                    order.created_at_utc,
+                    order.updated_at_utc,
+                ],
+            )
+            .map_err(sql_error)?;
+        fixture
+            .store
+            .connection
+            .execute(
+                "UPDATE automation_intents SET state=?1 WHERE intent_id=?2",
+                params![intent_state, order.intent_id.as_str()],
+            )
+            .map_err(sql_error)?;
+
+        for fill in order.fills {
+            fixture
+                .store
+                .connection
+                .execute(
+                    "INSERT INTO automation_fills(\
+                         trade_uuid,client_identifier,session_id,market,side,price_krw,volume,funds_krw,\
+                         trade_time_utc,source_digest,created_at_utc,receipt_order_inferred\
+                     ) VALUES (?1,?2,?3,'KRW-BTC',?4,?5,?6,?7,?8,?9,?10,?11)",
+                    params![
+                        fill.trade_uuid,
+                        order.client_id,
+                        fixture.session_id.as_str(),
+                        order.side,
+                        fill.price_krw,
+                        fill.volume,
+                        fill.funds_krw,
+                        fill.trade_time_utc,
+                        ContentHash::of_bytes(fill.trade_uuid.as_bytes()).as_str(),
+                        fill.recorded_at_utc,
+                        i64::from(fill.inferred),
+                    ],
+                )
+                .map_err(sql_error)?;
+        }
+
+        for (index, (delta, cumulative, observed_at)) in order.accruals.iter().enumerate() {
+            let seq = i64::try_from(index + 1)
+                .map_err(|_| LabError::Internal("accrual seq overflow".into()))?;
+            fixture
+                .store
+                .connection
+                .execute(
+                    "INSERT INTO automation_fee_accruals(\
+                         client_identifier,sequence,delta_paid_fee_krw,cumulative_paid_fee_krw,observed_at_utc\
+                     ) VALUES (?1,?2,?3,?4,?5)",
+                    params![order.client_id, seq, delta, cumulative, observed_at],
+                )
+                .map_err(sql_error)?;
+        }
+
+        let mut next_seq: i64 = fixture
+            .store
+            .connection
+            .query_row(
+                "SELECT COALESCE(MAX(sequence),0)+1 FROM automation_session_events WHERE session_id=?1",
+                [fixture.session_id.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(sql_error)?;
+        fixture
+            .store
+            .connection
+            .execute(
+                "INSERT INTO automation_session_events(session_id,sequence,kind,at_utc,detail_json) \
+                 VALUES (?1,?2,'ORDER_ADMITTED',?3,?4)",
+                params![
+                    fixture.session_id.as_str(),
+                    next_seq,
+                    order.created_at_utc,
+                    serde_json::json!({
+                        "intent_id": order.intent_id,
+                        "client_identifier": order.client_id,
+                    })
+                    .to_string(),
+                ],
+            )
+            .map_err(sql_error)?;
+        next_seq += 1;
+        fixture
+            .store
+            .connection
+            .execute(
+                "INSERT INTO automation_session_events(session_id,sequence,kind,at_utc,detail_json) \
+                 VALUES (?1,?2,'ORDER_RECONCILED',?3,?4)",
+                params![
+                    fixture.session_id.as_str(),
+                    next_seq,
+                    order.updated_at_utc,
+                    serde_json::json!({
+                        "client_identifier": order.client_id,
+                        "state": order.state,
+                        "executed_volume": order.executed_volume,
+                        "paid_fee_krw": order.paid_fee_krw,
+                    })
+                    .to_string(),
+                ],
+            )
+            .map_err(sql_error)?;
+        fixture
+            .store
+            .connection
+            .execute(
+                "UPDATE automation_sessions SET updated_at_utc=MAX(updated_at_utc,?2) WHERE session_id=?1",
+                params![fixture.session_id.as_str(), order.updated_at_utc],
+            )
+            .map_err(sql_error)?;
+        Ok(())
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "end-to-end acceptance test seeds >50k facts and >32MiB then verifies both PeriodReview and bounded debrief"
+    )]
+    fn period_review_succeeds_above_50k_facts_and_32mib_with_exact_carry_forward()
+    -> Result<(), LabError> {
+        let mut fixture = ReviewFixture::new()?;
+        // Day 1 KST (2026-10-14): [2026-10-13T15:00:00Z, 2026-10-14T15:00:00Z)
+        // Day 2 KST (2026-10-15): [2026-10-14T15:00:00Z, 2026-10-15T15:00:00Z)
+        seed_zero_opening_snapshot(
+            &mut fixture,
+            1,
+            "2026-10-14T00:50:00Z",
+            "2026-10-14T00:50:01Z",
+        )?;
+        let d1_intent = seed_decision_at_close(
+            &mut fixture,
+            "long-d1-buy",
+            "2026-10-14T01:00:00Z",
+            "2026-10-14T01:00:01Z",
+            "BUY",
+            dec("100"),
+            &evaluation("2026-10-14T01:00:00Z", "entry-day1"),
+        )?;
+        seed_order_with_fills(
+            &mut fixture,
+            &SeedOrder {
+                intent_id: &d1_intent,
+                client_id: "auto-long-d1-buy",
+                side: "BID",
+                state: "FILLED",
+                requested_notional: "400",
+                executed_volume: "4",
+                paid_fee_krw: "2",
+                created_at_utc: "2026-10-14T01:00:02Z",
+                updated_at_utc: "2026-10-14T01:00:10Z",
+                fills: &[SeedFill {
+                    trade_uuid: "long-fill-d1",
+                    price_krw: "100",
+                    volume: "4",
+                    funds_krw: "400",
+                    trade_time_utc: "2026-10-14T01:00:05Z",
+                    recorded_at_utc: "2026-10-14T01:00:06Z",
+                    inferred: false,
+                }],
+                accruals: &[("2", "2", "2026-10-14T01:00:10Z")],
+            },
+        )?;
+
+        let d2_intent = seed_decision_at_close(
+            &mut fixture,
+            "long-d2-sell",
+            "2026-10-15T02:00:00Z",
+            "2026-10-15T02:00:01Z",
+            "SELL",
+            dec("130"),
+            &evaluation("2026-10-15T02:00:00Z", "partial-exit-day2"),
+        )?;
+        seed_order_with_fills(
+            &mut fixture,
+            &SeedOrder {
+                intent_id: &d2_intent,
+                client_id: "auto-long-d2-sell",
+                side: "ASK",
+                state: "FILLED",
+                requested_notional: "260",
+                executed_volume: "2",
+                paid_fee_krw: "1",
+                created_at_utc: "2026-10-15T02:00:02Z",
+                updated_at_utc: "2026-10-15T02:00:10Z",
+                fills: &[SeedFill {
+                    trade_uuid: "long-fill-d2",
+                    price_krw: "130",
+                    volume: "2",
+                    funds_krw: "260",
+                    trade_time_utc: "2026-10-15T02:00:05Z",
+                    recorded_at_utc: "2026-10-15T02:00:06Z",
+                    inferred: false,
+                }],
+                accruals: &[("1", "1", "2026-10-15T02:00:10Z")],
+            },
+        )?;
+
+        // Add closing candle after Day 2 sell so Day 2 closes with a verified mark and as_of >= Day 2 end.
+        let _d3_hold = seed_decision_at_close(
+            &mut fixture,
+            "long-d3-hold",
+            "2026-10-15T15:00:00Z",
+            "2026-10-15T15:00:01Z",
+            "HOLD",
+            dec("140"),
+            &evaluation("2026-10-15T15:00:00Z", "post-close-mark"),
+        )?;
+
+        // Seed >50,000 events AND >32 MiB stored JSON in a single SQLite transaction.
+        let base_seq: i64 = fixture
+            .store
+            .connection
+            .query_row(
+                "SELECT COALESCE(MAX(sequence),0) FROM automation_session_events WHERE session_id=?1",
+                [fixture.session_id.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(sql_error)?;
+        let oversized_blob = serde_json::Value::String(
+            "x".repeat(backcraft_contracts::MAX_AUTOMATION_REVIEW_BYTES + 1),
+        )
+        .to_string();
+        {
+            let tx = fixture.store.connection.transaction().map_err(sql_error)?;
+            {
+                let mut stmt = tx
+                    .prepare(
+                        "INSERT INTO automation_session_events(session_id,sequence,kind,at_utc,detail_json) \
+                         VALUES (?1,?2,'PAUSED','2026-10-14T06:00:00Z',?3)",
+                    )
+                    .map_err(sql_error)?;
+                stmt.execute(params![
+                    fixture.session_id.as_str(),
+                    base_seq + 1,
+                    oversized_blob
+                ])
+                .map_err(sql_error)?;
+                for offset in 2..=50_050_i64 {
+                    stmt.execute(params![
+                        fixture.session_id.as_str(),
+                        base_seq + offset,
+                        "{}"
+                    ])
+                    .map_err(sql_error)?;
+                }
+            }
+            tx.commit().map_err(sql_error)?;
+        }
+
+        // Whole-session snapshot MUST fail closed with ResourceLimit.
+        assert!(matches!(
+            fixture
+                .store
+                .automation_review_snapshot(&fixture.session_id),
+            Err(LabError::ResourceLimit(_))
+        ));
+
+        // PeriodReview over KST 2026-10-15 succeeds in bounded memory with exact carry-forward!
+        let query_value = fixture.store.automation_query(
+            AutomationSessionQuery::PeriodReview {
+                session_id: fixture.session_id.clone(),
+                kst_date: Some("2026-10-15".into()),
+                period_start_utc: None,
+                period_end_utc: None,
+                ledger_version: None,
+                offset: 0,
+                limit: Some(50),
+            },
+            time("2026-10-15T16:00:00Z")?,
+        )?;
+        let page: AutomationPeriodReviewPage = serde_json::from_value(query_value)?;
+        assert_eq!(
+            page.completeness,
+            AutomationPeriodCompleteness::CompleteWithTrades
+        );
+        assert!(page.insufficient_evidence_reasons.is_empty());
+        // Day 1 bought 4 @ 100 + 2 fee = 402 cost.
+        assert_eq!(
+            page.opening_state.quantity.map(AssetQuantity::get),
+            Some(dec("4"))
+        );
+        assert_eq!(
+            page.opening_state.cost_krw.map(QuoteAmount::get),
+            Some(dec("402"))
+        );
+        assert_eq!(
+            page.opening_state.cumulative_fees_krw.map(QuoteAmount::get),
+            Some(dec("2"))
+        );
+        assert_eq!(
+            page.opening_state
+                .cumulative_realized_pnl_krw
+                .map(SignedAmount::get),
+            Some(dec("0"))
+        );
+        // Day 2 sold 2 @ 130 = 260, fee = 1, consumed cost = 402 * (2/4) = 201 -> realized = 260 - 1 - 201 = 58.
+        assert_eq!(page.summary.fill_count, 1);
+        assert_eq!(page.summary.decision_count, 1);
+        assert_eq!(page.summary.sell_funds_krw.get(), dec("260"));
+        assert_eq!(
+            page.summary.paid_fees_krw.map(QuoteAmount::get),
+            Some(dec("1"))
+        );
+        assert_eq!(
+            page.summary.realized_pnl_krw.value.map(SignedAmount::get),
+            Some(dec("58"))
+        );
+        assert_eq!(
+            page.summary.remaining_volume.map(AssetQuantity::get),
+            Some(dec("2"))
+        );
+        assert_eq!(
+            page.summary.remaining_cost_krw.map(QuoteAmount::get),
+            Some(dec("201"))
+        );
+        // Closing mark at 2026-10-15T15:00:00Z is 140 -> unrealized = 2 * 140 - 201 = 79.
+        assert_eq!(
+            page.summary.mark_price_krw.map(PriceKrw::get),
+            Some(dec("140"))
+        );
+        assert_eq!(
+            page.summary.unrealized_pnl_krw.value.map(SignedAmount::get),
+            Some(dec("79"))
+        );
+        assert_eq!(
+            page.closing_state.quantity.map(AssetQuantity::get),
+            Some(dec("2"))
+        );
+        assert_eq!(
+            page.closing_state.cost_krw.map(QuoteAmount::get),
+            Some(dec("201"))
+        );
+        assert_eq!(
+            page.closing_state.cumulative_fees_krw.map(QuoteAmount::get),
+            Some(dec("3"))
+        );
+        assert_eq!(
+            page.closing_state
+                .cumulative_realized_pnl_krw
+                .map(SignedAmount::get),
+            Some(dec("58"))
+        );
+
+        // Bounded daily debrief on the same >50k-fact & >32MiB session also succeeds without masquerading as 0-trade day.
+        fixture
+            .store
+            .connection
+            .execute(
+                "UPDATE automation_sessions SET account_identity='mock:upbit-default' WHERE session_id=?1",
+                [fixture.session_id.as_str()],
+            )
+            .map_err(sql_error)?;
+        fixture
+            .store
+            .connection
+            .execute(
+                "UPDATE automation_orders SET account_identity='mock:upbit-default' WHERE session_id=?1",
+                [fixture.session_id.as_str()],
+            )
+            .map_err(sql_error)?;
+        fixture
+            .store
+            .connection
+            .execute(
+                "UPDATE automation_account_snapshots SET account_identity='mock:upbit-default' \
+                 WHERE account_identity='mock:review-account'",
+                [],
+            )
+            .map_err(sql_error)?;
+        let session_view = fixture.store.automation_get_session_with_policy(
+            &fixture.session_id,
+            time("2026-10-15T16:00:00Z")?,
+            backcraft_upbit::upbit::execution::LiveExecutionPolicy::Disabled,
+        )?;
+        let (kst_start, kst_end) = kst_day_utc_bounds("2026-10-15")?;
+        let bounded_source = fixture.store.automation_bounded_daily_debrief_inputs(
+            &session_view,
+            "2026-10-15",
+            kst_start,
+            kst_end,
+            time("2026-10-15T16:00:00Z")?,
+            None,
+            None,
+        )?;
+        let debrief = project_bounded_automation_debrief(
+            &bounded_source,
+            &session_view.account_identity,
+            "2026-10-15",
+            time("2026-10-15T16:00:00Z")?,
+            None,
+            None,
+            None,
+        )?;
+        assert_eq!(debrief.executed_fill_count, 1);
+        assert_eq!(
+            debrief.intraday_fees_krw.map(QuoteAmount::get),
+            Some(dec("1"))
+        );
+        assert_eq!(
+            debrief.intraday_realized_pnl_krw.map(SignedAmount::get),
+            Some(dec("58"))
+        );
+        assert_ne!(
+            debrief.completeness,
+            backcraft_contracts::AutomationDailyDebriefCompleteness::CompleteZeroTrades
+        );
+
+        fixture.close()?;
+        Ok(())
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "pagination proof seeds a multi-fill, multi-decision day and walks every page"
+    )]
+    fn period_review_pagination_has_zero_duplicates_and_zero_drops() -> Result<(), LabError> {
+        let mut fixture = ReviewFixture::new()?;
+        seed_zero_opening_snapshot(
+            &mut fixture,
+            1,
+            "2026-10-14T00:50:00Z",
+            "2026-10-14T00:50:01Z",
+        )?;
+
+        // 7 decisions and 5 fills on KST 2026-10-14 ([2026-10-13T15:00:00Z, 2026-10-14T15:00:00Z)).
+        let buy1 = seed_decision_at_close(
+            &mut fixture,
+            "pg-d1",
+            "2026-10-14T01:00:00Z",
+            "2026-10-14T01:00:01Z",
+            "BUY",
+            dec("100"),
+            &evaluation("2026-10-14T01:00:00Z", "b1"),
+        )?;
+        let hold1 = seed_decision_at_close(
+            &mut fixture,
+            "pg-d2",
+            "2026-10-14T02:00:00Z",
+            "2026-10-14T02:00:01Z",
+            "HOLD",
+            dec("102"),
+            &evaluation("2026-10-14T02:00:00Z", "h1"),
+        )?;
+        let buy2 = seed_decision_at_close(
+            &mut fixture,
+            "pg-d3",
+            "2026-10-14T03:00:00Z",
+            "2026-10-14T03:00:01Z",
+            "BUY",
+            dec("105"),
+            &evaluation("2026-10-14T03:00:00Z", "b2"),
+        )?;
+        let hold2 = seed_decision_at_close(
+            &mut fixture,
+            "pg-d4",
+            "2026-10-14T04:00:00Z",
+            "2026-10-14T04:00:01Z",
+            "HOLD",
+            dec("108"),
+            &evaluation("2026-10-14T04:00:00Z", "h2"),
+        )?;
+        let sell1 = seed_decision_at_close(
+            &mut fixture,
+            "pg-d5",
+            "2026-10-14T05:00:00Z",
+            "2026-10-14T05:00:01Z",
+            "SELL",
+            dec("110"),
+            &evaluation("2026-10-14T05:00:00Z", "s1"),
+        )?;
+        let hold3 = seed_decision_at_close(
+            &mut fixture,
+            "pg-d6",
+            "2026-10-14T06:00:00Z",
+            "2026-10-14T06:00:01Z",
+            "HOLD",
+            dec("112"),
+            &evaluation("2026-10-14T06:00:00Z", "h3"),
+        )?;
+        let hold4 = seed_decision_at_close(
+            &mut fixture,
+            "pg-d7",
+            "2026-10-14T07:00:00Z",
+            "2026-10-14T07:00:01Z",
+            "HOLD",
+            dec("115"),
+            &evaluation("2026-10-14T07:00:00Z", "h4"),
+        )?;
+        // Next KST day candle to close 2026-10-14 cleanly.
+        let _next_day = seed_decision_at_close(
+            &mut fixture,
+            "pg-next",
+            "2026-10-14T15:00:00Z",
+            "2026-10-14T15:00:01Z",
+            "HOLD",
+            dec("116"),
+            &evaluation("2026-10-14T15:00:00Z", "next-day"),
+        )?;
+
+        // 3 partial fills on buy1 + 1 fill on buy2 + 1 fill on sell1 = 5 fills.
+        seed_order_with_fills(
+            &mut fixture,
+            &SeedOrder {
+                intent_id: &buy1,
+                client_id: "auto-pg-buy1",
+                side: "BID",
+                state: "FILLED",
+                requested_notional: "300",
+                executed_volume: "3",
+                paid_fee_krw: "1",
+                created_at_utc: "2026-10-14T01:00:02Z",
+                updated_at_utc: "2026-10-14T01:01:00Z",
+                fills: &[
+                    SeedFill {
+                        trade_uuid: "pg-fill-1",
+                        price_krw: "100",
+                        volume: "1",
+                        funds_krw: "100",
+                        trade_time_utc: "2026-10-14T01:00:10Z",
+                        recorded_at_utc: "2026-10-14T01:00:11Z",
+                        inferred: false,
+                    },
+                    SeedFill {
+                        trade_uuid: "pg-fill-2",
+                        price_krw: "100",
+                        volume: "1",
+                        funds_krw: "100",
+                        trade_time_utc: "2026-10-14T01:00:20Z",
+                        recorded_at_utc: "2026-10-14T01:00:21Z",
+                        inferred: false,
+                    },
+                    SeedFill {
+                        trade_uuid: "pg-fill-3",
+                        price_krw: "100",
+                        volume: "1",
+                        funds_krw: "100",
+                        trade_time_utc: "2026-10-14T01:00:30Z",
+                        recorded_at_utc: "2026-10-14T01:00:31Z",
+                        inferred: false,
+                    },
+                ],
+                accruals: &[("1", "1", "2026-10-14T01:01:00Z")],
+            },
+        )?;
+        seed_order_with_fills(
+            &mut fixture,
+            &SeedOrder {
+                intent_id: &buy2,
+                client_id: "auto-pg-buy2",
+                side: "BID",
+                state: "FILLED",
+                requested_notional: "105",
+                executed_volume: "1",
+                paid_fee_krw: "0.5",
+                created_at_utc: "2026-10-14T03:00:02Z",
+                updated_at_utc: "2026-10-14T03:00:20Z",
+                fills: &[SeedFill {
+                    trade_uuid: "pg-fill-4",
+                    price_krw: "105",
+                    volume: "1",
+                    funds_krw: "105",
+                    trade_time_utc: "2026-10-14T03:00:10Z",
+                    recorded_at_utc: "2026-10-14T03:00:11Z",
+                    inferred: false,
+                }],
+                accruals: &[("0.5", "0.5", "2026-10-14T03:00:20Z")],
+            },
+        )?;
+        seed_order_with_fills(
+            &mut fixture,
+            &SeedOrder {
+                intent_id: &sell1,
+                client_id: "auto-pg-sell1",
+                side: "ASK",
+                state: "FILLED",
+                requested_notional: "220",
+                executed_volume: "2",
+                paid_fee_krw: "0.5",
+                created_at_utc: "2026-10-14T05:00:02Z",
+                updated_at_utc: "2026-10-14T05:00:20Z",
+                fills: &[SeedFill {
+                    trade_uuid: "pg-fill-5",
+                    price_krw: "110",
+                    volume: "2",
+                    funds_krw: "220",
+                    trade_time_utc: "2026-10-14T05:00:10Z",
+                    recorded_at_utc: "2026-10-14T05:00:11Z",
+                    inferred: false,
+                }],
+                accruals: &[("0.5", "0.5", "2026-10-14T05:00:20Z")],
+            },
+        )?;
+
+        let mut collected_decisions = Vec::new();
+        let mut collected_fills = Vec::new();
+        let mut pinned_version = None;
+        let mut offset = 0_u32;
+        let mut page_count = 0_u32;
+
+        loop {
+            let page = fixture.store.automation_review_period(
+                &fixture.session_id,
+                Some("2026-10-14"),
+                None,
+                None,
+                pinned_version.as_ref(),
+                offset,
+                Some(2),
+            )?;
+            page_count += 1;
+            assert_eq!(page.decisions_total_count, 7);
+            assert_eq!(page.fills_total_count, 5);
+            if let Some(expected) = &pinned_version {
+                assert_eq!(&page.ledger_version, expected);
+            } else {
+                pinned_version = Some(page.ledger_version.clone());
+            }
+            collected_decisions.extend(page.decisions.into_iter().map(|d| d.intent_id));
+            collected_fills.extend(page.fills.into_iter().map(|f| f.fill.trade_uuid));
+            match page.next_offset {
+                Some(next) => offset = next,
+                None => break,
+            }
+        }
+
+        assert_eq!(page_count, 4);
+        assert_eq!(
+            collected_decisions,
+            vec![buy1, hold1, buy2, hold2, sell1, hold3, hold4]
+        );
+        assert_eq!(
+            collected_fills,
+            vec![
+                "pg-fill-1",
+                "pg-fill-2",
+                "pg-fill-3",
+                "pg-fill-4",
+                "pg-fill-5"
+            ]
+        );
+
+        // Equivalent explicit UTC range returns exact same ledger_version digest.
+        let (start, end) = kst_day_utc_bounds("2026-10-14")?;
+        let explicit_page = fixture.store.automation_review_period(
+            &fixture.session_id,
+            None,
+            Some(start),
+            Some(end),
+            None,
+            0,
+            Some(100),
+        )?;
+        assert_eq!(Some(explicit_page.ledger_version), pinned_version);
+        fixture.close()?;
+        Ok(())
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "end-to-end 4-day telescoping conservation proof exercises partial fills, midnight-straddling orders, zero-trade carry day, same-second ties, and late receipts"
+    )]
+    fn multi_day_period_reviews_telescope_to_exact_whole_session_performance()
+    -> Result<(), LabError> {
+        let mut fixture = ReviewFixture::new()?;
+        seed_zero_opening_snapshot(
+            &mut fixture,
+            1,
+            "2026-10-14T14:50:00Z",
+            "2026-10-14T14:50:01Z",
+        )?;
+
+        // Day 1 KST (2026-10-14): [2026-10-13T15:00:00Z, 2026-10-14T15:00:00Z)
+        // Order 1: 3 partial fills with non-terminating fee split (1 / 3 -> remainder on last fill)
+        // AND straddles midnight KST (2 fills on Day 1, 1 fill on Day 2!).
+        let d1_buy = seed_decision_at_close(
+            &mut fixture,
+            "tel-d1-buy",
+            "2026-10-14T14:00:00Z",
+            "2026-10-14T14:00:01Z",
+            "BUY",
+            dec("100"),
+            &evaluation("2026-10-14T14:00:00Z", "d1-entry"),
+        )?;
+        seed_order_with_fills(
+            &mut fixture,
+            &SeedOrder {
+                intent_id: &d1_buy,
+                client_id: "auto-tel-d1-buy",
+                side: "BID",
+                state: "FILLED",
+                requested_notional: "300",
+                executed_volume: "3",
+                paid_fee_krw: "1",
+                created_at_utc: "2026-10-14T14:55:00Z",
+                updated_at_utc: "2026-10-14T15:05:10Z",
+                fills: &[
+                    SeedFill {
+                        trade_uuid: "tel-f1-d1",
+                        price_krw: "100",
+                        volume: "1",
+                        funds_krw: "100",
+                        trade_time_utc: "2026-10-14T14:56:00Z",
+                        recorded_at_utc: "2026-10-14T14:56:01Z",
+                        inferred: false,
+                    },
+                    SeedFill {
+                        trade_uuid: "tel-f2-d1",
+                        price_krw: "100",
+                        volume: "1",
+                        funds_krw: "100",
+                        trade_time_utc: "2026-10-14T14:59:50Z",
+                        recorded_at_utc: "2026-10-14T14:59:51Z",
+                        inferred: false,
+                    },
+                    // Straddles into Day 2 KST (2026-10-15) at 00:05 KST = 15:05Z!
+                    SeedFill {
+                        trade_uuid: "tel-f3-d2",
+                        price_krw: "100",
+                        volume: "1",
+                        funds_krw: "100",
+                        trade_time_utc: "2026-10-14T15:05:00Z",
+                        recorded_at_utc: "2026-10-14T15:05:05Z",
+                        inferred: false,
+                    },
+                ],
+                accruals: &[
+                    ("0.66", "0.66", "2026-10-14T14:59:55Z"),
+                    ("0.34", "1", "2026-10-14T15:05:10Z"),
+                ],
+            },
+        )?;
+
+        // Day 2 KST (2026-10-15): [2026-10-14T15:00:00Z, 2026-10-15T15:00:00Z)
+        // Includes a same-second buy+sell pair AND a late-received partial sell (traded 14:50Z on Day 2,
+        // recorded 16:00Z on Day 3!).
+        let d2_buy = seed_decision_at_close(
+            &mut fixture,
+            "tel-d2-buy",
+            "2026-10-15T01:00:00Z",
+            "2026-10-15T01:00:01Z",
+            "BUY",
+            dec("120"),
+            &evaluation("2026-10-15T01:00:00Z", "d2-buy"),
+        )?;
+        seed_order_with_fills(
+            &mut fixture,
+            &SeedOrder {
+                intent_id: &d2_buy,
+                client_id: "auto-tel-d2-buy",
+                side: "BID",
+                state: "FILLED",
+                requested_notional: "240",
+                executed_volume: "2",
+                paid_fee_krw: "0.7",
+                created_at_utc: "2026-10-15T01:00:02Z",
+                updated_at_utc: "2026-10-15T01:00:10Z",
+                fills: &[SeedFill {
+                    trade_uuid: "zzz-same-sec-buy",
+                    price_krw: "120",
+                    volume: "2",
+                    funds_krw: "240",
+                    trade_time_utc: "2026-10-15T01:00:05Z",
+                    recorded_at_utc: "2026-10-15T01:00:06Z",
+                    inferred: false,
+                }],
+                accruals: &[("0.7", "0.7", "2026-10-15T01:00:10Z")],
+            },
+        )?;
+
+        let d2_sell = seed_decision_at_close(
+            &mut fixture,
+            "tel-d2-sell",
+            "2026-10-15T14:00:00Z",
+            "2026-10-15T14:00:01Z",
+            "SELL",
+            dec("150"),
+            &evaluation("2026-10-15T14:00:00Z", "d2-late-sell"),
+        )?;
+        seed_order_with_fills(
+            &mut fixture,
+            &SeedOrder {
+                intent_id: &d2_sell,
+                client_id: "auto-tel-d2-sell",
+                side: "ASK",
+                state: "FILLED",
+                requested_notional: "300",
+                executed_volume: "2",
+                paid_fee_krw: "1.1",
+                created_at_utc: "2026-10-15T14:40:00Z",
+                updated_at_utc: "2026-10-15T16:00:00Z",
+                fills: &[
+                    SeedFill {
+                        trade_uuid: "aaa-same-sec-sell-part1",
+                        price_krw: "150",
+                        volume: "1",
+                        funds_krw: "150",
+                        trade_time_utc: "2026-10-15T14:45:00Z",
+                        recorded_at_utc: "2026-10-15T14:45:01Z",
+                        inferred: false,
+                    },
+                    // Traded on Day 2 (14:50Z), received late on Day 3 (16:00Z >= Day 2 end 15:00Z)!
+                    SeedFill {
+                        trade_uuid: "tel-f5-d2-late",
+                        price_krw: "150",
+                        volume: "1",
+                        funds_krw: "150",
+                        trade_time_utc: "2026-10-15T14:50:00Z",
+                        recorded_at_utc: "2026-10-15T16:00:00Z",
+                        inferred: false,
+                    },
+                ],
+                accruals: &[
+                    ("0.55", "0.55", "2026-10-15T14:45:02Z"),
+                    ("0.55", "1.1", "2026-10-15T16:00:00Z"),
+                ],
+            },
+        )?;
+
+        // Day 3 KST (2026-10-16): [2026-10-15T15:00:00Z, 2026-10-16T15:00:00Z) — genuine 0-trade day holding 3 BTC!
+        let _d3_hold = seed_decision_at_close(
+            &mut fixture,
+            "tel-d3-hold",
+            "2026-10-16T03:00:00Z",
+            "2026-10-16T03:00:01Z",
+            "HOLD",
+            dec("155"),
+            &evaluation("2026-10-16T03:00:00Z", "d3-hold"),
+        )?;
+
+        // Day 4 KST (2026-10-17): [2026-10-16T15:00:00Z, 2026-10-17T15:00:00Z) — sells 1 BTC, retains 2 BTC.
+        let d4_sell = seed_decision_at_close(
+            &mut fixture,
+            "tel-d4-sell",
+            "2026-10-17T02:00:00Z",
+            "2026-10-17T02:00:01Z",
+            "SELL",
+            dec("160"),
+            &evaluation("2026-10-17T02:00:00Z", "d4-sell"),
+        )?;
+        seed_order_with_fills(
+            &mut fixture,
+            &SeedOrder {
+                intent_id: &d4_sell,
+                client_id: "auto-tel-d4-sell",
+                side: "ASK",
+                state: "FILLED",
+                requested_notional: "160",
+                executed_volume: "1",
+                paid_fee_krw: "0.3",
+                created_at_utc: "2026-10-17T02:00:02Z",
+                updated_at_utc: "2026-10-17T02:00:10Z",
+                fills: &[SeedFill {
+                    trade_uuid: "tel-f6-d4",
+                    price_krw: "160",
+                    volume: "1",
+                    funds_krw: "160",
+                    trade_time_utc: "2026-10-17T02:00:05Z",
+                    recorded_at_utc: "2026-10-17T02:00:06Z",
+                    inferred: false,
+                }],
+                accruals: &[("0.3", "0.3", "2026-10-17T02:00:10Z")],
+            },
+        )?;
+        // Day 5 opening candle closes Day 4 cleanly.
+        let _d5_close = seed_decision_at_close(
+            &mut fixture,
+            "tel-d5-hold",
+            "2026-10-17T15:00:00Z",
+            "2026-10-17T15:00:01Z",
+            "HOLD",
+            dec("165"),
+            &evaluation("2026-10-17T15:00:00Z", "d5-boundary"),
+        )?;
+
+        let whole_snapshot = fixture
+            .store
+            .automation_review_snapshot(&fixture.session_id)?;
+        let whole = build_performance(&whole_snapshot)?;
+
+        let days = ["2026-10-14", "2026-10-15", "2026-10-16", "2026-10-17"];
+        let mut pages = Vec::new();
+        for day in days {
+            pages.push(fixture.store.automation_review_period(
+                &fixture.session_id,
+                Some(day),
+                None,
+                None,
+                None,
+                0,
+                Some(100),
+            )?);
+        }
+
+        // Verify completeness per day (Day 3 is CompleteZeroTrades with carried-over position!).
+        assert_eq!(
+            pages[0].completeness,
+            AutomationPeriodCompleteness::CompleteWithTrades
+        );
+        assert_eq!(
+            pages[1].completeness,
+            AutomationPeriodCompleteness::CompleteWithTrades
+        );
+        assert_eq!(pages[1].summary.late_received_fill_count, 1);
+        assert!(
+            pages[1]
+                .fills
+                .iter()
+                .any(|f| f.fill.trade_uuid == "tel-f5-d2-late" && f.late_received)
+        );
+        assert_eq!(
+            pages[2].completeness,
+            AutomationPeriodCompleteness::CompleteZeroTrades
+        );
+        assert_eq!(pages[2].summary.fill_count, 0);
+        assert_eq!(
+            pages[2].opening_state.quantity.map(AssetQuantity::get),
+            Some(dec("3"))
+        );
+        assert_eq!(
+            pages[2].closing_state.quantity.map(AssetQuantity::get),
+            Some(dec("3"))
+        );
+        assert_eq!(
+            pages[3].completeness,
+            AutomationPeriodCompleteness::CompleteWithTrades
+        );
+
+        // Verify boundary-to-boundary telescoping continuity across every midnight KST.
+        for pair in pages.windows(2) {
+            assert_eq!(
+                pair[0].closing_state.quantity,
+                pair[1].opening_state.quantity
+            );
+            assert_eq!(
+                pair[0].closing_state.cost_krw,
+                pair[1].opening_state.cost_krw
+            );
+            assert_eq!(
+                pair[0].closing_state.cumulative_fees_krw,
+                pair[1].opening_state.cumulative_fees_krw
+            );
+            assert_eq!(
+                pair[0].closing_state.cumulative_realized_pnl_krw,
+                pair[1].opening_state.cumulative_realized_pnl_krw
+            );
+        }
+
+        // Verify exact Decimal telescoping conservation against independent whole-session build_performance!
+        let sum_buys = pages
+            .iter()
+            .fold(Decimal::ZERO, |acc, p| acc + p.summary.buy_funds_krw.get());
+        let sum_sells = pages
+            .iter()
+            .fold(Decimal::ZERO, |acc, p| acc + p.summary.sell_funds_krw.get());
+        let sum_fees = pages.iter().fold(Decimal::ZERO, |acc, p| {
+            acc + p.summary.paid_fees_krw.expect("verified day fees").get()
+        });
+        let sum_realized = pages.iter().fold(Decimal::ZERO, |acc, p| {
+            acc + p
+                .summary
+                .realized_pnl_krw
+                .value
+                .expect("verified day realized pnl")
+                .get()
+        });
+        let sum_fills: u64 = pages.iter().map(|p| p.summary.fill_count).sum();
+        let sum_orders: u64 = pages.iter().map(|p| p.summary.order_count).sum();
+
+        assert_eq!(sum_buys, whole.buy_funds_krw.get());
+        assert_eq!(sum_sells, whole.sell_funds_krw.get());
+        assert_eq!(sum_fees, whole.paid_fees_krw.get());
+        assert_eq!(
+            Some(SignedAmount::new(sum_realized)?),
+            whole.realized_pnl_krw.value
+        );
+        assert_eq!(sum_fills, whole.fill_count);
+        assert_eq!(sum_orders, whole.order_count);
+        assert_eq!(pages[3].summary.remaining_volume, whole.remaining_volume);
+        assert_eq!(
+            pages[3].summary.remaining_cost_krw,
+            whole.remaining_cost_krw
+        );
+        assert_eq!(
+            pages[3].closing_state.cumulative_fees_krw,
+            Some(whole.paid_fees_krw)
+        );
+        assert_eq!(
+            pages[3].closing_state.cumulative_realized_pnl_krw,
+            whole.realized_pnl_krw.value
+        );
+        fixture.close()?;
+        Ok(())
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "proves late-fill version pinning across both new orders and existing partially-filled orders"
+    )]
+    fn late_fill_during_pagination_keeps_pinned_version_unmodified_and_exposes_correction()
+    -> Result<(), LabError> {
+        let mut fixture = ReviewFixture::new()?;
+        seed_zero_opening_snapshot(
+            &mut fixture,
+            1,
+            "2026-10-14T00:50:00Z",
+            "2026-10-14T00:50:01Z",
+        )?;
+
+        let buy1 = seed_decision_at_close(
+            &mut fixture,
+            "late-d1-b1",
+            "2026-10-14T01:00:00Z",
+            "2026-10-14T01:00:01Z",
+            "BUY",
+            dec("100"),
+            &evaluation("2026-10-14T01:00:00Z", "b1"),
+        )?;
+        seed_order_with_fills(
+            &mut fixture,
+            &SeedOrder {
+                intent_id: &buy1,
+                client_id: "auto-late-b1",
+                side: "BID",
+                state: "FILLED",
+                requested_notional: "200",
+                executed_volume: "2",
+                paid_fee_krw: "1",
+                created_at_utc: "2026-10-14T01:00:02Z",
+                updated_at_utc: "2026-10-14T01:00:20Z",
+                fills: &[
+                    SeedFill {
+                        trade_uuid: "late-f1",
+                        price_krw: "100",
+                        volume: "1",
+                        funds_krw: "100",
+                        trade_time_utc: "2026-10-14T01:00:05Z",
+                        recorded_at_utc: "2026-10-14T01:00:06Z",
+                        inferred: false,
+                    },
+                    SeedFill {
+                        trade_uuid: "late-f2",
+                        price_krw: "100",
+                        volume: "1",
+                        funds_krw: "100",
+                        trade_time_utc: "2026-10-14T01:00:15Z",
+                        recorded_at_utc: "2026-10-14T01:00:16Z",
+                        inferred: false,
+                    },
+                ],
+                accruals: &[("1", "1", "2026-10-14T01:00:20Z")],
+            },
+        )?;
+        let late_sell_intent = seed_decision_at_close(
+            &mut fixture,
+            "late-d1-s1",
+            "2026-10-14T14:00:00Z",
+            "2026-10-14T14:00:01Z",
+            "SELL",
+            dec("125"),
+            &evaluation("2026-10-14T14:00:00Z", "s1"),
+        )?;
+        let _close_day1 = seed_decision_at_close(
+            &mut fixture,
+            "late-d2-open",
+            "2026-10-14T15:00:00Z",
+            "2026-10-14T15:00:01Z",
+            "HOLD",
+            dec("125"),
+            &evaluation("2026-10-14T15:00:00Z", "close-d1"),
+        )?;
+
+        // Page 1 issued at V1 (before late sell order + fill arrive!).
+        let page1 = fixture.store.automation_review_period(
+            &fixture.session_id,
+            Some("2026-10-14"),
+            None,
+            None,
+            None,
+            0,
+            Some(1),
+        )?;
+        let v1 = page1.ledger_version.clone();
+        assert!(!page1.correction_available);
+        assert_eq!(page1.late_fill_count_after_version, 0);
+        assert_eq!(page1.fills_total_count, 2);
+        assert_eq!(page1.fills.len(), 1);
+        assert_eq!(page1.fills[0].fill.trade_uuid, "late-f1");
+        assert_eq!(page1.next_offset, Some(1));
+
+        // Now a late sell order + fill arrives at 16:30Z (after V1 and after Day 1 end 15:00Z),
+        // with exchange trade_time_utc inside Day 1 (14:55Z)!
+        seed_order_with_fills(
+            &mut fixture,
+            &SeedOrder {
+                intent_id: &late_sell_intent,
+                client_id: "auto-late-s1",
+                side: "ASK",
+                state: "FILLED",
+                requested_notional: "125",
+                executed_volume: "1",
+                paid_fee_krw: "0.5",
+                created_at_utc: "2026-10-14T16:30:00Z",
+                updated_at_utc: "2026-10-14T16:30:05Z",
+                fills: &[SeedFill {
+                    trade_uuid: "late-f3-arrived-after-v1",
+                    price_krw: "125",
+                    volume: "1",
+                    funds_krw: "125",
+                    trade_time_utc: "2026-10-14T14:55:00Z",
+                    recorded_at_utc: "2026-10-14T16:30:02Z",
+                    inferred: false,
+                }],
+                accruals: &[("0.5", "0.5", "2026-10-14T16:30:05Z")],
+            },
+        )?;
+
+        // Page 2 pinned to V1 MUST remain completely unchanged while flagging correction_available!
+        let page2 = fixture.store.automation_review_period(
+            &fixture.session_id,
+            Some("2026-10-14"),
+            None,
+            None,
+            Some(&v1),
+            1,
+            Some(1),
+        )?;
+        assert_eq!(page2.ledger_version, v1);
+        assert_eq!(page2.summary, page1.summary);
+        assert_eq!(page2.fills_total_count, 2);
+        assert_eq!(page2.fills.len(), 1);
+        assert_eq!(page2.fills[0].fill.trade_uuid, "late-f2");
+        assert!(page2.correction_available);
+        assert_eq!(page2.late_fill_count_after_version, 1);
+        assert_ne!(page2.latest_ledger_version, v1);
+
+        // Reading the newly issued corrected version returns all 3 fills and clears correction_available!
+        let v2 = page2.latest_ledger_version.clone();
+        let corrected = fixture.store.automation_review_period(
+            &fixture.session_id,
+            Some("2026-10-14"),
+            None,
+            None,
+            Some(&v2),
+            0,
+            Some(10),
+        )?;
+        assert_eq!(corrected.ledger_version, v2);
+        assert!(!corrected.correction_available);
+        assert_eq!(corrected.late_fill_count_after_version, 0);
+        assert_eq!(corrected.fills_total_count, 3);
+        assert_eq!(corrected.summary.late_received_fill_count, 1);
+        assert!(corrected.fills[2].late_received);
+        assert_eq!(
+            corrected.summary.remaining_volume.map(AssetQuantity::get),
+            Some(dec("1"))
+        );
+        // Bought 2 for 201 (100.5/unit), sold 1 for 125 - 0.5 fee = 124.5 -> realized = 24.0!
+        assert_eq!(
+            corrected
+                .summary
+                .realized_pnl_krw
+                .value
+                .map(SignedAmount::get),
+            Some(dec("24.0"))
+        );
+
+        // Tampered version_digest fails closed with InputHashMismatch; future sequence fails InvalidConfig.
+        let mut tampered = v1.clone();
+        tampered.version_digest = ContentHash::of_bytes(b"tampered");
+        assert!(matches!(
+            fixture.store.automation_review_period(
+                &fixture.session_id,
+                Some("2026-10-14"),
+                None,
+                None,
+                Some(&tampered),
+                0,
+                Some(10),
+            ),
+            Err(LabError::InputHashMismatch(_))
+        ));
+        let mut future_ver = v2;
+        future_ver.max_receipt_sequence += 1;
+        assert!(matches!(
+            fixture.store.automation_review_period(
+                &fixture.session_id,
+                Some("2026-10-14"),
+                None,
+                None,
+                Some(&future_ver),
+                0,
+                Some(10),
+            ),
+            Err(LabError::InvalidConfig(_))
+        ));
+        fixture.close()?;
+
+        // Existing PARTIALLY_FILLED order receiving a final late fill mid-pagination:
+        // pinned V1 stays bit-for-bit identical while latest_ledger_version resolves cleanly.
+        let mut partial_fixture = ReviewFixture::new()?;
+        seed_zero_opening_snapshot(
+            &mut partial_fixture,
+            1,
+            "2026-10-14T00:50:00Z",
+            "2026-10-14T00:50:01Z",
+        )?;
+        let p_buy = seed_decision_at_close(
+            &mut partial_fixture,
+            "part-late-buy",
+            "2026-10-14T01:00:00Z",
+            "2026-10-14T01:00:01Z",
+            "BUY",
+            dec("100"),
+            &evaluation("2026-10-14T01:00:00Z", "part-buy"),
+        )?;
+        seed_order_with_fills(
+            &mut partial_fixture,
+            &SeedOrder {
+                intent_id: &p_buy,
+                client_id: "auto-part-late",
+                side: "BID",
+                state: "PARTIALLY_FILLED",
+                requested_notional: "200",
+                executed_volume: "1",
+                paid_fee_krw: "0.5",
+                created_at_utc: "2026-10-14T01:00:02Z",
+                updated_at_utc: "2026-10-14T01:00:10Z",
+                fills: &[SeedFill {
+                    trade_uuid: "part-late-f1",
+                    price_krw: "100",
+                    volume: "1",
+                    funds_krw: "100",
+                    trade_time_utc: "2026-10-14T01:00:05Z",
+                    recorded_at_utc: "2026-10-14T01:00:06Z",
+                    inferred: false,
+                }],
+                accruals: &[("0.5", "0.5", "2026-10-14T01:00:10Z")],
+            },
+        )?;
+        let _p_d2 = seed_decision_at_close(
+            &mut partial_fixture,
+            "part-late-d2",
+            "2026-10-14T15:00:00Z",
+            "2026-10-14T15:00:01Z",
+            "HOLD",
+            dec("110"),
+            &evaluation("2026-10-14T15:00:00Z", "d2-close"),
+        )?;
+        let before_late = partial_fixture.store.automation_review_period(
+            &partial_fixture.session_id,
+            Some("2026-10-14"),
+            None,
+            None,
+            None,
+            0,
+            Some(10),
+        )?;
+        assert_eq!(
+            before_late.completeness,
+            AutomationPeriodCompleteness::InsufficientEvidence
+        );
+        assert_eq!(before_late.fills_total_count, 1);
+        let pv1 = before_late.ledger_version.clone();
+
+        // Now fill #2 completes the existing order at 16:00Z with trade_time_utc inside Day 1 (14:50Z).
+        partial_fixture
+            .store
+            .connection
+            .execute(
+                "INSERT INTO automation_fills(\
+                     trade_uuid,client_identifier,session_id,market,side,price_krw,volume,funds_krw,\
+                     trade_time_utc,source_digest,created_at_utc\
+                 ) VALUES ('part-late-f2','auto-part-late',?1,'KRW-BTC','BID','100','1','100',\
+                           '2026-10-14T14:50:00Z',?2,'2026-10-14T16:00:00Z')",
+                params![
+                    partial_fixture.session_id.as_str(),
+                    ContentHash::of_bytes(b"part-late-f2").as_str(),
+                ],
+            )
+            .map_err(sql_error)?;
+        partial_fixture
+            .store
+            .connection
+            .execute(
+                "INSERT INTO automation_fee_accruals(\
+                     client_identifier,sequence,delta_paid_fee_krw,cumulative_paid_fee_krw,observed_at_utc\
+                 ) VALUES ('auto-part-late',2,'0.5','1','2026-10-14T16:00:00Z')",
+                [],
+            )
+            .map_err(sql_error)?;
+        partial_fixture
+            .store
+            .connection
+            .execute(
+                "UPDATE automation_orders \
+                 SET state='FILLED',executed_volume='2',paid_fee_krw='1',trades_count=2,updated_at_utc='2026-10-14T16:00:00Z' \
+                 WHERE client_identifier='auto-part-late'",
+                [],
+            )
+            .map_err(sql_error)?;
+        let next_seq: i64 = partial_fixture
+            .store
+            .connection
+            .query_row(
+                "SELECT COALESCE(MAX(sequence),0)+1 FROM automation_session_events WHERE session_id=?1",
+                [partial_fixture.session_id.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(sql_error)?;
+        partial_fixture
+            .store
+            .connection
+            .execute(
+                "INSERT INTO automation_session_events(session_id,sequence,kind,at_utc,detail_json) \
+                 VALUES (?1,?2,'ORDER_RECONCILED','2026-10-14T16:00:00Z',?3)",
+                params![
+                    partial_fixture.session_id.as_str(),
+                    next_seq,
+                    serde_json::json!({
+                        "client_identifier": "auto-part-late",
+                        "state": "FILLED",
+                        "executed_volume": "2",
+                        "paid_fee_krw": "1",
+                    })
+                    .to_string(),
+                ],
+            )
+            .map_err(sql_error)?;
+        partial_fixture
+            .store
+            .connection
+            .execute(
+                "UPDATE automation_sessions SET updated_at_utc='2026-10-14T16:00:00Z' WHERE session_id=?1",
+                [partial_fixture.session_id.as_str()],
+            )
+            .map_err(sql_error)?;
+
+        let pinned_after = partial_fixture.store.automation_review_period(
+            &partial_fixture.session_id,
+            Some("2026-10-14"),
+            None,
+            None,
+            Some(&pv1),
+            0,
+            Some(10),
+        )?;
+        assert_eq!(pinned_after.ledger_version, pv1);
+        assert_eq!(pinned_after.summary, before_late.summary);
+        assert_eq!(pinned_after.fills_total_count, 1);
+        assert!(pinned_after.correction_available);
+        assert_eq!(pinned_after.late_fill_count_after_version, 1);
+
+        let resolved_v2 = partial_fixture.store.automation_review_period(
+            &partial_fixture.session_id,
+            Some("2026-10-14"),
+            None,
+            None,
+            Some(&pinned_after.latest_ledger_version),
+            0,
+            Some(10),
+        )?;
+        assert_eq!(
+            resolved_v2.completeness,
+            AutomationPeriodCompleteness::CompleteWithTrades
+        );
+        assert_eq!(resolved_v2.fills_total_count, 2);
+        assert_eq!(
+            resolved_v2.summary.paid_fees_krw.map(QuoteAmount::get),
+            Some(dec("1"))
+        );
+        assert_eq!(
+            resolved_v2.summary.remaining_volume.map(AssetQuantity::get),
+            Some(dec("2"))
+        );
+        assert_eq!(
+            resolved_v2.summary.remaining_cost_krw.map(QuoteAmount::get),
+            Some(dec("201"))
+        );
+        assert!(!resolved_v2.correction_available);
+        partial_fixture.close()?;
+        Ok(())
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "matrix test proves distinct outcomes for zero-trade day, partial window, invalid queries, and every insufficient-evidence cause"
+    )]
+    fn distinguishes_insufficient_evidence_query_failure_partial_window_and_zero_trade_day()
+    -> Result<(), LabError> {
+        // 1. Genuine 0-trade day vs PartialWindow vs NoPeriodEvidence vs InvalidQuery failure.
+        let mut zero_fixture = ReviewFixture::new()?;
+        let _h1 = seed_decision_at_close(
+            &mut zero_fixture,
+            "zero-d1-h1",
+            "2026-10-14T06:00:00Z",
+            "2026-10-14T06:00:01Z",
+            "HOLD",
+            dec("100"),
+            &evaluation("2026-10-14T06:00:00Z", "hold-only"),
+        )?;
+        // Before Day 1 ends (as_of = 06:00:01Z < 15:00:00Z) -> PartialWindow!
+        let partial = zero_fixture.store.automation_review_period(
+            &zero_fixture.session_id,
+            Some("2026-10-14"),
+            None,
+            None,
+            None,
+            0,
+            None,
+        )?;
+        assert_eq!(
+            partial.completeness,
+            AutomationPeriodCompleteness::PartialWindow
+        );
+        assert!(partial.insufficient_evidence_reasons.is_empty());
+
+        // Close Day 1 with a Day 2 boundary candle -> CompleteZeroTrades!
+        let _d2_open = seed_decision_at_close(
+            &mut zero_fixture,
+            "zero-d2-open",
+            "2026-10-14T15:00:00Z",
+            "2026-10-14T15:00:01Z",
+            "HOLD",
+            dec("101"),
+            &evaluation("2026-10-14T15:00:00Z", "next-day"),
+        )?;
+        let zero_day = zero_fixture.store.automation_review_period(
+            &zero_fixture.session_id,
+            Some("2026-10-14"),
+            None,
+            None,
+            None,
+            0,
+            None,
+        )?;
+        assert_eq!(
+            zero_day.completeness,
+            AutomationPeriodCompleteness::CompleteZeroTrades
+        );
+        assert_eq!(zero_day.summary.fill_count, 0);
+        assert_eq!(
+            zero_day.opening_state.quantity.map(AssetQuantity::get),
+            Some(dec("0"))
+        );
+        assert_eq!(zero_day.opening_state.unavailable_reason, None);
+
+        // Day before session start -> InsufficientEvidence (PERIOD_BEFORE_SESSION_START)!
+        let pre_session = zero_fixture.store.automation_review_period(
+            &zero_fixture.session_id,
+            Some("2026-10-10"),
+            None,
+            None,
+            None,
+            0,
+            None,
+        )?;
+        assert_eq!(
+            pre_session.completeness,
+            AutomationPeriodCompleteness::InsufficientEvidence
+        );
+        assert!(
+            pre_session
+                .insufficient_evidence_reasons
+                .iter()
+                .any(|r| r == "PERIOD_BEFORE_SESSION_START")
+        );
+
+        // Missing session & malformed query -> hard LabError::InvalidConfig!
+        let missing_session = AutomationSessionId::new("does-not-exist")?;
+        assert!(matches!(
+            zero_fixture.store.automation_review_period(
+                &missing_session,
+                Some("2026-10-14"),
+                None,
+                None,
+                None,
+                0,
+                None,
+            ),
+            Err(LabError::InvalidConfig(_))
+        ));
+        assert!(matches!(
+            zero_fixture.store.automation_review_period(
+                &zero_fixture.session_id,
+                None,
+                None,
+                None,
+                None,
+                0,
+                None,
+            ),
+            Err(LabError::InvalidConfig(_))
+        ));
+        zero_fixture.close()?;
+
+        // 2. Unverified opening inventory -> NEVER guesses 0 on subsequent 0-trade day!
+        let mut unverified_fixture = ReviewFixture::new()?;
+        let buy = seed_decision_at_close(
+            &mut unverified_fixture,
+            "unv-d1-buy",
+            "2026-10-14T01:00:00Z",
+            "2026-10-14T01:00:01Z",
+            "BUY",
+            dec("100"),
+            &evaluation("2026-10-14T01:00:00Z", "buy-without-opening-snapshot"),
+        )?;
+        seed_order_with_fills(
+            &mut unverified_fixture,
+            &SeedOrder {
+                intent_id: &buy,
+                client_id: "auto-unv-b1",
+                side: "BID",
+                state: "FILLED",
+                requested_notional: "100",
+                executed_volume: "1",
+                paid_fee_krw: "0.5",
+                created_at_utc: "2026-10-14T01:00:02Z",
+                updated_at_utc: "2026-10-14T01:00:10Z",
+                fills: &[SeedFill {
+                    trade_uuid: "unv-f1",
+                    price_krw: "100",
+                    volume: "1",
+                    funds_krw: "100",
+                    trade_time_utc: "2026-10-14T01:00:05Z",
+                    recorded_at_utc: "2026-10-14T01:00:06Z",
+                    inferred: false,
+                }],
+                accruals: &[("0.5", "0.5", "2026-10-14T01:00:10Z")],
+            },
+        )?;
+        let _d2_hold = seed_decision_at_close(
+            &mut unverified_fixture,
+            "unv-d2-hold",
+            "2026-10-15T06:00:00Z",
+            "2026-10-15T06:00:01Z",
+            "HOLD",
+            dec("105"),
+            &evaluation("2026-10-15T06:00:00Z", "d2-hold"),
+        )?;
+        let _d3_open = seed_decision_at_close(
+            &mut unverified_fixture,
+            "unv-d3-open",
+            "2026-10-15T15:00:00Z",
+            "2026-10-15T15:00:01Z",
+            "HOLD",
+            dec("106"),
+            &evaluation("2026-10-15T15:00:00Z", "d3-open"),
+        )?;
+        let unverified_day2 = unverified_fixture.store.automation_review_period(
+            &unverified_fixture.session_id,
+            Some("2026-10-15"),
+            None,
+            None,
+            None,
+            0,
+            None,
+        )?;
+        assert_eq!(
+            unverified_day2.completeness,
+            AutomationPeriodCompleteness::InsufficientEvidence
+        );
+        assert_eq!(unverified_day2.opening_state.quantity, None);
+        assert_eq!(unverified_day2.opening_state.cost_krw, None);
+        assert_eq!(
+            unverified_day2.opening_state.unavailable_reason.as_deref(),
+            Some("OPENING_INVENTORY_UNVERIFIED")
+        );
+        unverified_fixture.close()?;
+
+        // 3. Unpriced position release before period -> opening carry-forward fails closed!
+        let mut release_fixture = ReviewFixture::new()?;
+        seed_zero_opening_snapshot(
+            &mut release_fixture,
+            1,
+            "2026-10-14T00:50:00Z",
+            "2026-10-14T00:50:01Z",
+        )?;
+        let r_buy = seed_decision_at_close(
+            &mut release_fixture,
+            "rel-d1-buy",
+            "2026-10-14T01:00:00Z",
+            "2026-10-14T01:00:01Z",
+            "BUY",
+            dec("100"),
+            &evaluation("2026-10-14T01:00:00Z", "rel-buy"),
+        )?;
+        seed_order_with_fills(
+            &mut release_fixture,
+            &SeedOrder {
+                intent_id: &r_buy,
+                client_id: "auto-rel-b1",
+                side: "BID",
+                state: "FILLED",
+                requested_notional: "200",
+                executed_volume: "2",
+                paid_fee_krw: "1",
+                created_at_utc: "2026-10-14T01:00:02Z",
+                updated_at_utc: "2026-10-14T01:00:10Z",
+                fills: &[SeedFill {
+                    trade_uuid: "rel-f1",
+                    price_krw: "100",
+                    volume: "2",
+                    funds_krw: "200",
+                    trade_time_utc: "2026-10-14T01:00:05Z",
+                    recorded_at_utc: "2026-10-14T01:00:06Z",
+                    inferred: false,
+                }],
+                accruals: &[("1", "1", "2026-10-14T01:00:10Z")],
+            },
+        )?;
+        release_fixture
+            .store
+            .connection
+            .execute(
+                "INSERT INTO automation_position_releases(\
+                     request_id,session_id,account_identity,market,quantity,reason,approval_evidence,released_at_utc\
+                 ) VALUES ('rel-req-1',?1,'mock:review-account','KRW-BTC','2','sold outside app','owner-approval','2026-10-14T05:00:00Z')",
+                [release_fixture.session_id.as_str()],
+            )
+            .map_err(sql_error)?;
+        let _r_d2_hold = seed_decision_at_close(
+            &mut release_fixture,
+            "rel-d2-hold",
+            "2026-10-15T06:00:00Z",
+            "2026-10-15T06:00:01Z",
+            "HOLD",
+            dec("110"),
+            &evaluation("2026-10-15T06:00:00Z", "rel-d2-hold"),
+        )?;
+        let _r_d3_open = seed_decision_at_close(
+            &mut release_fixture,
+            "rel-d3-open",
+            "2026-10-15T15:00:00Z",
+            "2026-10-15T15:00:01Z",
+            "HOLD",
+            dec("111"),
+            &evaluation("2026-10-15T15:00:00Z", "rel-d3-open"),
+        )?;
+        let release_day2 = release_fixture.store.automation_review_period(
+            &release_fixture.session_id,
+            Some("2026-10-15"),
+            None,
+            None,
+            None,
+            0,
+            None,
+        )?;
+        assert_eq!(
+            release_day2.completeness,
+            AutomationPeriodCompleteness::InsufficientEvidence
+        );
+        assert_eq!(release_day2.opening_state.quantity, None);
+        assert_eq!(
+            release_day2.opening_state.unavailable_reason.as_deref(),
+            Some("POSITION_RELEASED_UNPRICED")
+        );
+        release_fixture.close()?;
+
+        // 4. Unreconciled pre-window order -> opening carry-forward fails closed!
+        let mut unreconciled_fixture = ReviewFixture::new()?;
+        seed_zero_opening_snapshot(
+            &mut unreconciled_fixture,
+            1,
+            "2026-10-14T00:50:00Z",
+            "2026-10-14T00:50:01Z",
+        )?;
+        let open_intent = seed_decision_at_close(
+            &mut unreconciled_fixture,
+            "unrec-d1-buy",
+            "2026-10-14T01:00:00Z",
+            "2026-10-14T01:00:01Z",
+            "BUY",
+            dec("100"),
+            &evaluation("2026-10-14T01:00:00Z", "unrec-buy"),
+        )?;
+        seed_order_with_fills(
+            &mut unreconciled_fixture,
+            &SeedOrder {
+                intent_id: &open_intent,
+                client_id: "auto-unrec-b1",
+                side: "BID",
+                state: "PARTIALLY_FILLED",
+                requested_notional: "500",
+                executed_volume: "1",
+                paid_fee_krw: "0.5",
+                created_at_utc: "2026-10-14T01:00:02Z",
+                updated_at_utc: "2026-10-14T01:00:10Z",
+                fills: &[SeedFill {
+                    trade_uuid: "unrec-f1",
+                    price_krw: "100",
+                    volume: "1",
+                    funds_krw: "100",
+                    trade_time_utc: "2026-10-14T01:00:05Z",
+                    recorded_at_utc: "2026-10-14T01:00:06Z",
+                    inferred: false,
+                }],
+                accruals: &[("0.5", "0.5", "2026-10-14T01:00:10Z")],
+            },
+        )?;
+        let _u_d2_hold = seed_decision_at_close(
+            &mut unreconciled_fixture,
+            "unrec-d2-hold",
+            "2026-10-15T06:00:00Z",
+            "2026-10-15T06:00:01Z",
+            "HOLD",
+            dec("105"),
+            &evaluation("2026-10-15T06:00:00Z", "unrec-d2"),
+        )?;
+        let _u_d3_open = seed_decision_at_close(
+            &mut unreconciled_fixture,
+            "unrec-d3-open",
+            "2026-10-15T15:00:00Z",
+            "2026-10-15T15:00:01Z",
+            "HOLD",
+            dec("106"),
+            &evaluation("2026-10-15T15:00:00Z", "unrec-d3"),
+        )?;
+        let unrec_day2 = unreconciled_fixture.store.automation_review_period(
+            &unreconciled_fixture.session_id,
+            Some("2026-10-15"),
+            None,
+            None,
+            None,
+            0,
+            None,
+        )?;
+        assert_eq!(
+            unrec_day2.completeness,
+            AutomationPeriodCompleteness::InsufficientEvidence
+        );
+        assert_eq!(unrec_day2.opening_state.quantity, None);
+        assert_eq!(
+            unrec_day2.opening_state.unavailable_reason.as_deref(),
+            Some("UNRECONCILED_ORDER_OR_FILL_COVERAGE")
+        );
+        assert_eq!(unrec_day2.summary.paid_fees_krw, None);
+        unreconciled_fixture.close()?;
+
+        // 5. Ambiguous mixed-side inferred receipt order -> fails closed!
+        let mut tie_fixture = ReviewFixture::new()?;
+        seed_zero_opening_snapshot(
+            &mut tie_fixture,
+            1,
+            "2026-10-14T00:50:00Z",
+            "2026-10-14T00:50:01Z",
+        )?;
+        let t_buy = seed_decision_at_close(
+            &mut tie_fixture,
+            "tie-d1-buy",
+            "2026-10-14T01:00:00Z",
+            "2026-10-14T01:00:01Z",
+            "BUY",
+            dec("100"),
+            &evaluation("2026-10-14T01:00:00Z", "tie-buy"),
+        )?;
+        let t_sell = seed_decision_at_close(
+            &mut tie_fixture,
+            "tie-d1-sell",
+            "2026-10-14T02:00:00Z",
+            "2026-10-14T02:00:01Z",
+            "SELL",
+            dec("100"),
+            &evaluation("2026-10-14T02:00:00Z", "tie-sell"),
+        )?;
+        seed_order_with_fills(
+            &mut tie_fixture,
+            &SeedOrder {
+                intent_id: &t_buy,
+                client_id: "auto-tie-b1",
+                side: "BID",
+                state: "FILLED",
+                requested_notional: "100",
+                executed_volume: "1",
+                paid_fee_krw: "0",
+                created_at_utc: "2026-10-14T01:00:02Z",
+                updated_at_utc: "2026-10-14T02:00:10Z",
+                fills: &[SeedFill {
+                    trade_uuid: "tie-f-buy",
+                    price_krw: "100",
+                    volume: "1",
+                    funds_krw: "100",
+                    trade_time_utc: "2026-10-14T02:00:05Z",
+                    recorded_at_utc: "2026-10-14T02:00:06Z",
+                    inferred: true,
+                }],
+                accruals: &[],
+            },
+        )?;
+        seed_order_with_fills(
+            &mut tie_fixture,
+            &SeedOrder {
+                intent_id: &t_sell,
+                client_id: "auto-tie-s1",
+                side: "ASK",
+                state: "FILLED",
+                requested_notional: "100",
+                executed_volume: "1",
+                paid_fee_krw: "0",
+                created_at_utc: "2026-10-14T02:00:02Z",
+                updated_at_utc: "2026-10-14T02:00:10Z",
+                fills: &[SeedFill {
+                    trade_uuid: "tie-f-sell",
+                    price_krw: "100",
+                    volume: "1",
+                    funds_krw: "100",
+                    trade_time_utc: "2026-10-14T02:00:05Z",
+                    recorded_at_utc: "2026-10-14T02:00:06Z",
+                    inferred: true,
+                }],
+                accruals: &[],
+            },
+        )?;
+        let _t_d2_open = seed_decision_at_close(
+            &mut tie_fixture,
+            "tie-d2-open",
+            "2026-10-14T15:00:00Z",
+            "2026-10-14T15:00:01Z",
+            "HOLD",
+            dec("100"),
+            &evaluation("2026-10-14T15:00:00Z", "tie-d2-open"),
+        )?;
+        let tie_day1 = tie_fixture.store.automation_review_period(
+            &tie_fixture.session_id,
+            Some("2026-10-14"),
+            None,
+            None,
+            None,
+            0,
+            None,
+        )?;
+        assert_eq!(
+            tie_day1.completeness,
+            AutomationPeriodCompleteness::InsufficientEvidence
+        );
+        assert_eq!(tie_day1.closing_state.quantity, None);
+        assert_eq!(
+            tie_day1.closing_state.unavailable_reason.as_deref(),
+            Some("FILL_RECEIPT_ORDER_UNCERTAIN")
+        );
+        tie_fixture.close()?;
+        Ok(())
+    }
 }

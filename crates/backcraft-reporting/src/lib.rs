@@ -10,6 +10,7 @@
 // also link every dev-dependency.
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 
+pub mod parity;
 pub mod replay;
 pub mod reporting;
 

@@ -182,6 +182,7 @@ fn mock_venue_journey(store: &mut Store) -> Result<(), LabError> {
         risk: mock_risk()?,
         active_from: None,
         active_until: None,
+        approval_id: None,
     };
     store.automation_begin_request(&start, Some(MOCK_ACCOUNT), started)?;
     let session = store
@@ -840,8 +841,16 @@ fn rows_digest(connection: &rusqlite::Connection, skipped: &[&str]) -> Result<St
         if skipped.contains(&table.as_str()) {
             continue;
         }
+        // Compare every original field before and after v31. Verify the two
+        // new receipt metadata fields separately in the upgrade test below.
+        let projection = if table == "automation_fills" {
+            "trade_uuid,client_identifier,session_id,market,side,price_krw,volume,\
+             funds_krw,trade_time_utc,source_digest,created_at_utc"
+        } else {
+            "*"
+        };
         let mut statement = connection
-            .prepare(&format!("SELECT * FROM \"{table}\""))
+            .prepare(&format!("SELECT {projection} FROM \"{table}\""))
             .map_err(internal)?;
         let columns = statement.column_count();
         let mut rows = statement
@@ -1174,10 +1183,17 @@ fn the_journey_fixture_reads_back_through_the_production_readers() -> Result<(),
     read_back(&mut store)?;
     store.close()?;
 
-    // Opening applied only later migrations, which add empty tables, and
-    // reading changed no row the fixture wrote.
+    // The fixture contains one unambiguous fill. Its original facts survive.
     let after = rusqlite::Connection::open(&path).map_err(internal)?;
     assert_eq!(rows_digest(&after, &["schema_migrations"])?, rows);
+    let receipt: (i64, bool) = after
+        .query_row(
+            "SELECT receipt_sequence,receipt_order_inferred FROM automation_fills",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(internal)?;
+    assert_eq!(receipt, (1, false));
     drop(after);
 
     // An earlier engine wrote the paused paper session's checkpoint: it

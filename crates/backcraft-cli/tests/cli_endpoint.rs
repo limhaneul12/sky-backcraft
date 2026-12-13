@@ -53,8 +53,9 @@ const DATA_ROOT_ENV: &str = "BACKCRAFT_DATA_ROOT";
 /// the real `~/Library/Application Support/Sky Backcraft/research`.
 const ISOLATED_HOME: &str = "/nonexistent/backcraft-cli-test-home";
 /// Authoring/maintenance tools that only the desktop and CLI lanes serve.
-const CLI_ONLY_TOOLS: [&str; 11] = [
+const CLI_ONLY_TOOLS: [&str; 12] = [
     "collection_schedule",
+    "daily_debrief_receipt",
     "paper_review_query",
     "paper_session_write",
     "plan_backtest",

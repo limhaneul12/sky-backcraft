@@ -278,12 +278,60 @@ pub struct AutomationOperationalDashboard {
     pub market_regime: Option<AutomationMarketRegime>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_readiness: Option<super::TradableReadinessBreakdown>,
+    /// LIVE only. The observed stop-loss prerequisites at `observed_at_utc`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protection_availability: Option<AutomationProtectionAvailability>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daily_debrief: Option<super::AutomationDailyDebrief>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_alexandria_receipt: Option<super::AlexandriaDebriefReceipt>,
     pub review: Option<AutomationOperationalReview>,
     pub review_limit_reached: bool,
+}
+
+/// Session-owned exposure only. READY does not imply a standing exchange
+/// order, a trigger, or a guaranteed submission or fill.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationProtectionAvailability {
+    pub status: AutomationProtectionStatus,
+    pub strategy_quantity: Option<super::AssetQuantity>,
+    pub hard_stop_configured: bool,
+    pub blockers: Vec<AutomationProtectionBlocker>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AutomationProtectionStatus {
+    NoPosition,
+    Unknown,
+    Blocked,
+    Ready,
+}
+
+/// Stable categories only. No account identifiers or provider messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AutomationProtectionBlocker {
+    PositionUnknown,
+    HardStopNotConfigured,
+    TriggerUnavailable,
+    SessionNotRunning,
+    ReconciliationRequired,
+    UnresolvedOrders,
+    AccountUnavailable,
+    BalanceNotFresh,
+    InsufficientFreeBalance,
+    FeedNotFresh,
+    MarketNotReady,
+    PrivateNotReady,
+    EmergencyStop,
+    AdmissionBlocked,
+    LiveSendDisabled,
+    OrderLimit,
+    OrderBounds,
+    OrderRulesUnknown,
+    AdmissionUnknown,
 }
 
 /// Observation of the finalized market stream for the session's market and interval.

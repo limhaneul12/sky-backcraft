@@ -5,7 +5,7 @@ import type { RealtimeStatus } from './contracts';
 import { deriveThroughputSeriesFromStatus } from '@/state/workbench';
 
 describe('McpDesktopClient & SSE Streamable HTTP parsing', () => {
-  it('does not replay a private restart on a session rejection', async () => {
+  it.each(['realtime_private_restart', 'paper_session_write'])('does not replay %s on a session rejection', async (tool) => {
     let requests = 0;
     const client = new McpDesktopClient({
       baseUrl: 'http://127.0.0.1:49200',
@@ -14,12 +14,15 @@ describe('McpDesktopClient & SSE Streamable HTTP parsing', () => {
         const call = JSON.parse(String(init?.body));
         if (call.method === 'initialize') return new Response('{}', { headers: { 'mcp-session-id': 'fixture' } });
         if (call.method === 'notifications/initialized') return new Response(null, { status: 202 });
-        expect(call.params.name).toBe('realtime_private_restart');
+        expect(call.params.name).toBe(tool);
         requests++;
         return new Response(null, { status: 404 });
       },
     });
-    await expect(client.realtimePrivateRestart()).rejects.toMatchObject({ httpStatus: 404 });
+    const result = tool === 'paper_session_write'
+      ? client.paperSessionWrite({ action: 'resume', session_id: 'paper-test', request_id: 'req-test', expected_sequence: 1 })
+      : client.realtimePrivateRestart();
+    await expect(result).rejects.toMatchObject({ httpStatus: 404 });
     expect(requests).toBe(1);
   });
 

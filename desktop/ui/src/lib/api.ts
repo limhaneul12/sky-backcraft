@@ -790,7 +790,7 @@ export class McpDesktopClient {
   }
 
   paperSessionWrite(args: Record<string, unknown>) {
-    return this.callTool<Record<string, unknown>>('paper_session_write', args);
+    return this.callTool<Record<string, unknown>>('paper_session_write', args, { retryOnSessionReset: false });
   }
 
   paperReviewShadow(

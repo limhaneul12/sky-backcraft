@@ -155,6 +155,10 @@ pub(super) fn fixture() -> AutomationReviewSnapshot {
                 stored_trade_time_utc: ts(hour, 1),
                 recorded_at_utc: ts(hour, 1),
                 source_digest: ContentHash::of_bytes(b"synthetic mock fill"),
+                receipt_sequence: Some(
+                    u64::try_from(snapshot.fills.len()).expect("fill count") + 1,
+                ),
+                receipt_order_inferred: false,
             });
         }
     }
@@ -314,6 +318,151 @@ fn a_released_position_is_listed_unpriced_and_leaves_realized_pnl_unchanged() {
             .iter()
             .any(|w| w.contains("not sold by the app") && w.contains("incomplete"))
     );
+}
+
+#[test]
+fn tied_buy_and_sale_use_local_receipt_sequence_in_reports_debrief_and_csv() -> Result<(), LabError>
+{
+    let mut snapshot = same_second_round_trip()?;
+    // Neither caller order nor lexical UUID order is the execution order.
+    snapshot.fills.reverse();
+    let report = build_performance(&snapshot)?;
+    assert_eq!(report.remaining_volume.expect("flat").get(), Decimal::ZERO);
+    assert_eq!(
+        report.realized_pnl_krw.value.expect("realized").get(),
+        Decimal::ZERO
+    );
+    assert_eq!(
+        report.total_pnl_krw.value.expect("net").get(),
+        Decimal::ZERO
+    );
+    let daily = |s: &AutomationReviewSnapshot| {
+        crate::reporting::debrief::project_automation_debrief(
+            s,
+            "mock:upbit-default",
+            "2026-01-01",
+            ts(3, 0),
+            None,
+            None,
+            None,
+        )
+    };
+    let day = daily(&snapshot)?;
+    assert_eq!(
+        day.intraday_realized_pnl_krw.expect("realized").get(),
+        Decimal::ZERO
+    );
+    assert_eq!(day.intraday_net_pnl_krw.expect("net").get(), Decimal::ZERO);
+    let manifest = export_manifest(&snapshot)?;
+    let csv = manifest
+        .files
+        .iter()
+        .find(|file| file.file == AutomationReviewFile::FillsCsv)
+        .expect("fills");
+    let chunk = export_read(
+        &snapshot,
+        csv.file,
+        0,
+        &csv.sha256,
+        &manifest.snapshot_digest,
+    )?;
+    let text = String::from_utf8(decode_hex(&chunk.data_hex)).expect("CSV");
+    let rows = text.lines().collect::<Vec<_>>();
+    assert!(
+        rows[0].contains("\"receipt_sequence\",\"receipt_order_inferred\",\"allocated_fee_krw\"")
+    );
+    assert!(rows[1].contains("ffff-buy") && rows[1].ends_with("\"1\",\"false\",\"0\""));
+    assert!(rows[2].contains("0000-sell") && rows[2].ends_with("\"3\",\"false\",\"0\""));
+
+    snapshot.fills.reverse();
+    assert_eq!(
+        build_performance(&snapshot)?.snapshot_digest,
+        report.snapshot_digest
+    );
+    assert_eq!(daily(&snapshot)?.source_digest, day.source_digest);
+    snapshot.fills[1].receipt_sequence = snapshot.fills[0].receipt_sequence;
+    assert!(matches!(
+        build_performance(&snapshot),
+        Err(LabError::DataCorrupt(_))
+    ));
+    Ok(())
+}
+
+fn same_second_round_trip() -> Result<AutomationReviewSnapshot, LabError> {
+    let mut s = fixture();
+    s.fills.remove(1);
+    s.fee_accruals.clear();
+    for (order, row) in s.orders.iter_mut().zip(&mut s.fills) {
+        order.order.executed_volume = AssetQuantity::new(dec("500"))?;
+        order.order.paid_fee_krw = QuoteAmount::new(Decimal::ZERO)?;
+        order.order.requested_notional_krw = QuoteAmount::new(dec("5000"))?;
+        order.order.trade_count = 1;
+        order.order.updated_at_utc = ts(2, 1);
+        row.fill.trade_uuid = match row.fill.side {
+            AutomationSide::Bid => "ffff-buy",
+            AutomationSide::Ask => "0000-sell",
+        }
+        .into();
+        row.fill.price_krw = PriceKrw::new(dec("10"))?;
+        row.fill.volume = order.order.executed_volume;
+        row.fill.funds_krw = order.order.requested_notional_krw;
+        row.fill.observed_at_utc = ts(2, 1);
+        row.recorded_at_utc = ts(2, 1);
+        row.stored_trade_time_utc = ts(2, 1);
+    }
+    Ok(s)
+}
+
+#[test]
+fn ambiguous_legacy_ties_keep_cash_flows_but_do_not_claim_an_execution_order()
+-> Result<(), LabError> {
+    for migrated in [true, false] {
+        let mut snapshot = same_second_round_trip()?;
+        for row in &mut snapshot.fills {
+            if migrated {
+                row.receipt_order_inferred = true;
+            } else {
+                row.receipt_sequence = None;
+            }
+        }
+        let json = serde_json::to_value(&snapshot)?;
+        if !migrated {
+            assert!(json["fills"][0].get("receipt_sequence").is_none());
+            assert!(json["fills"][0].get("receipt_order_inferred").is_none());
+        }
+        let restored: AutomationReviewSnapshot = serde_json::from_value(json)?;
+        let report = build_performance(&restored)?;
+        assert_eq!(report.net_quote_cashflow_krw.get(), Decimal::ZERO);
+        assert_eq!(
+            report.realized_pnl_krw.unavailable_reason.as_deref(),
+            Some("FILL_RECEIPT_ORDER_UNCERTAIN")
+        );
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w == "FILL_RECEIPT_ORDER_UNCERTAIN")
+        );
+        let day = crate::reporting::debrief::project_automation_debrief(
+            &restored,
+            "mock:upbit-default",
+            "2026-01-01",
+            ts(3, 0),
+            None,
+            None,
+            None,
+        )?;
+        assert!(day.intraday_realized_pnl_krw.is_none());
+        assert!(
+            day.unavailable_reasons
+                .contains(&AutomationDailyDebriefUnavailableReason::SessionAttributionUnavailable)
+        );
+        assert_eq!(
+            day.completeness,
+            AutomationDailyDebriefCompleteness::PartialCutoff
+        );
+    }
+    Ok(())
 }
 
 #[test]

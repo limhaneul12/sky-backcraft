@@ -10,6 +10,7 @@ import type {
 } from '@/lib/contracts';
 import { formatClock, formatUtcDetail, makeRequestId } from '@/lib/decimal';
 import { classifyControl } from '@/lib/liveops/controlFreshness';
+import { selectMatchingDebriefReceipt } from '@/lib/liveops/debriefReceipt';
 import {
   labelOfDecisionAction,
   labelOfExecutionState,
@@ -29,6 +30,7 @@ import {
   derivePositionManagement,
 } from '@/lib/liveops/positionManagement';
 import { deriveReleaseOffer } from '@/lib/liveops/operatorCommands';
+import { protectionView } from '@/lib/liveops/protection';
 import { adaptGateModel } from '@/lib/liveops/readiness';
 import { adaptRoster, withResolvedSend } from '@/lib/liveops/roster';
 import { sendEvidence, sendValueOf, switchValueNote } from '@/lib/liveops/sendState';
@@ -321,6 +323,15 @@ export function LiveOpsWorkspace() {
   });
 
   const dashboard = bundle?.dashboard ?? null;
+  const protection = activeSession?.mode === 'LIVE' && positionManagement
+    ? protectionView(
+        activeSession,
+        positionManagement,
+        dashboard,
+        nowMs,
+        bundleQuery.isError || bundleQuery.isPlaceholderData || controlFreshness.isStale,
+      )
+    : null;
   const decisionRows = bundle?.decisions ?? [];
   const selectedDecisionBundle = bundle?.selected_decision ?? null;
   const decisionDetail = selectedDecisionBundle?.detail ?? null;
@@ -447,7 +458,7 @@ export function LiveOpsWorkspace() {
   const ownedOrders: AutomationOrderView[] = bundle?.orders ?? [];
   const capabilities = activeSession?.account_risk?.capabilities ?? null;
   const debrief = dashboard?.daily_debrief ?? null;
-  const alexReceipt = debrief?.alexandria_receipt ?? dashboard?.latest_alexandria_receipt ?? null;
+  const alexReceipt = selectMatchingDebriefReceipt(debrief, dashboard?.latest_alexandria_receipt);
   const activeStrategyName =
     bundle?.active_strategy_name ??
     activeRosterRow?.strategyName ??
@@ -1092,14 +1103,15 @@ export function LiveOpsWorkspace() {
             ) : null}
 
             {positionManagement ? (
-              <PositionManagementBanner management={positionManagement} />
+              <PositionManagementBanner management={positionManagement} availability={protection} />
             ) : null}
 
-            {positionManagement ? (
+            {positionManagement && protection ? (
               <PositionProtectionCard
                 session={activeSession}
                 management={positionManagement}
                 balanceMasked={balanceMasked}
+                availability={protection}
               />
             ) : null}
 

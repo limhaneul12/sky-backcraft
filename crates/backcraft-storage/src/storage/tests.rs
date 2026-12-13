@@ -775,7 +775,7 @@ fn paper_provider_proof_index_exists(connection: &rusqlite::Connection) -> bool 
 fn paper_provider_proof_index_migration_upgrades_and_reopens_without_rewriting_prior_checksums() {
     let root = TempRoot::new("paper-proof-index-upgrade");
     let store = Store::open(&root.0).expect("open current schema");
-    assert_eq!(maximum_migration_version(&store.connection), Some(30));
+    assert_eq!(maximum_migration_version(&store.connection), Some(33));
     let prior_checksums = migration_checksums_through_24(&store.connection);
     assert_eq!(prior_checksums.len(), 24);
     assert!(paper_provider_proof_index_exists(&store.connection));
@@ -791,6 +791,15 @@ fn paper_provider_proof_index_migration_upgrades_and_reopens_without_rewriting_p
              DROP TABLE automation_account_asset_flow_acknowledgements; \
              DROP TABLE automation_position_releases; \
              DROP TABLE automation_session_windows; \
+             DROP TABLE automation_adoption_audit_events; \
+             DROP TABLE automation_adoption_requests; \
+             DROP TABLE automation_session_approvals; \
+             DROP TABLE automation_adoption_policies; \
+             DROP TABLE automation_strategy_capital_events; \
+             DROP TABLE automation_capital_requests; \
+             DROP TABLE automation_strategy_capital_allocations; \
+             DROP TABLE automation_account_capital_caps; \
+             DROP TABLE automation_strategy_approvals; \
              DELETE FROM schema_migrations WHERE version>=25;",
         )
         .expect("simulate a schema 24 database");
@@ -798,7 +807,7 @@ fn paper_provider_proof_index_migration_upgrades_and_reopens_without_rewriting_p
     drop(store);
 
     let upgraded = Store::open(&root.0).expect("upgrade schema 24 to current");
-    assert_eq!(maximum_migration_version(&upgraded.connection), Some(30));
+    assert_eq!(maximum_migration_version(&upgraded.connection), Some(33));
     assert_eq!(
         migration_checksums_through_24(&upgraded.connection),
         prior_checksums
@@ -823,7 +832,7 @@ fn paper_provider_proof_index_migration_upgrades_and_reopens_without_rewriting_p
     drop(upgraded);
 
     let reopened = Store::open(&root.0).expect("reopen current schema");
-    assert_eq!(maximum_migration_version(&reopened.connection), Some(30));
+    assert_eq!(maximum_migration_version(&reopened.connection), Some(33));
     assert_eq!(
         migration_checksums_through_24(&reopened.connection),
         prior_checksums
@@ -847,6 +856,15 @@ fn malformed_paper_event_rolls_back_provider_proof_index_migration() {
              DROP TABLE automation_account_asset_flow_acknowledgements; \
              DROP TABLE automation_position_releases; \
              DROP TABLE automation_session_windows; \
+             DROP TABLE automation_adoption_audit_events; \
+             DROP TABLE automation_adoption_requests; \
+             DROP TABLE automation_session_approvals; \
+             DROP TABLE automation_adoption_policies; \
+             DROP TABLE automation_strategy_capital_events; \
+             DROP TABLE automation_capital_requests; \
+             DROP TABLE automation_strategy_capital_allocations; \
+             DROP TABLE automation_account_capital_caps; \
+             DROP TABLE automation_strategy_approvals; \
              DELETE FROM schema_migrations WHERE version>=25; \
              PRAGMA foreign_keys=OFF; \
              PRAGMA ignore_check_constraints=ON;",
@@ -887,7 +905,7 @@ fn malformed_paper_event_rolls_back_provider_proof_index_migration() {
     drop(connection);
 
     let repaired = Store::open(&root.0).expect("retry migration after removing corrupt input");
-    assert_eq!(maximum_migration_version(&repaired.connection), Some(30));
+    assert_eq!(maximum_migration_version(&repaired.connection), Some(33));
     assert_eq!(
         migration_checksums_through_24(&repaired.connection),
         prior_checksums

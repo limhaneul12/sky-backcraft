@@ -5,7 +5,9 @@ import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { McpDesktopClient } from '@/lib/api';
 import type {
+  AlexandriaDebriefReceipt,
   AutomationCapabilities,
+  AutomationDailyDebrief,
   AutomationOrderView,
   AutomationSessionView,
   DecisionAnalysisDecisionDetail,
@@ -14,6 +16,7 @@ import type {
   PolicyRevision,
   ResolvedConditionRowDto,
 } from '@/lib/contracts';
+import { selectMatchingDebriefReceipt } from '@/lib/liveops/debriefReceipt';
 import { adaptResolvedConditions } from '@/lib/liveops/trace';
 import { WorkbenchProvider } from '@/state/workbench';
 import { LiveOpsWorkspace } from '../LiveOpsWorkspace';
@@ -638,9 +641,15 @@ describe('LiveOpsWorkspace — 1-trip /desktop/ui/live-ops-bundle binding & lazy
           active_strategy_name: 'S3 RSI 눌림목',
           dashboard: {
             session,
-            observed_at_utc: now,
+            observed_at_utc: new Date().toISOString(),
             feed_observed_at_utc: now,
             market_readiness: null,
+            protection_availability: {
+              status: 'BLOCKED',
+              strategy_quantity: '0.00123456',
+              hard_stop_configured: false,
+              blockers: ['HARD_STOP_NOT_CONFIGURED', 'INSUFFICIENT_FREE_BALANCE'],
+            },
             market_regime: {
               status: 'READY',
               source_cutoff_utc: now,
@@ -864,6 +873,12 @@ describe('LiveOpsWorkspace — 1-trip /desktop/ui/live-ops-bundle binding & lazy
 
     // 1. 1-trip bundle request sent with kst_date: null (no client clock override)
     await waitFor(() => expect(screen.getByText('2 / 3회')).toBeInTheDocument());
+    const protection = screen.getByTestId('position-protection');
+    expect(protection).toHaveTextContent('손절 미설정');
+    expect(protection).toHaveTextContent('손절 주문 전송 차단');
+    expect(protection).toHaveTextContent('매도 가능 수량 부족');
+    expect(protection).toHaveTextContent('전략 보유량 ••••••');
+    expect(protection.outerHTML).not.toContain('0.00123456');
     // The evidence line names the session and policy revision and prints received time in KST.
     const evidence = screen.getByTestId('evidence-line');
     expect(evidence).toHaveTextContent(session.session_id);
@@ -908,5 +923,363 @@ describe('LiveOpsWorkspace — 1-trip /desktop/ui/live-ops-bundle binding & lazy
     expect(balanceCalls).toBe(0);
     fireEvent.click(within(blotterSection).getByRole('button', { name: '지금 조회' }));
     await waitFor(() => expect(balanceCalls).toBe(1));
+  });
+});
+
+describe('LiveOpsWorkspace — daily debrief Alexandria receipt verification', () => {
+  const NOW = '2026-12-08T00:00:00Z';
+  const MATCHING_DIGEST = 'd'.repeat(64);
+  const DIFFERENT_DIGEST = 'e'.repeat(64);
+
+  function makeDebrief(overrides: Partial<AutomationDailyDebrief> = {}): AutomationDailyDebrief {
+    return {
+      schema_version: 'spot-lab-automation-daily-debrief-v1',
+      session_id: 'sess-live-1',
+      account_identity: 'acct-upbit-1',
+      mode: 'LIVE',
+      kst_date: '2026-12-08',
+      kst_day_start_utc: '2026-12-07T15:00:00Z',
+      kst_day_end_utc: '2026-12-08T15:00:00Z',
+      observed_until_utc: NOW,
+      missing_from_utc: null,
+      completeness: 'PARTIAL_CUTOFF',
+      source_digest: MATCHING_DIGEST,
+      opening_equity_krw: '10000000',
+      observed_equity_krw: '10050000',
+      observed_equity_at_utc: NOW,
+      account_equity_change_krw: '50000',
+      intraday_realized_pnl_krw: '50000',
+      intraday_net_pnl_krw: '49500',
+      cumulative_session_net_pnl_krw: '49500',
+      session_mark_at_utc: NOW,
+      intraday_fees_krw: '500',
+      executed_fill_count: 1,
+      late_received_fill_count: 0,
+      balance_reconciliation_delta_krw: '0',
+      balance_reconciled: true,
+      unavailable_reasons: [],
+      alexandria_receipt: null,
+      ...overrides,
+    };
+  }
+
+  function makeReceipt(overrides: Partial<AlexandriaDebriefReceipt> = {}): AlexandriaDebriefReceipt {
+    const account = overrides.account_identity ?? 'acct-upbit-1';
+    const kstDate = overrides.kst_date ?? '2026-12-08';
+    return {
+      mode: 'LIVE',
+      account_identity: account,
+      kst_date: kstDate,
+      logical_key: `backcraft/daily-debrief/${account}/${kstDate}`,
+      source_digest: MATCHING_DIGEST,
+      note_id: 'alex-note-20261208',
+      note_content_hash: 'c'.repeat(64),
+      canonical_identity_resolved: true,
+      source_readable: true,
+      indexed: null,
+      duplicate_safe: true,
+      vector_indexed: null,
+      graph_linked: null,
+      temporal_linked: null,
+      provider_verified_at_utc: NOW,
+      observed_at_utc: NOW,
+      ...overrides,
+    };
+  }
+
+  async function renderDailyReviewWithDebrief(options: {
+    dailyDebrief: AutomationDailyDebrief | null;
+    latestReceipt: AlexandriaDebriefReceipt | null;
+  }) {
+    const session = makeAutomationSession();
+    const client = makeMockClient(() => ({
+      server_kst_date: options.dailyDebrief?.kst_date ?? '2026-12-08',
+      server_utc_date: '2026-12-08',
+      live_send_enabled: false,
+      emergency_latched: false,
+      trading_control: null,
+      live_order_control: null,
+      roster: [
+        {
+          session,
+          strategy_name: 'S3 RSI 눌림목',
+          sort_rank: 2,
+          status_view: {
+            glyph: 'ok',
+            state_label: '실행 중',
+            mode_glyph: null,
+            mode_label: 'LIVE · 전송 OFF',
+            combined_label: 'LIVE · 전송 OFF · 실행 중',
+            stop_only: false,
+            has_row_warning: false,
+            has_error: false,
+          },
+        },
+      ],
+      active_session: session,
+      active_strategy_name: 'S3 RSI 눌림목',
+      dashboard: {
+        session,
+        observed_at_utc: NOW,
+        feed_observed_at_utc: NOW,
+        market_readiness: null,
+        market_regime: null,
+        entry_readiness: null,
+        daily_debrief: options.dailyDebrief,
+        latest_alexandria_receipt: options.latestReceipt,
+        review: null,
+        review_limit_reached: false,
+      },
+      gate_model: null,
+      orders: [],
+      fills: [],
+      baseline: {
+        session_id: session.session_id,
+        account_identity: session.account_identity,
+        mode: 'LIVE',
+        day_utc: '2026-12-08',
+        admission_blocked: false,
+        block_reasons: [],
+        baseline: null,
+      },
+      decision_totals: null,
+      decisions: [],
+      selected_decision: null,
+    }));
+
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <WorkbenchProvider
+          initialClient={client}
+          initialTransportMode="TAURI_CONNECTED"
+          initialWorkspace="live"
+          disableAutoBootstrap
+        >
+          <LiveOpsWorkspace />
+        </WorkbenchProvider>
+      </QueryClientProvider>,
+    );
+
+    const blotterSection = await screen.findByLabelText('블로터');
+    fireEvent.click(within(blotterSection).getByRole('tab', { name: '일일 복기' }));
+    return blotterSection;
+  }
+
+  it('keeps the selected debrief unconfirmed when dashboard.latest_alexandria_receipt is for another KST date', async () => {
+    const blotter = await renderDailyReviewWithDebrief({
+      dailyDebrief: makeDebrief({ kst_date: '2026-12-08', alexandria_receipt: null }),
+      latestReceipt: makeReceipt({ kst_date: '2026-12-07' }),
+    });
+
+    await waitFor(() =>
+      expect(within(blotter).getByText('해당 일자의 복기 영수증이 아직 없습니다.')).toBeInTheDocument(),
+    );
+    expect(within(blotter).queryByRole('list', { name: '복기 영수증 검증' })).not.toBeInTheDocument();
+  });
+
+  it('keeps the selected debrief unconfirmed when dashboard.latest_alexandria_receipt has a mismatched source_digest', async () => {
+    const blotter = await renderDailyReviewWithDebrief({
+      dailyDebrief: makeDebrief({
+        kst_date: '2026-12-08',
+        account_identity: 'acct-upbit-1',
+        mode: 'LIVE',
+        source_digest: MATCHING_DIGEST,
+        alexandria_receipt: null,
+      }),
+      latestReceipt: makeReceipt({
+        kst_date: '2026-12-08',
+        account_identity: 'acct-upbit-1',
+        mode: 'LIVE',
+        source_digest: DIFFERENT_DIGEST,
+      }),
+    });
+
+    await waitFor(() =>
+      expect(within(blotter).getByText('해당 일자의 복기 영수증이 아직 없습니다.')).toBeInTheDocument(),
+    );
+    expect(within(blotter).queryByRole('list', { name: '복기 영수증 검증' })).not.toBeInTheDocument();
+  });
+
+  it('renders confirmed receipt evidence when kst_date, account_identity, mode, and source_digest all match', async () => {
+    const matchingReceipt = makeReceipt({
+      kst_date: '2026-12-08',
+      account_identity: 'acct-upbit-1',
+      mode: 'LIVE',
+      source_digest: MATCHING_DIGEST,
+    });
+    const blotter = await renderDailyReviewWithDebrief({
+      dailyDebrief: makeDebrief({
+        kst_date: '2026-12-08',
+        account_identity: 'acct-upbit-1',
+        mode: 'LIVE',
+        source_digest: MATCHING_DIGEST,
+        alexandria_receipt: null,
+      }),
+      latestReceipt: matchingReceipt,
+    });
+
+    const receiptList = await within(blotter).findByRole('list', { name: '복기 영수증 검증' });
+    expect(receiptList).toHaveTextContent('원본 읽기: 예');
+    expect(receiptList).toHaveTextContent('식별자 검증: 예');
+    expect(receiptList).toHaveTextContent('색인 반영: 미제공');
+    expect(within(blotter).queryByText('해당 일자의 복기 영수증이 아직 없습니다.')).not.toBeInTheDocument();
+  });
+
+  it('fails closed on null debrief, account/mode mismatch, or mismatched debrief.alexandria_receipt', () => {
+    const baseDebrief = makeDebrief();
+    const matching = makeReceipt();
+
+    expect(selectMatchingDebriefReceipt(null, matching)).toBeNull();
+    expect(selectMatchingDebriefReceipt(baseDebrief, makeReceipt({ account_identity: 'acct-other' }))).toBeNull();
+    expect(selectMatchingDebriefReceipt(baseDebrief, makeReceipt({ mode: 'MOCK' }))).toBeNull();
+    expect(
+      selectMatchingDebriefReceipt(
+        makeDebrief({ alexandria_receipt: makeReceipt({ source_digest: DIFFERENT_DIGEST }) }),
+        makeReceipt({ kst_date: '2026-12-07' }),
+      ),
+    ).toBeNull();
+    expect(
+      selectMatchingDebriefReceipt(makeDebrief({ source_digest: '' }), makeReceipt({ source_digest: '' })),
+    ).toBeNull();
+
+    const attached = makeReceipt({ note_id: 'alex-note-attached' });
+    expect(selectMatchingDebriefReceipt(makeDebrief({ alexandria_receipt: attached }), matching)).toBe(attached);
+    expect(selectMatchingDebriefReceipt(baseDebrief, matching)).toBe(matching);
+  });
+
+  it('keeps the selected session unconfirmed when only another session receipt exists on the same date, account, and mode', async () => {
+    const siblingOnlyCompositeReceipt = makeReceipt({
+      kst_date: '2026-12-08',
+      account_identity: 'acct-upbit-1',
+      mode: 'LIVE',
+      source_digest: 'f'.repeat(64),
+      source_digest_version: 'ACCOUNT_COMPOSITE_V1',
+      session_digests: [
+        {
+          session_id: 'sess-live-other',
+          source_digest: DIFFERENT_DIGEST,
+          source_digest_version: 'V31_RECEIPT_SEQUENCE',
+        },
+      ],
+    });
+    const blotter = await renderDailyReviewWithDebrief({
+      dailyDebrief: makeDebrief({
+        session_id: 'sess-live-1',
+        kst_date: '2026-12-08',
+        account_identity: 'acct-upbit-1',
+        mode: 'LIVE',
+        source_digest: MATCHING_DIGEST,
+        alexandria_receipt: null,
+      }),
+      latestReceipt: siblingOnlyCompositeReceipt,
+    });
+
+    await waitFor(() =>
+      expect(within(blotter).getByText('해당 일자의 복기 영수증이 아직 없습니다.')).toBeInTheDocument(),
+    );
+    expect(within(blotter).queryByRole('list', { name: '복기 영수증 검증' })).not.toBeInTheDocument();
+  });
+
+  it('renders confirmed receipt evidence when a composite receipt explicitly binds the selected session digest', async () => {
+    const compositeReceipt = makeReceipt({
+      kst_date: '2026-12-08',
+      account_identity: 'acct-upbit-1',
+      mode: 'LIVE',
+      source_digest: 'f'.repeat(64),
+      source_digest_version: 'ACCOUNT_COMPOSITE_V1',
+      session_digests: [
+        {
+          session_id: 'sess-live-1',
+          source_digest: MATCHING_DIGEST,
+          source_digest_version: 'V31_RECEIPT_SEQUENCE',
+        },
+        {
+          session_id: 'sess-live-2',
+          source_digest: DIFFERENT_DIGEST,
+          source_digest_version: 'V31_RECEIPT_SEQUENCE',
+        },
+      ],
+    });
+    const blotter = await renderDailyReviewWithDebrief({
+      dailyDebrief: makeDebrief({
+        session_id: 'sess-live-1',
+        kst_date: '2026-12-08',
+        account_identity: 'acct-upbit-1',
+        mode: 'LIVE',
+        source_digest: MATCHING_DIGEST,
+        alexandria_receipt: compositeReceipt,
+      }),
+      latestReceipt: compositeReceipt,
+    });
+
+    const receiptList = await within(blotter).findByRole('list', { name: '복기 영수증 검증' });
+    expect(receiptList).toHaveTextContent('원본 읽기: 예');
+    expect(receiptList).toHaveTextContent('식별자 검증: 예');
+    expect(within(blotter).queryByText('해당 일자의 복기 영수증이 아직 없습니다.')).not.toBeInTheDocument();
+  });
+
+  it('fails closed for composite receipts missing the selected session, duplicate session entries, or server-side partial/pre-v31 rejection', () => {
+    const baseDebrief = makeDebrief({
+      session_id: 'sess-live-1',
+      source_digest: MATCHING_DIGEST,
+      alexandria_receipt: null,
+    });
+
+    const otherSessionOnly = makeReceipt({
+      source_digest: 'f'.repeat(64),
+      session_digests: [{ session_id: 'sess-live-2', source_digest: MATCHING_DIGEST }],
+    });
+    expect(selectMatchingDebriefReceipt(baseDebrief, otherSessionOnly)).toBeNull();
+
+    const wrongDigestForSelectedSession = makeReceipt({
+      source_digest: 'f'.repeat(64),
+      session_digests: [
+        { session_id: 'sess-live-1', source_digest: DIFFERENT_DIGEST },
+        { session_id: 'sess-live-2', source_digest: MATCHING_DIGEST },
+      ],
+    });
+    expect(selectMatchingDebriefReceipt(baseDebrief, wrongDigestForSelectedSession)).toBeNull();
+
+    const duplicateSessionIds = makeReceipt({
+      source_digest: 'f'.repeat(64),
+      session_digests: [
+        { session_id: 'sess-live-1', source_digest: MATCHING_DIGEST },
+        { session_id: 'sess-live-1', source_digest: MATCHING_DIGEST },
+      ],
+    });
+    expect(selectMatchingDebriefReceipt(baseDebrief, duplicateSessionIds)).toBeNull();
+
+    const validComposite = makeReceipt({
+      source_digest: 'f'.repeat(64),
+      session_digests: [
+        { session_id: 'sess-live-1', source_digest: MATCHING_DIGEST },
+        { session_id: 'sess-live-2', source_digest: DIFFERENT_DIGEST },
+      ],
+    });
+    expect(selectMatchingDebriefReceipt(baseDebrief, validComposite)).toBe(validComposite);
+
+    // Server-side fail-closed reasons must never be overridden by latest_alexandria_receipt.
+    expect(
+      selectMatchingDebriefReceipt(
+        makeDebrief({
+          session_id: 'sess-live-1',
+          source_digest: MATCHING_DIGEST,
+          alexandria_receipt: null,
+          unavailable_reasons: ['ALEXANDRIA_RECEIPT_PARTIAL_SESSION_COVERAGE'],
+        }),
+        validComposite,
+      ),
+    ).toBeNull();
+    expect(
+      selectMatchingDebriefReceipt(
+        makeDebrief({
+          session_id: 'sess-live-1',
+          source_digest: MATCHING_DIGEST,
+          alexandria_receipt: null,
+          unavailable_reasons: ['ALEXANDRIA_RECEIPT_PRE_V31_DIGEST_BOUNDARY'],
+        }),
+        makeReceipt(),
+      ),
+    ).toBeNull();
   });
 });

@@ -1058,6 +1058,7 @@ mod tests {
                     }))?,
                     active_from: None,
                     active_until: None,
+                    approval_id: None,
                 };
                 let started = store.automation_write(
                     &start,

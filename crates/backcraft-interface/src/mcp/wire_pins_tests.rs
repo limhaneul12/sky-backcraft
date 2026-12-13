@@ -29,7 +29,23 @@ const METADATA_URL: &str = "https://skybackcraft.store/.well-known/oauth-protect
 /// optional `active_from`/`active_until` on start, the `set_window` action and
 /// a description of both (a window requires `hard_stop_loss_bps`; a buy is
 /// sent only inside it); the `OUTSIDE_ACTIVE_WINDOW` reason code is new.
-const MCP_SURFACE_DIGEST: &str = "0b1688062b038627eec14fb713f5ea2a4191780d3a6eefdb3ebd71a0f0168ab9";
+/// Re-pinned for Stage B Item 04: `automation_session_query` gained the
+/// additive `period_review` action (bounded KST-day or UTC-range review pinned
+/// to `AutomationReviewLedgerVersion`) and a concise description mention.
+/// Re-pinned for Stage C Items 06 & 07: `automation_session_query` gained the
+/// additive `trade_episodes` and `daily_settlement` actions with description
+/// mentions, and CLI loopback/Desktop exposures gained the additive
+/// `daily_debrief_receipt` tool (`AlexandriaDebriefReceipt` schema with
+/// optional `source_digest_version`, `session_digests`, and
+/// `supersedes_source_digest`).
+/// Re-pinned for Stage D Items 08 & 05: `automation_session_write` gained
+/// optional `approval_id` on `start`, `automation_session_query` gained
+/// additive governance/capital actions (`approval_check`, `approval_get`,
+/// `approvals`, `adoption_policy`, `adoption_audit`, `account_capital_cap`,
+/// `session_capital`, `capital_allocations`, `capital_events`), and Desktop/
+/// trading-control OAuth exposures gained additive `automation_adoption_write`
+/// and `automation_capital_write` tools.
+const MCP_SURFACE_DIGEST: &str = "9385f14bd8238c1b13ba8ef9969bed21e175647d43346534cc364a99a80564f3";
 
 /// Method and path of every desktop API route, with the status the route and
 /// the other method answer to a request without a valid body.

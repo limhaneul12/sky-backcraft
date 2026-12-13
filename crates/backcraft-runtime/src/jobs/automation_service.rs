@@ -2364,6 +2364,7 @@ impl JobService {
         if self.process_pending_intents(record).await? {
             return Ok(());
         }
+        self.refresh_live_protection_evidence(record).await?;
         self.process_next_decision_batch(record, false).await?;
         // The atomic decision write is the durable source for recovery. Read it
         // back before converting a BUY/SELL intent into a reservation.
@@ -2375,6 +2376,102 @@ impl JobService {
             let _processed = self.process_pending_intents(record).await?;
         }
         self.stop_flat_session_past_window(record).await
+    }
+
+    /// Keep exchange market rules and balance snapshots fresh while a RUNNING
+    /// LIVE session holds a hard-stop-protected position between orders/bars.
+    /// Read-only dashboard queries never hit Upbit REST directly.
+    async fn refresh_live_protection_evidence(
+        &self,
+        record: &AutomationRuntimeRecord,
+    ) -> Result<(), LabError> {
+        if record.view.mode != AutomationSessionMode::Live
+            || record.view.state != AutomationSessionState::Running
+            || record
+                .view
+                .releasable_quantity
+                .is_none_or(|qty| qty.get().is_zero())
+            || !matches!(record.view.risk.hard_stop_loss_bps, Some(1..=10_000))
+            || !super::realtime_runtime::live_private_readiness_is_open(self, record.view.mode)
+        {
+            return Ok(());
+        }
+        let balance_fresh = record.view.account_risk.as_ref().is_some_and(|risk| {
+            risk.balance.freshness == crate::contracts::AutomationFreshness::Fresh
+        });
+        if !balance_fresh
+            && let Err(error) = self
+                .refresh_account(record.view.mode, &record.account_identity)
+                .await
+        {
+            if matches!(error, LabError::Cancelled(_)) && self.inner.stop.is_cancelled() {
+                return Err(error);
+            }
+            tracing::debug!(
+                target: crate::log_target::AUTOMATION_SERVICE,
+                event = "automation_live_protection_balance_refresh_failed",
+                session_id = %record.view.session_id,
+                error = %error
+            );
+        }
+        let now = UtcTimestamp::now();
+        if !self.should_refresh_live_market_rules(
+            &record.account_identity,
+            &record.view.market,
+            record.view.risk.max_balance_age_seconds,
+            now,
+        ) {
+            return Ok(());
+        }
+        let venue = self.automation_venue(AutomationSessionMode::Live);
+        verify_venue_mode(venue, AutomationSessionMode::Live)?;
+        if venue.account_identity() != record.account_identity {
+            return Ok(());
+        }
+        self.record_live_market_rules_attempt(&record.account_identity, &record.view.market, now);
+        match venue.order_chance(&record.view.market).await {
+            Ok(chance) => {
+                let observed_at = UtcTimestamp::now();
+                match verify_market_rules(
+                    &record.view.market,
+                    &chance,
+                    AutomationSessionMode::Live,
+                    observed_at,
+                ) {
+                    Ok(rules) => {
+                        self.record_live_market_rules(
+                            &record.account_identity,
+                            &record.view.market,
+                            rules,
+                        );
+                    }
+                    Err(error) => {
+                        self.invalidate_live_market_rules(
+                            &record.account_identity,
+                            &record.view.market,
+                            observed_at,
+                        );
+                        tracing::warn!(
+                            target: crate::log_target::AUTOMATION_SERVICE,
+                            event = "automation_live_market_rules_invalid",
+                            session_id = %record.view.session_id,
+                            market = %record.view.market,
+                            error = %error
+                        );
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::debug!(
+                    target: crate::log_target::AUTOMATION_SERVICE,
+                    event = "automation_live_market_rules_refresh_failed",
+                    session_id = %record.view.session_id,
+                    market = %record.view.market,
+                    error = %error
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Once the decision cursor reaches `active_until`, a RUNNING session with
@@ -3129,8 +3226,24 @@ impl JobService {
         let rules_observed_at = UtcTimestamp::now();
         let rules = match verify_market_rules(&record.view.market, &chance, mode, rules_observed_at)
         {
-            Ok(rules) => rules,
+            Ok(rules) => {
+                if mode == AutomationSessionMode::Live {
+                    self.record_live_market_rules(
+                        &record.account_identity,
+                        &record.view.market,
+                        rules.clone(),
+                    );
+                }
+                rules
+            }
             Err(error) => {
+                if mode == AutomationSessionMode::Live {
+                    self.invalidate_live_market_rules(
+                        &record.account_identity,
+                        &record.view.market,
+                        rules_observed_at,
+                    );
+                }
                 return self
                     .reject_intent(
                         &intent.intent_id,
@@ -3358,7 +3471,30 @@ impl JobService {
                 .await
                 .map_err(client_error)?,
         };
-        let rules = verify_market_rules(&order.request.market, &chance, mode, UtcTimestamp::now())?;
+        let rules_observed_at = UtcTimestamp::now();
+        let rules =
+            match verify_market_rules(&order.request.market, &chance, mode, rules_observed_at) {
+                Ok(rules) => {
+                    if mode == AutomationSessionMode::Live {
+                        self.record_live_market_rules(
+                            &order.account_identity,
+                            &order.request.market,
+                            rules.clone(),
+                        );
+                    }
+                    rules
+                }
+                Err(error) => {
+                    if mode == AutomationSessionMode::Live {
+                        self.invalidate_live_market_rules(
+                            &order.account_identity,
+                            &order.request.market,
+                            rules_observed_at,
+                        );
+                    }
+                    return Err(error);
+                }
+            };
         let identifier = order.request.client_identifier.clone();
         let now = UtcTimestamp::now();
         let risk_guard = self.inner.risk_guard.clone();

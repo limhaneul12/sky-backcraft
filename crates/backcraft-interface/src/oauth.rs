@@ -5,7 +5,8 @@
 //! IDs and callback allowlists through `DatabaseOwner`; an optional operator-owned
 //! file can additionally pin configured clients across restarts.
 //! Managed trading consent opens the shared send gate only after a fresh
-//! owner-approved authorization-code exchange completes PKCE; refresh never reopens it.
+//! owner-approved `trading:control` authorization-code exchange completes PKCE;
+//! explicit narrower scopes (`mcp`, `mcp trading:read`) and refresh never open or mutate it.
 
 use axum::Router;
 use axum::extract::{RawForm, RawQuery, State};
@@ -123,10 +124,23 @@ impl OAuthConsentPolicy {
         !matches!(self, Self::ResearchOnly)
     }
 
-    const fn approved_permissions(self, requested: OAuthPermissions) -> OAuthPermissions {
-        match self {
-            Self::FullTradingOnOwnerApproval => OAuthPermissions::TradingControl,
-            Self::ResearchOnly | Self::RequestedScope => requested,
+    /// Resolve the permissions approved on owner consent for an `/authorize` request.
+    ///
+    /// Explicit scopes are always honored without broadening: under
+    /// `FullTradingOnOwnerApproval`, `"mcp"` stays research-only and `"mcp trading:read"`
+    /// stays read-only (never escalating to `trading:control` or opening the shared
+    /// live-order send gate). Only an omitted `scope` parameter defaults to
+    /// `TradingControl` under `FullTradingOnOwnerApproval`; `ResearchOnly` and
+    /// `RequestedScope` default omitted `scope` to `Research`.
+    fn approved_permissions(self, raw_scope: Option<&str>) -> Option<OAuthPermissions> {
+        match raw_scope {
+            None => Some(match self {
+                Self::FullTradingOnOwnerApproval => OAuthPermissions::TradingControl,
+                Self::ResearchOnly | Self::RequestedScope => OAuthPermissions::Research,
+            }),
+            Some(explicit_scope) => {
+                OAuthPermissions::parse(Some(explicit_scope), self.supports_trading_scopes())
+            }
         }
     }
 
@@ -386,11 +400,15 @@ impl OAuthState {
         Self::create(public_url, owner_code, OAuthConsentPolicy::RequestedScope)
     }
 
-    /// Use the production policy that requests all enabled trading capabilities
-    /// on the owner consent page for every accepted OAuth scope request.
+    /// Use the production trading consent policy.
     ///
-    /// Each request must still pass client, callback, audience and PKCE checks,
-    /// and the owner must approve it before the full grant is issued.
+    /// Explicit scopes (`mcp`, `mcp trading:read`, `mcp trading:read trading:control`)
+    /// are honored without silent broadening; only an omitted `scope` parameter defaults
+    /// to full trading (`mcp trading:read trading:control`) on the owner consent page.
+    ///
+    /// Each request must still pass client, callback, audience and PKCE checks, and only
+    /// a fresh owner-approved `trading:control` authorization-code exchange may enable
+    /// the bound managed live-order send gate.
     ///
     /// # Errors
     /// Returns the same origin/owner-secret validation errors as `new`.
@@ -1956,16 +1974,13 @@ async fn authorize(State(state): State<OAuthState>, RawQuery(query): RawQuery) -
     {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
     }
-    let Some(requested_permissions) = OAuthPermissions::parse(
-        params.get("scope").map(String::as_str),
-        state.inner.consent_policy.supports_trading_scopes(),
-    ) else {
-        return oauth_error(StatusCode::BAD_REQUEST, "invalid_scope");
-    };
-    let permissions = state
+    let Some(permissions) = state
         .inner
         .consent_policy
-        .approved_permissions(requested_permissions);
+        .approved_permissions(params.get("scope").map(String::as_str))
+    else {
+        return oauth_error(StatusCode::BAD_REQUEST, "invalid_scope");
+    };
     let (client_name, redirect_registered) = {
         let Ok(grants) = state.inner.grants.lock() else {
             return oauth_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error");

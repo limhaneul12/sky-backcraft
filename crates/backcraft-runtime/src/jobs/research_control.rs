@@ -2,11 +2,13 @@
 
 use super::JobService;
 use crate::contracts::{
-    AutomationSessionCommandResponse, AutomationSessionQuery, AutomationSessionWrite,
-    CollectionScheduleAction, JobId, LabError, PaperSessionCommandResponse, PaperSessionQuery,
-    PaperSessionState, PaperSessionWrite, ProbeCount, ResearchSuiteAction, ResearchSuiteRequest,
-    ScheduleId, ScheduleMutationOutcome, SourceProbeResult, StorageMaintenanceAction,
-    StorageMaintenanceResult, SuiteId, UtcTimestamp, validate_research_page,
+    AutomationAdoptionWrite, AutomationAdoptionWriteResponse, AutomationCapitalWrite,
+    AutomationCapitalWriteResponse, AutomationSessionCommandResponse, AutomationSessionQuery,
+    AutomationSessionWrite, CollectionScheduleAction, JobId, LabError, PaperSessionCommandResponse,
+    PaperSessionQuery, PaperSessionState, PaperSessionWrite, ProbeCount, ResearchSuiteAction,
+    ResearchSuiteRequest, ScheduleId, ScheduleMutationOutcome, SourceProbeResult,
+    StorageMaintenanceAction, StorageMaintenanceResult, SuiteId, UtcTimestamp,
+    validate_research_page,
 };
 use backcraft_storage::storage::Store;
 use serde_json::Value;
@@ -835,33 +837,61 @@ impl JobService {
                 self.automation_operational_dashboard(session_id, kst_date)
                     .await
             }
+            AutomationSessionQuery::DailySettlement {
+                account_identity,
+                mode,
+                kst_date,
+            } => {
+                self.automation_account_daily_settlement(account_identity, mode, kst_date)
+                    .await
+            }
             AutomationSessionQuery::Performance { session_id } => {
-                let report = self
-                    .bounded_automation_review(
-                        "automation_review_performance",
-                        session_id,
-                        |snapshot| {
-                            backcraft_reporting::reporting::automation_review::build_performance(
-                                &snapshot,
-                            )
-                        },
-                    )
-                    .await?;
-                Ok(serde_json::to_value(report)?)
+                self.bounded_automation_review_json(
+                    "automation_review_performance",
+                    session_id,
+                    |s| backcraft_reporting::reporting::automation_review::build_performance(&s),
+                )
+                .await
+            }
+            AutomationSessionQuery::TradeEpisodes { session_id } => {
+                self.bounded_automation_review_json(
+                    "automation_review_trade_episodes",
+                    session_id,
+                    |s| backcraft_reporting::reporting::automation_review::build_trade_episodes(&s),
+                )
+                .await
+            }
+            AutomationSessionQuery::PeriodReview {
+                session_id,
+                kst_date,
+                period_start_utc,
+                period_end_utc,
+                ledger_version,
+                offset,
+                limit,
+            } => {
+                self.automation_period_review(
+                    session_id,
+                    kst_date,
+                    period_start_utc,
+                    period_end_utc,
+                    ledger_version,
+                    offset,
+                    limit,
+                )
+                .await
             }
             AutomationSessionQuery::ExportManifest { session_id } => {
-                let manifest = self
-                    .bounded_automation_review(
-                        "automation_review_export_manifest",
-                        session_id,
-                        |snapshot| {
-                            backcraft_reporting::reporting::automation_review::export_manifest(
-                                &snapshot,
-                            )
-                        },
-                    )
-                    .await?;
-                Ok(serde_json::to_value(manifest)?)
+                self.bounded_automation_review_json(
+                    "automation_review_export_manifest",
+                    session_id,
+                    |snapshot| {
+                        backcraft_reporting::reporting::automation_review::export_manifest(
+                            &snapshot,
+                        )
+                    },
+                )
+                .await
             }
             AutomationSessionQuery::ExportRead {
                 session_id,
@@ -870,22 +900,20 @@ impl JobService {
                 expected_sha256,
                 expected_snapshot_digest,
             } => {
-                let chunk = self
-                    .bounded_automation_review(
-                        "automation_review_export_read",
-                        session_id,
-                        move |snapshot| {
-                            backcraft_reporting::reporting::automation_review::export_read(
-                                &snapshot,
-                                file,
-                                offset,
-                                &expected_sha256,
-                                &expected_snapshot_digest,
-                            )
-                        },
-                    )
-                    .await?;
-                Ok(serde_json::to_value(chunk)?)
+                self.bounded_automation_review_json(
+                    "automation_review_export_read",
+                    session_id,
+                    move |snapshot| {
+                        backcraft_reporting::reporting::automation_review::export_read(
+                            &snapshot,
+                            file,
+                            offset,
+                            &expected_sha256,
+                            &expected_snapshot_digest,
+                        )
+                    },
+                )
+                .await
             }
             query => {
                 let now = UtcTimestamp::now();
@@ -898,6 +926,24 @@ impl JobService {
                     .await
             }
         }
+    }
+
+    async fn bounded_automation_review_json<T, F>(
+        &self,
+        operation: &'static str,
+        session_id: crate::contracts::AutomationSessionId,
+        calculate: F,
+    ) -> Result<Value, LabError>
+    where
+        T: serde::Serialize + Send + 'static,
+        F: FnOnce(crate::contracts::AutomationReviewSnapshot) -> Result<T, LabError>
+            + Send
+            + 'static,
+    {
+        let value = self
+            .bounded_automation_review(operation, session_id, calculate)
+            .await?;
+        Ok(serde_json::to_value(value)?)
     }
 
     async fn bounded_automation_review<T, F>(
@@ -920,6 +966,40 @@ impl JobService {
         .await
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "forwards PeriodReview query fields directly to Store::automation_review_period under bounded review admission"
+    )]
+    async fn automation_period_review(
+        &self,
+        session_id: crate::contracts::AutomationSessionId,
+        kst_date: Option<String>,
+        period_start_utc: Option<UtcTimestamp>,
+        period_end_utc: Option<UtcTimestamp>,
+        ledger_version: Option<crate::contracts::AutomationReviewLedgerVersion>,
+        offset: u32,
+        limit: Option<u32>,
+    ) -> Result<Value, LabError> {
+        let page = self
+            .bounded_saved_review(
+                "automation_review_period",
+                move |store| {
+                    store.automation_review_period(
+                        &session_id,
+                        kst_date.as_deref(),
+                        period_start_utc,
+                        period_end_utc,
+                        ledger_version.as_ref(),
+                        offset,
+                        limit,
+                    )
+                },
+                Ok,
+            )
+            .await?;
+        Ok(serde_json::to_value(page)?)
+    }
+
     /// Apply a durable strategy-automation lifecycle command or owned MOCK cancellation.
     /// # Errors
     /// Propagates CAS/idempotency conflicts, safety denials, unresolved effects, or storage failures.
@@ -928,6 +1008,39 @@ impl JobService {
         write: AutomationSessionWrite,
     ) -> Result<AutomationSessionCommandResponse, LabError> {
         self.write_automation_session(write).await
+    }
+
+    /// Apply an idempotent strategy adoption approval, enforcement policy, or session-binding write.
+    /// # Errors
+    /// Propagates validation, causality, local-evidence, CAS/idempotency, or storage failures.
+    pub async fn automation_adoption_write(
+        &self,
+        write: AutomationAdoptionWrite,
+    ) -> Result<AutomationAdoptionWriteResponse, LabError> {
+        let now = UtcTimestamp::now();
+        let live_execution_policy = self.live_execution_policy();
+        self.inner
+            .database
+            .call("automation_adoption_write", move |store| {
+                store.automation_adoption_write_with_policy(&write, now, live_execution_policy)
+            })
+            .await
+    }
+
+    /// Apply an idempotent account capital cap or strategy capital allocation/recall write.
+    /// # Errors
+    /// Propagates validation, cap/approval ceiling, CAS/idempotency, unreserved-cash, or storage failures.
+    pub async fn automation_capital_write(
+        &self,
+        write: AutomationCapitalWrite,
+    ) -> Result<AutomationCapitalWriteResponse, LabError> {
+        let now = UtcTimestamp::now();
+        self.inner
+            .database
+            .call("automation_capital_write", move |store| {
+                store.automation_capital_write(&write, now)
+            })
+            .await
     }
 
     /// Best-effort completed-candle poll for `RUNNING` paper sessions whose latest boundary

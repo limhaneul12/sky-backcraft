@@ -317,6 +317,7 @@ impl Desk {
                 risk,
                 active_from: from_slot.map(|slot| ts(slots[slot] + 60)),
                 active_until: until_slot.map(|slot| ts(slots[slot] + 60)),
+                approval_id: None,
             };
             let frozen = policy.snapshot.clone();
             let session_id = database
@@ -766,6 +767,7 @@ fn a_window_requires_a_hard_stop() -> TestResult {
         risk: no_stop,
         active_from: None,
         active_until: until,
+        approval_id: None,
     })));
     assert!(refused(desk.write(AutomationSessionWrite::SetWindow {
         request_id: RequestId::new("window-no-stop-set")?,
@@ -1645,6 +1647,7 @@ async fn start_real_feed_session(
         risk: risk(100_000, 120)?,
         active_from: None,
         active_until: None,
+        approval_id: None,
     };
     let frozen = policy.snapshot.clone();
     Ok(database

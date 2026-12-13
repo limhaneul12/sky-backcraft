@@ -1,7 +1,7 @@
 use super::{corrupt, overflow, saved_evaluation};
 use backcraft_contracts::{
-    AutomationOrderState, AutomationReviewSnapshot, AutomationSide, CandleObservation, LabError,
-    UtcTimestamp,
+    AutomationOrderState, AutomationReviewFill, AutomationReviewSnapshot, AutomationSide,
+    CandleObservation, LabError, UtcTimestamp,
 };
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,22 +24,78 @@ pub(super) struct Accounting {
 }
 
 pub(super) const RELEASED_UNPRICED: &str = "POSITION_RELEASED_UNPRICED";
+pub(super) const UNCERTAIN_ORDER: &str = "FILL_RECEIPT_ORDER_UNCERTAIN";
+pub(super) const OPENING_INVENTORY_COST_UNKNOWN: &str = "OPENING_INVENTORY_COST_UNKNOWN";
+pub(super) const OPENING_INVENTORY_UNVERIFIED: &str = "OPENING_INVENTORY_UNVERIFIED";
+pub(super) const UNRECONCILED_COVERAGE: &str = "UNRECONCILED_ORDER_OR_FILL_COVERAGE";
+pub(super) const NO_MARK_AFTER_FILL: &str = "NO_SAVED_COMPLETED_MARK_STRICTLY_AFTER_LAST_FILL";
 
-fn add(a: Decimal, b: Decimal) -> Result<Decimal, LabError> {
+// Pre-sequence snapshots can only resolve ties with their receipt clock.
+// Same-side ties preserve attribution, but mixed sides can change the
+// inventory entering a sale. Never present that cost basis as verified.
+pub(super) fn uncertain_order<'a>(
+    rows: impl IntoIterator<Item = &'a AutomationReviewFill>,
+) -> (bool, bool) {
+    let mut clocks = BTreeMap::new();
+    let mut inferred = false;
+    let mut mixed = false;
+    for row in rows {
+        if row.receipt_sequence.is_some() && !row.receipt_order_inferred {
+            continue;
+        }
+        inferred |= row.receipt_order_inferred;
+        let key = (row.stored_trade_time_utc, row.recorded_at_utc);
+        if let Some(previous) = clocks.insert(key, row.fill.side) {
+            inferred = true;
+            mixed |= previous != row.fill.side;
+        }
+    }
+    (inferred, mixed)
+}
+
+pub(super) fn add(a: Decimal, b: Decimal) -> Result<Decimal, LabError> {
     a.checked_add(b).ok_or_else(overflow)
 }
-fn sub(a: Decimal, b: Decimal) -> Result<Decimal, LabError> {
+pub(super) fn sub(a: Decimal, b: Decimal) -> Result<Decimal, LabError> {
     a.checked_sub(b).ok_or_else(overflow)
 }
-fn mul(a: Decimal, b: Decimal) -> Result<Decimal, LabError> {
+pub(super) fn mul(a: Decimal, b: Decimal) -> Result<Decimal, LabError> {
     a.checked_mul(b).ok_or_else(overflow)
 }
-fn div(a: Decimal, b: Decimal) -> Result<Decimal, LabError> {
+pub(super) fn div(a: Decimal, b: Decimal) -> Result<Decimal, LabError> {
     a.checked_div(b).ok_or_else(overflow)
+}
+
+/// Remove the pro-rata share of `cost` for `removed_qty <= total_qty`, preserving
+/// exact conservation `consumed + remaining_cost == cost` in Decimal arithmetic.
+///
+/// Multiplying `cost * removed_qty` before dividing by `total_qty` avoids premature
+/// repeating-decimal truncation when `total_qty` divides `cost * removed_qty`
+/// (e.g. selling 5 of 15 units). Deriving `consumed = cost - remaining_cost`
+/// guarantees rounding never leaks a residual across split sells closing a position.
+pub(super) fn remove_pro_rata_cost(
+    cost: Decimal,
+    removed_qty: Decimal,
+    total_qty: Decimal,
+) -> Result<(Decimal, Decimal), LabError> {
+    if removed_qty == total_qty {
+        return Ok((cost, Decimal::ZERO));
+    }
+    let raw_consumed = match cost.checked_mul(removed_qty) {
+        Some(numerator) => div(numerator, total_qty)?,
+        None => mul(cost, div(removed_qty, total_qty)?)?,
+    };
+    let remaining = sub(cost, raw_consumed)?;
+    let consumed = sub(cost, remaining)?;
+    Ok((consumed, remaining))
 }
 
 pub(super) fn calculate(s: &AutomationReviewSnapshot) -> Result<Accounting, LabError> {
     let mut warnings = Vec::new();
+    let (inferred, ambiguous) = uncertain_order(&s.fills);
+    if inferred && !ambiguous {
+        warnings.push(UNCERTAIN_ORDER.into());
+    }
     let (allocated, fees, unresolved) = allocate_fees(s, &mut warnings)?;
     let mut buys = Decimal::ZERO;
     let mut sells = Decimal::ZERO;
@@ -68,13 +124,10 @@ pub(super) fn calculate(s: &AutomationReviewSnapshot) -> Result<Accounting, LabE
                     inherited = true;
                 }
                 if !inherited {
-                    let consumed = if f.volume.get() == volume {
-                        cost
-                    } else {
-                        mul(cost, div(f.volume.get(), volume)?)?
-                    };
+                    let (consumed, remaining_cost) =
+                        remove_pro_rata_cost(cost, f.volume.get(), volume)?;
                     realized = add(realized, sub(sub(f.funds_krw.get(), fee)?, consumed)?)?;
-                    cost = sub(cost, consumed)?;
+                    cost = remaining_cost;
                     volume = sub(volume, f.volume.get())?;
                 }
             }
@@ -83,16 +136,18 @@ pub(super) fn calculate(s: &AutomationReviewSnapshot) -> Result<Accounting, LabE
     apply_releases(s, &mut volume, &mut cost, &mut inherited, &mut warnings)?;
     let released = !s.position_releases.is_empty();
     let missing_opening = (!s.fills.is_empty() || !fees.is_zero()) && s.opening_inventory.is_none();
-    let reason = if inherited {
-        "OPENING_INVENTORY_COST_UNKNOWN"
+    let reason = if ambiguous {
+        UNCERTAIN_ORDER
+    } else if inherited {
+        OPENING_INVENTORY_COST_UNKNOWN
     } else if missing_opening {
-        "OPENING_INVENTORY_UNVERIFIED"
+        OPENING_INVENTORY_UNVERIFIED
     } else if unresolved {
-        "UNRECONCILED_ORDER_OR_FILL_COVERAGE"
+        UNRECONCILED_COVERAGE
     } else {
         ""
     };
-    let reliable = !inherited && !missing_opening && !unresolved;
+    let reliable = reason.is_empty();
     let valuation = mark_position(s, volume, cost, reliable, reason)?;
     if !reason.is_empty() {
         warnings.push(reason.into());
@@ -148,12 +203,8 @@ fn apply_releases(
             *inherited = true;
         }
         if !*inherited {
-            let removed = if quantity == *volume {
-                *cost
-            } else {
-                mul(*cost, div(quantity, *volume)?)?
-            };
-            *cost = sub(*cost, removed)?;
+            let (_, remaining_cost) = remove_pro_rata_cost(*cost, quantity, *volume)?;
+            *cost = remaining_cost;
             *volume = sub(*volume, quantity)?;
         }
         warnings.push(format!(
@@ -214,15 +265,38 @@ fn mark_position(
         value: None,
         price: None,
         time: None,
-        reason: "NO_SAVED_COMPLETED_MARK_STRICTLY_AFTER_LAST_FILL",
+        reason: NO_MARK_AFTER_FILL,
     })
 }
 
-fn allocate_fees<'a>(
+pub(super) fn allocate_fees<'a>(
     s: &'a AutomationReviewSnapshot,
     warnings: &mut Vec<String>,
 ) -> Result<(BTreeMap<&'a str, Decimal>, Decimal, bool), LabError> {
     allocate_fees_scoped(s, None, None, warnings)
+}
+
+/// Allocate one order's paid fee over its positive fill funds in execution
+/// order. Assign the decimal rounding remainder to the last fill exactly.
+///
+/// # Errors
+/// Rejects invalid amounts and decimal overflow.
+pub fn allocate_order_fees(paid: Decimal, funds: &[Decimal]) -> Result<Vec<Decimal>, LabError> {
+    if paid < Decimal::ZERO || funds.is_empty() || funds.iter().any(|&v| v <= Decimal::ZERO) {
+        return Err(corrupt("invalid fill funds or fee for allocation"));
+    }
+    let total = funds
+        .iter()
+        .try_fold(Decimal::ZERO, |sum, &v| add(sum, v))?;
+    let mut remaining = paid;
+    let mut shares = Vec::with_capacity(funds.len());
+    for &value in &funds[..funds.len() - 1] {
+        let fee = mul(paid, div(value, total)?)?.min(remaining);
+        remaining = sub(remaining, fee)?;
+        shares.push(fee);
+    }
+    shares.push(remaining);
+    Ok(shares)
 }
 
 #[expect(
@@ -265,10 +339,7 @@ fn allocate_fees_scoped<'a>(
             .push(row);
     }
     for fills in grouped.values_mut() {
-        fills.sort_by(|left, right| {
-            (left.stored_trade_time_utc, &left.fill.trade_uuid)
-                .cmp(&(right.stored_trade_time_utc, &right.fill.trade_uuid))
-        });
+        fills.sort_by_key(|row| row.execution_order());
     }
     let mut grouped_fees = BTreeMap::<_, Vec<_>>::new();
     for row in &s.fee_accruals {
@@ -303,9 +374,6 @@ fn allocate_fees_scoped<'a>(
         let volume = fills
             .iter()
             .try_fold(Decimal::ZERO, |v, f| add(v, f.fill.volume.get()))?;
-        let funds = fills
-            .iter()
-            .try_fold(Decimal::ZERO, |v, f| add(v, f.fill.funds_krw.get()))?;
         if volume != order.executed_volume.get()
             || u64::try_from(fills.len()).map_err(|_| overflow())? != order.trade_count
         {
@@ -330,20 +398,17 @@ fn allocate_fees_scoped<'a>(
                 order.client_identifier
             ));
         }
-        if funds.is_zero() {
+        if fills.is_empty() {
             if !paid.is_zero() {
                 unresolved = true;
             }
             continue;
         }
-        let mut remaining = paid;
-        for (index, fill) in fills.iter().enumerate() {
-            let fee = if index + 1 == fills.len() {
-                remaining
-            } else {
-                mul(paid, div(fill.fill.funds_krw.get(), funds)?)?.min(remaining)
-            };
-            remaining = sub(remaining, fee)?;
+        let funds = fills
+            .iter()
+            .map(|f| f.fill.funds_krw.get())
+            .collect::<Vec<_>>();
+        for (fill, fee) in fills.iter().zip(allocate_order_fees(paid, &funds)?) {
             allocation.insert(fill.fill.trade_uuid.as_str(), fee);
         }
     }
@@ -394,10 +459,8 @@ pub(super) fn daily_projection(
                     || (include_end && row.stored_trade_time_utc == end_utc))
         })
         .collect::<Vec<_>>();
-    fills.sort_by(|left, right| {
-        (left.stored_trade_time_utc, &left.fill.trade_uuid)
-            .cmp(&(right.stored_trade_time_utc, &right.fill.trade_uuid))
-    });
+    fills.sort_by_key(|row| row.execution_order());
+    let (_, ambiguous) = uncertain_order(fills.iter().copied());
 
     let opening_inventory = s.opening_inventory.as_ref();
     let mut state = DailyFoldState {
@@ -439,7 +502,9 @@ pub(super) fn daily_projection(
         })
     });
     let missing_opening = has_selected_economic_facts && opening_inventory.is_none();
-    let reason = if end_state.inherited || start_state.inherited {
+    let reason = if ambiguous {
+        Some(UNCERTAIN_ORDER)
+    } else if end_state.inherited || start_state.inherited {
         Some("OPENING_INVENTORY_COST_UNKNOWN")
     } else if missing_opening {
         Some("OPENING_INVENTORY_UNVERIFIED")
@@ -509,16 +574,13 @@ fn apply_daily_fill(
                 state.inherited = true;
             }
             if !state.inherited {
-                let consumed = if row.fill.volume.get() == state.qty {
-                    state.cost
-                } else {
-                    mul(state.cost, div(row.fill.volume.get(), state.qty)?)?
-                };
+                let (consumed, remaining_cost) =
+                    remove_pro_rata_cost(state.cost, row.fill.volume.get(), state.qty)?;
                 state.realized = add(
                     state.realized,
                     sub(sub(row.fill.funds_krw.get(), fee)?, consumed)?,
                 )?;
-                state.cost = sub(state.cost, consumed)?;
+                state.cost = remaining_cost;
                 state.qty = sub(state.qty, row.fill.volume.get())?;
             }
         }

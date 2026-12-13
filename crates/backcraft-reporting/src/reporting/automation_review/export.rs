@@ -455,6 +455,8 @@ fn orders_csv(p: &PreparedReview, out: &mut BufWriter<HashWindowWriter>) -> Resu
 }
 
 fn fills_csv(p: &PreparedReview, out: &mut BufWriter<HashWindowWriter>) -> Result<(), LabError> {
+    let (allocated, _, unresolved) =
+        super::accounting::allocate_fees(&p.snapshot, &mut Vec::new())?;
     csv_row(
         out,
         &[
@@ -470,6 +472,9 @@ fn fills_csv(p: &PreparedReview, out: &mut BufWriter<HashWindowWriter>) -> Resul
             "stored_trade_time_utc",
             "recorded_at_utc",
             "source_digest",
+            "receipt_sequence",
+            "receipt_order_inferred",
+            "allocated_fee_krw",
         ]
         .map(str::to_owned),
     )?;
@@ -490,6 +495,17 @@ fn fills_csv(p: &PreparedReview, out: &mut BufWriter<HashWindowWriter>) -> Resul
                 row.stored_trade_time_utc.to_rfc3339(),
                 row.recorded_at_utc.to_rfc3339(),
                 row.source_digest.to_string(),
+                row.receipt_sequence
+                    .map(|sequence| sequence.to_string())
+                    .unwrap_or_default(),
+                row.receipt_sequence
+                    .map(|_| row.receipt_order_inferred.to_string())
+                    .unwrap_or_default(),
+                allocated
+                    .get(f.trade_uuid.as_str())
+                    .filter(|_| !unresolved)
+                    .map(ToString::to_string)
+                    .unwrap_or_default(),
             ],
         )?;
     }
@@ -510,7 +526,7 @@ fn metric_text(metric: &backcraft_contracts::AutomationReviewMetric) -> String {
 
 fn markdown(r: &backcraft_contracts::AutomationPerformanceReport) -> Result<String, LabError> {
     let mut text = format!(
-        "# Strategy automation performance\n\nMode: {:?}\n\nSession: `{}`\n\nPolicy: `{}` / `{}`\n\nSnapshot: `{}` at {}\n\n| Metric | Value |\n| --- | --- |\n| Decisions | {} |\n| Replay warmup records (excluded from signals) | {} |\n| Orders | {} |\n| Fills | {} |\n| Buy funds KRW | {} |\n| Sell funds KRW | {} |\n| Order fees KRW | {} |\n| Net quote cashflow KRW (not P&L) | {} |\n| Realized P&L KRW | {} |\n| Unrealized P&L KRW | {} |\n| Total P&L KRW | {} |\n| Session return ratio | {} |\n| Session drawdown ratio | {} |\n\n## Methodology\n\n{}\n\nFees are reported once per order in orders.csv; do not sum an order fee per individual fill. UTC stored trade time and local receipt time are separate. Empty fields are unavailable, not zero. Monetary CSV values are exact decimal text; import as text when a spreadsheet's numeric precision would round them.\n\n## Coverage\n\n{}\n",
+        "# Strategy automation performance\n\nMode: {:?}\n\nSession: `{}`\n\nPolicy: `{}` / `{}`\n\nSnapshot: `{}` at {}\n\n| Metric | Value |\n| --- | --- |\n| Decisions | {} |\n| Replay warmup records (excluded from signals) | {} |\n| Orders | {} |\n| Fills | {} |\n| Buy funds KRW | {} |\n| Sell funds KRW | {} |\n| Order fees KRW | {} |\n| Net quote cashflow KRW (not P&L) | {} |\n| Realized P&L KRW | {} |\n| Unrealized P&L KRW | {} |\n| Total P&L KRW | {} |\n| Session return ratio | {} |\n| Session drawdown ratio | {} |\n\n## Methodology\n\n{}\n\nFees in orders.csv are apportioned in fills.csv once coverage is reconciled. Use one of these totals, never both. UTC stored trade time and local receipt time are separate. Empty fields are unavailable, not zero. Monetary CSV values are exact decimal text; import as text when a spreadsheet's numeric precision would round them.\n\n## Coverage\n\n{}\n",
         r.session.mode,
         r.session.session_id,
         r.session.policy_ref.policy_id,
@@ -546,6 +562,26 @@ fn markdown(r: &backcraft_contracts::AutomationPerformanceReport) -> Result<Stri
         write!(text,"\nOpening inventory reference: account snapshot {} ({:?}) at {}; base quantity {}; balances SHA-256 `{}`.\n",opening.snapshot_sequence,opening.source_mode,opening.observed_at_utc.to_rfc3339(),opening.base_quantity.get(),opening.balances_digest).map_err(|_|LabError::Internal("report formatting failed".into()))?;
     } else {
         text.push_str("\nOpening inventory reference: unavailable; no zero position is inferred for executed trades.\n");
+    }
+    if let Some(summary) = &r.episode_summary {
+        write!(
+            text,
+            "\n## Trade episodes and strategy summary\n\n| Metric | Value |\n| --- | --- |\n| Closed episodes | {} |\n| Winning / losing / breakeven | {} / {} / {} |\n| Open episodes (excluded from win rate) | {} |\n| Externally released episodes (excluded from win rate) | {} |\n| Strategy period return ratio | {} |\n| Strategy max drawdown ratio | {} |\n| Closed win rate ratio | {} |\n| Closed payoff ratio | {} |\n| Closed expectancy KRW | {} |\n\nReturn denominator basis: {}\n\nCapital flow adjustment method: {}\n",
+            summary.closed_episode_count,
+            summary.winning_episode_count,
+            summary.losing_episode_count,
+            summary.breakeven_episode_count,
+            summary.open_episode_count,
+            summary.excluded_external_release_count,
+            metric_text(&summary.period_return_ratio),
+            metric_text(&summary.max_drawdown_ratio),
+            metric_text(&summary.win_rate_ratio),
+            metric_text(&summary.payoff_ratio),
+            metric_text(&summary.expectancy_krw),
+            summary.return_denominator_basis,
+            summary.capital_flow_adjustment_method,
+        )
+        .map_err(|_| LabError::Internal("report formatting failed".into()))?;
     }
     Ok(text)
 }

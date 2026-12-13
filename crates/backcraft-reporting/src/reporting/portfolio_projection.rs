@@ -2,10 +2,10 @@
 
 use backcraft_contracts::checked::{add as checked_add, div as checked_div, sub as checked_sub};
 use backcraft_contracts::{
-    LabError, PortfolioAllocationPoint, PortfolioAssetAllocation, PortfolioContributions,
-    PortfolioEquityPoint, PortfolioLedger, PortfolioMarketContribution,
-    PortfolioPolicyContribution, PortfolioPolicySource, PortfolioRebalancePoint,
-    PortfolioResultSummary, ResolvedPlan, SignedAmount,
+    ExecutionPolicy, LabError, PortfolioAllocationPoint, PortfolioAssetAllocation,
+    PortfolioContributions, PortfolioEquityPoint, PortfolioExecutionConstraints, PortfolioLedger,
+    PortfolioMarketContribution, PortfolioPolicyContribution, PortfolioPolicySource,
+    PortfolioRebalancePoint, PortfolioResultSummary, ResolvedPlan, SignedAmount,
 };
 use rust_decimal::Decimal;
 use std::collections::BTreeMap;
@@ -30,7 +30,7 @@ pub fn build(
     plan: &ResolvedPlan,
 ) -> Result<PortfolioProjectionSet, LabError> {
     let sources = policy_sources(ledger, plan)?;
-    let (summary, portfolio_pnl) = result_summary(ledger, &sources)?;
+    let (summary, portfolio_pnl) = result_summary(ledger, plan, &sources)?;
     let equity = equity_points(ledger);
     let source_by_market: BTreeMap<_, _> = sources
         .into_iter()
@@ -50,8 +50,10 @@ pub fn build(
 
 fn result_summary(
     ledger: &PortfolioLedger,
+    plan: &ResolvedPlan,
     sources: &[PortfolioPolicySource],
 ) -> Result<(PortfolioResultSummary, Decimal), LabError> {
+    let execution_constraints = execution_constraints_for_plan(plan)?;
     let terminal = ledger
         .marks
         .last()
@@ -88,9 +90,26 @@ fn result_summary(
             embedded_cost: ledger.totals.price_cost_drag,
             portfolio_pnl: SignedAmount::new(portfolio_pnl)?,
             policy_sources: sources.to_vec(),
+            execution_constraints,
         },
         portfolio_pnl,
     ))
+}
+
+fn execution_constraints_for_plan(
+    plan: &ResolvedPlan,
+) -> Result<PortfolioExecutionConstraints, LabError> {
+    if plan.spec.latency_ms != 0 {
+        return Err(LabError::DataCorrupt(
+            "shared-capital portfolio projection requires zero configured latency".into(),
+        ));
+    }
+    if !matches!(plan.spec.execution, ExecutionPolicy::NextBarOpen { .. }) {
+        return Err(LabError::DataCorrupt(
+            "shared-capital portfolio projection requires NEXT_BAR_OPEN execution".into(),
+        ));
+    }
+    Ok(PortfolioExecutionConstraints::current_v1())
 }
 
 fn equity_points(ledger: &PortfolioLedger) -> Vec<PortfolioEquityPoint> {
@@ -290,4 +309,220 @@ fn contributions(
         residual: SignedAmount::new(residual)?,
         tolerance: ATTRIBUTION_TOLERANCE,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use backcraft_contracts::{
+        ArbitrationPolicy, AssetQuantity, BasisPoints, CandleInterval, CapitalMode,
+        CausalExecutionPolicy, ContentHash, CostPolicy, DatasetId, EvidenceUnavailablePolicy,
+        ExperimentSpec, MarketId, MarketRuleSnapshot, ModelAdmission, ModelId, PitPolicy, PlanId,
+        PortfolioAssetSpec, PortfolioAttribution, PortfolioFillModel, PortfolioMarkRecord,
+        PortfolioRiskPolicy, PortfolioSpec, PortfolioStatus, PortfolioTotals, PriceKrw,
+        QuoteAmount, ReportClock, RuleProvenance, RuleSnapshotId, StrategyKind, StrategySpec,
+        TerminalPolicy, TickBand, UtcRange, UtcTimestamp, Weight,
+    };
+
+    fn test_plan() -> ResolvedPlan {
+        let range = UtcRange::new(
+            UtcTimestamp::parse_rfc3339("2025-01-01T00:00:00Z").expect("start"),
+            UtcTimestamp::parse_rfc3339("2025-01-01T02:00:00Z").expect("end"),
+        )
+        .expect("range");
+        let zero = BasisPoints::new(Decimal::ZERO).expect("bps");
+        let market = MarketId::parse_upbit("KRW-BTC").expect("market");
+        ResolvedPlan {
+            id: PlanId::new("plan-proj-constraints").expect("plan id"),
+            spec: ExperimentSpec {
+                schema_version: "3.0".into(),
+                dataset_ids: vec![DatasetId::new("ds-proj").expect("ds")],
+                markets: vec![market.clone()],
+                range,
+                strategies: vec![StrategySpec::BuyAndHold],
+                policy_selections: Vec::new(),
+                causal_execution: Some(CausalExecutionPolicy::DeclaredPolicyWarmup),
+                capital_mode: Some(CapitalMode::SharedPortfolio),
+                decision_interval: CandleInterval::H1,
+                execution_resolution: CandleInterval::H1,
+                latency_ms: 0,
+                initial_cash: QuoteAmount::new(Decimal::from(100_000)).expect("cash"),
+                costs: CostPolicy {
+                    buy_fee_bps: zero,
+                    sell_fee_bps: zero,
+                    maker_fee_bps: zero,
+                    half_spread_bps: zero,
+                    slippage_bps: zero,
+                    impact_bps: zero,
+                    assumption_label: "zero-cost fixture".into(),
+                    dynamic: None,
+                },
+                execution: ExecutionPolicy::NextBarOpen {
+                    participation_cap: Weight::new(Decimal::ONE).expect("cap"),
+                },
+                protection: None,
+                market_rules: MarketRuleSnapshot {
+                    id: RuleSnapshotId::new("rules-proj").expect("rules"),
+                    provenance: RuleProvenance::ExplicitScenario,
+                    valid_range: range,
+                    observed_at: range.start(),
+                    source_refs: vec!["synthetic".into()],
+                    assumption_label: "synthetic".into(),
+                    min_notional: QuoteAmount::new(Decimal::from(5_000)).expect("min"),
+                    quantity_step: AssetQuantity::new(Decimal::new(1, 4)).expect("step"),
+                    ticks: vec![TickBand {
+                        lower_bound: QuoteAmount::new(Decimal::ZERO).expect("lb"),
+                        tick: PriceKrw::new(Decimal::ONE).expect("tick"),
+                    }],
+                    fee_schedule: None,
+                    trading_state: None,
+                    maintenance_windows: Vec::new(),
+                },
+                market_rules_history: Vec::new(),
+                terminal_policy: TerminalPolicy::MarkToMarket,
+                evidence_snapshot_id: None,
+                pit_policy: PitPolicy::StrictPit,
+                evidence_unavailable: EvidenceUnavailablePolicy::CashWithMatchedControl,
+                report_clock: ReportClock {
+                    timezone: "UTC".into(),
+                    min_annualization_days: 1,
+                    risk_free_annual: 0.0,
+                },
+                seed: 0,
+            },
+            config_digest: ContentHash::of_bytes(b"cfg"),
+            input_digest: ContentHash::of_bytes(b"inp"),
+            dataset_digests: Vec::new(),
+            evidence_digest: None,
+            admissions: vec![ModelAdmission {
+                model_id: ModelId::new("model-proj-btc").expect("model"),
+                market,
+                strategy: StrategyKind::BuyAndHold,
+                policy_ref: None,
+                status: backcraft_contracts::AdmissionStatus::Eligible,
+                reasons: Vec::new(),
+            }],
+            policy_revisions: Vec::new(),
+            warnings: Vec::new(),
+            estimated_events: 10,
+        }
+    }
+
+    fn test_ledger(plan: &ResolvedPlan) -> PortfolioLedger {
+        let market = plan.spec.markets[0].clone();
+        let cash = QuoteAmount::new(Decimal::from(100_000)).expect("cash");
+        let zero_quote = QuoteAmount::new(Decimal::ZERO).expect("zero");
+        let zero_signed = SignedAmount::new(Decimal::ZERO).expect("zero");
+        let zero_weight = Weight::new(Decimal::ZERO).expect("zero");
+        let mut weights = BTreeMap::new();
+        weights.insert(market.code(), Decimal::ZERO);
+        PortfolioLedger {
+            run_id: backcraft_contracts::RunId::new("run-proj-constraints").expect("run"),
+            model_ids: vec![plan.admissions[0].model_id.clone()],
+            spec: PortfolioSpec {
+                initial_cash: cash,
+                assets: vec![PortfolioAssetSpec {
+                    market: market.clone(),
+                    max_weight: Weight::new(Decimal::ONE).expect("max"),
+                }],
+                risk: PortfolioRiskPolicy {
+                    max_gross_exposure: Weight::new(Decimal::ONE).expect("gross"),
+                    min_cash_weight: zero_weight,
+                    drawdown_stop: zero_weight,
+                },
+                arbitration: ArbitrationPolicy::Priority,
+            },
+            decision_interval: CandleInterval::H1,
+            execution_resolution: CandleInterval::H1,
+            status: PortfolioStatus::Completed,
+            status_reason: None,
+            intents: Vec::new(),
+            fills: Vec::new(),
+            rejections: Vec::new(),
+            marks: vec![PortfolioMarkRecord {
+                event_seq: 1,
+                time: plan.spec.range.end(),
+                cash,
+                position_value: zero_quote,
+                gross_exposure_weight: zero_weight,
+                equity: cash,
+                peak_equity: cash,
+                drawdown: zero_weight,
+                stopped: false,
+                weights,
+            }],
+            attribution: vec![PortfolioAttribution {
+                market,
+                strategy: StrategyKind::BuyAndHold,
+                realized_pnl: zero_signed,
+                unrealized_pnl: zero_signed,
+                fees: zero_quote,
+                buy_notional: zero_quote,
+                sell_notional: zero_quote,
+                closed_trades: 0,
+                max_weight_seen: zero_weight,
+                exposure_seconds: 0,
+            }],
+            totals: PortfolioTotals {
+                terminal_equity: cash,
+                total_return: Decimal::ZERO,
+                max_drawdown: zero_weight,
+                turnover: Decimal::ZERO,
+                total_fees: zero_quote,
+                price_cost_drag: zero_signed,
+                exposure_seconds: 0,
+                rejected_signals: 0,
+                rejection_reasons: BTreeMap::new(),
+            },
+            regime_observations: Vec::new(),
+            last_event_seq: 1,
+        }
+    }
+
+    #[test]
+    fn summary_exposes_execution_constraints_and_deserializes_legacy_json() {
+        let plan = test_plan();
+        let ledger = test_ledger(&plan);
+        let projected = build(&ledger, &plan).expect("build projection");
+        assert_eq!(
+            projected.summary.execution_constraints.fill_model,
+            PortfolioFillModel::NextBarOpen
+        );
+        assert_eq!(
+            projected
+                .summary
+                .execution_constraints
+                .configured_latency_bars,
+            0
+        );
+        assert!(
+            !projected
+                .summary
+                .execution_constraints
+                .passive_limit_supported
+        );
+
+        let mut legacy_json = serde_json::to_value(&projected.summary).expect("serialize");
+        legacy_json
+            .as_object_mut()
+            .expect("object")
+            .remove("execution_constraints");
+        let legacy: PortfolioResultSummary =
+            serde_json::from_value(legacy_json).expect("legacy summary must deserialize");
+        assert_eq!(
+            legacy.execution_constraints,
+            PortfolioExecutionConstraints::current_v1()
+        );
+    }
+
+    #[test]
+    fn projection_rejects_plan_violating_shared_capital_constraints() {
+        let mut plan = test_plan();
+        let ledger = test_ledger(&plan);
+        plan.spec.latency_ms = 500;
+        assert!(matches!(
+            build(&ledger, &plan),
+            Err(LabError::DataCorrupt(msg)) if msg.contains("zero configured latency")
+        ));
+    }
 }

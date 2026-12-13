@@ -152,6 +152,21 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0030_automation_active_window",
         include_str!("migrations/0030_automation_active_window.sql"),
     ),
+    (
+        31,
+        "0031_fill_receipt_order",
+        include_str!("migrations/0031_fill_receipt_order.sql"),
+    ),
+    (
+        32,
+        "0032_strategy_adoption_approvals",
+        include_str!("migrations/0032_strategy_adoption_approvals.sql"),
+    ),
+    (
+        33,
+        "0033_strategy_capital_allocations",
+        include_str!("migrations/0033_strategy_capital_allocations.sql"),
+    ),
 ];
 
 pub(super) fn apply(connection: &mut Connection) -> Result<(), LabError> {

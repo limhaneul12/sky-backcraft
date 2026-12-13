@@ -543,6 +543,7 @@ async fn seed_test_session_with_relaxed_risk(
         risk,
         active_from: None,
         active_until: None,
+        approval_id: None,
     };
     let start_for_store = start_write.clone();
     let frozen_policy = policy.snapshot;

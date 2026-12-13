@@ -204,14 +204,37 @@ async fn approve_authorization_with_redirect(
     state_param: &str,
     permissions: OAuthPermissions,
 ) -> TestResult<String> {
+    approve_authorization_with_optional_scope(
+        state,
+        client_id,
+        redirect_uri,
+        state_param,
+        Some(permissions),
+    )
+    .await
+}
+
+async fn approve_authorization_with_optional_scope(
+    state: &OAuthState,
+    client_id: &str,
+    redirect_uri: &str,
+    state_param: &str,
+    permissions: Option<OAuthPermissions>,
+) -> TestResult<String> {
+    let query = permissions.map_or_else(
+        || authorization_query_without_scope(client_id, redirect_uri, state_param),
+        |permissions| {
+            authorization_query_with_redirect(
+                client_id,
+                redirect_uri,
+                state_param,
+                encoded_scope(permissions),
+            )
+        },
+    );
     let consent = authorize(
         axum::extract::State(state.clone()),
-        axum::extract::RawQuery(Some(authorization_query_with_redirect(
-            client_id,
-            redirect_uri,
-            state_param,
-            encoded_scope(permissions),
-        ))),
+        axum::extract::RawQuery(Some(query)),
     )
     .await;
     assert_eq!(consent.status(), axum::http::StatusCode::OK);
@@ -764,15 +787,26 @@ fn operator_registered_clients_are_pinned_under_dynamic_registration_pressure() 
 async fn production_full_consent_discloses_all_capabilities_for_supported_requests() -> TestResult {
     let state = full_trading_state()?;
     add_test_client(&state, "full-consent-client");
-    for (state_param, requested_scope) in [
-        ("full-consent-omitted", None),
+    for (state_param, requested_scope, expected) in [
         (
-            "full-consent-research",
-            Some(encoded_scope(OAuthPermissions::Research)),
+            "full-consent-omitted",
+            None,
+            OAuthPermissions::TradingControl,
+        ),
+        (
+            "full-consent-control",
+            Some(encoded_scope(OAuthPermissions::TradingControl)),
+            OAuthPermissions::TradingControl,
         ),
         (
             "full-consent-read",
             Some(encoded_scope(OAuthPermissions::TradingRead)),
+            OAuthPermissions::TradingRead,
+        ),
+        (
+            "full-consent-research",
+            Some(encoded_scope(OAuthPermissions::Research)),
+            OAuthPermissions::Research,
         ),
     ] {
         let query = requested_scope.map_or_else(
@@ -793,21 +827,21 @@ async fn production_full_consent_discloses_all_capabilities_for_supported_reques
         .await;
         assert_eq!(response.status(), axum::http::StatusCode::OK);
         let consent = response_text(response).await?;
-        assert!(consent.contains(OAuthPermissions::TradingControl.scope()));
-        assert!(
-            consent.contains(
-                OAuthConsentPolicy::FullTradingOnOwnerApproval
-                    .consent_description(OAuthPermissions::TradingControl, false)
-            )
-        );
-        assert!(consent.contains("관리형 실주문 전송 제어가 없어"));
+        assert!(consent.contains(&format!("승인 후 부여될 권한: {}", expected.scope())));
+        assert!(consent.contains(
+            OAuthConsentPolicy::FullTradingOnOwnerApproval.consent_description(expected, false)
+        ));
         assert!(!consent.contains("전송 스위치가 ON됩니다"));
-        assert!(
-            consent.contains(
-                OAuthConsentPolicy::FullTradingOnOwnerApproval
-                    .consent_button_label(OAuthPermissions::TradingControl, false)
-            )
-        );
+        assert!(consent.contains(
+            OAuthConsentPolicy::FullTradingOnOwnerApproval.consent_button_label(expected, false)
+        ));
+        if expected == OAuthPermissions::TradingControl {
+            assert!(consent.contains("관리형 실주문 전송 제어가 없어"));
+        } else {
+            assert!(!consent.contains("trading:control"));
+            assert!(!consent.contains("실거래 권한"));
+            assert!(consent.contains(">승인</button>"));
+        }
 
         let grants = state
             .inner
@@ -818,11 +852,37 @@ async fn production_full_consent_discloses_all_capabilities_for_supported_reques
             .pending
             .values()
             .find(|pending| pending.state == state_param)
-            .ok_or_else(|| test_error("full-scope consent waits for owner approval"))?;
-        assert_eq!(pending.permissions, OAuthPermissions::TradingControl);
+            .ok_or_else(|| test_error("consent flow waits for owner approval"))?;
+        assert_eq!(pending.permissions, expected);
         assert!(grants.codes.is_empty());
         assert!(grants.tokens.is_empty());
         assert!(grants.refresh_tokens.is_empty());
+    }
+
+    for (index, invalid_scope) in [
+        "",
+        "trading%3Aread",
+        "trading%3Acontrol",
+        "mcp%20trading%3Acontrol",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rejected = authorize(
+            axum::extract::State(state.clone()),
+            axum::extract::RawQuery(Some(authorization_query_with_redirect(
+                "full-consent-client",
+                REDIRECT_URI,
+                &format!("full-consent-invalid-{index}"),
+                invalid_scope,
+            ))),
+        )
+        .await;
+        assert_eq!(rejected.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response_string(&response_json(rejected).await?, "error")?,
+            "invalid_scope"
+        );
     }
     Ok(())
 }
@@ -839,7 +899,7 @@ async fn production_full_consent_requires_owner_and_pkce_and_refreshes_full_scop
         "full-consent-client",
         REDIRECT_URI,
         "full-consent-wrong-owner",
-        encoded_scope(OAuthPermissions::Research),
+        encoded_scope(OAuthPermissions::TradingControl),
     );
     let consent = authorize(
         axum::extract::State(state.clone()),
@@ -884,7 +944,7 @@ async fn production_full_consent_requires_owner_and_pkce_and_refreshes_full_scop
         "full-consent-client",
         REDIRECT_URI,
         "full-consent-bad-pkce",
-        OAuthPermissions::TradingRead,
+        OAuthPermissions::TradingControl,
     )
     .await?;
     {
@@ -933,7 +993,7 @@ async fn production_full_consent_requires_owner_and_pkce_and_refreshes_full_scop
         "full-consent-client",
         REDIRECT_URI,
         "full-consent-owner-approved",
-        OAuthPermissions::TradingRead,
+        OAuthPermissions::TradingControl,
     )
     .await?;
     let issued = token(
@@ -1018,7 +1078,7 @@ async fn managed_oauth_consent_opens_shared_mock_gate_without_orders_or_sessions
         axum::extract::RawQuery(Some(authorization_query(
             "managed-consent-client",
             "managed-consent-disclosure",
-            encoded_scope(OAuthPermissions::Research),
+            encoded_scope(OAuthPermissions::TradingControl),
         ))),
     )
     .await;
@@ -1035,7 +1095,7 @@ async fn managed_oauth_consent_opens_shared_mock_gate_without_orders_or_sessions
         axum::extract::RawQuery(Some(authorization_query(
             "unknown-managed-client",
             "unknown-before-enable",
-            encoded_scope(OAuthPermissions::Research),
+            encoded_scope(OAuthPermissions::TradingControl),
         ))),
     )
     .await;
@@ -1047,7 +1107,7 @@ async fn managed_oauth_consent_opens_shared_mock_gate_without_orders_or_sessions
         axum::extract::RawQuery(Some(authorization_query(
             "managed-consent-client",
             "wrong-owner-before-enable",
-            encoded_scope(OAuthPermissions::Research),
+            encoded_scope(OAuthPermissions::TradingControl),
         ))),
     )
     .await;
@@ -1080,7 +1140,7 @@ async fn managed_oauth_consent_opens_shared_mock_gate_without_orders_or_sessions
         "managed-consent-client",
         REDIRECT_URI,
         "bad-pkce-before-enable",
-        OAuthPermissions::Research,
+        OAuthPermissions::TradingControl,
     )
     .await?;
     let wrong_verifier = format!("{}A", &PKCE_VERIFIER[..PKCE_VERIFIER.len() - 1]);
@@ -1105,7 +1165,7 @@ async fn managed_oauth_consent_opens_shared_mock_gate_without_orders_or_sessions
         "managed-consent-client",
         REDIRECT_URI,
         "managed-owner-approved",
-        OAuthPermissions::Research,
+        OAuthPermissions::TradingControl,
     )
     .await?;
     let request_id =
@@ -1160,7 +1220,7 @@ async fn managed_oauth_consent_opens_shared_mock_gate_without_orders_or_sessions
         "managed-consent-client",
         REDIRECT_URI,
         "managed-consent-already-on",
-        OAuthPermissions::Research,
+        OAuthPermissions::TradingControl,
     )
     .await?;
     let already_on_request_id = consent_live_order_request_id(
@@ -1257,7 +1317,7 @@ async fn managed_oauth_consent_opens_shared_mock_gate_without_orders_or_sessions
         "managed-consent-client",
         REDIRECT_URI,
         "fresh-consent-after-disable",
-        OAuthPermissions::TradingRead,
+        OAuthPermissions::TradingControl,
     )
     .await?;
     let fresh_request_id =
@@ -1312,11 +1372,12 @@ async fn managed_oauth_consent_opens_shared_mock_gate_without_orders_or_sessions
         .bind_managed_live_order_control(restarted_control)
         .map_err(test_error)?;
     add_test_client(&restarted_state, "managed-consent-client");
-    let restarted_code = approve_authorization(
+    let restarted_code = approve_authorization_with_optional_scope(
         &restarted_state,
         "managed-consent-client",
+        REDIRECT_URI,
         "fresh-consent-after-restart",
-        OAuthPermissions::Research,
+        None,
     )
     .await?;
     let restarted_token = token(
@@ -1374,7 +1435,7 @@ async fn managed_consent_gate_failure_withholds_tokens_without_retry() -> TestRe
         "managed-failed-enable-client",
         REDIRECT_URI,
         "managed-enable-denied",
-        OAuthPermissions::Research,
+        OAuthPermissions::TradingControl,
     )
     .await?;
     let request_id =
@@ -1829,7 +1890,7 @@ async fn persistent_refresh_grant_survives_database_owner_restart_without_reopen
         CHATGPT_CLIENT_ID,
         CHATGPT_CALLBACK,
         "restart-refresh-consent",
-        OAuthPermissions::Research,
+        OAuthPermissions::TradingControl,
     )
     .await?;
     let issued_resp = token(
@@ -2186,6 +2247,442 @@ async fn oauth_list_and_immediate_revoke_purges_memory_and_sqlite_grants() -> Te
     assert_eq!(snapshot_after.total_active_access_tokens, 0);
     assert_eq!(snapshot_after.total_active_refresh_tokens, 0);
     assert_eq!(snapshot_after.total_persisted_refresh_grants, 0);
+
+    drop(state);
+    owner.shutdown()?;
+    Ok(())
+}
+
+struct ManagedGateFixture<'a> {
+    state: &'a OAuthState,
+    control: &'a LiveOrderControlService,
+    gate: &'a backcraft_upbit::upbit::execution::LiveOrderSendGate,
+    exchange: &'a backcraft_upbit::upbit::UpbitExchangeService,
+}
+
+async fn live_order_gate_sequence(control: &LiveOrderControlService) -> TestResult<u64> {
+    Ok(control
+        .execute(LiveOrderControlRequest {
+            action: LiveOrderControlAction::Status,
+            request_id: None,
+            expected_sequence: None,
+            expected_epoch: None,
+            confirmation: None,
+        })
+        .await?
+        .sequence)
+}
+
+async fn assert_non_control_consent_and_issue(
+    fixture: &ManagedGateFixture<'_>,
+    client_id: &str,
+    state_prefix: &str,
+    expected: OAuthPermissions,
+    expected_gate_enabled: bool,
+) -> TestResult<(String, u64)> {
+    assert!(!expected.can_control_trading());
+    let sequence_before = live_order_gate_sequence(fixture.control).await?;
+    assert_eq!(fixture.gate.is_enabled(), expected_gate_enabled);
+    assert_eq!(
+        fixture.exchange.live_trading_enabled(),
+        expected_gate_enabled
+    );
+
+    let consent = authorize(
+        axum::extract::State(fixture.state.clone()),
+        axum::extract::RawQuery(Some(authorization_query(
+            client_id,
+            &format!("{state_prefix}-consent"),
+            encoded_scope(expected),
+        ))),
+    )
+    .await;
+    assert_eq!(consent.status(), axum::http::StatusCode::OK);
+    let consent_html = response_text(consent).await?;
+    assert!(consent_html.contains(&format!("승인 후 부여될 권한: {}", expected.scope())));
+    assert!(consent_html.contains(expected.description()));
+    assert!(consent_html.contains(">승인</button>"));
+    assert!(!consent_html.contains("trading:control"));
+    assert!(!consent_html.contains("실거래 권한"));
+    assert!(!consent_html.contains("전송 스위치가 ON됩니다"));
+
+    let code = approve_authorization(
+        fixture.state,
+        client_id,
+        &format!("{state_prefix}-approve"),
+        expected,
+    )
+    .await?;
+    let request_id = consent_live_order_request_id(client_id, &code, &fixture.state.inner.resource);
+    let issued = token(
+        axum::extract::State(fixture.state.clone()),
+        RawForm(axum::body::Bytes::from(authorization_code_form(
+            &code, client_id,
+        ))),
+    )
+    .await;
+    assert_eq!(issued.status(), axum::http::StatusCode::OK);
+    let issued = response_json(issued).await?;
+    assert_eq!(response_string(&issued, "scope")?, expected.scope());
+    let issued_permissions = fixture
+        .state
+        .permissions_for_headers(&bearer_headers(response_string(&issued, "access_token")?)?)
+        .ok_or_else(|| test_error("issued access token is valid"))?;
+    assert_eq!(issued_permissions, expected);
+    assert_eq!(
+        issued_permissions.can_read_trading(),
+        expected.can_read_trading()
+    );
+    assert!(!issued_permissions.can_control_trading());
+    assert_eq!(fixture.gate.is_enabled(), expected_gate_enabled);
+    assert_eq!(
+        fixture.exchange.live_trading_enabled(),
+        expected_gate_enabled
+    );
+    assert_eq!(
+        live_order_gate_sequence(fixture.control).await?,
+        sequence_before
+    );
+    assert!(
+        fixture
+            .control
+            .execute(LiveOrderControlRequest {
+                action: LiveOrderControlAction::Request,
+                request_id: Some(request_id),
+                expected_sequence: None,
+                expected_epoch: None,
+                confirmation: None,
+            })
+            .await
+            .is_err(),
+        "non-control OAuth exchange must not create any live-order control receipt"
+    );
+
+    Ok((
+        response_string(&issued, "refresh_token")?.to_owned(),
+        sequence_before,
+    ))
+}
+
+async fn assert_non_control_refresh_rotation(
+    fixture: &ManagedGateFixture<'_>,
+    client_id: &str,
+    refresh_token: &str,
+    expected: OAuthPermissions,
+    expected_gate_enabled: bool,
+    sequence_before: u64,
+) -> TestResult<String> {
+    let escalation_attempt = token(
+        axum::extract::State(fixture.state.clone()),
+        RawForm(axum::body::Bytes::from(refresh_form(
+            refresh_token,
+            client_id,
+            Some(encoded_scope(OAuthPermissions::TradingControl)),
+        ))),
+    )
+    .await;
+    assert_eq!(
+        escalation_attempt.status(),
+        axum::http::StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        response_string(&response_json(escalation_attempt).await?, "error")?,
+        "invalid_scope"
+    );
+
+    let mut current_refresh = refresh_token.to_owned();
+    for requested_scope in [None, Some(encoded_scope(expected))] {
+        let rotated = token(
+            axum::extract::State(fixture.state.clone()),
+            RawForm(axum::body::Bytes::from(refresh_form(
+                &current_refresh,
+                client_id,
+                requested_scope,
+            ))),
+        )
+        .await;
+        assert_eq!(rotated.status(), axum::http::StatusCode::OK);
+        let rotated = response_json(rotated).await?;
+        assert_eq!(response_string(&rotated, "scope")?, expected.scope());
+        let permissions = fixture
+            .state
+            .permissions_for_headers(&bearer_headers(response_string(&rotated, "access_token")?)?)
+            .ok_or_else(|| test_error("refreshed access token is valid"))?;
+        assert_eq!(permissions, expected);
+        assert_eq!(permissions.can_read_trading(), expected.can_read_trading());
+        assert!(!permissions.can_control_trading());
+        assert_eq!(fixture.gate.is_enabled(), expected_gate_enabled);
+        assert_eq!(
+            fixture.exchange.live_trading_enabled(),
+            expected_gate_enabled
+        );
+        assert_eq!(
+            live_order_gate_sequence(fixture.control).await?,
+            sequence_before
+        );
+        current_refresh = response_string(&rotated, "refresh_token")?.to_owned();
+    }
+
+    Ok(current_refresh)
+}
+
+async fn assert_non_control_grant_leaves_live_gate_unchanged(
+    fixture: &ManagedGateFixture<'_>,
+    client_id: &str,
+    state_prefix: &str,
+    expected: OAuthPermissions,
+    expected_gate_enabled: bool,
+) -> TestResult<String> {
+    let (refresh_token, sequence_before) = assert_non_control_consent_and_issue(
+        fixture,
+        client_id,
+        state_prefix,
+        expected,
+        expected_gate_enabled,
+    )
+    .await?;
+    assert_non_control_refresh_rotation(
+        fixture,
+        client_id,
+        &refresh_token,
+        expected,
+        expected_gate_enabled,
+        sequence_before,
+    )
+    .await
+}
+
+fn debrief_client_registry() -> OAuthClientRegistryConfig {
+    OAuthClientRegistryConfig {
+        issuer: PUBLIC_URL.into(),
+        clients: vec![OAuthClientConfig {
+            client_id: "debrief-agent".into(),
+            redirect_uris: vec![REDIRECT_URI.into()],
+            client_name: "Debrief Agent".into(),
+        }],
+    }
+}
+
+async fn assert_post_restart_read_only_refresh_keeps_gate_off(
+    root_path: std::path::PathBuf,
+    persisted_read_refresh: &str,
+) -> TestResult {
+    use backcraft_storage::storage::owner::DatabaseOwner;
+    use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
+
+    let restarted_owner = DatabaseOwner::open_with_live_order_control(root_path, true)?;
+    let (restarted_exchange, restarted_controllers) =
+        backcraft_upbit::upbit::UpbitExchangeService::new_mock_with_policy_and_send_gate(
+            LiveExecutionPolicy::OperatorEnabled,
+        );
+    let restarted_gate = restarted_exchange
+        .live_order_send_gate()
+        .ok_or("no send gate")?;
+    let restarted_control = LiveOrderControlService::for_tests(
+        restarted_owner.handle(),
+        restarted_exchange.live_execution_policy(),
+        restarted_controllers.send(),
+        restarted_exchange.exchange_read_mode(),
+    );
+    let restarted_state = full_trading_state()?
+        .with_pre_registered_clients(debrief_client_registry())
+        .map_err(test_error)?
+        .with_persistent_clients(restarted_owner.handle())
+        .await?;
+    restarted_state
+        .bind_managed_live_order_control(restarted_control.clone())
+        .map_err(test_error)?;
+    let seq_after_restart = live_order_gate_sequence(&restarted_control).await?;
+    assert!(!restarted_gate.is_enabled());
+
+    let fixture = ManagedGateFixture {
+        state: &restarted_state,
+        control: &restarted_control,
+        gate: &restarted_gate,
+        exchange: &restarted_exchange,
+    };
+    let _rotated = assert_non_control_refresh_rotation(
+        &fixture,
+        "debrief-agent",
+        persisted_read_refresh,
+        OAuthPermissions::TradingRead,
+        false,
+        seq_after_restart,
+    )
+    .await?;
+
+    drop(restarted_state);
+    restarted_owner.shutdown()?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn full_trading_policy_read_only_and_research_never_escalate_or_mutate_live_gate()
+-> TestResult {
+    use backcraft_storage::storage::owner::DatabaseOwner;
+    use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
+
+    let root = OAuthTempRoot::new()?;
+    let owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
+    let (exchange, exchange_controllers) =
+        backcraft_upbit::upbit::UpbitExchangeService::new_mock_with_policy_and_send_gate(
+            LiveExecutionPolicy::OperatorEnabled,
+        );
+    let gate = exchange.live_order_send_gate().ok_or("no send gate")?;
+    let control = LiveOrderControlService::for_tests(
+        owner.handle(),
+        exchange.live_execution_policy(),
+        exchange_controllers.send(),
+        exchange.exchange_read_mode(),
+    );
+    let state = full_trading_state()?
+        .with_pre_registered_clients(debrief_client_registry())
+        .map_err(test_error)?
+        .with_persistent_clients(owner.handle())
+        .await?;
+    state
+        .bind_managed_live_order_control(control.clone())
+        .map_err(test_error)?;
+    let fixture = ManagedGateFixture {
+        state: &state,
+        control: &control,
+        gate: &gate,
+        exchange: &exchange,
+    };
+
+    // Gate OFF stays OFF for both trading:read and mcp-only grants across issue and refresh.
+    let persisted_read_refresh = assert_non_control_grant_leaves_live_gate_unchanged(
+        &fixture,
+        "debrief-agent",
+        "gate-off-read",
+        OAuthPermissions::TradingRead,
+        false,
+    )
+    .await?;
+    let _research_refresh = assert_non_control_grant_leaves_live_gate_unchanged(
+        &fixture,
+        "debrief-agent",
+        "gate-off-research",
+        OAuthPermissions::Research,
+        false,
+    )
+    .await?;
+
+    // Full trading:control owner approval still enables the shared send gate.
+    let control_code = approve_authorization(
+        &state,
+        "debrief-agent",
+        "full-control-enable",
+        OAuthPermissions::TradingControl,
+    )
+    .await?;
+    let control_issued = token(
+        axum::extract::State(state.clone()),
+        RawForm(axum::body::Bytes::from(authorization_code_form(
+            &control_code,
+            "debrief-agent",
+        ))),
+    )
+    .await;
+    assert_eq!(control_issued.status(), axum::http::StatusCode::OK);
+    let control_issued = response_json(control_issued).await?;
+    assert_eq!(
+        response_string(&control_issued, "scope")?,
+        OAuthPermissions::TradingControl.scope()
+    );
+    assert!(gate.is_enabled());
+    assert!(exchange.live_trading_enabled());
+
+    // Gate ON stays ON and sequence stays unchanged for trading:read and mcp-only grants.
+    let _read_while_on = assert_non_control_grant_leaves_live_gate_unchanged(
+        &fixture,
+        "debrief-agent",
+        "gate-on-read",
+        OAuthPermissions::TradingRead,
+        true,
+    )
+    .await?;
+    let _research_while_on = assert_non_control_grant_leaves_live_gate_unchanged(
+        &fixture,
+        "debrief-agent",
+        "gate-on-research",
+        OAuthPermissions::Research,
+        true,
+    )
+    .await?;
+
+    drop(state);
+    owner.shutdown()?;
+
+    assert_post_restart_read_only_refresh_keeps_gate_off(root.0.clone(), &persisted_read_refresh)
+        .await
+}
+
+#[tokio::test]
+async fn full_trading_policy_non_control_grants_succeed_when_live_execution_policy_is_disabled()
+-> TestResult {
+    use backcraft_storage::storage::owner::DatabaseOwner;
+    use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
+
+    let root = OAuthTempRoot::new()?;
+    let owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
+    let (exchange, exchange_controllers) =
+        backcraft_upbit::upbit::UpbitExchangeService::new_mock_with_policy_and_send_gate(
+            LiveExecutionPolicy::Disabled,
+        );
+    let gate = exchange.live_order_send_gate().ok_or("no send gate")?;
+    let control = LiveOrderControlService::for_tests(
+        owner.handle(),
+        exchange.live_execution_policy(),
+        exchange_controllers.send(),
+        exchange.exchange_read_mode(),
+    );
+    let state = full_trading_state()?;
+    state
+        .bind_managed_live_order_control(control.clone())
+        .map_err(test_error)?;
+    add_test_client(&state, "read-only-disabled-policy");
+    let fixture = ManagedGateFixture {
+        state: &state,
+        control: &control,
+        gate: &gate,
+        exchange: &exchange,
+    };
+
+    for (label, expected) in [
+        ("disabled-policy-read", OAuthPermissions::TradingRead),
+        ("disabled-policy-research", OAuthPermissions::Research),
+    ] {
+        let _refresh = assert_non_control_grant_leaves_live_gate_unchanged(
+            &fixture,
+            "read-only-disabled-policy",
+            label,
+            expected,
+            false,
+        )
+        .await?;
+    }
+
+    // Omitted scope under FullTradingOnOwnerApproval still defaults to TradingControl and
+    // fails closed when the managed live-order gate rejects enablement.
+    let omitted_code = approve_authorization_with_optional_scope(
+        &state,
+        "read-only-disabled-policy",
+        REDIRECT_URI,
+        "disabled-policy-omitted-control",
+        None,
+    )
+    .await?;
+    let denied = token(
+        axum::extract::State(state.clone()),
+        RawForm(axum::body::Bytes::from(authorization_code_form(
+            &omitted_code,
+            "read-only-disabled-policy",
+        ))),
+    )
+    .await;
+    assert_eq!(denied.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+    assert!(!gate.is_enabled());
 
     drop(state);
     owner.shutdown()?;

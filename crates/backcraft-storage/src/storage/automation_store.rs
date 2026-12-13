@@ -29,14 +29,19 @@ use backcraft_engine::automation::{
 use backcraft_upbit::upbit::client::UpbitOrderChance;
 use backcraft_upbit::upbit::client::{UpbitAccountBalance, UpbitOrderDetail};
 use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 mod account_flow;
+pub(crate) mod adoption_approval;
+pub(crate) mod capital_allocation;
+#[cfg(test)]
+mod capital_allocation_tests;
 mod day_baseline;
 mod debrief_equity;
 mod debrief_receipts;
+mod protection;
 
 use day_baseline::{
     AutomaticMockDayBaseline, account_day_baseline_exists, account_day_baseline_if_trustworthy,
@@ -405,6 +410,7 @@ impl Store {
                 risk,
                 active_from,
                 active_until,
+                approval_id,
             } => self.automation_start(
                 request_id,
                 action,
@@ -415,6 +421,7 @@ impl Store {
                 *mode,
                 risk,
                 (*active_from, *active_until),
+                approval_id.as_ref(),
                 frozen_policy,
                 account_identity,
                 now,
@@ -516,23 +523,13 @@ impl Store {
         mode: AutomationSessionMode,
         risk: &backcraft_contracts::AutomationRiskPolicy,
         (active_from, active_until): (Option<UtcTimestamp>, Option<UtcTimestamp>),
+        approval_id: Option<&backcraft_contracts::AutomationApprovalId>,
         frozen_policy: Option<FrozenPolicyRevision>,
         account_identity: Option<&str>,
         now: UtcTimestamp,
         live_execution_policy: LiveExecutionPolicy,
     ) -> Result<AutomationSessionCommandResponse, LabError> {
         risk.validate_for_mode(mode)?;
-        backcraft_contracts::validate_active_window(
-            active_from,
-            active_until,
-            risk.hard_stop_loss_bps,
-            now,
-        )?;
-        if !matches!(market.code().as_str(), "KRW-BTC" | "KRW-ETH" | "KRW-XRP") {
-            return Err(LabError::InvalidConfig(
-                "automation currently supports KRW-BTC, KRW-ETH, and KRW-XRP".into(),
-            ));
-        }
         let frozen_policy = frozen_policy.ok_or_else(|| {
             LabError::InvalidConfig("automation start requires the exact frozen policy".into())
         })?;
@@ -548,6 +545,40 @@ impl Store {
             )
         })?;
         validate_account_identity(mode, account_identity)?;
+        let verified_approval = match adoption_approval::verify_start_approval(
+            &self.connection,
+            adoption_approval::StartApprovalCheckInput {
+                request_id,
+                account_identity,
+                mode,
+                approval_id,
+                policy_ref,
+                frozen_policy: &frozen_policy,
+                market,
+                decision_interval,
+                risk,
+                active_from,
+                active_until,
+                now,
+            },
+        ) {
+            Ok(approval) => approval,
+            Err(refusal) => {
+                adoption_approval::persist_refusal_audit(&mut self.connection, &refusal, now)?;
+                return Err(refusal.error);
+            }
+        };
+        backcraft_contracts::validate_active_window(
+            active_from,
+            active_until,
+            risk.hard_stop_loss_bps,
+            now,
+        )?;
+        if !matches!(market.code().as_str(), "KRW-BTC" | "KRW-ETH" | "KRW-XRP") {
+            return Err(LabError::InvalidConfig(
+                "automation currently supports KRW-BTC, KRW-ETH, and KRW-XRP".into(),
+            ));
+        }
         let risk_json = serde_json::to_string(risk).map_err(json_error)?;
         let policy_ref_json = serde_json::to_string(policy_ref).map_err(json_error)?;
         let frozen_policy_json = serde_json::to_string(&frozen_policy).map_err(json_error)?;
@@ -676,6 +707,35 @@ impl Store {
             .map_err(sql_error)?;
         if active_from.is_some() || active_until.is_some() {
             upsert_window(&transaction, &session_id, active_from, active_until)?;
+        }
+        if let Some(approval) = verified_approval.as_ref() {
+            adoption_approval::bind_session_approval_in_tx(
+                &transaction,
+                &session_id,
+                approval,
+                "START",
+                request_id,
+                now,
+            )?;
+            adoption_approval::record_audit_event_in_tx(
+                &transaction,
+                adoption_approval::AuditEventInsert {
+                    event_kind:
+                        backcraft_contracts::AutomationAdoptionAuditKind::SessionApprovalBound,
+                    account_identity: Some(account_identity),
+                    mode: Some(mode),
+                    session_id: Some(&session_id),
+                    approval_id: Some(&approval.approval_id),
+                    request_id: Some(request_id),
+                    reason_code: "SESSION_APPROVAL_BOUND",
+                    reason_detail: &format!(
+                        "started session {} bound to approval {} (digest={})",
+                        session_id, approval.approval_id, approval.approval_digest
+                    ),
+                    mismatches: &[],
+                    observed_at_utc: now,
+                },
+            )?;
         }
         let event_kind = if state == AutomationSessionState::BlockedApproval {
             AutomationEventKind::RecoveryBlocked
@@ -827,6 +887,21 @@ impl Store {
             return Ok(response);
         }
 
+        if action == AutomationAction::Resume
+            && let Err(refusal) = adoption_approval::verify_bound_session_approval(
+                &transaction,
+                session_id,
+                request_id,
+                backcraft_contracts::AutomationAdoptionAuditKind::ResumeRefused,
+                None,
+                now,
+            )
+        {
+            drop(transaction);
+            adoption_approval::persist_refusal_audit(&mut self.connection, &refusal, now)?;
+            return Err(refusal.error);
+        }
+
         let next_sequence = view.sequence.checked_add(1).ok_or_else(|| {
             LabError::ResourceLimit("automation session sequence exhausted".into())
         })?;
@@ -935,6 +1010,18 @@ impl Store {
             return Err(LabError::Conflict(format!(
                 "cannot set the window of stopped automation session {session_id}"
             )));
+        }
+        if let Err(refusal) = adoption_approval::verify_bound_session_approval(
+            &transaction,
+            session_id,
+            request_id,
+            backcraft_contracts::AutomationAdoptionAuditKind::SetWindowRefused,
+            Some((active_from, active_until)),
+            now,
+        ) {
+            drop(transaction);
+            adoption_approval::persist_refusal_audit(&mut self.connection, &refusal, now)?;
+            return Err(refusal.error);
         }
         let next_sequence = view.sequence.checked_add(1).ok_or_else(|| {
             LabError::ResourceLimit("automation session sequence exhausted".into())
@@ -2292,6 +2379,7 @@ impl Store {
 
     /// # Errors
     /// Propagates SQLite and stored-row decoding failures.
+    #[allow(clippy::too_many_lines)] // One exhaustive dispatch over every AutomationSessionQuery action.
     pub fn automation_query_with_policy(
         &mut self,
         query: AutomationSessionQuery,
@@ -2349,8 +2437,105 @@ impl Store {
                 session_id,
                 intent_id,
             } => serde_json::to_value(self.automation_review_detail(&session_id, &intent_id)?)?,
+            AutomationSessionQuery::PeriodReview {
+                session_id,
+                kst_date,
+                period_start_utc,
+                period_end_utc,
+                ledger_version,
+                offset,
+                limit,
+            } => serde_json::to_value(self.automation_review_period(
+                &session_id,
+                kst_date.as_deref(),
+                period_start_utc,
+                period_end_utc,
+                ledger_version.as_ref(),
+                offset,
+                limit,
+            )?)?,
+            AutomationSessionQuery::ApprovalCheck {
+                session_id,
+                approval_id,
+            } => serde_json::to_value(self.automation_approval_check(
+                &session_id,
+                approval_id.as_ref(),
+                now,
+            )?)?,
+            AutomationSessionQuery::ApprovalGet { approval_id } => serde_json::to_value(
+                self.automation_get_approval(&approval_id)?.ok_or_else(|| {
+                    LabError::InvalidConfig(format!(
+                        "unknown strategy adoption approval: {approval_id}"
+                    ))
+                })?,
+            )?,
+            AutomationSessionQuery::Approvals {
+                account_identity,
+                mode,
+                offset,
+                limit,
+            } => serde_json::to_value(self.automation_list_approvals(
+                account_identity.as_deref(),
+                mode,
+                offset,
+                limit,
+            )?)?,
+            AutomationSessionQuery::AdoptionPolicy {
+                account_identity,
+                mode,
+            } => serde_json::to_value(self.automation_adoption_policy(&account_identity, mode)?)?,
+            AutomationSessionQuery::AdoptionAudit {
+                account_identity,
+                session_id,
+                offset,
+                limit,
+            } => serde_json::to_value(self.automation_list_adoption_audit(
+                account_identity.as_deref(),
+                session_id.as_ref(),
+                offset,
+                limit,
+            )?)?,
+            AutomationSessionQuery::AccountCapitalCap {
+                account_identity,
+                mode,
+            } => serde_json::to_value(self.automation_account_capital_summary(
+                &account_identity,
+                mode,
+                now,
+            )?)?,
+            AutomationSessionQuery::SessionCapital { session_id } => {
+                serde_json::to_value(self.automation_session_capital_status(&session_id, now)?)?
+            }
+            AutomationSessionQuery::CapitalAllocations {
+                account_identity,
+                mode,
+                include_recalled,
+                offset,
+                limit,
+            } => serde_json::to_value(self.automation_list_capital_allocations(
+                account_identity.as_deref(),
+                mode,
+                include_recalled,
+                offset,
+                limit,
+            )?)?,
+            AutomationSessionQuery::CapitalEvents {
+                account_identity,
+                allocation_id,
+                session_id,
+                offset,
+                limit,
+            } => serde_json::to_value(self.automation_list_capital_events(
+                account_identity.as_deref(),
+                allocation_id.as_ref(),
+                session_id.as_ref(),
+                offset,
+                limit,
+            )?)?,
             AutomationSessionQuery::Performance { .. }
+            | AutomationSessionQuery::TradeEpisodes { .. }
             | AutomationSessionQuery::Dashboard { .. }
+            | AutomationSessionQuery::DailySettlement { .. }
             | AutomationSessionQuery::ExportManifest { .. }
             | AutomationSessionQuery::ExportRead { .. } => {
                 return Err(LabError::Internal(
@@ -2666,16 +2851,21 @@ impl Store {
             .checked_add(cash_locked_krw)
             .ok_or_else(|| LabError::DataCorrupt("KRW balance total overflow".into()))?;
         // Admission funds a bid from exactly this amount; see
-        // `load_account_reservation_facts`.
+        // `load_account_reservation_facts` and `capital_allocation`.
         let (reserved_quote_krw, _, _) = reservation_totals_for_admission(
             &self.connection,
             &account_identity,
             market.base.code(),
         )?;
-        let unreserved_krw = cash_free_krw
-            .checked_sub(reserved_quote_krw)
-            .ok_or_else(|| LabError::DataCorrupt("unreserved KRW overflow".into()))?
-            .max(Decimal::ZERO);
+        let unreserved_krw = capital_allocation::effective_session_unreserved_quote_in_tx(
+            &self.connection,
+            &account_identity,
+            mode,
+            session_id,
+            cash_free_krw,
+            reserved_quote_krw,
+            now,
+        )?;
         let accounting = if actual_qty > Decimal::ZERO {
             let price_basis_krw = episode.price_basis_krw;
             if price_basis_krw <= Decimal::ZERO {
@@ -3568,7 +3758,10 @@ impl Store {
         live_execution_policy: LiveExecutionPolicy,
     ) -> Result<AutomationOrderView, LabError> {
         admission.request.validate()?;
-        let transaction = self.connection.transaction().map_err(sql_error)?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql_error)?;
         let session_row = load_automation_admission_session(&transaction, &admission.session_id)?;
         let request_digest = ContentHash::of_value(&(
             &admission.request,
@@ -3621,7 +3814,27 @@ impl Store {
             now,
             live_execution_policy,
         )?;
-        validate_shared_order_risk(&admission, &context, &terms, &reservations, &projection)?;
+        if let Err(refusal) = adoption_approval::check_order_admission_approval(
+            &transaction,
+            &admission.session_id,
+            &context.account_identity,
+            context.mode,
+            terms.side,
+            reservations.risk_reducing,
+            now,
+        ) {
+            drop(transaction);
+            adoption_approval::persist_refusal_audit(&mut self.connection, &refusal, now)?;
+            return Err(refusal.error);
+        }
+        validate_shared_order_risk(
+            &transaction,
+            &admission,
+            &context,
+            &terms,
+            &reservations,
+            &projection,
+        )?;
         persist_order_reservation(&transaction, &admission, &context, &terms, now)?;
 
         let view = load_order_view(&transaction, &admission.request.client_identifier)?
@@ -3972,7 +4185,10 @@ impl Store {
         now: UtcTimestamp,
         live_execution_policy: LiveExecutionPolicy,
     ) -> Result<AutomationOrderDispatch, LabError> {
-        let transaction = self.connection.transaction().map_err(sql_error)?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql_error)?;
         let row = transaction
             .query_row(
                 "SELECT o.session_id,o.account_identity,o.state,o.order_request_json,o.decision_mark_krw, \
@@ -4053,6 +4269,66 @@ impl Store {
                 }
                 transaction.commit().map_err(sql_error)?;
                 return Err(LabError::BlockedEvidence(reason.into()));
+            }
+            // A reserved entry whose bound approval expired before send is
+            // released, never sent. Risk-reducing exits follow normal gates.
+            if let Some((approval_id, code, detail)) =
+                adoption_approval::bound_entry_approval_expiry_reason(
+                    &transaction,
+                    &session_id,
+                    now,
+                )?
+            {
+                if !reject_reserved_order_in_transaction(
+                    &transaction,
+                    &session_id,
+                    identifier,
+                    code,
+                    now,
+                )? {
+                    return Err(LabError::Conflict(
+                        "reserved entry changed before its approval expiry rejection".into(),
+                    ));
+                }
+                adoption_approval::record_audit_event_in_tx(
+                    &transaction,
+                    adoption_approval::AuditEventInsert {
+                        event_kind:
+                            backcraft_contracts::AutomationAdoptionAuditKind::OrderExpiredEntryBlocked,
+                        account_identity: Some(&row.1),
+                        mode: Some(mode),
+                        session_id: Some(&session_id),
+                        approval_id: Some(&approval_id),
+                        request_id: None,
+                        reason_code: code,
+                        reason_detail: &detail,
+                        mismatches: &[],
+                        observed_at_utc: now,
+                    },
+                )?;
+                transaction.commit().map_err(sql_error)?;
+                return Err(LabError::BlockedEvidence(detail));
+            }
+            // A reserved entry whose bound capital allocation was recalled or
+            // expired before send is released, never sent.
+            if let Some((code, detail)) = capital_allocation::bound_entry_allocation_block_reason(
+                &transaction,
+                &session_id,
+                now,
+            )? {
+                if !reject_reserved_order_in_transaction(
+                    &transaction,
+                    &session_id,
+                    identifier,
+                    code,
+                    now,
+                )? {
+                    return Err(LabError::Conflict(
+                        "reserved entry changed before its capital allocation rejection".into(),
+                    ));
+                }
+                transaction.commit().map_err(sql_error)?;
+                return Err(LabError::BlockedEvidence(detail));
             }
         }
         let requested_notional = parse_decimal(&row.10)?;
@@ -5512,26 +5788,7 @@ fn mode_name(mode: AutomationSessionMode) -> &'static str {
 }
 
 fn validate_account_identity(mode: AutomationSessionMode, identity: &str) -> Result<(), LabError> {
-    let valid = match mode {
-        AutomationSessionMode::Mock => identity == "mock:upbit-default",
-        AutomationSessionMode::Live => {
-            identity
-                .strip_prefix("live:upbit:")
-                .is_some_and(|fingerprint| {
-                    fingerprint.len() == 64
-                        && fingerprint
-                            .bytes()
-                            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-                })
-        }
-    };
-    if valid {
-        Ok(())
-    } else {
-        Err(LabError::InvalidConfig(
-            "automation account identity does not match the selected venue mode".into(),
-        ))
-    }
+    backcraft_contracts::validate_automation_account_identity(mode, identity)
 }
 
 fn load_automation_admission_session(
@@ -5873,13 +6130,6 @@ fn load_account_reservation_facts(
         &context.account_identity,
         &terms.expected_asset_currency,
     )?;
-    if terms.side == backcraft_contracts::AutomationSide::Bid
-        && quote_free - reserved_quote < admission.quote_reserve.get()
-    {
-        return Err(LabError::Conflict(
-            "insufficient unreserved KRW for order and upfront fee".into(),
-        ));
-    }
     if terms.side == backcraft_contracts::AutomationSide::Ask
         && base_free - reserved_base < admission.asset_reserve.get()
     {
@@ -5887,6 +6137,18 @@ fn load_account_reservation_facts(
             "insufficient unreserved base asset for order".into(),
         ));
     }
+    capital_allocation::verify_order_cash_and_inventory_in_tx(
+        transaction,
+        capital_allocation::OrderCashCheckInput {
+            admission,
+            account_identity: &context.account_identity,
+            mode: context.mode,
+            side: terms.side,
+            snapshot_quote_free: quote_free,
+            local_reserved_quote: reserved_quote,
+            now,
+        },
+    )?;
     let risk_reducing = exit_risk::is_risk_reducing_order(
         transaction,
         &context.account_identity,
@@ -5970,7 +6232,9 @@ fn load_admission_risk_projection(
     Ok(projection)
 }
 
+#[allow(clippy::too_many_lines)] // Enforces account and strategy risk limits in one ordered non-reducing risk check.
 fn validate_shared_order_risk(
+    transaction: &Transaction<'_>,
     admission: &AutomationOrderAdmission,
     context: &AutomationAdmissionContext,
     terms: &AutomationAdmissionTerms,
@@ -6071,6 +6335,19 @@ fn validate_shared_order_risk(
             "shared account asset-exposure limit exceeded".into(),
         ));
     }
+    capital_allocation::validate_capital_risk_limits_in_tx(
+        transaction,
+        capital_allocation::OrderCapitalLimitCheckInput {
+            session_id: &admission.session_id,
+            account_identity: &context.account_identity,
+            mode: context.mode,
+            risk,
+            admission,
+            used_daily_notional: used_daily.get(),
+            account_loss_used: loss_used.get(),
+            projected_account_exposure: projected_exposure,
+        },
+    )?;
     Ok(())
 }
 
@@ -7105,47 +7382,38 @@ fn latest_account_market_mark_with_time(
     Ok(observation)
 }
 
-/// One fill or release row of the account fold; the last field is when it
-/// was recorded locally.
-type EpisodeRow = (
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-);
+/// One fill or release in economic order, with its separate local receipt time.
+struct EpisodeRow {
+    side: String,
+    volume: Decimal,
+    funds: Decimal,
+    at: UtcTimestamp,
+    price: Decimal,
+    identifier: String,
+    paid: Decimal,
+    rules_raw: String,
+    decision_mark_raw: String,
+    recorded_at: UtcTimestamp,
+    fill_fee: Decimal,
+}
 
 /// A release's bound is checked against every fill recorded before it, so the
 /// fold applies it there: after those fills and before any recorded later,
-/// whatever their venue trade times. Within each span the trade-time order
-/// stays; without releases nothing moves.
-fn releases_after_fills_recorded_before_them(
-    rows: Vec<EpisodeRow>,
-) -> Result<Vec<EpisodeRow>, LabError> {
+/// whatever their venue trade times. Stable sorting retains economic order
+/// within each span and leaves per-order fee allocations unchanged.
+fn releases_after_fills_recorded_before_them(rows: &mut [EpisodeRow]) {
     let mut releases = rows
         .iter()
-        .filter(|row| row.0 == "RELEASE")
-        .map(|row| UtcTimestamp::parse_rfc3339(&row.9))
-        .collect::<Result<Vec<_>, _>>()?;
-    if releases.is_empty() {
-        return Ok(rows);
+        .filter(|row| row.side == "RELEASE")
+        .map(|row| row.recorded_at)
+        .collect::<Vec<_>>();
+    if !releases.is_empty() {
+        releases.sort_unstable();
+        rows.sort_by_key(|row| {
+            let span = releases.partition_point(|release| *release < row.recorded_at);
+            (span, row.side == "RELEASE")
+        });
     }
-    releases.sort_unstable();
-    let mut keyed = rows
-        .into_iter()
-        .map(|row| {
-            let recorded = UtcTimestamp::parse_rfc3339(&row.9)?;
-            let span = releases.partition_point(|release| *release < recorded);
-            Ok(((span, row.0 == "RELEASE"), row))
-        })
-        .collect::<Result<Vec<_>, LabError>>()?;
-    keyed.sort_by_key(|(key, _)| *key);
-    Ok(keyed.into_iter().map(|(_, row)| row).collect())
 }
 
 /// What the account's fills and releases on `market` still attribute to
@@ -7156,6 +7424,27 @@ fn account_market_strategy_quantity(
     market: &MarketId,
 ) -> Result<Decimal, LabError> {
     Ok(account_market_episode(connection, account_identity, market, Decimal::MAX)?.strategy_qty)
+}
+
+/// Group by order without disturbing the interleaving of fills and releases.
+/// The same allocation rule drives the review, daily report and CSV.
+fn allocate_episode_fees(rows: &mut [EpisodeRow]) -> Result<(), LabError> {
+    let mut groups = std::collections::BTreeMap::<String, Vec<&mut EpisodeRow>>::new();
+    for row in rows {
+        if row.side != "RELEASE" {
+            groups.entry(row.identifier.clone()).or_default().push(row);
+        }
+    }
+    for fills in groups.into_values() {
+        let paid = fills[0].paid;
+        let funds = fills.iter().map(|row| row.funds).collect::<Vec<_>>();
+        let shares =
+            backcraft_reporting::reporting::automation_review::allocate_order_fees(paid, &funds)?;
+        for (row, fee) in fills.into_iter().zip(shares) {
+            row.fill_fee = fee;
+        }
+    }
+    Ok(())
 }
 
 #[expect(
@@ -7172,39 +7461,42 @@ fn account_market_episode(
         .prepare(
             // An operator release leaves the position at its time, with no
             // proceeds, fee or price: it is not a sale. Trade and record times
-            // are whole seconds, so ties fall to the order fills were recorded
-            // in (rowid), never to the random trade UUID.
+            // are whole seconds. Use durable local receipt sequence for
+            // equal trade times, including after database maintenance.
             "SELECT f.side,f.volume,f.funds_krw,f.trade_time_utc,f.price_krw, \
-                    o.executed_volume,o.paid_fee_krw,o.rules_snapshot_json,o.decision_mark_krw, \
-                    f.trade_uuid,f.created_at_utc,f.rowid \
+                    f.client_identifier,o.paid_fee_krw,o.rules_snapshot_json,o.decision_mark_krw, \
+                    f.created_at_utc,f.receipt_sequence \
              FROM automation_fills f \
              JOIN automation_orders o USING(client_identifier) \
              WHERE o.account_identity=?1 AND f.market=?2 \
              UNION ALL \
-             SELECT 'RELEASE',quantity,'0',released_at_utc,'0','0','0','','0',request_id,\
-                    released_at_utc,0 \
+             SELECT 'RELEASE',quantity,'0',released_at_utc,'0',request_id,'0','','0',released_at_utc,0 \
              FROM automation_position_releases WHERE account_identity=?1 AND market=?2 \
-             ORDER BY 4,11,12,10",
+             ORDER BY 4,11,6",
         )
         .map_err(sql_error)?;
-    let rows = statement
-        .query_map(params![account_identity, market.code()], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, String>(6)?,
-                row.get::<_, String>(7)?,
-                row.get::<_, String>(8)?,
-                row.get::<_, String>(10)?,
-            ))
-        })
+    let mut query = statement
+        .query(params![account_identity, market.code()])
         .map_err(sql_error)?;
-    let rows = rows.collect::<Result<Vec<_>, _>>().map_err(sql_error)?;
-    let rows = releases_after_fills_recorded_before_them(rows)?;
+    let mut rows = Vec::new();
+    while let Some(row) = query.next().map_err(sql_error)? {
+        let text = |index: usize| row.get::<_, String>(index).map_err(sql_error);
+        rows.push(EpisodeRow {
+            side: text(0)?,
+            volume: parse_decimal(&text(1)?)?,
+            funds: parse_decimal(&text(2)?)?,
+            at: UtcTimestamp::parse_rfc3339(&text(3)?)?,
+            price: parse_decimal(&text(4)?)?,
+            identifier: text(5)?,
+            paid: parse_decimal(&text(6)?)?,
+            rules_raw: text(7)?,
+            decision_mark_raw: text(8)?,
+            recorded_at: UtcTimestamp::parse_rfc3339(&text(9)?)?,
+            fill_fee: Decimal::ZERO,
+        });
+    }
+    allocate_episode_fees(&mut rows)?;
+    releases_after_fills_recorded_before_them(&mut rows);
     let mut quantity = Decimal::ZERO;
     let mut cost_basis = Decimal::ZERO;
     let mut allocated_entry_fee = Decimal::ZERO;
@@ -7217,33 +7509,18 @@ fn account_market_episode(
     let mut episode_sell_fill_count = 0_u64;
     let mut last_ask_fee_rate = None;
     let mut last_fill = None;
-    for (
+    for EpisodeRow {
         side,
         volume,
         funds,
-        trade_time,
-        price_raw,
-        order_executed_raw,
-        order_fee_raw,
+        at,
+        price,
         rules_raw,
         decision_mark_raw,
-        _recorded,
-    ) in rows
+        fill_fee,
+        ..
+    } in rows
     {
-        let volume = parse_decimal(&volume)?;
-        let funds = parse_decimal(&funds)?;
-        let at = UtcTimestamp::parse_rfc3339(&trade_time)?;
-        let price = parse_decimal(&price_raw)?;
-        let order_executed = parse_decimal(&order_executed_raw)?;
-        let order_fee = parse_decimal(&order_fee_raw)?;
-        let fill_fee = if order_executed > Decimal::ZERO {
-            order_fee
-                .checked_mul(volume)
-                .ok_or_else(|| LabError::DataCorrupt("fill fee scaling overflow".into()))?
-                / order_executed
-        } else {
-            Decimal::ZERO
-        };
         cumulative_fees = cumulative_fees
             .checked_add(fill_fee)
             .ok_or_else(|| LabError::DataCorrupt("cumulative fee overflow".into()))?;
@@ -7581,6 +7858,7 @@ fn load_view_with_policy(
     } else {
         None
     };
+    let approval_id = adoption_approval::load_session_approval_id_in_tx(connection, session_id)?;
     Ok(Some(AutomationSessionView {
         session_id: session_id.clone(),
         mode,
@@ -7609,6 +7887,7 @@ fn load_view_with_policy(
             .15
             .map(|value| UtcTimestamp::parse_rfc3339(&value))
             .transpose()?,
+        approval_id,
     }))
 }
 
@@ -8048,7 +8327,22 @@ fn load_account_risk_projection(
         emergency_latched,
         live_grant_active,
     };
-    let admission_block_reasons = compute_admission_block_reasons(
+    let capital_allocation = capital_allocation::load_session_capital_projection_in_tx(
+        connection,
+        capital_allocation::SessionCapitalProjectionInput {
+            session_id,
+            account_identity,
+            mode,
+            risk,
+            balances: &balances,
+            snapshot_quote_free: quote_amounts.free.map(QuoteAmount::get),
+            local_reserved_quote: quote_local.map_or(Decimal::ZERO, QuoteAmount::get),
+            mark_price,
+            external_flow: external_account_flow.as_ref(),
+            now,
+        },
+    )?;
+    let mut admission_block_reasons = compute_admission_block_reasons(
         connection,
         AdmissionBlockCheckInput {
             account_identity,
@@ -8065,6 +8359,17 @@ fn load_account_risk_projection(
             asset_exposure,
         },
     )?;
+    let mut capital_blocks_new_risk = false;
+    if let Some(cap) = &capital_allocation {
+        if !cap.currently_valid_for_new_risk {
+            admission_block_reasons.push("CAPITAL_ALLOCATION_NOT_VALID_FOR_NEW_RISK".into());
+            capital_blocks_new_risk = true;
+        }
+        if cap.strategy_loss_limit_reached {
+            admission_block_reasons.push("STRATEGY_LOSS_LIMIT_REACHED".into());
+            capital_blocks_new_risk = true;
+        }
+    }
     let capabilities = AutomationCapabilities {
         can_pause: session_state == AutomationSessionState::Running,
         can_resume: session_state == AutomationSessionState::Paused
@@ -8082,6 +8387,7 @@ fn load_account_risk_projection(
             && balance_freshness == AutomationFreshness::Fresh
             && feed_freshness == AutomationFreshness::Fresh
             && !effective_loss.admission_blocked
+            && !capital_blocks_new_risk
             && asset_exposure.as_ref().is_some()
             && (mode == AutomationSessionMode::Mock
                 || (live_execution_policy.is_enabled() && live_grant_active)),
@@ -8116,6 +8422,7 @@ fn load_account_risk_projection(
         legacy_mock_baseline,
         day_baseline,
         admission_block_reasons,
+        capital_allocation: capital_allocation.map(Box::new),
     })
 }
 
@@ -8923,7 +9230,7 @@ fn compare_account_balance_ledger(
             "SELECT f.market,f.side,f.volume,f.funds_krw,f.trade_time_utc FROM automation_fills f \
              JOIN automation_orders o USING(client_identifier) WHERE o.account_identity=?1 \
              AND (?2 IS NULL OR f.trade_time_utc<=?2) \
-             ORDER BY f.trade_time_utc,f.trade_uuid LIMIT ?3",
+             ORDER BY f.trade_time_utc,f.receipt_sequence LIMIT ?3",
         )
         .map_err(sql_error)?;
     let fills = statement
@@ -9452,7 +9759,7 @@ pub(super) fn load_fills(
         .prepare(
             "SELECT trade_uuid,client_identifier,market,side,price_krw,volume,funds_krw,trade_time_utc \
              FROM automation_fills WHERE session_id=?1 \
-             ORDER BY trade_time_utc,trade_uuid LIMIT ?2 OFFSET ?3",
+             ORDER BY trade_time_utc,receipt_sequence LIMIT ?2 OFFSET ?3",
         )
         .map_err(sql_error)?;
     let rows = statement
@@ -9576,7 +9883,7 @@ fn reservation_totals_for_admission(
     let mut unsubmitted_asset = Decimal::ZERO;
     let mut pending_bid_exposure = Decimal::ZERO;
     for (side, state, market, notional, quote, asset, asset_volume) in rows {
-        if state == "RESERVED" && side == "BID" {
+        if side == "BID" {
             unsubmitted_quote = checked_sum(unsubmitted_quote, parse_decimal(&quote)?)?;
         }
         if state == "RESERVED" && side == "ASK" && asset == base_currency {
@@ -9600,7 +9907,7 @@ fn read_order_fill_facts(
 ) -> Result<(u64, Decimal), LabError> {
     let mut statement = transaction
         .prepare(
-            "SELECT volume FROM automation_fills WHERE client_identifier=?1 ORDER BY trade_uuid",
+            "SELECT volume FROM automation_fills WHERE client_identifier=?1 ORDER BY trade_time_utc,receipt_sequence",
         )
         .map_err(sql_error)?;
     let rows = statement

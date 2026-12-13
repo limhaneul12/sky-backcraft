@@ -63,6 +63,7 @@ fn add_mock_automation_reference(store: &mut Store, policy: &PolicyRevision, req
         .expect("mock risk"),
         active_from: None,
         active_until: None,
+        approval_id: None,
     };
     store
         .automation_write(

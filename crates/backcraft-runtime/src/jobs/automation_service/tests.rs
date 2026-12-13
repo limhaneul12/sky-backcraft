@@ -355,6 +355,7 @@ fn a_policy_source_past_the_bounded_feed_fences_the_session()
             },
             active_from: None,
             active_until: None,
+            approval_id: None,
         };
         let frozen = policy.snapshot.clone();
         let started_at = UtcTimestamp(close - chrono::Duration::seconds(1));
@@ -563,6 +564,7 @@ fn frozen_policy_fills_through_mock_venue_and_restart_does_not_duplicate_it()
             },
             active_from: None,
             active_until: None,
+            approval_id: None,
         };
         assert!(
             service
@@ -601,6 +603,7 @@ fn frozen_policy_fills_through_mock_venue_and_restart_does_not_duplicate_it()
             risk,
             active_from: None,
             active_until: None,
+            approval_id: None,
         };
         let start_copy = start_write.clone();
         let frozen = policy.snapshot.clone();
@@ -1002,6 +1005,7 @@ fn live_disabled_blocks_private_reads_and_effects_before_adapter_access()
                     },
                     active_from: None,
                     active_until: None,
+                    approval_id: None,
                 })
                 .await?;
             assert_eq!(
@@ -1225,6 +1229,7 @@ fn make_service_with_venue_overrides(
             automation_mock_venue,
             risk_guard,
             automation_due_cursor: Mutex::new(None),
+            live_market_rules: Mutex::new(std::collections::BTreeMap::new()),
             automation_mock_venue_override,
             automation_live_venue_override,
             root,
@@ -1812,6 +1817,7 @@ async fn seed_mock_order_fixture(
         risk,
         active_from: None,
         active_until: None,
+        approval_id: None,
     };
     let start_for_store = start_write.clone();
     let frozen_policy = policy.snapshot;

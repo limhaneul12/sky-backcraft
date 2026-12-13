@@ -39,6 +39,7 @@ fn automation_policy_history_blocks_delete_even_after_stop()
             }))?,
             active_from: None,
             active_until: None,
+            approval_id: None,
         };
         let session = store
             .automation_write(

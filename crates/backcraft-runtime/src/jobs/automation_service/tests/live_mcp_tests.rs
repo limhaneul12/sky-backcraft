@@ -114,6 +114,9 @@ struct SyntheticVenueState {
     venue_order_at: Option<UtcTimestamp>,
     /// A market buy fills exactly this volume, whatever its budget buys.
     fixed_fill_volume: Option<Decimal>,
+    /// Market state returned by `order_chance` (default `"active"`).
+    market_state: &'static str,
+    order_chance_calls: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -149,6 +152,8 @@ impl SyntheticVenueState {
             reports_mock: false,
             venue_order_at: None,
             fixed_fill_volume: None,
+            market_state: "active",
+            order_chance_calls: 0,
         }
     }
 }
@@ -207,7 +212,15 @@ impl VenueAdapter for SyntheticLiveVenue {
     }
 
     fn order_chance<'a>(&'a self, market: &'a MarketId) -> VenueFuture<'a, VenueOrderChance> {
+        let state = Arc::clone(&self.state);
         Box::pin(async move {
+            let market_state = {
+                let mut guard = state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.order_chance_calls += 1;
+                guard.market_state
+            };
             Ok(VenueOrderChance {
                 bid_fee: Decimal::new(5, 4),
                 ask_fee: Decimal::new(5, 4),
@@ -223,7 +236,7 @@ impl VenueAdapter for SyntheticLiveVenue {
                     "bid": {"currency": "KRW", "min_total": "5000", "price_unit": null},
                     "ask": {"currency": "BTC", "min_total": "5000", "price_unit": null},
                     "max_total": "1000000000",
-                    "state": "active"
+                    "state": market_state
                 }),
                 bid_account: None,
                 ask_account: None,
@@ -808,6 +821,7 @@ async fn start_live_session_request(
         risk,
         active_from: None,
         active_until: None,
+        approval_id: None,
     };
     let start_for_begin = start.clone();
     let start_for_write = start.clone();
@@ -4266,6 +4280,7 @@ async fn a_live_start_is_admitted_while_private_recovery_is_closed_and_never_rep
             risk: live_risk()?,
             active_from: None,
             active_until: None,
+            approval_id: None,
         })
     };
 
@@ -4297,4 +4312,355 @@ async fn a_live_start_is_admitted_while_private_recovery_is_closed_and_never_rep
     drop(database);
     owner.shutdown()?;
     Ok(())
+}
+
+async fn read_protection(
+    service: &JobService,
+    session_id: &AutomationSessionId,
+) -> TestResult<crate::contracts::AutomationProtectionAvailability> {
+    let raw = service
+        .automation_session_query(AutomationSessionQuery::Dashboard {
+            session_id: session_id.clone(),
+            kst_date: None,
+        })
+        .await?;
+    let dashboard: crate::contracts::AutomationOperationalDashboard = serde_json::from_value(raw)?;
+    Ok(dashboard
+        .protection_availability
+        .ok_or("LIVE dashboard omitted protection_availability")?)
+}
+
+struct ProtectionLiveFixture {
+    root: TestRoot,
+    owner: DatabaseOwner,
+    database: DatabaseHandle,
+    risk_guard_control: Arc<backcraft_upbit::upbit::risk::RiskGuardController>,
+    control: TradingControlService,
+    live_control: LiveOrderControlService,
+    venue_state: Arc<Mutex<SyntheticVenueState>>,
+    service: JobService,
+    session_id: AutomationSessionId,
+}
+
+impl ProtectionLiveFixture {
+    async fn start(max_balance_age_seconds: u32, enable_req: &str) -> TestResult<Self> {
+        let root = TestRoot::new()?;
+        let owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
+        let database = owner.handle();
+        let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
+            backcraft_upbit::upbit::risk::RiskConfig::default(),
+        );
+        let risk_guard_control = Arc::new(risk_guard_control);
+        let control = start_live_control(database.clone(), Arc::clone(&risk_guard_control)).await?;
+        let (gate, gate_control) = LiveOrderSendGate::new_disabled();
+        let live_control = LiveOrderControlService::new(
+            database.clone(),
+            LiveExecutionPolicy::OperatorEnabled,
+            Some(Arc::new(gate_control)),
+            ExchangeReadMode::Mock,
+        );
+        assert!(
+            set_live_order_sending(&live_control, LiveOrderControlAction::Enable, enable_req)
+                .await?
+                .live_trading_enabled
+        );
+        let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
+        let adapter: Arc<dyn VenueAdapter> = Arc::new(SyntheticLiveVenue::new(venue_state.clone()));
+        let mut service = live_service_with_adapter_and_gate(
+            database.clone(),
+            root.0.clone(),
+            adapter,
+            risk_guard,
+            gate.clone(),
+        )?;
+        Arc::get_mut(&mut service.inner)
+            .expect("unique test service")
+            .automation_live_venue = UpbitPrivateClient::loopback_fixture_with_send_gate(
+            "http://127.0.0.1:1",
+            LiveExecutionPolicy::OperatorEnabled,
+            gate,
+        )?;
+
+        let close_time = first_post_start_close(UtcTimestamp::now()).1;
+        let started_at = UtcTimestamp(close_time.0 - chrono::Duration::seconds(30));
+        let policy = create_policy(&database, started_at).await?;
+        let mut risk = live_risk()?;
+        risk.hard_stop_loss_bps = Some(500);
+        risk.max_balance_age_seconds = max_balance_age_seconds;
+        risk.max_orders_per_interval = 4;
+        let (session_id, _) = start_live_session_fixture_with_risk(
+            &database,
+            &policy,
+            started_at,
+            LIVE_ACCOUNT_ID,
+            risk,
+        )
+        .await?;
+        service
+            .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+            .await?;
+        seed_causal_live_buy(&database, &policy, &session_id, close_time).await?;
+        Ok(Self {
+            root,
+            owner,
+            database,
+            risk_guard_control,
+            control,
+            live_control,
+            venue_state,
+            service,
+            session_id,
+        })
+    }
+
+    async fn reconcile_buy_fills(&self, passes: usize) -> TestResult {
+        for _ in 0..passes {
+            self.service
+                .process_due_automation_sessions(UtcTimestamp::now())
+                .await?;
+        }
+        past_the_recorded_second().await;
+        self.service
+            .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+            .await?;
+        Ok(())
+    }
+
+    async fn set_db_rules_observed_at(&self, observed_at: UtcTimestamp) -> TestResult {
+        let session_id = self.session_id.clone();
+        self.database
+            .call("test_set_order_rules_observed_at", move |store| {
+                let mut rules: backcraft_engine::automation::VerifiedMarketRules =
+                    serde_json::from_str(
+                        &store
+                            .connection
+                            .query_row(
+                                "SELECT rules_snapshot_json FROM automation_orders WHERE session_id=?1 LIMIT 1",
+                                [session_id.as_str()],
+                                |row| row.get::<_, String>(0),
+                            )
+                            .map_err(|e| crate::contracts::LabError::Internal(e.to_string()))?,
+                    )?;
+                rules.observed_at_utc = observed_at;
+                let raw = serde_json::to_string(&rules)?;
+                store
+                    .connection
+                    .execute(
+                        "UPDATE automation_orders SET rules_snapshot_json=?1 WHERE session_id=?2",
+                        rusqlite::params![raw, session_id.as_str()],
+                    )
+                    .map_err(|e| crate::contracts::LabError::Internal(e.to_string()))?;
+                Ok(())
+            })
+            .await?;
+        Ok(())
+    }
+
+    fn finish(self) -> TestResult {
+        let Self {
+            root,
+            owner,
+            database,
+            control,
+            live_control,
+            service,
+            ..
+        } = self;
+        drop(service);
+        drop(live_control);
+        drop(control);
+        drop(database);
+        owner.shutdown()?;
+        drop(root);
+        Ok(())
+    }
+}
+
+/// Holding a LIVE position past `max_balance_age_seconds` without placing a new
+/// order must refresh cached exchange rules instead of degrading permanently to
+/// `ORDER_RULES_UNKNOWN`, and an inactive market response must invalidate the
+/// cache immediately without falling back to an older order snapshot.
+#[tokio::test]
+async fn live_protection_refreshes_market_rules_while_holding_and_invalidates_on_closed_market()
+-> TestResult {
+    use crate::contracts::{
+        AutomationProtectionBlocker as Blocker, AutomationProtectionStatus as Status,
+    };
+
+    let fx = ProtectionLiveFixture::start(60, "enable-protection-refresh").await?;
+    fx.reconcile_buy_fills(3).await?;
+
+    // Age the saved order's rules snapshot past `max_balance_age_seconds` and
+    // drop the in-memory cache to simulate holding beyond 60s / after restart.
+    fx.set_db_rules_observed_at(UtcTimestamp(
+        UtcTimestamp::now().0 - chrono::Duration::seconds(120),
+    ))
+    .await?;
+    fx.service
+        .inner
+        .live_market_rules
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+
+    let before_refresh = read_protection(&fx.service, &fx.session_id).await?;
+    assert!(before_refresh.hard_stop_configured);
+    assert!(
+        before_refresh
+            .blockers
+            .contains(&Blocker::OrderRulesUnknown)
+    );
+
+    let calls_before = fx
+        .venue_state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .order_chance_calls;
+    fx.service
+        .process_due_automation_sessions(UtcTimestamp::now())
+        .await?;
+    let calls_after = fx
+        .venue_state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .order_chance_calls;
+    assert_eq!(calls_after, calls_before + 1);
+
+    let after_refresh = read_protection(&fx.service, &fx.session_id).await?;
+    assert!(!after_refresh.blockers.contains(&Blocker::OrderRulesUnknown));
+    assert_eq!(after_refresh.status, Status::Blocked);
+    assert_eq!(after_refresh.blockers, [Blocker::MarketNotReady]);
+
+    // Suspend the market and force the next refresh past cooldown: even if the
+    // DB snapshot were fresh, invalidation must fail closed immediately.
+    fx.venue_state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .market_state = "closed";
+    fx.set_db_rules_observed_at(UtcTimestamp::now()).await?;
+    {
+        let mut cache = fx
+            .service
+            .inner
+            .live_market_rules
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let expired = UtcTimestamp(UtcTimestamp::now().0 - chrono::Duration::seconds(40));
+        for entry in cache.values_mut() {
+            entry.last_attempt_at = expired;
+            if let Some(crate::jobs::LiveMarketRulesState::Verified(rules)) = &mut entry.state {
+                rules.observed_at_utc = expired;
+            }
+        }
+    }
+    fx.service
+        .process_due_automation_sessions(UtcTimestamp::now())
+        .await?;
+    let suspended = read_protection(&fx.service, &fx.session_id).await?;
+    assert!(suspended.blockers.contains(&Blocker::OrderRulesUnknown));
+    fx.finish()
+}
+
+/// Runtime protection projection reflects unresolved orders, feed/private
+/// outages, live-send OFF, emergency stop, expired active window while holding,
+/// and restart reconciliation against real storage and controls.
+#[tokio::test]
+async fn live_protection_dashboard_reports_outage_control_and_window_gates_end_to_end() -> TestResult
+{
+    use crate::contracts::{
+        AutomationProtectionBlocker as Blocker, AutomationProtectionStatus as Status,
+    };
+
+    let fx = ProtectionLiveFixture::start(3_600, "enable-protection-outages").await?;
+
+    // 1. Unresolved venue order: qty is still 0, must report UNKNOWN (not NO_POSITION).
+    fx.service
+        .process_due_automation_sessions(UtcTimestamp::now())
+        .await?;
+    let unresolved = read_protection(&fx.service, &fx.session_id).await?;
+    assert_eq!(unresolved.status, Status::Unknown);
+    assert_eq!(unresolved.blockers, [Blocker::UnresolvedOrders]);
+    assert_eq!(
+        unresolved
+            .strategy_quantity
+            .map(crate::contracts::AssetQuantity::get),
+        Some(Decimal::ZERO)
+    );
+
+    fx.reconcile_buy_fills(2).await?;
+
+    // 2. While private stream is ready, set a short active window that expires
+    // while holding BTC: the session stays RUNNING and stop-loss remains armed.
+    let current = read_session(&fx.service, &fx.session_id).await?;
+    let window_end = chrono::DateTime::from_timestamp(UtcTimestamp::now().0.timestamp() + 2, 0)
+        .map(UtcTimestamp)
+        .ok_or("whole-second window end out of range")?;
+    let _updated = fx
+        .service
+        .write_automation_session(AutomationSessionWrite::SetWindow {
+            request_id: RequestId::new("protection-expire-window")?,
+            session_id: fx.session_id.clone(),
+            expected_sequence: current.sequence,
+            active_from: None,
+            active_until: Some(window_end),
+        })
+        .await?;
+    tokio::time::sleep(std::time::Duration::from_millis(2_100)).await;
+    fx.service
+        .process_due_automation_sessions(UtcTimestamp::now())
+        .await?;
+    let still_running = read_session(&fx.service, &fx.session_id).await?;
+    assert_eq!(still_running.state, AutomationSessionState::Running);
+    assert_eq!(still_running.active_until, Some(window_end));
+    let after_window = read_protection(&fx.service, &fx.session_id).await?;
+    assert!(after_window.hard_stop_configured);
+    assert!(!after_window.blockers.contains(&Blocker::PrivateNotReady));
+    assert!(!after_window.blockers.contains(&Blocker::SessionNotRunning));
+    assert!(!after_window.blockers.contains(&Blocker::TriggerUnavailable));
+    assert!(after_window.blockers.contains(&Blocker::MarketNotReady));
+
+    // 3. Private stream only fails (real readiness fence closes).
+    let fence = fx
+        .service
+        .inner
+        .automation_live_venue
+        .private_readiness_fence();
+    fence.invalidate_for_recovery(fence.generation())?;
+    let private_down = read_protection(&fx.service, &fx.session_id).await?;
+    assert_eq!(private_down.status, Status::Blocked);
+    assert!(private_down.blockers.contains(&Blocker::MarketNotReady));
+    assert!(private_down.blockers.contains(&Blocker::PrivateNotReady));
+
+    // 4. Live send switch OFF.
+    set_live_order_sending(
+        &fx.live_control,
+        LiveOrderControlAction::Disable,
+        "disable-protection-outages",
+    )
+    .await?;
+    let send_off = read_protection(&fx.service, &fx.session_id).await?;
+    assert_eq!(send_off.status, Status::Blocked);
+    assert!(send_off.blockers.contains(&Blocker::LiveSendDisabled));
+
+    // 5. Emergency stop latched.
+    let _emergency_token = fx.risk_guard_control.latch_order_admission(true);
+    let emergency = read_protection(&fx.service, &fx.session_id).await?;
+    assert_eq!(emergency.status, Status::Blocked);
+    assert!(emergency.blockers.contains(&Blocker::EmergencyStop));
+
+    // 6. Process restart reconciliation fences the session.
+    fx.database
+        .call("test_restart_reconciliation_for_protection", |store| {
+            store.automation_require_restart_reconciliation(UtcTimestamp::now())
+        })
+        .await?;
+    let restarted = read_protection(&fx.service, &fx.session_id).await?;
+    assert_eq!(restarted.status, Status::Blocked);
+    assert!(restarted.blockers.contains(&Blocker::SessionNotRunning));
+    assert!(
+        restarted
+            .blockers
+            .contains(&Blocker::ReconciliationRequired)
+    );
+    fx.finish()
 }

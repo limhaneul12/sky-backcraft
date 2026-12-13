@@ -102,6 +102,7 @@ fn start_session_then(
             risk: risk(),
             active_from: None,
             active_until: None,
+            approval_id: None,
         },
         Some(policy.1.clone()),
         Some(account),

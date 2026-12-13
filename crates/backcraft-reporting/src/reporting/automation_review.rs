@@ -3,21 +3,30 @@
 mod accounting;
 #[cfg(test)]
 mod debrief_tests;
+mod episodes;
+#[cfg(test)]
+mod episodes_tests;
 mod export;
+mod period;
+pub use accounting::allocate_order_fees;
 pub use export::{export_manifest, export_read};
+pub use period::{
+    PeriodAccountingFold, PeriodBoundaryFlags, PeriodFillStep, PeriodFoldCompletion,
+    PeriodFoldOutcome,
+};
 
 /// Cumulative session accounting at the two sides of an economic interval.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct DailyAccountingProjection {
-    pub(crate) realized_before_start: Option<Decimal>,
-    pub(crate) realized_at_end: Option<Decimal>,
-    pub(crate) net_before_start: Option<Decimal>,
-    pub(crate) net_at_end: Option<Decimal>,
-    pub(crate) fees_before_start: Option<Decimal>,
-    pub(crate) fees_at_end: Option<Decimal>,
-    pub(crate) end_mark_at_utc: Option<UtcTimestamp>,
-    pub(crate) unavailable_reason: Option<&'static str>,
-    pub(crate) fill_at_start_boundary: bool,
+pub struct DailyAccountingProjection {
+    pub realized_before_start: Option<Decimal>,
+    pub realized_at_end: Option<Decimal>,
+    pub net_before_start: Option<Decimal>,
+    pub net_at_end: Option<Decimal>,
+    pub fees_before_start: Option<Decimal>,
+    pub fees_at_end: Option<Decimal>,
+    pub end_mark_at_utc: Option<UtcTimestamp>,
+    pub unavailable_reason: Option<&'static str>,
+    pub fill_at_start_boundary: bool,
 }
 
 /// Reuse automation-review fill and fee attribution for one economic time window.
@@ -43,8 +52,8 @@ pub(crate) fn daily_accounting_projection(
 
 use backcraft_contracts::{
     AutomationDecisionRecord, AutomationPerformanceReport, AutomationReviewAction,
-    AutomationReviewMetric, AutomationReviewSnapshot, ContentHash, LabError,
-    MAX_AUTOMATION_REVIEW_BYTES, MAX_AUTOMATION_REVIEW_FACTS, QuoteAmount, SignedAmount,
+    AutomationReviewMetric, AutomationReviewSnapshot, AutomationTradeEpisodesReport, ContentHash,
+    LabError, MAX_AUTOMATION_REVIEW_BYTES, MAX_AUTOMATION_REVIEW_FACTS, QuoteAmount, SignedAmount,
     UtcTimestamp, observation_digest, validate_frozen_policy,
 };
 use rust_decimal::Decimal;
@@ -103,10 +112,9 @@ fn prepare(snapshot: &AutomationReviewSnapshot) -> Result<PreparedReview, LabErr
         (a.order.created_at_utc, &a.order.client_identifier)
             .cmp(&(b.order.created_at_utc, &b.order.client_identifier))
     });
-    saved.fills.sort_by(|a, b| {
-        (a.stored_trade_time_utc, &a.fill.trade_uuid)
-            .cmp(&(b.stored_trade_time_utc, &b.fill.trade_uuid))
-    });
+    saved
+        .fills
+        .sort_by_key(backcraft_contracts::AutomationReviewFill::execution_order);
     saved.fee_accruals.sort_by(|a, b| {
         (&a.client_identifier, a.sequence).cmp(&(&b.client_identifier, b.sequence))
     });
@@ -231,7 +239,14 @@ fn validate_ledger_links(snapshot: &AutomationReviewSnapshot) -> Result<(), LabE
         }
     }
     let mut fills = BTreeSet::new();
+    let mut receipts = BTreeSet::new();
     for row in &snapshot.fills {
+        if row
+            .receipt_sequence
+            .is_some_and(|sequence| sequence == 0 || !receipts.insert(sequence))
+        {
+            return Err(corrupt("invalid or duplicate fill receipt sequence"));
+        }
         let f = &row.fill;
         let order = orders
             .get(&f.client_identifier)
@@ -244,6 +259,9 @@ fn validate_ledger_links(snapshot: &AutomationReviewSnapshot) -> Result<(), LabE
         {
             return Err(corrupt("fill identity, side or amount mismatch"));
         }
+    }
+    if !receipts.is_empty() && receipts.len() != fills.len() {
+        return Err(corrupt("partially sequenced fill history"));
     }
     let mut fees = BTreeSet::new();
     for row in &snapshot.fee_accruals {
@@ -326,9 +344,20 @@ pub fn build_performance(
     performance(&prepared)
 }
 
+/// Build the `0 -> >0 -> 0` strategy trade-episode journal and strategy statistics over saved facts.
+/// # Errors
+/// Rejects corrupt fact links, changed evidence, resource excess and decimal overflow.
+pub fn build_trade_episodes(
+    snapshot: &AutomationReviewSnapshot,
+) -> Result<AutomationTradeEpisodesReport, LabError> {
+    let prepared = prepare(snapshot)?;
+    episodes::build_report(&prepared)
+}
+
 fn performance(prepared: &PreparedReview) -> Result<AutomationPerformanceReport, LabError> {
     let s = &prepared.snapshot;
     let result = accounting::calculate(s)?;
+    let episode_summary = Some(episodes::build_summary_for_performance(prepared, &result)?);
     let mark = result
         .mark_time
         .and_then(|time| s.candles.iter().find(|c| c.candle.close_time_utc == time));
@@ -356,8 +385,9 @@ fn performance(prepared: &PreparedReview) -> Result<AutomationPerformanceReport,
         mark_content_digest: mark.map(|c|c.content_digest.clone()),
         opening_inventory: s.opening_inventory.clone(),
         position_releases: s.position_releases.clone(),
-        methodology: "Session-owned fills; P&L attribution requires a verified zero opening-base reference before the first owned order; weighted-average buy cost including allocated order fees; sell proceeds net of allocated fees. Fees allocated by observed fill funds with final-fill residual. Net quote cashflow is not profit. Marks are saved completed candles strictly after the last stored fill time, not current quotes; equal timestamps are ambiguous. Shared account capital, external positions and account returns are not attributed to this session. Stored trade times retain their original receipt/provenance semantics.".into(),
+        methodology: "Session-owned fills; P&L attribution requires a verified zero opening-base reference before the first owned order; weighted-average buy cost including allocated order fees; sell proceeds net of allocated fees. Equal stored trade times use local receipt sequence, not exchange execution priority. Fees allocated by observed fill funds with final-fill residual. Net quote cashflow is not profit. Marks are saved completed candles strictly after the last stored fill time, not current quotes; equal timestamps are ambiguous. Shared account capital, external positions and account returns are not attributed to this session. Stored trade times retain their original receipt/provenance semantics.".into(),
         warnings: result.warnings,
+        episode_summary,
     })
 }
 

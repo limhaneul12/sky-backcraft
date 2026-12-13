@@ -1429,12 +1429,27 @@ export interface AutomationSessionView {
   releasable_quantity?: DecimalString;
 }
 
+export type DebriefSourceDigestVersion =
+  | 'PRE_V31_FILL_ORDER'
+  | 'V31_RECEIPT_SEQUENCE'
+  | 'BOUNDED_V1'
+  | 'ACCOUNT_COMPOSITE_V1';
+
+export interface AlexandriaSessionDigest {
+  session_id: string;
+  source_digest: ContentHash;
+  source_digest_version?: DebriefSourceDigestVersion | null;
+}
+
 export interface AlexandriaDebriefReceipt {
   mode: AutomationSessionMode;
   account_identity: string;
   kst_date: string;
   logical_key: string;
   source_digest: ContentHash;
+  source_digest_version?: DebriefSourceDigestVersion | null;
+  session_digests?: AlexandriaSessionDigest[];
+  supersedes_source_digest?: ContentHash | null;
   note_id: string;
   note_content_hash: ContentHash;
   canonical_identity_resolved: boolean | null;
@@ -1460,6 +1475,7 @@ export interface AutomationDailyDebrief {
   missing_from_utc: UtcTimestamp | null;
   completeness: 'COMPLETE_WITH_TRADES' | 'COMPLETE_ZERO_TRADES' | 'PARTIAL_CUTOFF' | 'NOT_CAPTURED';
   source_digest: ContentHash;
+  source_digest_version?: DebriefSourceDigestVersion | null;
   opening_equity_krw: DecimalString | null;
   observed_equity_krw: DecimalString | null;
   observed_equity_at_utc: UtcTimestamp | null;
@@ -1475,6 +1491,67 @@ export interface AutomationDailyDebrief {
   balance_reconciled: boolean | null;
   unavailable_reasons: string[];
   alexandria_receipt: AlexandriaDebriefReceipt | null;
+  amendment_required?: boolean;
+  prior_verified_source_digest?: ContentHash | null;
+  superseded_alexandria_receipt?: AlexandriaDebriefReceipt | null;
+}
+
+export interface AutomationSessionDailySettlementItem {
+  session_id: string;
+  market: string;
+  source_digest: ContentHash;
+  source_digest_version: DebriefSourceDigestVersion;
+  bounded_fallback_used: boolean;
+  opening_strategy_quantity: DecimalString | null;
+  intraday_realized_pnl_krw: DecimalString | null;
+  intraday_net_pnl_krw: DecimalString | null;
+  cumulative_session_net_pnl_krw: DecimalString | null;
+  session_mark_at_utc: UtcTimestamp | null;
+  intraday_fees_krw: DecimalString | null;
+  executed_fill_count: number;
+  late_received_fill_count: number;
+  unavailable_reasons: string[];
+}
+
+export interface AutomationAccountDailySettlement {
+  schema_version: string;
+  account_identity: string;
+  mode: AutomationSessionMode;
+  kst_date: string;
+  kst_day_start_utc: UtcTimestamp;
+  kst_day_end_utc: UtcTimestamp;
+  observed_until_utc: UtcTimestamp | null;
+  missing_from_utc: UtcTimestamp | null;
+  completeness: 'COMPLETE_WITH_TRADES' | 'COMPLETE_ZERO_TRADES' | 'PARTIAL_CUTOFF' | 'NOT_CAPTURED';
+  source_digest: ContentHash;
+  source_digest_version: DebriefSourceDigestVersion;
+  opening_equity_krw: DecimalString | null;
+  observed_equity_krw: DecimalString | null;
+  observed_equity_at_utc: UtcTimestamp | null;
+  account_equity_change_krw: DecimalString | null;
+  strategy_net_pnl_total_krw: DecimalString | null;
+  strategy_realized_pnl_total_krw: DecimalString | null;
+  strategy_fees_total_krw: DecimalString | null;
+  net_external_flows_krw: DecimalString | null;
+  non_strategy_valuation_delta_krw: DecimalString | null;
+  reconciliation_residual_krw: DecimalString | null;
+  balance_reconciled: boolean | null;
+  executed_fill_count: number;
+  late_received_fill_count: number;
+  sessions: AutomationSessionDailySettlementItem[];
+  unavailable_reasons: string[];
+  alexandria_receipt: AlexandriaDebriefReceipt | null;
+  amendment_required: boolean;
+  prior_verified_source_digest?: ContentHash | null;
+  superseded_alexandria_receipt?: AlexandriaDebriefReceipt | null;
+}
+
+export interface DebriefReceiptImportResult {
+  stored: boolean;
+  logical_key: string;
+  source_digest: ContentHash;
+  source_digest_version?: DebriefSourceDigestVersion | null;
+  session_count: number;
 }
 
 export type EntryBlockCategory =
@@ -1505,6 +1582,34 @@ export interface TradableReadinessBreakdown {
   cumulative_entry_limit: number | null;
 }
 
+export type AutomationProtectionBlocker =
+  | 'POSITION_UNKNOWN'
+  | 'HARD_STOP_NOT_CONFIGURED'
+  | 'TRIGGER_UNAVAILABLE'
+  | 'SESSION_NOT_RUNNING'
+  | 'RECONCILIATION_REQUIRED'
+  | 'UNRESOLVED_ORDERS'
+  | 'ACCOUNT_UNAVAILABLE'
+  | 'BALANCE_NOT_FRESH'
+  | 'INSUFFICIENT_FREE_BALANCE'
+  | 'FEED_NOT_FRESH'
+  | 'MARKET_NOT_READY'
+  | 'PRIVATE_NOT_READY'
+  | 'EMERGENCY_STOP'
+  | 'ADMISSION_BLOCKED'
+  | 'LIVE_SEND_DISABLED'
+  | 'ORDER_LIMIT'
+  | 'ORDER_BOUNDS'
+  | 'ORDER_RULES_UNKNOWN'
+  | 'ADMISSION_UNKNOWN';
+
+export interface AutomationProtectionAvailability {
+  status: 'NO_POSITION' | 'UNKNOWN' | 'BLOCKED' | 'READY';
+  strategy_quantity: DecimalString | null;
+  hard_stop_configured: boolean;
+  blockers: AutomationProtectionBlocker[];
+}
+
 export interface AutomationOperationalDashboard {
   session: AutomationSessionView;
   observed_at_utc: UtcTimestamp;
@@ -1521,6 +1626,8 @@ export interface AutomationOperationalDashboard {
     } | null;
   } | null;
   entry_readiness?: TradableReadinessBreakdown | null;
+  /** LIVE only. Prerequisites observed at observed_at_utc, never a standing exchange order. */
+  protection_availability?: AutomationProtectionAvailability | null;
   daily_debrief?: AutomationDailyDebrief | null;
   latest_alexandria_receipt?: AlexandriaDebriefReceipt | null;
   review: {

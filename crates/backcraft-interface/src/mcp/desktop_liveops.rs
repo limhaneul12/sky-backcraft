@@ -3116,11 +3116,13 @@ mod tests {
                 legacy_mock_baseline: None,
                 day_baseline: None,
                 admission_block_reasons: Vec::new(),
+                capital_allocation: None,
             }),
             protection: None,
             releasable_quantity: None,
             active_from: None,
             active_until: None,
+            approval_id: None,
         }
     }
 
@@ -3136,6 +3138,7 @@ mod tests {
             market_readiness: None,
             market_regime: None,
             entry_readiness: Some(readiness),
+            protection_availability: None,
             daily_debrief: None,
             latest_alexandria_receipt: None,
             review: None,
@@ -3901,6 +3904,7 @@ mod tests {
                         risk: risk.clone(),
                         active_from: None,
                         active_until: None,
+                        approval_id: None,
                     },
                     Some(snapshot.clone()),
                     Some("mock:upbit-default".to_owned()),
@@ -3916,6 +3920,7 @@ mod tests {
                         risk,
                         active_from: None,
                         active_until: None,
+                        approval_id: None,
                     },
                     Some(snapshot),
                     Some(format!(

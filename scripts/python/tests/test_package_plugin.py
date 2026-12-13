@@ -11,10 +11,10 @@ from pathlib import Path
 
 REPOSITORY = Path(__file__).resolve().parents[3]
 CLI_ONLY_TOOLS = (
-    "policy_write", "research_suite", "preflight_backtest", "plan_backtest",
-    "storage_maintenance", "portfolio_backtest", "paper_review_query",
-    "paper_session_write", "resource_hard_delete", "resource_delete_preview",
-    "collection_schedule",
+    "collection_schedule", "daily_debrief_receipt", "paper_review_query",
+    "paper_session_write", "plan_backtest", "policy_write",
+    "portfolio_backtest", "preflight_backtest", "research_suite",
+    "resource_delete_preview", "resource_hard_delete", "storage_maintenance",
 )
 
 
@@ -69,7 +69,9 @@ class PackagePluginTest(unittest.TestCase):
                 self.assertIn(f"`{tool}`", connect)
             self.assertIn("backcraft call <tool>", connect)
             self.assertNotIn("`evaluations`", connect)
+            self.assertIn(f"{skills}/backcraft-connect/agents/openai.yaml", names)
             receipt = json.loads((root / "evidence/package-receipt.json").read_text())
+            self.assertEqual(receipt["skill_count"], 5)
             self.assertTrue(all(not key.startswith(".agents/") for key in receipt["source_hashes"]))
 
 

@@ -1854,3 +1854,46 @@ fn single_market_portfolio_and_engine_reconcile_oco_protection_fills_and_equity(
         "terminal equity under OCO protection must match between engine and portfolio"
     );
 }
+
+#[test]
+fn portfolio_execution_constraints_match_enforced_v1_guards() {
+    let constraints = execution_constraints();
+    assert_eq!(
+        constraints.fill_model,
+        backcraft_contracts::PortfolioFillModel::NextBarOpen
+    );
+    assert_eq!(constraints.configured_latency_bars, 0);
+    assert!(!constraints.passive_limit_supported);
+
+    let datasets = vec![dataset("KRW-BTC", &FLAT_PRICES)];
+    let spec = portfolio_spec(
+        "100000",
+        &[("KRW-BTC", "1.00")],
+        "1.00",
+        "0.00",
+        "0.00",
+        ArbitrationPolicy::Priority,
+    );
+    let run_id = RunId::new("run-constraints-guard").expect("run id");
+
+    let mut nonzero_latency = plan(&["KRW-BTC"], StrategySpec::BuyAndHold);
+    nonzero_latency.spec.latency_ms = 1_000;
+    assert!(matches!(
+        run_portfolio(&nonzero_latency, &datasets, &spec, None, &run_id, 1, &|| false),
+        Err(LabError::InvalidConfig(msg)) if msg.contains("zero configured latency")
+    ));
+
+    let mut passive_limit = plan(&["KRW-BTC"], StrategySpec::BuyAndHold);
+    passive_limit.spec.execution = backcraft_contracts::ExecutionPolicy::PassiveLimit {
+        buy_offset_bps: BasisPoints::new(decimal("5")).expect("bps"),
+        sell_offset_bps: BasisPoints::new(decimal("5")).expect("bps"),
+        penetration_ticks: 1,
+        fill_fraction: backcraft_contracts::PassiveFraction::Full,
+        ttl_execution_bars: 1,
+        participation_cap: Weight::new(Decimal::ONE).expect("cap"),
+    };
+    assert!(matches!(
+        run_portfolio(&passive_limit, &datasets, &spec, None, &run_id, 1, &|| false),
+        Err(LabError::InvalidConfig(msg)) if msg.contains("passive execution is not supported")
+    ));
+}

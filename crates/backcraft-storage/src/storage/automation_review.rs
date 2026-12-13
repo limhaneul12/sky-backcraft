@@ -1112,8 +1112,8 @@ fn load_review_fills(
     let mut statement = connection
         .prepare(
             "SELECT trade_uuid,client_identifier,market,side,price_krw,volume,funds_krw,\
-                    trade_time_utc,source_digest,created_at_utc \
-             FROM automation_fills WHERE session_id=?1 ORDER BY trade_time_utc,trade_uuid LIMIT ?2",
+                    trade_time_utc,source_digest,created_at_utc,receipt_sequence,receipt_order_inferred \
+             FROM automation_fills WHERE session_id=?1 ORDER BY trade_time_utc,receipt_sequence LIMIT ?2",
         )
         .map_err(super::sql_error)?;
     let rows = statement
@@ -1129,6 +1129,8 @@ fn load_review_fills(
                 row.get::<_, String>(7)?,
                 row.get::<_, String>(8)?,
                 row.get::<_, String>(9)?,
+                row.get::<_, i64>(10)?,
+                row.get::<_, bool>(11)?,
             ))
         })
         .map_err(super::sql_error)?
@@ -1158,6 +1160,12 @@ fn load_review_fills(
                 stored_trade_time_utc,
                 recorded_at_utc,
                 source_digest: ContentHash::try_from(row.8)?,
+                receipt_sequence: Some(
+                    u64::try_from(row.10).map_err(|_| {
+                        LabError::DataCorrupt("negative fill receipt sequence".into())
+                    })?,
+                ),
+                receipt_order_inferred: row.11,
             })
         })
         .collect()
@@ -1811,6 +1819,8 @@ fn count_rows(
     u64::try_from(count)
         .map_err(|_| LabError::DataCorrupt("negative automation review row count".into()))
 }
+
+mod period;
 
 #[cfg(test)]
 mod tests;

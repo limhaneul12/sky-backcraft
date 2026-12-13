@@ -1085,3 +1085,484 @@ fn dynamic_cost_templates_reject_cost_sweeps_at_create_and_planner() {
     };
     assert!(expand_geometry(&single).is_err());
 }
+
+#[test]
+fn walk_forward_preserves_assumptions_provenance() {
+    let (request, policies) = fixture_request();
+    let frozen = freeze(request, policies).expect("freeze suite");
+    let provenance = frozen
+        .assumptions_provenance
+        .as_ref()
+        .expect("frozen suite carries assumptions provenance");
+    assert_eq!(provenance.cost_assumption_label, "base cost assumptions");
+    assert_eq!(
+        provenance.cost_model_kind,
+        backcraft_contracts::ResearchCostModelKind::FixedBps
+    );
+    assert_eq!(provenance.fee_bps_sweep, vec![bps(0), bps(1)]);
+    assert_eq!(provenance.slippage_bps_sweep, vec![bps(2)]);
+    assert_eq!(
+        provenance.fill_model,
+        backcraft_contracts::ResearchFillModel::NextBarOpen
+    );
+    assert_eq!(provenance.participation_cap.get(), Decimal::ONE);
+    assert_eq!(provenance.latency_ms, 0);
+    assert_eq!(
+        provenance.market_rule_provenance,
+        RuleProvenance::ExplicitScenario
+    );
+    assert_eq!(
+        provenance.market_rule_source_refs,
+        vec!["synthetic-suite-fixture".to_owned()]
+    );
+    assert_eq!(provenance.min_notional, quote("1"));
+    assert_eq!(provenance.tick_bands.len(), 1);
+    assert_eq!(frozen.folds[0].total_candidates, Some(2));
+    assert_eq!(frozen.folds[0].eligible_candidates, None);
+    assert!(frozen.folds[0].eliminated_candidates.is_empty());
+}
+
+#[test]
+fn walk_forward_records_candidate_counts_and_elimination_reasons() {
+    let (mut request, mut policies) = fixture_request();
+    let third_ref = policy_reference(2);
+    let third_policy = frozen_policy(2, third_ref.clone());
+    request.template.policy_selections.push(third_ref);
+    policies.push(third_policy);
+
+    let frozen = freeze(request, policies).expect("freeze 3-candidate suite");
+    let mut cases = initial_cases(&frozen).expect("initial cases");
+    for case in &mut cases {
+        case.status = SuiteCaseStatus::Completed;
+        case.run_id = Some(RunId::from_seed(case.id.as_str()));
+    }
+    let now = time("2024-01-04T00:00:00Z");
+    let mut record = SuiteRecord {
+        frozen: frozen.clone(),
+        status: SuiteStatus::Running,
+        created_at: now,
+        next_action_at: now,
+        failure: None,
+        folds: frozen.folds.clone(),
+        cases,
+    };
+    let candidates = record.frozen.request.template.policy_selections.clone();
+    let selection_cases = fold_selection_cases(&record, 0);
+    let mut rows = Vec::new();
+    for case in &selection_cases {
+        // Candidate 0 is blocked; candidate 1 wins; candidate 2 ranks #2.
+        let mut blocked = comparison(case.run_id.as_ref().expect("run"), &candidates[0], "0", 0.0);
+        blocked.status = ModelStatus::BlockedEvidence;
+        blocked.initial_equity = None;
+        blocked.final_equity = None;
+        blocked.net_pnl = None;
+        blocked.net_return = MetricValue::null(backcraft_contracts::NullReason::DataNotCaptured);
+        blocked.max_drawdown = MetricValue::null(backcraft_contracts::NullReason::DataNotCaptured);
+        rows.push(blocked);
+        rows.push(comparison(
+            case.run_id.as_ref().expect("run"),
+            &candidates[1],
+            "250",
+            0.05,
+        ));
+        rows.push(comparison(
+            case.run_id.as_ref().expect("run"),
+            &candidates[2],
+            "100",
+            0.02,
+        ));
+    }
+
+    let outcome = select_winner(&record, 0, &rows).expect("select fold 0");
+    assert_eq!(outcome.winner, Some(candidates[1].clone()));
+    assert_eq!(outcome.total_candidates, 3);
+    assert_eq!(outcome.eligible_candidates, 2);
+    assert_eq!(outcome.unavailable.len(), 1);
+    assert_eq!(outcome.eliminated.len(), 2);
+    assert_eq!(outcome.eliminated[0].candidate, candidates[2]);
+    assert_eq!(
+        outcome.eliminated[0].reason_code,
+        CandidateEliminationReason::RankedBelowWinner
+    );
+    assert_eq!(outcome.eliminated[0].selection_rank, Some(2));
+    assert_eq!(outcome.eliminated[1].candidate, candidates[0]);
+    assert_eq!(
+        outcome.eliminated[1].reason_code,
+        CandidateEliminationReason::BlockedStatus
+    );
+    assert_eq!(outcome.eliminated[1].selection_rank, None);
+
+    // Simulate a legacy storage commit that only persisted winner/digest/unavailable.
+    record.folds[0].winner.clone_from(&outcome.winner);
+    record.folds[0].selection_digest = Some(outcome.selection_digest.clone());
+    record.folds[0]
+        .unavailable_candidates
+        .clone_from(&outcome.unavailable);
+    record.folds[0].total_candidates = None;
+    record.folds[0].eligible_candidates = None;
+    record.folds[0].eliminated_candidates.clear();
+
+    let summary = summarize(&record);
+    assert_eq!(summary.total_candidates, Some(3));
+    assert_eq!(
+        summary.assumptions_provenance.as_ref(),
+        frozen.assumptions_provenance.as_ref()
+    );
+    assert_eq!(summary.selected_folds.len(), 1);
+    let summarized_fold = &summary.selected_folds[0];
+    assert_eq!(summarized_fold.total_candidates, Some(3));
+    assert_eq!(summarized_fold.eligible_candidates, Some(2));
+    assert_eq!(summarized_fold.eliminated_candidates.len(), 2);
+    assert!(summarized_fold.eliminated_candidates.iter().any(|item| {
+        item.candidate == candidates[0]
+            && item.reason_code == CandidateEliminationReason::BlockedStatus
+    }));
+    assert!(summarized_fold.eliminated_candidates.iter().any(|item| {
+        item.candidate == candidates[2]
+            && item.reason_code == CandidateEliminationReason::RankedBelowWinner
+    }));
+}
+
+#[test]
+fn walk_forward_contracts_preserve_roll_forward_deserialization_compatibility() {
+    let record = completed_record();
+    let frozen = &record.frozen;
+    let summary = summarize(&record);
+
+    // Roll-forward compatibility: legacy persisted JSON without new fields deserializes cleanly.
+    let mut legacy_frozen_json = serde_json::to_value(frozen).expect("serialize frozen");
+    legacy_frozen_json
+        .as_object_mut()
+        .expect("object")
+        .remove("assumptions_provenance");
+    for fold_json in legacy_frozen_json["folds"].as_array_mut().expect("folds") {
+        let obj = fold_json.as_object_mut().expect("fold object");
+        obj.remove("total_candidates");
+        obj.remove("eligible_candidates");
+        obj.remove("eliminated_candidates");
+    }
+    let decoded_frozen: FrozenResearchSuite =
+        serde_json::from_value(legacy_frozen_json).expect("decode legacy frozen suite");
+    assert!(decoded_frozen.assumptions_provenance.is_none());
+    assert!(decoded_frozen.folds[0].total_candidates.is_none());
+
+    let mut legacy_summary_json = serde_json::to_value(&summary).expect("serialize summary");
+    let summary_obj = legacy_summary_json.as_object_mut().expect("summary object");
+    summary_obj.remove("total_candidates");
+    summary_obj.remove("assumptions_provenance");
+    let decoded_summary: SuiteSummary =
+        serde_json::from_value(legacy_summary_json).expect("decode legacy suite summary");
+    assert!(decoded_summary.total_candidates.is_none());
+    assert!(decoded_summary.assumptions_provenance.is_none());
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end real-engine walk-forward causality proof checks signals, digests, and selection"
+)]
+fn walk_forward_future_bar_causality_invariance_with_extreme_spikes_and_crashes() {
+    let trend_definition = PolicyDefinition {
+        schema_version: "1.0".into(),
+        name: "causal-s1".into(),
+        description: "indicator candidate".into(),
+        program: PolicyProgram::Builtin {
+            strategy: StrategySpec::S1 {
+                state: StateParameters {
+                    ema_length: 2,
+                    vol_length: 2,
+                    k: 0.0,
+                },
+            },
+        },
+    };
+    let buy_hold_definition = PolicyDefinition {
+        schema_version: "1.0".into(),
+        name: "causal-buy-and-hold".into(),
+        description: "buy and hold candidate".into(),
+        program: PolicyProgram::Builtin {
+            strategy: StrategySpec::BuyAndHold,
+        },
+    };
+    let trend_reference = PolicyRevisionRef {
+        policy_id: PolicyId::new("policy-causal-s1").expect("id"),
+        revision_id: PolicyRevisionId::new("policy-causal-s1-r1").expect("rev"),
+        definition_digest: ContentHash::of_value(&trend_definition).expect("digest"),
+    };
+    let buy_hold_reference = PolicyRevisionRef {
+        policy_id: PolicyId::new("policy-causal-bh").expect("id"),
+        revision_id: PolicyRevisionId::new("policy-causal-bh-r1").expect("rev"),
+        definition_digest: ContentHash::of_value(&buy_hold_definition).expect("digest"),
+    };
+    let policies = vec![
+        FrozenPolicyRevision {
+            reference: trend_reference.clone(),
+            revision_number: 1,
+            parent_revision_id: None,
+            family: StrategyKind::S1,
+            origin: PolicyOrigin::User,
+            definition: trend_definition,
+        },
+        FrozenPolicyRevision {
+            reference: buy_hold_reference.clone(),
+            revision_number: 1,
+            parent_revision_id: None,
+            family: StrategyKind::BuyAndHold,
+            origin: PolicyOrigin::User,
+            definition: buy_hold_definition,
+        },
+    ];
+    let (mut request, _) = fixture_request();
+    request.template.policy_selections = vec![trend_reference, buy_hold_reference];
+    request.template.range = range("2024-01-01T00:00:00Z", "2024-01-01T08:00:00Z");
+    request.template.market_rules.valid_range = request.template.range;
+    request.design = ResearchDesign::WalkForward {
+        selection_bars: 4,
+        evaluation_bars: 2,
+        step_bars: 2,
+        embargo_bars: 1,
+    };
+    request.cost_sweep = CostSweep {
+        fee_bps: vec![bps(5)],
+        slippage_bps: vec![bps(0)],
+    };
+
+    let frozen = freeze(request, policies.clone()).expect("freeze causal suite");
+    assert_eq!(frozen.folds.len(), 1);
+    assert!(
+        frozen.folds[0].selection_range.end() < frozen.folds[0].evaluation_range.start(),
+        "selection and evaluation periods must stay strictly separated by embargo"
+    );
+    let cutoff_t = frozen.folds[0].selection_range.end(); // 2024-01-01T04:00:00Z
+
+    let make_bar = |index: i64, open_p: i64, high_p: i64, low_p: i64, close_p: i64| {
+        let open_at = UtcTimestamp(
+            time("2023-12-31T20:00:00Z")
+                .0
+                .checked_add_signed(Duration::hours(index))
+                .expect("open"),
+        );
+        let close_at = UtcTimestamp(
+            open_at
+                .0
+                .checked_add_signed(Duration::hours(1))
+                .expect("close"),
+        );
+        let candle = CandleRecord {
+            market: "KRW-BTC".into(),
+            interval: CandleInterval::H1,
+            open_time_utc: open_at,
+            close_time_utc: close_at,
+            open: backcraft_contracts::PriceKrw::new(Decimal::from(open_p)).expect("open"),
+            high: backcraft_contracts::PriceKrw::new(Decimal::from(high_p)).expect("high"),
+            low: backcraft_contracts::PriceKrw::new(Decimal::from(low_p)).expect("low"),
+            close: backcraft_contracts::PriceKrw::new(Decimal::from(close_p)).expect("close"),
+            volume: AssetQuantity::new(Decimal::from(1_000)).expect("volume"),
+            quote_turnover: quote("1000000"),
+            completed: true,
+        };
+        CandleObservation {
+            id: backcraft_contracts::ObservationId::from_seed(&format!("wf-bar-{index}")),
+            content_digest: ContentHash::of_value(&candle).expect("candle digest"),
+            candle,
+            raw_object_ids: Vec::new(),
+            constituent_ids: Vec::new(),
+        }
+    };
+
+    // Bars 0..8 cover 2023-12-31T20:00Z..2024-01-01T04:00Z (4 warmup + 4 selection bars up to T).
+    let historical_bars = vec![
+        make_bar(0, 100, 102, 99, 100),
+        make_bar(1, 100, 101, 98, 99),
+        make_bar(2, 99, 103, 98, 102),
+        make_bar(3, 102, 106, 101, 105),
+        make_bar(4, 105, 112, 104, 110), // selection bar 0: 00:00..01:00
+        make_bar(5, 110, 116, 109, 115), // selection bar 1: 01:00..02:00
+        make_bar(6, 115, 117, 108, 109), // selection bar 2: 02:00..03:00
+        make_bar(7, 109, 112, 105, 106), // selection bar 3: 03:00..04:00 (cutoff T)
+    ];
+    assert_eq!(
+        historical_bars.last().expect("last").candle.close_time_utc,
+        cutoff_t
+    );
+    // Append extreme future shock bars strictly after cutoff T: 100x spike + 99% crash!
+    let mut with_future_shocks = historical_bars.clone();
+    with_future_shocks.extend([
+        make_bar(8, 106, 10_000, 100, 9_900),
+        make_bar(9, 9_900, 9_950, 1, 2),
+        make_bar(10, 2, 50_000, 1, 49_000),
+        make_bar(11, 49_000, 49_000, 1, 1),
+    ]);
+
+    let make_dataset = |bars: Vec<CandleObservation>, coverage: UtcRange, suffix: &str| {
+        let semantic_digest = ContentHash::of_value(&bars).expect("dataset digest");
+        DatasetSnapshot {
+            manifest: DatasetManifest {
+                schema_version: "1.0".into(),
+                id: frozen.request.template.dataset_ids[0].clone(),
+                request: CollectRequest {
+                    request_id: RequestId::new(format!("wf-causal-col-{suffix}")).expect("req"),
+                    markets: vec![market("KRW-BTC")],
+                    range: coverage,
+                    data_resolution: CandleInterval::H1,
+                    warmup_bars: 4,
+                    completed_only: true,
+                },
+                coverage,
+                status: DatasetStatus::Ready,
+                row_count: u64::try_from(bars.len()).expect("len"),
+                normalizer_version: "test".into(),
+                gap_policy: "test".into(),
+                semantic_digest,
+                provenance_digest: ContentHash::of_bytes(suffix.as_bytes()),
+                origin: MarketDataOrigin::SyntheticTestOnly,
+                raw_objects: Vec::new(),
+                quality_issues: Vec::new(),
+                reuse: None,
+            },
+            observations: bars,
+        }
+    };
+
+    let base_dataset = make_dataset(
+        historical_bars,
+        range("2023-12-31T20:00:00Z", "2024-01-01T04:00:00Z"),
+        "base",
+    );
+    let shocked_dataset = make_dataset(
+        with_future_shocks,
+        range("2023-12-31T20:00:00Z", "2024-01-01T08:00:00Z"),
+        "shocked",
+    );
+
+    let run_selection_fold = |dataset: &DatasetSnapshot| {
+        let now = time("2024-01-04T00:00:00Z");
+        let mut cases = initial_cases(&frozen).expect("initial cases");
+        let selection_case_idx = cases
+            .iter()
+            .position(|case| case.fold_index == Some(0) && case.phase == SuitePhase::Selection)
+            .expect("selection case");
+        let run_id = RunId::from_seed("wf-causality-selection-run");
+        cases[selection_case_idx].status = SuiteCaseStatus::Completed;
+        cases[selection_case_idx].run_id = Some(run_id.clone());
+        let record = SuiteRecord {
+            frozen: frozen.clone(),
+            status: SuiteStatus::Running,
+            created_at: now,
+            next_action_at: now,
+            failure: None,
+            folds: frozen.folds.clone(),
+            cases: cases.clone(),
+        };
+        let spec = case_spec(&record, &record.cases[selection_case_idx]).expect("selection spec");
+        let config_digest = experiment_config_digest(&spec, &policies).expect("config digest");
+        let admissions = policies
+            .iter()
+            .enumerate()
+            .map(|(index, policy)| ModelAdmission {
+                model_id: ModelId::from_seed(&format!("wf-model-{index}")),
+                market: market("KRW-BTC"),
+                strategy: policy.family,
+                policy_ref: Some(policy.reference.clone()),
+                status: AdmissionStatus::Eligible,
+                reasons: Vec::new(),
+            })
+            .collect::<Vec<_>>();
+        let plan = ResolvedPlan {
+            id: PlanId::new("wf-causality-plan").expect("plan id"),
+            spec,
+            config_digest,
+            input_digest: ContentHash::of_bytes(
+                dataset.manifest.semantic_digest.as_str().as_bytes(),
+            ),
+            dataset_digests: vec![(
+                dataset.manifest.id.clone(),
+                dataset.manifest.semantic_digest.clone(),
+            )],
+            evidence_digest: None,
+            admissions: admissions.clone(),
+            policy_revisions: policies.clone(),
+            warnings: Vec::new(),
+            estimated_events: 100,
+        };
+        let causal_digest =
+            causal_input_digest(&plan, std::slice::from_ref(dataset), None).expect("causal digest");
+        let mut ledgers = Vec::new();
+        let mut comparisons = Vec::new();
+        let mut next_seq = 1_u64;
+        for admission in &admissions {
+            let ledger = backcraft_engine::engine::run_model(
+                &plan,
+                std::slice::from_ref(dataset),
+                None,
+                &run_id,
+                admission,
+                next_seq,
+                &|| false,
+            )
+            .expect("run real engine model");
+            next_seq = ledger.last_event_seq + 1;
+            let final_equity = ledger.account_marks.last().expect("terminal mark").equity;
+            let initial_equity = plan.spec.initial_cash;
+            let net_pnl =
+                SignedAmount::new(final_equity.get() - initial_equity.get()).expect("net pnl");
+            let net_return = MetricValue::value(
+                (net_pnl.get() / initial_equity.get())
+                    .to_string()
+                    .parse::<f64>()
+                    .expect("f64 return"),
+            );
+            comparisons.push(RunModelComparison {
+                run_id: run_id.clone(),
+                model_id: ledger.model_id.clone(),
+                market: ledger.market.clone(),
+                policy_ref: admission.policy_ref.clone(),
+                status: ledger.status,
+                initial_equity: Some(initial_equity),
+                final_equity: Some(final_equity),
+                net_pnl: Some(net_pnl),
+                net_return,
+                max_drawdown: MetricValue::value(0.0),
+                turnover: MetricValue::value(1.0),
+                cumulative_fees: Some(quote("0")),
+                closed_episodes: Some(u64::try_from(ledger.episodes.len()).expect("episodes")),
+                semantic_digest: ContentHash::of_value(&ledger.signals).expect("signal digest"),
+                causal_input_digest: causal_digest.clone(),
+            });
+            ledgers.push(ledger);
+        }
+        let outcome = select_winner(&record, 0, &comparisons).expect("select fold winner");
+        (causal_digest, ledgers, outcome)
+    };
+
+    let (base_causal, base_ledgers, base_outcome) = run_selection_fold(&base_dataset);
+    let (shocked_causal, shocked_ledgers, shocked_outcome) = run_selection_fold(&shocked_dataset);
+
+    assert_eq!(
+        base_causal, shocked_causal,
+        "causal_input_digest must be future-invariant"
+    );
+    assert_eq!(
+        serde_json::to_value(&base_ledgers).expect("base ledgers"),
+        serde_json::to_value(&shocked_ledgers).expect("shocked ledgers"),
+        "all historical signals, orders, fills, and marks at <= T must be bit-for-bit identical"
+    );
+    assert!(
+        base_ledgers.iter().all(|ledger| !ledger.signals.is_empty()),
+        "both candidates must produce real signals inside the selection range"
+    );
+    assert_eq!(base_outcome.winner, shocked_outcome.winner);
+    assert!(base_outcome.winner.is_some());
+    assert_eq!(
+        base_outcome.selection_digest,
+        shocked_outcome.selection_digest
+    );
+    assert_eq!(base_outcome.total_candidates, 2);
+    assert_eq!(base_outcome.eligible_candidates, 2);
+    assert_eq!(base_outcome.eliminated, shocked_outcome.eliminated);
+    assert_eq!(base_outcome.eliminated.len(), 1);
+    assert_eq!(
+        base_outcome.eliminated[0].reason_code,
+        CandidateEliminationReason::RankedBelowWinner
+    );
+}

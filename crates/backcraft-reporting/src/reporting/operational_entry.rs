@@ -1,5 +1,7 @@
 //! Join recorded entry evidence with the independent current admission controls.
 
+pub mod protection;
+
 use backcraft_contracts::{
     AutomationAccountRiskProjection, AutomationFreshness, AutomationOperationalReview,
     AutomationReviewAction, AutomationReviewSnapshot, AutomationSessionMode, AutomationSessionView,

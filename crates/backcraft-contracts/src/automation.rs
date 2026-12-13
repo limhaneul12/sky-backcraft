@@ -540,6 +540,10 @@ pub enum AutomationSessionWrite {
         /// past it a session with no position and no open order stops.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         active_until: Option<UtcTimestamp>,
+        /// Optional frozen strategy adoption approval verified before session creation.
+        /// Required for `LIVE` starts when account enforcement is `ENFORCE_LIVE_APPROVAL`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approval_id: Option<crate::AutomationApprovalId>,
     },
     Pause {
         request_id: RequestId,
@@ -791,8 +795,39 @@ pub enum AutomationSessionQuery {
     Performance {
         session_id: AutomationSessionId,
     },
+    /// Individual `0 -> >0 -> 0` strategy trade episodes, causal MFE/MAE, and strategy statistics.
+    TradeEpisodes {
+        session_id: AutomationSessionId,
+    },
+    /// Bounded period ledger and decision review pinned to a monotonic ledger version.
+    ///
+    /// Supports long-running sessions exceeding whole-session review caps by streaming
+    /// carried-forward checkpoints and paginating decisions/fills within `[start, end)`.
+    PeriodReview {
+        session_id: AutomationSessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kst_date: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        period_start_utc: Option<UtcTimestamp>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        period_end_utc: Option<UtcTimestamp>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ledger_version: Option<crate::AutomationReviewLedgerVersion>,
+        #[serde(default)]
+        offset: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
     Dashboard {
         session_id: AutomationSessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kst_date: Option<String>,
+    },
+    /// Account-level composite KST `[00:00, next 00:00)` daily settlement across all sessions
+    /// of `(account_identity, mode)` with independent 4-way equity decomposition and receipt verification.
+    DailySettlement {
+        account_identity: String,
+        mode: AutomationSessionMode,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kst_date: Option<String>,
     },
@@ -805,6 +840,79 @@ pub enum AutomationSessionQuery {
         offset: u64,
         expected_sha256: ContentHash,
         expected_snapshot_digest: ContentHash,
+    },
+    /// Observe-first field-by-field comparison of a session against its bound
+    /// approval or an explicit candidate `approval_id`, without mutating state.
+    ApprovalCheck {
+        session_id: AutomationSessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approval_id: Option<crate::AutomationApprovalId>,
+    },
+    /// Inspect one registered strategy adoption approval by id.
+    ApprovalGet {
+        approval_id: crate::AutomationApprovalId,
+    },
+    /// List registered strategy adoption approvals with optional account/mode filters.
+    Approvals {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account_identity: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<AutomationSessionMode>,
+        #[serde(default)]
+        offset: u32,
+        limit: u32,
+    },
+    /// Read the durable adoption enforcement policy (`OBSERVE_LEGACY` vs `ENFORCE_LIVE_APPROVAL`)
+    /// for one `(account_identity, mode)`.
+    AdoptionPolicy {
+        account_identity: String,
+        mode: AutomationSessionMode,
+    },
+    /// Read append-only adoption gate audit records (refusals, bindings, policy updates, expiry blocks).
+    AdoptionAudit {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account_identity: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<AutomationSessionId>,
+        #[serde(default)]
+        offset: u32,
+        limit: u32,
+    },
+    /// Reconcile the account-wide shared capital cap, active strategy allocations,
+    /// manual holdings, external flows, unresolved orders, and held funds in one read.
+    AccountCapitalCap {
+        account_identity: String,
+        mode: AutomationSessionMode,
+    },
+    /// Inspect one session's strategy capital allocation and 5-way segregation status.
+    /// Legacy sessions without an allocation record return `capital_allocation: None`
+    /// with `unattributed_legacy_session: true` (never guessed/backfilled).
+    SessionCapital {
+        session_id: AutomationSessionId,
+    },
+    /// List durable strategy capital allocations with optional account/mode filters.
+    CapitalAllocations {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account_identity: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<AutomationSessionMode>,
+        #[serde(default)]
+        include_recalled: bool,
+        #[serde(default)]
+        offset: u32,
+        limit: u32,
+    },
+    /// List append-only capital allocation and recall ledger events (newest first).
+    CapitalEvents {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account_identity: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        allocation_id: Option<crate::AutomationCapitalAllocationId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<AutomationSessionId>,
+        #[serde(default)]
+        offset: u32,
+        limit: u32,
     },
 }
 
@@ -868,6 +976,8 @@ pub struct AutomationSessionView {
     pub active_from: Option<UtcTimestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_until: Option<UtcTimestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_id: Option<crate::AutomationApprovalId>,
 }
 
 /// Complete pricing and stop-loss protection lifecycle state for an open position.
@@ -1238,6 +1348,10 @@ pub struct AutomationAccountRiskProjection {
     pub day_baseline: Option<AutomationAccountDayBaselineView>,
     #[serde(default)]
     pub admission_block_reasons: Vec<String>,
+    /// Present only when this session has an explicit durable capital allocation record.
+    /// Legacy/unallocated sessions report `None` and are never backfilled by guessing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capital_allocation: Option<Box<crate::AutomationCapitalAllocationProjection>>,
 }
 
 /// Origin and isolation boundary of an account asset holding.

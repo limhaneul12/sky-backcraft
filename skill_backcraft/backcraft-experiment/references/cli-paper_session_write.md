@@ -11,7 +11,7 @@ Read startable intervals, limits and the built-in policy list with MCP `paper_se
 After start, view state and events with MCP `paper_session_query` (`get`/`events`/`review_events`/`request`), and
 stored decision reviews with `paper_review_query` (backcraft-results `references/cli-paper_review_query.md`).
 
-Not in the public MCP list. Run with `backcraft call paper_session_write --request <file | ->`.
+Not in the public MCP list. Run with `backcraft call paper_session_write --request <file | -> [--pretty]`.
 
 ## Action summary
 
@@ -107,9 +107,11 @@ Next step: if the response was lost, resend with the same `request_id` or read t
 A `start` with a KRW-ETH policy referencing KRW-BTC h4 indicators (`decision_interval:"m15"`) is accepted by the
 server (`"outcome":"APPLIED"`, `RUNNING`). The session also subscribes to the reference market's `(source_market, source_interval)`
 completed-bar feed and holds that decision if the reference bar has not arrived yet. Upbit creates no candles for spans
-without trades, so when the reference market has an empty span the session waits for absence proof, and stops with
-`RECOVERY_REQUIRED` (`FeedGap`) if an intermediate gap is confirmed. Using a thinly traded market as the reference can make it stop
-often. Paper shadow replay rejects such policies, and review audit source-indicator reconciliation reports `Unsupported`.
+without trades, so when the reference market has an empty span the session waits for absence proof (`ProviderAbsenceSpan` /
+`PROVIDER_RECOVERY`). Distinguish `RECOVERY_REQUIRED` recovery causes clearly: `FEED_GAP` indicates an unconfirmed or broken
+feed-continuity gap requiring investigation, whereas `PROVIDER_GAP` blocks when exchange absence evidence is missing,
+inconsistent, or contradicted. Using a thinly traded market as the reference can make the session stop often. Paper shadow
+replay rejects such policies, and review audit source-indicator reconciliation reports `Unsupported`.
 
 ## Common errors
 

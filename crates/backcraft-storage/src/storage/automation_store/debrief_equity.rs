@@ -11,6 +11,13 @@ use backcraft_contracts::{
 };
 use rusqlite::{OptionalExtension, params};
 
+struct AccountEquityScope<'a> {
+    account_identity: &'a str,
+    mode: AutomationSessionMode,
+    max_balance_age_seconds: u32,
+    max_feed_age_seconds: u32,
+}
+
 impl Store {
     /// # Errors
     /// Propagates SQLite and stored-row decoding failures.
@@ -27,17 +34,58 @@ impl Store {
         ),
         LabError,
     > {
+        self.automation_account_debrief_equity(
+            &session.account_identity,
+            session.mode,
+            session.risk.max_balance_age_seconds,
+            session.risk.max_feed_age_seconds,
+            start,
+            exact_end,
+            as_of,
+        )
+    }
+
+    /// Load opening and closing/observed KST equity observations for one account and mode.
+    ///
+    /// # Errors
+    /// Propagates SQLite and stored-row decoding failures.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "account equity lookup binds identity, mode, freshness bounds, and KST window boundaries explicitly"
+    )]
+    pub fn automation_account_debrief_equity(
+        &self,
+        account_identity: &str,
+        mode: AutomationSessionMode,
+        max_balance_age_seconds: u32,
+        max_feed_age_seconds: u32,
+        start: UtcTimestamp,
+        exact_end: Option<UtcTimestamp>,
+        as_of: UtcTimestamp,
+    ) -> Result<
+        (
+            Option<DebriefEquityObservation>,
+            Option<DebriefEquityObservation>,
+        ),
+        LabError,
+    > {
+        let scope = AccountEquityScope {
+            account_identity,
+            mode,
+            max_balance_age_seconds,
+            max_feed_age_seconds,
+        };
         let (closing_from, closing_to) = exact_end.map_or((start, as_of), |end| (end, end));
         Ok((
-            load_equity(&self.connection, session, start, start, as_of)?,
-            load_equity(&self.connection, session, closing_from, closing_to, as_of)?,
+            load_equity(&self.connection, &scope, start, start, as_of)?,
+            load_equity(&self.connection, &scope, closing_from, closing_to, as_of)?,
         ))
     }
 }
 
 fn load_equity(
     connection: &Connection,
-    session: &AutomationSessionView,
+    scope: &AccountEquityScope<'_>,
     earliest: UtcTimestamp,
     latest: UtcTimestamp,
     as_of: UtcTimestamp,
@@ -51,8 +99,8 @@ fn load_equity(
            AND observed_at_utc>=?3 AND observed_at_utc<=?4 AND created_at_utc<=?5
          ORDER BY observed_at_utc DESC,snapshot_sequence DESC LIMIT 1",
             params![
-                session.account_identity,
-                mode_name(session.mode),
+                scope.account_identity,
+                mode_name(scope.mode),
                 earliest.to_rfc3339(),
                 latest.to_rfc3339(),
                 as_of.to_rfc3339(),
@@ -94,8 +142,8 @@ fn load_equity(
     let snapshot_sequence = u64::try_from(sequence)
         .map_err(|_| LabError::DataCorrupt("invalid equity snapshot sequence".into()))?;
     let mut observation = DebriefEquityObservation {
-        account_identity: session.account_identity.clone(),
-        mode: session.mode,
+        account_identity: scope.account_identity.to_owned(),
+        mode: scope.mode,
         snapshot_sequence,
         observed_at_utc: observed_at,
         recorded_at_utc: recorded_at,
@@ -106,7 +154,7 @@ fn load_equity(
     };
     match value_equity(
         connection,
-        session,
+        scope,
         &balances,
         HistoricalLedgerRead {
             snapshot_sequence,
@@ -129,7 +177,7 @@ type EquityValuation =
 
 fn value_equity(
     connection: &Connection,
-    session: &AutomationSessionView,
+    scope: &AccountEquityScope<'_>,
     balances: &[UpbitAccountBalance],
     read: HistoricalLedgerRead,
     requested_at: UtcTimestamp,
@@ -141,22 +189,22 @@ fn value_equity(
     };
     let observed_at = read.cutoff;
     // Private venue balances carry local receipt clocks without a provider as-of boundary.
-    if require_boundary_mark && session.mode == AutomationSessionMode::Live {
+    if require_boundary_mark && scope.mode == AutomationSessionMode::Live {
         return Ok(Err(NoExactBoundaryObservation));
     }
-    let max_age = chrono::Duration::seconds(i64::from(session.risk.max_balance_age_seconds));
+    let max_age = chrono::Duration::seconds(i64::from(scope.max_balance_age_seconds));
     if requested_at.0 - observed_at.0 > max_age {
         return Ok(Err(StaleBalanceObservation));
     }
     if balances.iter().any(|asset| asset.unit_currency != "KRW") {
         return Ok(Err(UnsupportedCurrencyUnit));
     }
-    if boundary_has_ambiguous_effect(connection, &session.account_identity, observed_at)? {
+    if boundary_has_ambiguous_effect(connection, scope.account_identity, observed_at)? {
         return Ok(Err(UnreconciledBalanceSnapshot));
     }
     match validate_account_balance_ledger_at(
         connection,
-        &session.account_identity,
+        scope.account_identity,
         observed_at,
         balances,
         Some(read),
@@ -169,10 +217,10 @@ fn value_equity(
     }
     let (assets, equity) = match value_live_activation_balances(
         connection,
-        &session.account_identity,
+        scope.account_identity,
         balances,
         observed_at,
-        session.risk.max_feed_age_seconds,
+        scope.max_feed_age_seconds,
     ) {
         Ok(valuation) => valuation,
         Err(LabError::BlockedEvidence(_)) => return Ok(Err(MissingMark)),

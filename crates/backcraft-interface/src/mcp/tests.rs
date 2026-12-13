@@ -1181,6 +1181,7 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             },
             active_from: None,
             active_until: None,
+            approval_id: None,
         };
         let rejected_write_args = serde_json::to_value(rejected_write)?
             .as_object()
@@ -1384,6 +1385,8 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             names,
             [
                 "artifact_query",
+                "automation_adoption_write",
+                "automation_capital_write",
                 "automation_session_query",
                 "automation_session_write",
                 "collect_data",

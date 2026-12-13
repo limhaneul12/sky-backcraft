@@ -21,7 +21,7 @@ use std::io::Read as _;
 use std::path::PathBuf;
 
 /// `(version, name, SHA-256 of the SQL file)` of every migration, in order.
-const MIGRATION_PINS: [(i64, &str, &str); 30] = [
+const MIGRATION_PINS: [(i64, &str, &str); 33] = [
     (
         1,
         "0001_initial",
@@ -172,22 +172,46 @@ const MIGRATION_PINS: [(i64, &str, &str); 30] = [
         "0030_automation_active_window",
         "8ad884399730f8f66aee5960a6769bdd2b88ea7dc11fee3ce41f4e3559a3fbdf",
     ),
+    (
+        31,
+        "0031_fill_receipt_order",
+        "e350755e6c1b86bdcbf3f34f83f0b360f5a6e42259f0fc27b19c14351782b475",
+    ),
+    (
+        32,
+        "0032_strategy_adoption_approvals",
+        "051e0b3c985750f251abc645f30d561db086caf4fc02a47f680597206621a14a",
+    ),
+    (
+        33,
+        "0033_strategy_capital_allocations",
+        "2036d5123eda7f40cce217f9b66380e0f103e05cd72d79f80fdf599ed582d4fd",
+    ),
 ];
 
 /// Migrations the compatibility fixture was written at.
 const FIXTURE_MIGRATIONS: usize = 28;
 
 /// Tables added after the fixture was written; it upgrades to them empty.
-const TABLES_ADDED_AFTER_FIXTURE: [&str; 4] = [
+const TABLES_ADDED_AFTER_FIXTURE: [&str; 13] = [
     "automation_account_asset_flow_acknowledgements",
+    "automation_account_capital_caps",
+    "automation_adoption_audit_events",
+    "automation_adoption_policies",
+    "automation_adoption_requests",
+    "automation_capital_requests",
     "automation_position_releases",
+    "automation_session_approvals",
     "automation_session_windows",
+    "automation_strategy_approvals",
+    "automation_strategy_capital_allocations",
+    "automation_strategy_capital_events",
     "trading_control_emergency_clears",
 ];
 
 /// Digest of the ordered `sqlite_master` dump of a freshly migrated database.
 const FRESH_SCHEMA_DIGEST: &str =
-    "b6930023882dbce13c0104bfa96bb34fb9f8b74b8d28273f35f5325527baf9db";
+    "021822a547f4db581ee060971c440449dca63b23ddb3be96f6e172856dd7a390";
 
 /// Digest of every row of every table in the compatibility fixture.
 const FIXTURE_ROWS_DIGEST: &str =
@@ -365,6 +389,73 @@ fn database_identity_and_migration_ledger_are_pinned() {
     assert_eq!(pragma("application_id"), 0);
     assert_eq!(pragma("user_version"), 0);
     assert_eq!(ledger(&connection), pinned_ledger());
+}
+
+#[test]
+fn fill_receipts_survive_upgrade_vacuum_late_arrival_and_restart() {
+    let root = TempRoot::new("fill-receipts");
+    let path = root.0.join(crate::storage::DATABASE_FILE);
+    let mut db = Vec::new();
+    flate2::read::GzDecoder::new(FIXTURE)
+        .read_to_end(&mut db)
+        .expect("read historical database");
+    std::fs::write(&path, db).expect("copy immutable fixture");
+    let mut connection = Connection::open(&path).expect("open isolated historical database");
+    connection.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+    let insert = "INSERT INTO automation_fills(\
+        trade_uuid,client_identifier,session_id,market,side,price_krw,volume,\
+        funds_krw,trade_time_utc,source_digest,created_at_utc) \
+        SELECT ?1,client_identifier,session_id,market,side,'10','500','5000',\
+        ?2,'original-source',?3 FROM automation_orders";
+    let early = "2025-01-01T14:59:58Z";
+    let tied = "2025-01-01T14:59:59Z";
+    let late = "2025-01-01T15:00:00Z";
+    // Row insertion order differs from receipt time, UUID order and trade time.
+    for values in [["late", early, late], ["z", tied, tied], ["a", tied, tied]] {
+        assert_eq!(connection.execute(insert, values).unwrap(), 1);
+    }
+    apply(&mut connection).expect("upgrade with tied receipts");
+    assert_eq!(connection.execute(insert, ["b", early, late]).unwrap(), 1);
+    assert!(connection.execute(insert, ["z", tied, late]).is_err());
+    assert!(
+        connection
+            .execute(
+                "UPDATE automation_fills SET receipt_sequence=50 WHERE trade_uuid='a'",
+                []
+            )
+            .is_err()
+    );
+    connection.execute_batch("VACUUM;").unwrap();
+    drop(connection);
+    let mut reopened = Connection::open(path).unwrap();
+    apply(&mut reopened).expect("restart must preserve receipt order");
+    let mut read = reopened
+        .prepare(
+            "SELECT trade_uuid,receipt_sequence,receipt_order_inferred,source_digest \
+         FROM automation_fills ORDER BY trade_time_utc,receipt_sequence",
+        )
+        .unwrap();
+    let rows = read
+        .query_map([], |row| {
+            assert_eq!(row.get::<_, String>(3)?, "original-source");
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, bool>(2)?,
+            ))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        [
+            ("late".into(), 3, false),
+            ("b".into(), 4, false),
+            ("z".into(), 1, true),
+            ("a".into(), 2, true)
+        ]
+    );
 }
 
 #[test]

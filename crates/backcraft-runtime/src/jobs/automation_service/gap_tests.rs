@@ -583,6 +583,7 @@ mod journey {
                 },
                 active_from: None,
                 active_until: None,
+                approval_id: None,
             };
             let frozen = policy.snapshot.clone();
             let session_id = database
