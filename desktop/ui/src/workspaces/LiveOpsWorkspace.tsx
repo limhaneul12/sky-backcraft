@@ -45,6 +45,7 @@ import { EvidenceLine } from '@/components/ui/EvidenceLine';
 import { deriveQueryStatus, QueryState } from '@/components/ui/QueryState';
 import { useNow } from '@/components/ui/RelativeTime';
 import { useControlSnapshot } from '@/components/GlobalAuthorityBanner';
+import { MarketOrderbookAndTradesPanel } from '@/components/MarketOrderbookAndTradesPanel';
 import {
   ACK_CONFIRMATION,
   AckNotSentError,
@@ -1008,7 +1009,7 @@ export function LiveOpsWorkspace() {
         ) : null}
 
         {!activeSession || !activeStatusView ? (
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <div className="flex-1 min-h-0 flex flex-col overflow-y-auto scroll-thin">
             <div className="shrink-0 p-3 border-b border-[var(--border)]">
               <QueryState
                 status={bundleStatus === 'ready' ? 'empty' : bundleStatus}
@@ -1028,9 +1029,15 @@ export function LiveOpsWorkspace() {
                 status read, and a first LIVE session needs trading control running. */}
             <TradingControlBlock read={controlRead} onOpen={openControlDialog} />
 
+            {bundleStatus === 'empty' ? (
+              <div className="shrink-0 px-3 py-2.5 border-b border-[var(--border)] bg-[var(--background)]">
+                <MarketOrderbookAndTradesPanel />
+              </div>
+            ) : null}
+
             <section
               aria-label="Upbit 실계좌 잔고 및 주문 조회"
-              className="flex-1 min-h-0 flex flex-col overflow-hidden"
+              className="flex-1 min-h-[280px] flex flex-col"
             >
               <div className="shrink-0 px-3 py-2 bg-[var(--content)] border-b border-[var(--border)] flex items-center justify-between gap-2">
                 <h2 className="text-section font-semibold">Upbit 실계좌 조회·대조</h2>
@@ -1057,7 +1064,7 @@ export function LiveOpsWorkspace() {
             </section>
           </div>
         ) : (
-          <>
+          <div className="flex-1 min-h-0 overflow-y-auto scroll-thin flex flex-col">
             <SessionHeader
               market={activeSession.market}
               interval={activeSession.decision_interval}
@@ -1155,6 +1162,19 @@ export function LiveOpsWorkspace() {
 
             <TradingControlBlock read={controlRead} onOpen={openControlDialog} />
 
+            <div className="shrink-0 px-3 py-2.5 border-b border-[var(--border)] bg-[var(--background)]">
+              <MarketOrderbookAndTradesPanel
+                pinnedMarket={activeSession.market}
+                estimateNotionalKrw={activeSession.risk.max_order_notional_krw}
+                riskGuard={{
+                  maxSpreadBps: activeSession.risk.max_spread_bps,
+                  maxEstimatedSlippageBps: activeSession.risk.max_estimated_slippage_bps,
+                  maxOrderbookAgeSeconds: activeSession.risk.max_orderbook_age_seconds,
+                }}
+                syncLabel="선택 세션 연동"
+              />
+            </div>
+
             {/* Sized to its content, capped so a long rule list scrolls inside it; the blotter below
                 takes whatever height is left. */}
             <div className="shrink-0 min-h-0 overflow-hidden" style={{ maxHeight: 'clamp(150px, 30vh, 280px)' }}>
@@ -1169,6 +1189,7 @@ export function LiveOpsWorkspace() {
               />
             </div>
 
+            <div className="min-h-[320px] flex-1 flex flex-col">
             <BlotterTabs activeTab={activeTab} onTabChange={setActiveTab}>
               {activeTab === 'decisions' ? (
                 <DecisionsTab
@@ -1243,7 +1264,8 @@ export function LiveOpsWorkspace() {
                 />
               ) : null}
             </BlotterTabs>
-          </>
+            </div>
+          </div>
         )}
       </div>
       {controlTarget ? (

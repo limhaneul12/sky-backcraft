@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const NORMALIZER_VERSION: &str = "upbit-candles-v2";
 pub const RESAMPLE_VERSION: &str = "utc-ohlcv-sum-v1";
 pub const MAX_DATASET_ROWS: usize = 200_000;
+pub const MAX_COLLECTION_MARKETS: usize = 20;
 pub const MAX_COLLECTION_CALLS: u32 = 256;
 
 #[derive(
@@ -129,10 +130,13 @@ impl CollectRequest {
     /// # Errors
     /// Rejects duplicates, unavailable future bars, non-completed mode and resource excess.
     pub fn validate(&self, observed_now: UtcTimestamp) -> Result<usize, LabError> {
-        if self.markets.is_empty() || self.markets.len() > 3 || !self.completed_only {
-            return Err(LabError::InvalidConfig(
-                "collection requires 1..3 supported markets and completed_only=true".into(),
-            ));
+        if self.markets.is_empty()
+            || self.markets.len() > MAX_COLLECTION_MARKETS
+            || !self.completed_only
+        {
+            return Err(LabError::InvalidConfig(format!(
+                "collection requires 1..={MAX_COLLECTION_MARKETS} supported markets and completed_only=true"
+            )));
         }
         let markets: BTreeSet<_> = self.markets.iter().map(MarketId::code).collect();
         if markets.len() != self.markets.len() {

@@ -701,14 +701,41 @@ pub struct AutomationRiskPolicy {
     pub max_orders_per_interval: u32,
     pub max_balance_age_seconds: u32,
     pub max_feed_age_seconds: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_spread_bps: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_estimated_slippage_bps: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_orderbook_age_seconds: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub block_warning_market_entries: bool,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "Serde's skip_serializing_if predicate requires a borrowed argument"
+)]
+const fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl AutomationRiskPolicy {
+    /// Extract the optional orderbook liquidity guard configured on this risk policy.
+    #[must_use]
+    pub const fn orderbook_liquidity_guard(&self) -> crate::OrderbookLiquidityGuard {
+        crate::OrderbookLiquidityGuard {
+            max_spread_bps: self.max_spread_bps,
+            max_estimated_slippage_bps: self.max_estimated_slippage_bps,
+            max_orderbook_age_seconds: self.max_orderbook_age_seconds,
+        }
+    }
+
     /// Reject zero, negative, or impractically large limits at the public boundary.
     /// # Errors
     /// Returns a typed configuration error for limits the runtime cannot enforce.
     pub fn validate(&self) -> Result<(), LabError> {
         crate::validate_reentry_cooldown(self.reentry_cooldown_bars, self.hard_stop_loss_bps)?;
+        self.orderbook_liquidity_guard().validate()?;
         let monetary = [
             self.max_order_notional_krw.get(),
             self.max_daily_notional_krw.get(),
@@ -1617,6 +1644,12 @@ mod risk_policy_boundary_tests {
             ("max_balance_age_seconds", serde_json::json!(3601)),
             ("max_feed_age_seconds", serde_json::json!(0)),
             ("max_feed_age_seconds", serde_json::json!(86401)),
+            ("max_spread_bps", serde_json::json!(0)),
+            ("max_spread_bps", serde_json::json!(10_001)),
+            ("max_estimated_slippage_bps", serde_json::json!(0)),
+            ("max_estimated_slippage_bps", serde_json::json!(10_001)),
+            ("max_orderbook_age_seconds", serde_json::json!(0)),
+            ("max_orderbook_age_seconds", serde_json::json!(301)),
         ];
         for (field, value) in invalid {
             let mut input = valid_risk();
@@ -1640,6 +1673,38 @@ mod risk_policy_boundary_tests {
                 .is_err()
         );
         assert_eq!(serde_json::to_value(&policy)?, input);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_risk_json_rolls_forward_and_orderbook_guard_bounds_roundtrip() -> Result<(), LabError>
+    {
+        // Legacy risk JSON omitting all three orderbook guard keys must deserialize cleanly
+        // and re-serialize without introducing new keys.
+        let legacy = valid_risk();
+        let policy: AutomationRiskPolicy = serde_json::from_value(legacy.clone())?;
+        assert_eq!(policy.max_spread_bps, None);
+        assert_eq!(policy.max_estimated_slippage_bps, None);
+        assert_eq!(policy.max_orderbook_age_seconds, None);
+        assert!(!policy.block_warning_market_entries);
+        assert!(!policy.orderbook_liquidity_guard().is_active());
+        assert_eq!(serde_json::to_value(&policy)?, legacy);
+
+        // Configured orderbook guard bounds validate at inclusive extremes and extract cleanly.
+        let mut with_guard = valid_risk();
+        with_guard["max_spread_bps"] = serde_json::json!(25);
+        with_guard["max_estimated_slippage_bps"] = serde_json::json!(10_000);
+        with_guard["max_orderbook_age_seconds"] = serde_json::json!(300);
+        with_guard["block_warning_market_entries"] = serde_json::json!(true);
+        let guarded: AutomationRiskPolicy = serde_json::from_value(with_guard.clone())?;
+        guarded.validate()?;
+        let guard = guarded.orderbook_liquidity_guard();
+        assert!(guard.is_active());
+        assert!(guarded.block_warning_market_entries);
+        assert_eq!(guard.max_spread_bps, Some(25));
+        assert_eq!(guard.max_estimated_slippage_bps, Some(10_000));
+        assert_eq!(guard.max_orderbook_age_seconds, Some(300));
+        assert_eq!(serde_json::to_value(&guarded)?, with_guard);
         Ok(())
     }
 }

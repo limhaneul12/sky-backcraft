@@ -3022,6 +3022,26 @@ mod tests {
         }
     }
 
+    fn sample_risk_policy() -> AutomationRiskPolicy {
+        AutomationRiskPolicy {
+            max_order_notional_krw: quote("100000"),
+            max_daily_notional_krw: quote("500000"),
+            max_asset_exposure_krw: quote("300000"),
+            max_daily_loss_krw: quote("50000"),
+            activation_loss_limit_krw: None,
+            hard_stop_loss_bps: None,
+            reentry_cooldown_bars: None,
+            max_open_orders: 2,
+            max_orders_per_interval: 1,
+            max_balance_age_seconds: 60,
+            max_feed_age_seconds: 120,
+            max_spread_bps: None,
+            max_estimated_slippage_bps: None,
+            max_orderbook_age_seconds: None,
+            block_warning_market_entries: false,
+        }
+    }
+
     fn make_session(
         session_id: &str,
         mode: AutomationSessionMode,
@@ -3037,19 +3057,7 @@ mod tests {
             policy_ref: sample_policy_ref("pol-1"),
             market: MarketId::parse_upbit("KRW-BTC").expect("market"),
             decision_interval: CandleInterval::H1,
-            risk: AutomationRiskPolicy {
-                max_order_notional_krw: quote("100000"),
-                max_daily_notional_krw: quote("500000"),
-                max_asset_exposure_krw: quote("300000"),
-                max_daily_loss_krw: quote("50000"),
-                activation_loss_limit_krw: None,
-                hard_stop_loss_bps: None,
-                reentry_cooldown_bars: None,
-                max_open_orders: 2,
-                max_orders_per_interval: 1,
-                max_balance_age_seconds: 60,
-                max_feed_age_seconds: 120,
-            },
+            risk: sample_risk_policy(),
             created_at_utc: now,
             updated_at_utc: now,
             last_finalized_candle_at: Some(now),

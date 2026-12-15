@@ -182,6 +182,10 @@ fn risk(max_daily_loss: i64, max_feed_age_seconds: u32) -> Result<AutomationRisk
         max_orders_per_interval: 1,
         max_balance_age_seconds: 3_600,
         max_feed_age_seconds,
+        max_spread_bps: None,
+        max_estimated_slippage_bps: None,
+        max_orderbook_age_seconds: None,
+        block_warning_market_entries: false,
     })
 }
 

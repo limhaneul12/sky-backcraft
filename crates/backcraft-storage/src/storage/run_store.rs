@@ -1,6 +1,7 @@
 use super::ledger_seal::{
-    ModelFactVectors, RunLedgerSource, RunLedgerState, read_run_ledger_state, records_of_kind,
-    run_ledger_source, sequenced_from_lines, visit_run_ledger_source,
+    BorrowedLedgerLine, ModelFactVectors, RunLedgerSource, RunLedgerState, borrowed_line_in_range,
+    read_run_ledger_state, records_of_kind, run_ledger_source, sequenced_from_lines,
+    visit_run_ledger_source_borrowed,
 };
 use super::{
     Store, StoredPlan, canonical_decimal, enum_text, io_error, json_error, reject_symlink_chain,
@@ -379,9 +380,9 @@ impl Store {
         };
         if read_run_ledger_state(self, run_id)? == RunLedgerState::Compacted {
             let mut facts = StreamedModelFacts::default();
-            if !self.visit_run_ledger_lines(run_id, |line| {
-                if line.model_id == *model_id {
-                    facts.observe(line);
+            if !self.visit_run_ledger_lines_borrowed(run_id, |line| {
+                if line.model_id.as_ref() == model_id.as_str() {
+                    facts.observe(&line);
                 }
             })? {
                 return Err(LabError::DataCorrupt(
@@ -873,18 +874,18 @@ struct StreamedModelFacts {
 }
 
 impl StreamedModelFacts {
-    fn observe(&mut self, line: crate::storage::ledger_seal::LedgerLine) {
-        let crate::storage::ledger_seal::LedgerLine {
+    fn observe(&mut self, line: &BorrowedLedgerLine<'_>) {
+        let BorrowedLedgerLine {
             section,
             event_seq,
-            liquidity_source_bar_id,
+            ref liquidity_source_bar_id,
             liquidity_source_close_time_ms,
-            record,
+            record_json,
             ..
-        } = line;
+        } = *line;
         match section {
             LedgerSection::Signals if self.signal_error.is_none() => {
-                match serde_json::from_value(record)
+                match serde_json::from_str(record_json)
                     .map(|signal| (event_seq, signal))
                     .map_err(json_error)
                 {
@@ -893,7 +894,7 @@ impl StreamedModelFacts {
                 }
             }
             LedgerSection::OrderEvents if self.order_event_error.is_none() => {
-                match serde_json::from_value(record)
+                match serde_json::from_str(record_json)
                     .map(|order| (event_seq, order))
                     .map_err(json_error)
                 {
@@ -902,7 +903,7 @@ impl StreamedModelFacts {
                 }
             }
             LedgerSection::Fills if self.fill_error.is_none() => {
-                let result = serde_json::from_value::<FillRecord>(record)
+                let result = serde_json::from_str::<FillRecord>(record_json)
                     .map_err(json_error)
                     .and_then(|fill| {
                         if liquidity_source_bar_id.as_deref()
@@ -927,7 +928,7 @@ impl StreamedModelFacts {
                 }
             }
             LedgerSection::Equity if self.mark_error.is_none() => {
-                match serde_json::from_value(record)
+                match serde_json::from_str(record_json)
                     .map(|mark| (event_seq, mark))
                     .map_err(json_error)
                 {
@@ -936,7 +937,7 @@ impl StreamedModelFacts {
                 }
             }
             LedgerSection::Orders if self.order_error.is_none() => {
-                match serde_json::from_value(record)
+                match serde_json::from_str(record_json)
                     .map(|order| (event_seq, order))
                     .map_err(json_error)
                 {
@@ -1374,9 +1375,9 @@ impl Store {
                 .iter()
                 .map(|admission| (admission.model_id.clone(), StreamedModelFacts::default()))
                 .collect();
-            if !self.visit_run_ledger_lines(run_id, |line| {
-                if let Some(facts) = streamed_facts.get_mut(&line.model_id) {
-                    facts.observe(line);
+            if !self.visit_run_ledger_lines_borrowed(run_id, |line| {
+                if let Some(facts) = streamed_facts.get_mut(line.model_id.as_ref()) {
+                    facts.observe(&line);
                 }
             })? {
                 return Err(LabError::DataCorrupt(
@@ -1643,13 +1644,13 @@ fn streamed_sealed_json_page<T: serde::de::DeserializeOwned>(
     let mut matching_count = 0_u64;
     let mut previous_sequence = None;
     let mut noncanonical = false;
-    let mut selected = Vec::with_capacity(query.limit as usize);
-    let sealed = visit_run_ledger_source(store, &query.run_id, |line| {
+    let mut selected: Vec<String> = Vec::with_capacity(query.limit as usize);
+    let sealed = visit_run_ledger_source_borrowed(store, &query.run_id, |line| {
         if line.section != section
-            || line.model_id != *model
+            || line.model_id.as_ref() != model.as_str()
             || !query
                 .range
-                .is_none_or(|range| crate::storage::ledger_seal::line_in_range(&line, Some(&range)))
+                .is_none_or(|range| borrowed_line_in_range(&line, Some(&range)))
         {
             return;
         }
@@ -1658,7 +1659,7 @@ fn streamed_sealed_json_page<T: serde::de::DeserializeOwned>(
         }
         previous_sequence = Some(line.event_seq);
         if !noncanonical && matching_count >= offset && matching_count < page_end {
-            selected.push(line);
+            selected.push(line.record_json.to_owned());
         }
         matching_count = matching_count.saturating_add(1);
     })?;
@@ -1680,7 +1681,7 @@ fn streamed_sealed_json_page<T: serde::de::DeserializeOwned>(
         .map_err(|_| LabError::ResourceLimit("result offset overflow".into()))?;
     let records = selected
         .into_iter()
-        .map(|line| serde_json::from_value(line.record).map_err(json_error))
+        .map(|raw| serde_json::from_str(&raw).map_err(json_error))
         .collect::<Result<Vec<T>, LabError>>()?;
     let returned_count = u64::try_from(records.len())
         .map_err(|_| LabError::ResourceLimit("result count overflow".into()))?;

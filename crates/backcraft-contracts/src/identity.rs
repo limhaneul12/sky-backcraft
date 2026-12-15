@@ -69,11 +69,10 @@ macro_rules! identifier {
         #[schemars(with = "String")]
         pub struct $name(String);
         impl $name {
-            /// Validate an opaque identifier (never a path or authorization token).
+            /// Validate an opaque identifier slice without allocating.
             /// # Errors
             /// Rejects empty, oversized or unsafe identifier characters.
-            pub fn new(value: impl Into<String>) -> Result<Self, LabError> {
-                let value = value.into();
+            pub fn validate_str(value: &str) -> Result<(), LabError> {
                 if value.is_empty()
                     || value.len() > 96
                     || !value
@@ -88,6 +87,14 @@ macro_rules! identifier {
                         .into(),
                     ));
                 }
+                Ok(())
+            }
+            /// Validate an opaque identifier (never a path or authorization token).
+            /// # Errors
+            /// Rejects empty, oversized or unsafe identifier characters.
+            pub fn new(value: impl Into<String>) -> Result<Self, LabError> {
+                let value = value.into();
+                Self::validate_str(&value)?;
                 Ok(Self(value))
             }
             #[must_use]
@@ -112,6 +119,11 @@ macro_rules! identifier {
         impl From<$name> for String {
             fn from(value: $name) -> Self {
                 value.0
+            }
+        }
+        impl std::borrow::Borrow<str> for $name {
+            fn borrow(&self) -> &str {
+                &self.0
             }
         }
         impl fmt::Display for $name {

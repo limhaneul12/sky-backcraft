@@ -1840,6 +1840,10 @@ fn mock_day_baseline_waits_until_every_owned_order_is_terminal() -> Result<(), L
             max_orders_per_interval: 1,
             max_balance_age_seconds: 60,
             max_feed_age_seconds: 3_600,
+            max_spread_bps: None,
+            max_estimated_slippage_bps: None,
+            max_orderbook_age_seconds: None,
+            block_warning_market_entries: false,
         };
         let session_id = seed_running_automation_session(
             &mut store,
@@ -1918,6 +1922,10 @@ fn mock_fill_and_fee_at_baseline_second_are_applied_after_snapshot_commit() -> R
             max_orders_per_interval: 1,
             max_balance_age_seconds: 60,
             max_feed_age_seconds: 3_600,
+            max_spread_bps: None,
+            max_estimated_slippage_bps: None,
+            max_orderbook_age_seconds: None,
+            block_warning_market_entries: false,
         };
         let session_id = seed_running_automation_session(
             &mut store,
@@ -2098,6 +2106,10 @@ fn due_session_keyset_pages_reach_older_unchanged_rows_and_wrap() -> Result<(), 
             max_orders_per_interval: 1,
             max_balance_age_seconds: 60,
             max_feed_age_seconds: 3_600,
+            max_spread_bps: None,
+            max_estimated_slippage_bps: None,
+            max_orderbook_age_seconds: None,
+            block_warning_market_entries: false,
         };
         let created_at = UtcTimestamp::parse_rfc3339("2026-10-14T00:00:00Z")?;
         let mut ids = Vec::new();
@@ -2262,6 +2274,10 @@ fn completed_candle_checkpoint_and_intent_commit_atomically_and_replay_idempoten
             max_orders_per_interval: 2,
             max_balance_age_seconds: 60,
             max_feed_age_seconds: 60,
+            max_spread_bps: None,
+            max_estimated_slippage_bps: None,
+            max_orderbook_age_seconds: None,
+            block_warning_market_entries: false,
         };
         store
             .connection
@@ -2442,6 +2458,10 @@ fn account_quote_reservations_and_interval_budget_are_shared_across_markets() {
             max_orders_per_interval: 1,
             max_balance_age_seconds: 60,
             max_feed_age_seconds: 60,
+            max_spread_bps: None,
+            max_estimated_slippage_bps: None,
+            max_orderbook_age_seconds: None,
+            block_warning_market_entries: false,
         };
         store.automation_seed_mock_venue(snapshot_at)?;
         let first_session = seed_running_automation_session(
@@ -2686,6 +2706,10 @@ fn partial_fills_replay_once_and_a_fill_wins_an_uncertain_cancel_race() {
             max_orders_per_interval: 3,
             max_balance_age_seconds: 60,
             max_feed_age_seconds: 60,
+            max_spread_bps: None,
+            max_estimated_slippage_bps: None,
+            max_orderbook_age_seconds: None,
+            block_warning_market_entries: false,
         };
         let policy_ref_json = serde_json::to_string(&PolicyRevisionRef {
             policy_id: backcraft_contracts::PolicyId::new("test-policy")?,
@@ -3471,8 +3495,16 @@ pub(super) fn completed_market_observation(
         open_time_utc,
         close_time_utc,
         open: close,
-        high: backcraft_contracts::PriceKrw::new(close_price + Decimal::ONE)?,
-        low: backcraft_contracts::PriceKrw::new(close_price - Decimal::ONE)?,
+        high: backcraft_contracts::PriceKrw::new(if close_price > Decimal::ONE {
+            close_price + Decimal::ONE
+        } else {
+            close_price * Decimal::new(11, 1)
+        })?,
+        low: backcraft_contracts::PriceKrw::new(if close_price > Decimal::ONE {
+            close_price - Decimal::ONE
+        } else {
+            close_price * Decimal::new(9, 1)
+        })?,
         close,
         volume: AssetQuantity::new(Decimal::ONE)?,
         quote_turnover: QuoteAmount::new(close_price)?,
@@ -3510,6 +3542,10 @@ fn missing_finalized_candle_gap_is_durable_and_does_not_advance_the_cursor() {
             max_orders_per_interval: 2,
             max_balance_age_seconds: 60,
             max_feed_age_seconds: 60,
+            max_spread_bps: None,
+            max_estimated_slippage_bps: None,
+            max_orderbook_age_seconds: None,
+            block_warning_market_entries: false,
         };
         let session_id = seed_running_automation_session(
             &mut store,
@@ -3595,6 +3631,10 @@ fn stopped_live_account_identity_rejects_credential_rotation() {
             max_orders_per_interval: 2,
             max_balance_age_seconds: 60,
             max_feed_age_seconds: 60,
+            max_spread_bps: None,
+            max_estimated_slippage_bps: None,
+            max_orderbook_age_seconds: None,
+            block_warning_market_entries: false,
         };
         let previous_identity = format!("live:upbit:{}", "a".repeat(64));
         let rotated_identity = format!("live:upbit:{}", "b".repeat(64));
@@ -3650,6 +3690,10 @@ fn pause_and_stop_release_only_orders_whose_send_claim_never_committed() {
             max_orders_per_interval: 2,
             max_balance_age_seconds: 60,
             max_feed_age_seconds: 60,
+            max_spread_bps: None,
+            max_estimated_slippage_bps: None,
+            max_orderbook_age_seconds: None,
+            block_warning_market_entries: false,
         };
         let now = UtcTimestamp::parse_rfc3339("2026-10-14T01:00:00Z")?;
         let session_id = seed_running_automation_session(
@@ -3915,6 +3959,10 @@ pub(super) fn baseline_test_risk_policy() -> Result<AutomationRiskPolicy, LabErr
         max_orders_per_interval: 1,
         max_balance_age_seconds: 60,
         max_feed_age_seconds: 60,
+        max_spread_bps: None,
+        max_estimated_slippage_bps: None,
+        max_orderbook_age_seconds: None,
+        block_warning_market_entries: false,
     })
 }
 
@@ -4368,6 +4416,10 @@ fn live_day_baseline_contract_blocks_without_provider_asof_and_rejects_invalid_i
             max_orders_per_interval: 1,
             max_balance_age_seconds: 60,
             max_feed_age_seconds: 60,
+            max_spread_bps: None,
+            max_estimated_slippage_bps: None,
+            max_orderbook_age_seconds: None,
+            block_warning_market_entries: false,
         };
         let day1_start = UtcTimestamp::parse_rfc3339("2026-10-14T00:00:00Z")?;
         let day1_now = UtcTimestamp::parse_rfc3339("2026-10-14T01:00:00Z")?;
@@ -4849,6 +4901,10 @@ fn live_day_baseline_rollover_preserves_ledger_checks_but_blocks_without_provide
             max_orders_per_interval: 1,
             max_balance_age_seconds: 60,
             max_feed_age_seconds: 60,
+            max_spread_bps: None,
+            max_estimated_slippage_bps: None,
+            max_orderbook_age_seconds: None,
+            block_warning_market_entries: false,
         };
         let day1_start = UtcTimestamp::parse_rfc3339("2026-10-14T00:00:00Z")?;
         let day1_fill_time = UtcTimestamp::parse_rfc3339("2026-10-14T12:00:00Z")?;
@@ -5201,6 +5257,440 @@ fn live_day_baseline_rollover_preserves_ledger_checks_but_blocks_without_provide
                 .and_then(|projection| projection.risk.daily_loss_used_krw),
             None
         );
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&root);
+    result
+}
+
+fn start_mock_market_session(
+    store: &mut Store,
+    request_id: &str,
+    market_code: &str,
+    account_identity: &str,
+    risk: &AutomationRiskPolicy,
+    now: UtcTimestamp,
+) -> Result<backcraft_contracts::AutomationSessionId, LabError> {
+    let frozen_policy = test_frozen_policy();
+    let start = AutomationSessionWrite::Start {
+        request_id: RequestId::new(request_id)?,
+        policy_ref: frozen_policy.reference.clone(),
+        market: MarketId::parse_upbit(market_code)?,
+        decision_interval: backcraft_contracts::CandleInterval::H1,
+        mode: AutomationSessionMode::Mock,
+        risk: risk.clone(),
+        active_from: None,
+        active_until: None,
+        approval_id: None,
+    };
+    store.automation_begin_request(&start, Some(account_identity), now)?;
+    let response = store.automation_write(
+        &start,
+        Some(frozen_policy),
+        Some(account_identity.to_owned()),
+        now,
+    )?;
+    Ok(response.session.session_id)
+}
+
+struct MockOrderLegSpec<'a> {
+    mark: Decimal,
+    candle_start_utc: &'a str,
+    candle_close_utc: &'a str,
+    cursor_json: &'a str,
+    side_label: &'a str,
+    target_weight: f64,
+    side: backcraft_contracts::AutomationSide,
+    order: AutomationOrderKind,
+    requested_notional: QuoteAmount,
+    quote_reserve: QuoteAmount,
+    asset_reserve: AssetQuantity,
+    fee_reserve: QuoteAmount,
+    at: UtcTimestamp,
+}
+
+fn execute_mock_order_leg(
+    store: &mut Store,
+    session_id: &backcraft_contracts::AutomationSessionId,
+    market: &MarketId,
+    spec: MockOrderLegSpec<'_>,
+) -> Result<AssetQuantity, LabError> {
+    let balances = store.automation_mock_venue_accounts()?;
+    store.automation_record_account_snapshot(
+        "mock:upbit-default",
+        AutomationSessionMode::Mock,
+        spec.at,
+        spec.at,
+        &balances,
+    )?;
+    let obs = completed_market_observation(
+        market.code().as_str(),
+        spec.candle_start_utc,
+        spec.candle_close_utc,
+        spec.mark,
+    )?;
+    let intent_id =
+        AutomationIntentId::from_seed(&format!("roundtrip:{}:{}", market.code(), spec.side_label));
+    let evaluation_json = serde_json::json!({
+        "decision_time_utc": spec.candle_close_utc,
+        "constrained_target_weight": spec.target_weight,
+    });
+    store.automation_record_decision(
+        session_id,
+        &obs,
+        spec.cursor_json,
+        &intent_id,
+        spec.side_label,
+        &evaluation_json,
+        spec.at,
+    )?;
+    let fee_rate = Decimal::new(5, 4);
+    let rules = VerifiedMarketRules {
+        market: market.code(),
+        source_mode: AutomationSessionMode::Mock,
+        observed_at_utc: spec.at,
+        state: "active".into(),
+        bid_types: vec!["price".into(), "limit".into()],
+        ask_types: vec!["market".into(), "limit".into()],
+        bid_fee: fee_rate,
+        ask_fee: fee_rate,
+        bid_min_total: Decimal::from(5_000),
+        ask_min_total: Decimal::from(5_000),
+        max_total: Decimal::from(1_000_000_000),
+        bid_price_unit: None,
+        ask_price_unit: None,
+    };
+    let request = AutomationOrderRequest {
+        client_identifier: AutomationOrderIdentifier::from_intent(&intent_id),
+        market: market.clone(),
+        side: spec.side,
+        order: spec.order,
+    };
+    store.automation_admit_order(
+        AutomationOrderAdmission {
+            session_id: session_id.clone(),
+            intent_id,
+            request: request.clone(),
+            decision_mark: backcraft_contracts::PriceKrw::new(spec.mark)?,
+            decision_time: obs.candle.close_time_utc,
+            requested_notional: spec.requested_notional,
+            quote_reserve: spec.quote_reserve,
+            asset_currency: market.base.code().to_owned(),
+            asset_reserve: spec.asset_reserve,
+            fee_reserve: spec.fee_reserve,
+            rules: rules.clone(),
+            evaluation_json,
+        },
+        spec.at,
+    )?;
+    let dispatch =
+        store.automation_claim_order_for_send(&request.client_identifier, &rules, spec.at)?;
+    let detail =
+        store.automation_mock_submit_order(&dispatch.request, dispatch.decision_mark, spec.at)?;
+    let view = store.automation_reconcile_order(&detail, spec.at)?;
+    assert_eq!(view.state, AutomationOrderState::Filled);
+    Ok(view.executed_volume)
+}
+
+fn execute_mock_market_buy(
+    store: &mut Store,
+    session_id: &backcraft_contracts::AutomationSessionId,
+    market: &MarketId,
+    buy_mark: Decimal,
+    budget_krw: Decimal,
+    at: UtcTimestamp,
+) -> Result<AssetQuantity, LabError> {
+    let fee_rate = Decimal::new(5, 4);
+    let buy_notional = QuoteAmount::new(budget_krw)?;
+    let buy_fee = QuoteAmount::new(budget_krw * fee_rate)?;
+    let held_qty = execute_mock_order_leg(
+        store,
+        session_id,
+        market,
+        MockOrderLegSpec {
+            mark: buy_mark,
+            candle_start_utc: "2026-10-14T00:00:00Z",
+            candle_close_utc: "2026-10-14T01:00:00Z",
+            cursor_json: r#"{"cursor":1}"#,
+            side_label: "BUY",
+            target_weight: 0.01,
+            side: backcraft_contracts::AutomationSide::Bid,
+            order: AutomationOrderKind::MarketBuy {
+                budget: buy_notional,
+            },
+            requested_notional: buy_notional,
+            quote_reserve: QuoteAmount::new(budget_krw + buy_fee.get())?,
+            asset_reserve: AssetQuantity::new(Decimal::ZERO)?,
+            fee_reserve: buy_fee,
+            at,
+        },
+    )?;
+    assert!(held_qty.get() > Decimal::ZERO);
+    Ok(held_qty)
+}
+
+fn execute_mock_market_sell(
+    store: &mut Store,
+    session_id: &backcraft_contracts::AutomationSessionId,
+    market: &MarketId,
+    sell_mark: Decimal,
+    held_qty: AssetQuantity,
+    at: UtcTimestamp,
+) -> Result<(), LabError> {
+    let fee_rate = Decimal::new(5, 4);
+    let sell_notional = QuoteAmount::new(held_qty.get() * sell_mark)?;
+    let sell_fee = QuoteAmount::new(sell_notional.get() * fee_rate)?;
+    execute_mock_order_leg(
+        store,
+        session_id,
+        market,
+        MockOrderLegSpec {
+            mark: sell_mark,
+            candle_start_utc: "2026-10-14T01:00:00Z",
+            candle_close_utc: "2026-10-14T02:00:00Z",
+            cursor_json: r#"{"cursor":2}"#,
+            side_label: "SELL",
+            target_weight: 0.0,
+            side: backcraft_contracts::AutomationSide::Ask,
+            order: AutomationOrderKind::MarketSell { volume: held_qty },
+            requested_notional: sell_notional,
+            quote_reserve: QuoteAmount::new(Decimal::ZERO)?,
+            asset_reserve: held_qty,
+            fee_reserve: sell_fee,
+            at,
+        },
+    )?;
+    Ok(())
+}
+
+fn assert_mock_currency_balance(
+    balances: &[UpbitAccountBalance],
+    currency: &str,
+    expected: Decimal,
+) -> Result<(), LabError> {
+    let row = balances
+        .iter()
+        .find(|b| b.currency == currency)
+        .ok_or_else(|| {
+            LabError::DataCorrupt(format!("{currency} balance missing or not upserted"))
+        })?;
+    assert_eq!(row.balance, expected);
+    Ok(())
+}
+
+fn altcoin_mock_risk_policy() -> Result<AutomationRiskPolicy, LabError> {
+    Ok(AutomationRiskPolicy {
+        max_order_notional_krw: QuoteAmount::new(Decimal::from(500_000))?,
+        max_daily_notional_krw: QuoteAmount::new(Decimal::from(2_000_000))?,
+        max_asset_exposure_krw: QuoteAmount::new(Decimal::from(500_000))?,
+        max_daily_loss_krw: QuoteAmount::new(Decimal::from(200_000))?,
+        max_orders_per_interval: 4,
+        max_feed_age_seconds: 3_600,
+        ..baseline_test_risk_policy()?
+    })
+}
+
+fn record_mock_venue_seed_baseline(
+    store: &mut Store,
+    session_id: &backcraft_contracts::AutomationSessionId,
+    now: UtcTimestamp,
+) -> Result<(), LabError> {
+    let initial_balances = store.automation_mock_venue_accounts()?;
+    store.automation_write(
+        &AutomationSessionWrite::RecordBaseline {
+            request_id: RequestId::new("record-altcoin-mock-baseline")?,
+            session_id: session_id.clone(),
+            expected_sequence: 1,
+            baseline: AutomationAccountDayBaselineInput {
+                account_identity: "mock:upbit-default".into(),
+                day_utc: "2026-10-14".into(),
+                reference_time_utc: UtcTimestamp::parse_rfc3339("2026-10-14T00:00:00Z")?,
+                source: AutomationBaselineSource::DurableMockVenueSeed,
+                assets: mock_baseline_assets(&initial_balances)?,
+                operator_note: None,
+            },
+        },
+        None,
+        None,
+        now,
+    )?;
+    Ok(())
+}
+
+#[test]
+fn mock_altcoin_automation_buy_and_sell_on_sol_and_pepe_settle_cleanly() -> Result<(), LabError> {
+    let root = std::env::temp_dir().join(format!(
+        "sky-backcraft-automation-altcoin-mock-{}-{}",
+        std::process::id(),
+        TEST_ROOT_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir(&root).map_err(|err| LabError::Internal(err.to_string()))?;
+    let result = (|| -> Result<(), LabError> {
+        let mut store = Store::open(&root)?;
+        let t0 = UtcTimestamp::parse_rfc3339("2026-10-14T00:30:00Z")?;
+        store.automation_seed_mock_venue(t0)?;
+        let risk = altcoin_mock_risk_policy()?;
+
+        let sol_market = MarketId::parse_upbit("KRW-SOL")?;
+        let pepe_market = MarketId::parse_upbit("KRW-PEPE")?;
+        let sol_session = start_mock_market_session(
+            &mut store,
+            "start-sol-mock",
+            "KRW-SOL",
+            "mock:upbit-default",
+            &risk,
+            t0,
+        )?;
+        record_mock_venue_seed_baseline(&mut store, &sol_session, t0)?;
+        let pepe_session = start_mock_market_session(
+            &mut store,
+            "start-pepe-mock",
+            "KRW-PEPE",
+            "mock:upbit-default",
+            &risk,
+            t0,
+        )?;
+        let t_sol_buy = UtcTimestamp::parse_rfc3339("2026-10-14T01:00:01Z")?;
+        let t_pepe_buy = UtcTimestamp::parse_rfc3339("2026-10-14T01:00:02Z")?;
+        let t_sol_sell = UtcTimestamp::parse_rfc3339("2026-10-14T02:00:01Z")?;
+        let t_pepe_sell = UtcTimestamp::parse_rfc3339("2026-10-14T02:00:02Z")?;
+
+        // Concurrent buys across KRW-SOL (0.5 SOL @ 200,000, fee 50) and sub-1 KRW PEPE (4,000,000 @ 0.025, fee 50).
+        let sol_qty = execute_mock_market_buy(
+            &mut store,
+            &sol_session,
+            &sol_market,
+            Decimal::from(200_000),
+            Decimal::from(100_000),
+            t_sol_buy,
+        )?;
+        let sub_krw = Decimal::new(25, 3);
+        let pepe_qty = execute_mock_market_buy(
+            &mut store,
+            &pepe_session,
+            &pepe_market,
+            sub_krw,
+            Decimal::from(100_000),
+            t_pepe_buy,
+        )?;
+        execute_mock_market_sell(
+            &mut store,
+            &sol_session,
+            &sol_market,
+            Decimal::from(220_000),
+            sol_qty,
+            t_sol_sell,
+        )?;
+        execute_mock_market_sell(
+            &mut store,
+            &pepe_session,
+            &pepe_market,
+            sub_krw,
+            pepe_qty,
+            t_pepe_sell,
+        )?;
+
+        let final_balances = store.automation_mock_venue_accounts()?;
+        // 10,000,000 - 100,050 + 109,945 - 100,050 + 99,950 = 10,009,795 KRW
+        assert_mock_currency_balance(&final_balances, "KRW", Decimal::from(10_009_795))?;
+        assert_mock_currency_balance(&final_balances, "SOL", Decimal::ZERO)?;
+        assert_mock_currency_balance(&final_balances, "PEPE", Decimal::ZERO)?;
+        let t_check = UtcTimestamp::parse_rfc3339("2026-10-14T02:00:05Z")?;
+        validate_account_balance_ledger(
+            &store.connection,
+            "mock:upbit-default",
+            t_check,
+            &final_balances,
+        )?;
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&root);
+    result
+}
+
+#[test]
+fn five_distinct_krw_sessions_run_concurrently_and_duplicate_or_cap_fails_closed()
+-> Result<(), LabError> {
+    let root = std::env::temp_dir().join(format!(
+        "sky-backcraft-automation-multi-market-{}-{}",
+        std::process::id(),
+        TEST_ROOT_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir(&root).map_err(|err| LabError::Internal(err.to_string()))?;
+    let result = (|| -> Result<(), LabError> {
+        let mut store = Store::open(&root)?;
+        let t0 = UtcTimestamp::parse_rfc3339("2026-10-14T02:30:00Z")?;
+        store.automation_seed_mock_venue(t0)?;
+        let risk = baseline_test_risk_policy()?;
+
+        for (idx, market) in ["KRW-BTC", "KRW-ETH", "KRW-XRP", "KRW-SOL", "KRW-DOGE"]
+            .into_iter()
+            .enumerate()
+        {
+            let sid = start_mock_market_session(
+                &mut store,
+                &format!("multi-5-{idx}"),
+                market,
+                "mock:upbit-default",
+                &risk,
+                t0,
+            )?;
+            let view = store.automation_get_session(&sid, t0)?;
+            assert_eq!(view.market.code(), market);
+            assert_eq!(view.state, AutomationSessionState::Running);
+        }
+
+        // Duplicate active KRW-SOL on same account fails closed with Conflict.
+        let dup_err = start_mock_market_session(
+            &mut store,
+            "multi-dup-sol",
+            "KRW-SOL",
+            "mock:upbit-default",
+            &risk,
+            t0,
+        );
+        assert!(matches!(dup_err, Err(LabError::Conflict(ref msg)) if msg.contains("KRW-SOL")));
+
+        // Fill remaining capacity up to MAX_AUTOMATION_SESSIONS (20), then 21st rejects cleanly.
+        let extra_markets = [
+            "KRW-ADA",
+            "KRW-AVAX",
+            "KRW-DOT",
+            "KRW-LINK",
+            "KRW-MATIC",
+            "KRW-NEAR",
+            "KRW-ATOM",
+            "KRW-SUI",
+            "KRW-APT",
+            "KRW-ARB",
+            "KRW-OP",
+            "KRW-PEPE",
+            "KRW-SHIB",
+            "KRW-TRX",
+            "KRW-BCH",
+        ];
+        for (idx, market) in extra_markets.into_iter().enumerate() {
+            start_mock_market_session(
+                &mut store,
+                &format!("multi-cap-{idx}"),
+                market,
+                "mock:upbit-default",
+                &risk,
+                t0,
+            )?;
+        }
+        let cap_err = start_mock_market_session(
+            &mut store,
+            "multi-cap-21",
+            "KRW-ETC",
+            "mock:upbit-default",
+            &risk,
+            t0,
+        );
+        assert!(matches!(
+            cap_err,
+            Err(LabError::CapacityExceeded(ref msg)) if msg.contains("20")
+        ));
         Ok(())
     })();
     let _ = fs::remove_dir_all(&root);

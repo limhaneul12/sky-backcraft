@@ -515,6 +515,10 @@ mod tests {
             max_orders_per_interval: 1,
             max_balance_age_seconds: 3_600,
             max_feed_age_seconds: 3_600,
+            max_spread_bps: None,
+            max_estimated_slippage_bps: None,
+            max_orderbook_age_seconds: None,
+            block_warning_market_entries: false,
         };
         let conn = rusqlite::Connection::open(root.join("lab.sqlite"))
             .map_err(|error| LabError::Internal(format!("open test sqlite: {error}")))?;
@@ -748,6 +752,10 @@ mod tests {
             max_orders_per_interval: 1,
             max_balance_age_seconds: 3_600,
             max_feed_age_seconds: 3_600,
+            max_spread_bps: None,
+            max_estimated_slippage_bps: None,
+            max_orderbook_age_seconds: None,
+            block_warning_market_entries: false,
         };
 
         let btc_id = AutomationSessionId::new("dash-sess-btc")?;
@@ -949,6 +957,10 @@ mod tests {
             max_orders_per_interval: 2,
             max_balance_age_seconds: 3_600,
             max_feed_age_seconds: 3_600,
+            max_spread_bps: None,
+            max_estimated_slippage_bps: None,
+            max_orderbook_age_seconds: None,
+            block_warning_market_entries: false,
         };
         let session_id = AutomationSessionId::new("cons-sess-btc")?;
 

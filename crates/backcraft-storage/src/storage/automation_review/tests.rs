@@ -46,6 +46,10 @@ impl ReviewFixture {
             max_orders_per_interval: 1,
             max_balance_age_seconds: 3_600,
             max_feed_age_seconds: 3_600,
+            max_spread_bps: None,
+            max_estimated_slippage_bps: None,
+            max_orderbook_age_seconds: None,
+            block_warning_market_entries: false,
         };
         store
             .connection

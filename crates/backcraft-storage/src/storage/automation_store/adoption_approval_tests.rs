@@ -137,6 +137,10 @@ fn base_live_risk() -> AutomationRiskPolicy {
         max_orders_per_interval: 2,
         max_balance_age_seconds: 600,
         max_feed_age_seconds: 3_600,
+        max_spread_bps: None,
+        max_estimated_slippage_bps: None,
+        max_orderbook_age_seconds: None,
+        block_warning_market_entries: false,
     }
 }
 

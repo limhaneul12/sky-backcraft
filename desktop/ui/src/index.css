@@ -390,3 +390,24 @@ summary:focus-visible,
   background: color-mix(in srgb, var(--primary) 11%, transparent);
   box-shadow: inset 3px 0 0 0 var(--primary);
 }
+
+/* Orderbook & trade tape depth bars and direction chips (Upbit convention: red buy, blue sell). */
+.ob-ask-bar {
+  background: color-mix(in srgb, var(--dir-down) 14%, transparent);
+}
+
+.ob-bid-bar {
+  background: color-mix(in srgb, var(--dir-up) 14%, transparent);
+}
+
+.chip-dir-buy {
+  background: color-mix(in srgb, var(--dir-up) 10%, transparent);
+  color: var(--dir-up);
+  border: 1px solid color-mix(in srgb, var(--dir-up) 35%, transparent);
+}
+
+.chip-dir-sell {
+  background: color-mix(in srgb, var(--dir-down) 10%, transparent);
+  color: var(--dir-down);
+  border: 1px solid color-mix(in srgb, var(--dir-down) 35%, transparent);
+}

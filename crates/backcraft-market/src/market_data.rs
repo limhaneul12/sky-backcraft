@@ -5,16 +5,21 @@
 //! `close_time <= fetched_at`; a still-forming candle is never reported.
 
 use backcraft_contracts::{
-    CandleInterval, CandleRecord, LabError, MarketDataOrigin, MarketId, ProbeCount, UtcTimestamp,
+    CandleInterval, CandleRecord, LabError, MAX_INSTRUMENT_QUERY_MARKETS, MAX_ORDERBOOK_UNITS,
+    MAX_TRADE_LIMIT, MarketDataOrigin, MarketId, OrderbookSnapshot, ProbeCount, TradeTick,
+    UpbitInstrumentRule, UpbitKrwMarketEntry, UtcTimestamp,
 };
 use serde::Deserialize;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Semaphore};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::upbit_candles::decode_candles;
+use crate::upbit_catalog::{decode_orderbook_instruments, parse_krw_market_catalog_details};
+use crate::upbit_microstructure::{decode_orderbooks, decode_trade_ticks};
 
 pub const UPBIT_PUBLIC_BASE: &str = "https://api.upbit.com";
 
@@ -23,6 +28,10 @@ pub const UPBIT_PUBLIC_BASE: &str = "https://api.upbit.com";
 const MAX_RESPONSE_BYTES: usize = 1_048_576;
 // Conservative per-process spacing; other programs on the IP share Upbit's quota.
 const PROBE_SPACING: Duration = Duration::from_millis(101);
+// Hard ceiling on concurrent callers waiting behind the public paced JSON slot.
+const MAX_INFLIGHT_PUBLIC_JSON_WAITERS: usize = 8;
+// Maximum wait time for acquiring the shared pacing slot before rejecting.
+const PUBLIC_PACING_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[non_exhaustive]
 pub struct CandleResponse {
@@ -106,6 +115,7 @@ pub struct UpbitClient {
     http: reqwest::Client,
     base_url: String,
     next_probe: Arc<Mutex<Instant>>,
+    paced_json_permits: Arc<Semaphore>,
     origin: MarketDataOrigin,
 }
 
@@ -128,6 +138,7 @@ impl UpbitClient {
             http,
             base_url: UPBIT_PUBLIC_BASE.to_owned(),
             next_probe: Arc::new(Mutex::new(Instant::now())),
+            paced_json_permits: Arc::new(Semaphore::new(MAX_INFLIGHT_PUBLIC_JSON_WAITERS)),
             origin: MarketDataOrigin::ExchangeObserved,
         })
     }
@@ -164,6 +175,7 @@ impl UpbitClient {
             http,
             base_url: base_url.trim_end_matches('/').to_owned(),
             next_probe: Arc::new(Mutex::new(Instant::now())),
+            paced_json_permits: Arc::new(Semaphore::new(MAX_INFLIGHT_PUBLIC_JSON_WAITERS)),
             origin: MarketDataOrigin::SyntheticTestOnly,
         })
     }
@@ -345,19 +357,11 @@ impl UpbitClient {
                     )),
                 })?;
             let http_status = response.status().as_u16();
-            let remaining_req = response
-                .headers()
-                .get("Remaining-Req")
-                .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned());
-            if matches!(http_status, 429 | 418)
-                || remaining_req.as_deref().is_some_and(|header| {
-                    header
-                        .split(';')
-                        .any(|part| part.trim().split_once('=') == Some(("sec", "0")))
-                })
-            {
-                *next_probe = Instant::now() + Duration::from_secs(1);
-            }
+            let _ = extract_remaining_req_and_apply_cooldown(
+                response.headers(),
+                http_status,
+                &mut next_probe,
+            );
             let body = read_body(response).await.map_err(FetchFailure::permanent)?;
             Ok(MarketCatalogResponse { http_status, body })
         };
@@ -367,6 +371,173 @@ impl UpbitClient {
                 LabError::NetworkUnavailable("market catalog deadline elapsed".into())
             ))),
         }
+    }
+
+    /// Fetch live Upbit public orderbooks (`GET /v1/orderbook?markets=...`) for
+    /// `1..=30` unique `KRW` markets, sharing the process-wide `next_probe`
+    /// pacing gate and `MAX_RESPONSE_BYTES` receive cap.
+    ///
+    /// # Errors
+    ///
+    /// - [`LabError::InvalidConfig`] when `markets` is empty, exceeds 30 items,
+    ///   or contains duplicate markets.
+    /// - [`LabError::RateLimited`], [`LabError::TemporarilyBlocked`],
+    ///   [`LabError::NetworkUnavailable`], [`LabError::CapacityExceeded`], or
+    ///   [`LabError::ContractParse`] on HTTP/transport/decode failure.
+    pub async fn fetch_orderbooks(
+        &self,
+        markets: &[MarketId],
+    ) -> Result<Vec<OrderbookSnapshot>, LabError> {
+        let market_query = validate_unique_market_batch(markets, MAX_ORDERBOOK_UNITS, "orderbook")?;
+        let url = format!("{}/v1/orderbook?markets={market_query}", self.base_url);
+        let (body, observed_at) = self.fetch_public_paced_json(&url, "orderbook").await?;
+        decode_orderbooks(&body, markets, observed_at, self.origin)
+    }
+
+    /// Fetch recent Upbit public trade ticks (`GET /v1/trades/ticks?market=...&count=...`)
+    /// ordered newest-first (`sequential_id` descending), sharing the
+    /// process-wide `next_probe` pacing gate and `MAX_RESPONSE_BYTES` receive cap.
+    ///
+    /// # Errors
+    ///
+    /// - [`LabError::InvalidConfig`] when `count` is outside `1..=200`.
+    /// - [`LabError::RateLimited`], [`LabError::TemporarilyBlocked`],
+    ///   [`LabError::NetworkUnavailable`], [`LabError::CapacityExceeded`], or
+    ///   [`LabError::ContractParse`] on HTTP/transport/decode failure.
+    pub async fn fetch_trade_ticks(
+        &self,
+        market: &MarketId,
+        count: u32,
+    ) -> Result<Vec<TradeTick>, LabError> {
+        if !(1..=MAX_TRADE_LIMIT).contains(&count) {
+            return Err(LabError::InvalidConfig(format!(
+                "trade tick count must be in 1..={MAX_TRADE_LIMIT}, got {count}"
+            )));
+        }
+        let max_count = usize::try_from(count)
+            .map_err(|_| LabError::InvalidConfig("trade tick count exceeds usize".into()))?;
+        let url = format!(
+            "{}/v1/trades/ticks?market={}&count={count}",
+            self.base_url,
+            market.code()
+        );
+        let (body, observed_at) = self.fetch_public_paced_json(&url, "trades/ticks").await?;
+        decode_trade_ticks(&body, market, max_count, observed_at, self.origin)
+    }
+
+    /// Fetch the full live Upbit `KRW-*` market catalog with investment warning
+    /// and caution flags (`GET /v1/market/all?isDetails=true`), sharing the
+    /// process-wide `next_probe` pacing gate and `MAX_RESPONSE_BYTES` receive cap.
+    ///
+    /// # Errors
+    ///
+    /// [`LabError::RateLimited`], [`LabError::TemporarilyBlocked`],
+    /// [`LabError::NetworkUnavailable`], [`LabError::CapacityExceeded`], or
+    /// [`LabError::ContractParse`] on HTTP/transport/decode failure.
+    pub async fn fetch_krw_market_catalog_details(
+        &self,
+    ) -> Result<(Vec<UpbitKrwMarketEntry>, UtcTimestamp), LabError> {
+        let url = format!("{}/v1/market/all?isDetails=true", self.base_url);
+        let (body, observed_at) = self.fetch_public_paced_json(&url, "market/all").await?;
+        let entries = parse_krw_market_catalog_details(&body)?;
+        Ok((entries, observed_at))
+    }
+
+    /// Fetch exact-Decimal orderbook instrument rules
+    /// (`GET /v1/orderbook/instruments?markets=...`) for `1..=30` unique `KRW`
+    /// markets, sharing the process-wide `next_probe` pacing gate and
+    /// `MAX_RESPONSE_BYTES` receive cap.
+    ///
+    /// # Errors
+    ///
+    /// - [`LabError::InvalidConfig`] when `markets` is empty, exceeds 30 items,
+    ///   or contains duplicate markets.
+    /// - [`LabError::RateLimited`], [`LabError::TemporarilyBlocked`],
+    ///   [`LabError::NetworkUnavailable`], [`LabError::CapacityExceeded`], or
+    ///   [`LabError::ContractParse`] on HTTP/transport/decode failure.
+    pub async fn fetch_orderbook_instruments(
+        &self,
+        markets: &[MarketId],
+    ) -> Result<Vec<UpbitInstrumentRule>, LabError> {
+        let market_query = validate_unique_market_batch(
+            markets,
+            MAX_INSTRUMENT_QUERY_MARKETS,
+            "orderbook instruments",
+        )?;
+        let url = format!(
+            "{}/v1/orderbook/instruments?markets={market_query}",
+            self.base_url
+        );
+        let (body, _observed_at) = self
+            .fetch_public_paced_json(&url, "orderbook/instruments")
+            .await?;
+        decode_orderbook_instruments(&body, markets)
+    }
+
+    async fn acquire_public_json_pacing_slot(
+        &self,
+        label: &str,
+        wait_timeout: Duration,
+    ) -> Result<
+        (
+            tokio::sync::SemaphorePermit<'_>,
+            tokio::sync::MutexGuard<'_, Instant>,
+        ),
+        LabError,
+    > {
+        let permit = self.paced_json_permits.try_acquire().map_err(|_| {
+            LabError::CapacityExceeded(
+                "public Upbit request queue saturated; try again shortly".into(),
+            )
+        })?;
+        let next_probe = tokio::time::timeout(wait_timeout, async {
+            let guard = self.next_probe.lock().await;
+            tokio::time::sleep_until(*guard).await;
+            guard
+        })
+        .await
+        .map_err(|_| {
+            LabError::RateLimited(format!(
+                "upbit {label} pacing wait exceeded {} ms; try again shortly",
+                wait_timeout.as_millis()
+            ))
+        })?;
+        Ok((permit, next_probe))
+    }
+
+    async fn fetch_public_paced_json(
+        &self,
+        url: &str,
+        label: &str,
+    ) -> Result<(Vec<u8>, UtcTimestamp), LabError> {
+        let (_permit, mut next_probe) = self
+            .acquire_public_json_pacing_slot(label, PUBLIC_PACING_WAIT_TIMEOUT)
+            .await?;
+        *next_probe = Instant::now() + PROBE_SPACING;
+        let response = self.http.get(url).send().await.map_err(|error| {
+            LabError::NetworkUnavailable(format!("upbit {label} request: {error}"))
+        })?;
+        let http_status = response.status().as_u16();
+        let _ = extract_remaining_req_and_apply_cooldown(
+            response.headers(),
+            http_status,
+            &mut next_probe,
+        );
+        let body = read_body(response).await?;
+        let observed_at = UtcTimestamp::now();
+        drop(next_probe);
+        if !(200..300).contains(&http_status) {
+            return Err(match http_status {
+                429 => LabError::RateLimited(format!(
+                    "upbit {label} HTTP 429; public quota exhausted; wait before retrying"
+                )),
+                418 => LabError::TemporarilyBlocked(format!(
+                    "upbit {label} HTTP 418; repeated limit violations; wait out the ban"
+                )),
+                _ => LabError::NetworkUnavailable(format!("upbit {label} HTTP {http_status}")),
+            });
+        }
+        Ok((body, observed_at))
     }
 
     /// Bounded collection request. Waiting only occurs in the single job runner;
@@ -434,19 +605,8 @@ impl UpbitClient {
                 error: LabError::NetworkUnavailable(format!("upbit request: {error}")),
             })?;
         let http_status = response.status().as_u16();
-        let remaining_req = response
-            .headers()
-            .get("Remaining-Req")
-            .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned());
-        if matches!(http_status, 429 | 418)
-            || remaining_req.as_deref().is_some_and(|header| {
-                header
-                    .split(';')
-                    .any(|part| part.trim().split_once('=') == Some(("sec", "0")))
-            })
-        {
-            *next_probe = Instant::now() + Duration::from_secs(1);
-        }
+        let remaining_req =
+            extract_remaining_req_and_apply_cooldown(response.headers(), http_status, next_probe);
         let body = read_body(response).await.map_err(FetchFailure::permanent)?;
         Ok(CandleResponse {
             source_url: url,
@@ -457,6 +617,51 @@ impl UpbitClient {
             origin: self.origin,
         })
     }
+}
+
+fn extract_remaining_req_and_apply_cooldown(
+    headers: &reqwest::header::HeaderMap,
+    http_status: u16,
+    next_probe: &mut Instant,
+) -> Option<String> {
+    let remaining_req = headers
+        .get("Remaining-Req")
+        .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned());
+    if matches!(http_status, 429 | 418)
+        || remaining_req.as_deref().is_some_and(|header| {
+            header
+                .split(';')
+                .any(|part| part.trim().split_once('=') == Some(("sec", "0")))
+        })
+    {
+        *next_probe = (*next_probe).max(Instant::now() + Duration::from_secs(1));
+    }
+    remaining_req
+}
+
+fn validate_unique_market_batch(
+    markets: &[MarketId],
+    max: usize,
+    context: &str,
+) -> Result<String, LabError> {
+    if markets.is_empty() || markets.len() > max {
+        return Err(LabError::InvalidConfig(format!(
+            "{context} market count must be in 1..={max}, got {}",
+            markets.len()
+        )));
+    }
+    let mut unique = BTreeSet::new();
+    let mut codes = Vec::with_capacity(markets.len());
+    for market in markets {
+        let code = market.code();
+        if !unique.insert(code.clone()) {
+            return Err(LabError::InvalidConfig(format!(
+                "duplicate market in {context} request: {code}"
+            )));
+        }
+        codes.push(code);
+    }
+    Ok(codes.join(","))
 }
 
 /// Classify a non-success HTTP status of a preserved raw response.

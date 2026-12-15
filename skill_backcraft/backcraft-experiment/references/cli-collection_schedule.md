@@ -98,7 +98,7 @@ If the response was lost, first check durable state with `get`. Do not work arou
 ## Common errors
 
 - `INVALID_CONFIG: collection schedule cadence_seconds must be in 60..=86400` (`code -32602`).
-- `INVALID_CONFIG: collection schedule requires 1..=3 markets` (`code -32602`).
+- `INVALID_CONFIG: collection schedule requires 1..=20 markets` (`code -32602`).
 - An unlisted market (`KRW-NOTACOIN`) passes `create`, then is blocked on the first collection. `get` result:
   `"status":"blocked","recovery_state":"operator_required","failure":{"code":"INVALID_CONFIG","message":"INVALID_CONFIG: unknown or non-KRW Upbit market KRW-NOTACOIN (validated against the live market catalog); check the symbol or pick a listed market"}`.
   Fix the cause and create a new schedule within the user's scope, or clean up a useless schedule through the delete path

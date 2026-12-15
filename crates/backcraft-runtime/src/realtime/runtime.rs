@@ -8,13 +8,14 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_config};
 use tokio_util::sync::CancellationToken;
 
-use crate::contracts::{LabError, RawWebSocketTransport, RealtimeConnectionState, UtcTimestamp};
-
-use super::parser::decode_candle_frame;
-use super::state::FrameDisposition;
-use super::subscription::{
-    PublicMarketSubscription, websocket_subscription_message, websocket_type_for_interval,
+use crate::contracts::{
+    LabError, MicrostructureDataSource, RawWebSocketTransport, RealtimeConnectionState,
+    UtcTimestamp,
 };
+
+use super::parser::{ValidatedPublicFrame, decode_public_frame};
+use super::state::FrameDisposition;
+use super::subscription::{WsSubscriptionTargets, websocket_subscription_message};
 use super::{CLOSE_TIMEOUT, FeedShared, PublicFeedErrorCategory, PublicMarketFeedConfig};
 use backcraft_market::telemetry::FeedTelemetrySnapshot;
 
@@ -74,10 +75,10 @@ impl ConnectionFailure {
 )]
 pub(super) async fn run_feed(
     shared: std::sync::Arc<FeedShared>,
-    mut subscription_changes: tokio::sync::watch::Receiver<Vec<PublicMarketSubscription>>,
+    mut target_changes: tokio::sync::watch::Receiver<WsSubscriptionTargets>,
     cancellation: CancellationToken,
 ) -> Result<(), LabError> {
-    let mut subscriptions = subscription_changes.borrow_and_update().clone();
+    let mut targets = target_changes.borrow_and_update().clone();
     let mut reconnect_delay = shared.config.reconnect_min;
     let mut connection_epoch = 0_u64;
     let mut consecutive_connect_failures = 0_u64;
@@ -90,35 +91,38 @@ pub(super) async fn run_feed(
             set_connection_state(&shared, RealtimeConnectionState::Stopped, 0, false);
             return Ok(());
         }
-        let supported = subscriptions
-            .iter()
-            .filter(|subscription| websocket_type_for_interval(subscription.interval).is_some())
-            .cloned()
-            .collect::<Vec<_>>();
-        if supported.is_empty() {
-            set_connection_state(&shared, RealtimeConnectionState::Idle, 0, false);
+        shared.prune_expired_watched_markets(Instant::now());
+        if target_changes.has_changed().unwrap_or(false) {
+            targets.clone_from(&target_changes.borrow_and_update());
+        }
+        if targets.is_empty() {
+            if let Ok(mut cache) = shared.cache.lock() {
+                cache.on_websocket_disconnect();
+                cache.retain_active_markets(&targets.microstructure_markets);
+            }
+            set_idle_connection_state(&shared);
             tokio::select! {
                 () = cancellation.cancelled() => {
                     set_connection_state(&shared, RealtimeConnectionState::Stopped, 0, false);
                     return Ok(());
                 }
-                changed = subscription_changes.changed() => {
+                changed = target_changes.changed() => {
                     if changed.is_err() {
                         set_connection_state(&shared, RealtimeConnectionState::Stopped, 0, false);
                         return Ok(());
                     }
-                    subscriptions.clone_from(&subscription_changes.borrow_and_update());
+                    targets.clone_from(&target_changes.borrow_and_update());
                     continue;
                 }
             }
         }
 
-        set_connection_state(&shared, RealtimeConnectionState::Connecting, 0, false);
+        set_active_connection_state(&shared, &targets, RealtimeConnectionState::Connecting, 0);
         if wait_for_handshake_spacing(
             last_handshake_attempt,
             shared.config.handshake_min_spacing,
-            &mut subscription_changes,
-            &mut subscriptions,
+            &mut target_changes,
+            &mut targets,
             &cancellation,
         )
         .await?
@@ -126,12 +130,11 @@ pub(super) async fn run_feed(
             set_connection_state(&shared, RealtimeConnectionState::Stopped, 0, false);
             return Ok(());
         }
-        let supported = subscriptions
-            .iter()
-            .filter(|subscription| websocket_type_for_interval(subscription.interval).is_some())
-            .cloned()
-            .collect::<Vec<_>>();
-        if supported.is_empty() {
+        shared.prune_expired_watched_markets(Instant::now());
+        if target_changes.has_changed().unwrap_or(false) {
+            targets.clone_from(&target_changes.borrow_and_update());
+        }
+        if targets.is_empty() {
             continue;
         }
         last_handshake_attempt = Some(Instant::now());
@@ -149,12 +152,12 @@ pub(super) async fn run_feed(
                 set_connection_state(&shared, RealtimeConnectionState::Stopped, 0, false);
                 return Ok(());
             }
-            changed = subscription_changes.changed() => {
+            changed = target_changes.changed() => {
                 if changed.is_err() {
                     set_connection_state(&shared, RealtimeConnectionState::Stopped, 0, false);
                     return Ok(());
                 }
-                subscriptions.clone_from(&subscription_changes.borrow_and_update());
+                targets.clone_from(&target_changes.borrow_and_update());
                 continue;
             }
             result = &mut connection => result,
@@ -187,13 +190,8 @@ pub(super) async fn run_feed(
                     shared.config.reconnect_max,
                     jitter_seed,
                 );
-                if wait_reconnect(
-                    &mut subscription_changes,
-                    &mut subscriptions,
-                    wait_delay,
-                    &cancellation,
-                )
-                .await?
+                if wait_reconnect(&mut target_changes, &mut targets, wait_delay, &cancellation)
+                    .await?
                 {
                     return Ok(());
                 }
@@ -215,13 +213,20 @@ pub(super) async fn run_feed(
                 .cache
                 .lock()
                 .map_err(|_| LabError::Internal("public feed cache lock poisoned".into()))?;
-            cache.clear_reconciled_for(&subscriptions);
+            cache.clear_websocket_reconciled_for(
+                &targets.candle_subscriptions,
+                &targets.microstructure_markets,
+            );
         }
-        set_connection_state(&shared, RealtimeConnectionState::Recovering, 1, false);
+        set_active_connection_state(&shared, &targets, RealtimeConnectionState::Recovering, 1);
         shared.notify.notify_one();
 
         let ticket = format!("{PUBLIC_TICKET_PREFIX}{connection_epoch}");
-        let subscription_message = websocket_subscription_message(&supported, &ticket)?;
+        let subscription_message = websocket_subscription_message(
+            &targets.candle_subscriptions,
+            &targets.microstructure_markets,
+            &ticket,
+        )?;
         let subscription_send = tokio::time::timeout(
             WS_SEND_TIMEOUT,
             socket.send(Message::Text(subscription_message.into())),
@@ -245,14 +250,7 @@ pub(super) async fn run_feed(
                 shared.config.reconnect_max,
                 connection_epoch,
             );
-            if wait_reconnect(
-                &mut subscription_changes,
-                &mut subscriptions,
-                wait_delay,
-                &cancellation,
-            )
-            .await?
-            {
+            if wait_reconnect(&mut target_changes, &mut targets, wait_delay, &cancellation).await? {
                 set_connection_state(&shared, RealtimeConnectionState::Stopped, 0, false);
                 return Ok(());
             }
@@ -262,22 +260,30 @@ pub(super) async fn run_feed(
         consecutive_connect_failures = 0;
         record_reconnected(&shared, UtcTimestamp::now());
 
+        let active_targets = targets.clone();
         let exit = run_feed_connection(
             &shared,
-            &supported,
+            &active_targets,
             connection_epoch,
             &cancellation,
-            &mut subscription_changes,
-            &mut subscriptions,
+            &mut target_changes,
+            &mut targets,
             &mut socket,
         )
         .await?;
         match exit {
             ConnectionExit::Cancelled => {
+                if let Ok(mut cache) = shared.cache.lock() {
+                    cache.on_websocket_disconnect();
+                }
                 set_connection_state(&shared, RealtimeConnectionState::Stopped, 0, false);
                 return Ok(());
             }
             ConnectionExit::SubscriptionChanged => {
+                if let Ok(mut cache) = shared.cache.lock() {
+                    cache.on_websocket_disconnect();
+                    cache.retain_active_markets(&targets.microstructure_markets);
+                }
                 reconnect_delay = reconnect_delay_after_connection(
                     reconnect_delay,
                     connection_started_at.elapsed(),
@@ -286,6 +292,9 @@ pub(super) async fn run_feed(
                 );
             }
             ConnectionExit::Disconnected(failure) => {
+                if let Ok(mut cache) = shared.cache.lock() {
+                    cache.on_websocket_disconnect();
+                }
                 let connection_duration = connection_started_at.elapsed();
                 reconnect_delay = reconnect_delay_after_connection(
                     reconnect_delay,
@@ -293,20 +302,20 @@ pub(super) async fn run_feed(
                     shared.config.heartbeat_interval,
                     shared.config.reconnect_min,
                 );
-                set_connection_state(&shared, RealtimeConnectionState::Recovering, 0, false);
+                set_active_connection_state(
+                    &shared,
+                    &active_targets,
+                    RealtimeConnectionState::Recovering,
+                    0,
+                );
                 record_connection_failure(&shared, failure, true, Some(connection_duration));
                 let wait_delay = jittered_reconnect_delay(
                     reconnect_delay,
                     shared.config.reconnect_max,
                     connection_epoch,
                 );
-                if wait_reconnect(
-                    &mut subscription_changes,
-                    &mut subscriptions,
-                    wait_delay,
-                    &cancellation,
-                )
-                .await?
+                if wait_reconnect(&mut target_changes, &mut targets, wait_delay, &cancellation)
+                    .await?
                 {
                     set_connection_state(&shared, RealtimeConnectionState::Stopped, 0, false);
                     return Ok(());
@@ -317,11 +326,11 @@ pub(super) async fn run_feed(
     }
 }
 
-pub(super) async fn wait_for_handshake_spacing(
+pub(super) async fn wait_for_handshake_spacing<T: Clone>(
     last_attempt: Option<Instant>,
     minimum_spacing: Duration,
-    subscription_changes: &mut tokio::sync::watch::Receiver<Vec<PublicMarketSubscription>>,
-    subscriptions: &mut Vec<PublicMarketSubscription>,
+    subscription_changes: &mut tokio::sync::watch::Receiver<T>,
+    subscriptions: &mut T,
     cancellation: &CancellationToken,
 ) -> Result<bool, LabError> {
     let Some(last_attempt) = last_attempt else {
@@ -360,11 +369,11 @@ pub(super) async fn wait_for_handshake_spacing(
 )]
 async fn run_feed_connection(
     shared: &FeedShared,
-    subscriptions: &[PublicMarketSubscription],
+    active_targets: &WsSubscriptionTargets,
     connection_epoch: u64,
     cancellation: &CancellationToken,
-    subscription_changes: &mut tokio::sync::watch::Receiver<Vec<PublicMarketSubscription>>,
-    current_subscriptions: &mut Vec<PublicMarketSubscription>,
+    target_changes: &mut tokio::sync::watch::Receiver<WsSubscriptionTargets>,
+    current_targets: &mut WsSubscriptionTargets,
     socket: &mut PublicSocket,
 ) -> Result<ConnectionExit, LabError> {
     let (mut sink, mut stream) = socket.split();
@@ -372,6 +381,8 @@ async fn run_feed_connection(
     heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut confirmation_tick = interval(Duration::from_millis(250));
     confirmation_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut watch_prune_tick = interval(Duration::from_secs(1));
+    watch_prune_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut pending_ping: Option<Instant> = None;
     let mut sequence = 0_u64;
 
@@ -381,12 +392,12 @@ async fn run_feed_connection(
                 let _ = tokio::time::timeout(CLOSE_TIMEOUT, sink.send(Message::Close(None))).await;
                 return Ok(ConnectionExit::Cancelled);
             }
-            changed = subscription_changes.changed() => {
+            changed = target_changes.changed() => {
                 if changed.is_err() {
                     let _ = tokio::time::timeout(CLOSE_TIMEOUT, sink.send(Message::Close(None))).await;
                     return Ok(ConnectionExit::Cancelled);
                 }
-                current_subscriptions.clone_from(&subscription_changes.borrow_and_update());
+                current_targets.clone_from(&target_changes.borrow_and_update());
                 let _ = tokio::time::timeout(CLOSE_TIMEOUT, sink.send(Message::Close(None))).await;
                 return Ok(ConnectionExit::SubscriptionChanged);
             }
@@ -423,21 +434,26 @@ async fn run_feed_connection(
                 )));
             }
             _ = confirmation_tick.tick() => {
-                let now = UtcTimestamp::now();
-                let due = {
-                    let cache = shared
-                        .cache
-                        .lock()
-                        .map_err(|_| LabError::Internal("public feed cache lock poisoned".into()))?;
-                    subscriptions.iter().any(|subscription| {
-                        cache.has_due_candidate(subscription, now)
-                            || cache.silent_rest_probe_due(subscription, now)
-                    })
-                };
-                if due {
-                    // Timer wakes REST confirmation/recovery work; it never finalizes a bar.
-                    shared.notify.notify_one();
+                if !active_targets.candle_subscriptions.is_empty() {
+                    let now = UtcTimestamp::now();
+                    let due = {
+                        let cache = shared
+                            .cache
+                            .lock()
+                            .map_err(|_| LabError::Internal("public feed cache lock poisoned".into()))?;
+                        active_targets.candle_subscriptions.iter().any(|subscription| {
+                            cache.has_due_candidate(subscription, now)
+                                || cache.silent_rest_probe_due(subscription, now)
+                        })
+                    };
+                    if due {
+                        // Timer wakes REST confirmation/recovery work; it never finalizes a bar.
+                        shared.notify.notify_one();
+                    }
                 }
+            }
+            _ = watch_prune_tick.tick() => {
+                shared.prune_expired_watched_markets(Instant::now());
             }
             message = stream.next() => {
                 match message {
@@ -468,22 +484,26 @@ async fn run_feed_connection(
                             .lock()
                             .map_err(|_| LabError::Internal("public feed cache lock poisoned".into()))?
                             .all_required_ready(&subscriptions, UtcTimestamp::now());
+                        let d1_only = !subscriptions.is_empty()
+                            && subscriptions.iter().all(|subscription| {
+                                subscription.interval == crate::contracts::CandleInterval::D1
+                            });
                         shared.health.send_modify(|health| {
-                        health.last_pong_at_utc = Some(UtcTimestamp::now());
-                        health.status.ready_for_decisions = all_ready
-                            && health.status.connection_count == 1;
-                        health.status.state = if health.status.ready_for_decisions {
-                            RealtimeConnectionState::Ready
-                        } else {
-                            RealtimeConnectionState::Recovering
-                        };
+                            health.last_pong_at_utc = Some(UtcTimestamp::now());
+                            health.status.ready_for_decisions =
+                                all_ready && (health.status.connection_count == 1 || d1_only);
+                            health.status.state = if health.status.ready_for_decisions {
+                                RealtimeConnectionState::Ready
+                            } else {
+                                RealtimeConnectionState::Recovering
+                            };
                         });
                     }
                     Some(Ok(Message::Text(text))) => {
                         if let Err(failure) = accept_market_message(
                             shared,
                             text.as_bytes(),
-                            subscriptions,
+                            active_targets,
                             connection_epoch,
                             &mut sequence,
                         ) {
@@ -494,7 +514,7 @@ async fn run_feed_connection(
                         if let Err(failure) = accept_market_message(
                             shared,
                             bytes.as_ref(),
-                            subscriptions,
+                            active_targets,
                             connection_epoch,
                             &mut sequence,
                         ) {
@@ -542,14 +562,50 @@ async fn run_feed_connection(
 fn accept_market_message(
     shared: &FeedShared,
     raw: &[u8],
-    subscriptions: &[PublicMarketSubscription],
+    active_targets: &WsSubscriptionTargets,
     connection_epoch: u64,
     sequence: &mut u64,
 ) -> Result<(), ConnectionFailure> {
     let received_at = UtcTimestamp::now();
-    let parsed = decode_candle_frame(raw, received_at, shared.config.max_message_bytes)
-        .map_err(|error| parser_failure(&error))?;
-    if !subscriptions.contains(&parsed.subscription) {
+    let frame = decode_public_frame(
+        raw,
+        received_at,
+        shared.config.max_message_bytes,
+        shared.config.market_data_origin(),
+    )
+    .map_err(|error| parser_failure(&error))?;
+    match frame {
+        ValidatedPublicFrame::Candle(parsed) => accept_candle_frame(
+            shared,
+            raw,
+            parsed,
+            active_targets,
+            connection_epoch,
+            sequence,
+            received_at,
+        ),
+        ValidatedPublicFrame::Orderbook(snapshot) => {
+            accept_orderbook_frame(shared, snapshot, active_targets, sequence, received_at)
+        }
+        ValidatedPublicFrame::Trade(tick) => {
+            accept_trade_frame(shared, tick, active_targets, sequence, received_at)
+        }
+    }
+}
+
+fn accept_candle_frame(
+    shared: &FeedShared,
+    raw: &[u8],
+    parsed: super::parser::ValidatedCandleFrame,
+    active_targets: &WsSubscriptionTargets,
+    connection_epoch: u64,
+    sequence: &mut u64,
+    received_at: UtcTimestamp,
+) -> Result<(), ConnectionFailure> {
+    if !active_targets
+        .candle_subscriptions
+        .contains(&parsed.subscription)
+    {
         return Err(ConnectionFailure::new(
             PublicFeedErrorCategory::Subscription,
             "unrequested_subscription",
@@ -633,6 +689,103 @@ fn accept_market_message(
     Ok(())
 }
 
+fn accept_orderbook_frame(
+    shared: &FeedShared,
+    snapshot: crate::contracts::OrderbookSnapshot,
+    active_targets: &WsSubscriptionTargets,
+    sequence: &mut u64,
+    received_at: UtcTimestamp,
+) -> Result<(), ConnectionFailure> {
+    if !active_targets
+        .microstructure_markets
+        .contains(&snapshot.market)
+    {
+        return Err(ConnectionFailure::new(
+            PublicFeedErrorCategory::Subscription,
+            "unrequested_subscription",
+        ));
+    }
+    *sequence = sequence.checked_add(1).ok_or_else(|| {
+        ConnectionFailure::new(
+            PublicFeedErrorCategory::Protocol,
+            "message_sequence_exhausted",
+        )
+    })?;
+    let provider_at = snapshot.provider_at_utc;
+    {
+        let mut cache = shared.cache.lock().map_err(|_| {
+            ConnectionFailure::new(
+                PublicFeedErrorCategory::Recovery,
+                "feed_cache_lock_poisoned",
+            )
+            .with_lab_error_category("INTERNAL")
+        })?;
+        cache.apply_orderbook(snapshot, MicrostructureDataSource::RealtimeWebsocket);
+    }
+    record_microstructure_telemetry(shared, provider_at, received_at);
+    Ok(())
+}
+
+fn accept_trade_frame(
+    shared: &FeedShared,
+    tick: crate::contracts::TradeTick,
+    active_targets: &WsSubscriptionTargets,
+    sequence: &mut u64,
+    received_at: UtcTimestamp,
+) -> Result<(), ConnectionFailure> {
+    if !active_targets.microstructure_markets.contains(&tick.market) {
+        return Err(ConnectionFailure::new(
+            PublicFeedErrorCategory::Subscription,
+            "unrequested_subscription",
+        ));
+    }
+    *sequence = sequence.checked_add(1).ok_or_else(|| {
+        ConnectionFailure::new(
+            PublicFeedErrorCategory::Protocol,
+            "message_sequence_exhausted",
+        )
+    })?;
+    let provider_at = tick.trade_at_utc;
+    {
+        let mut cache = shared.cache.lock().map_err(|_| {
+            ConnectionFailure::new(
+                PublicFeedErrorCategory::Recovery,
+                "feed_cache_lock_poisoned",
+            )
+            .with_lab_error_category("INTERNAL")
+        })?;
+        cache.apply_trade(tick, MicrostructureDataSource::RealtimeWebsocket);
+    }
+    record_microstructure_telemetry(shared, provider_at, received_at);
+    Ok(())
+}
+
+fn record_microstructure_telemetry(
+    shared: &FeedShared,
+    provider_at: UtcTimestamp,
+    received_at: UtcTimestamp,
+) {
+    let lag_ms = received_at
+        .0
+        .signed_duration_since(provider_at.0)
+        .num_milliseconds();
+    let max_skew_ms = super::state::MAX_PROVIDER_CLOCK_SKEW_SECONDS * 1_000;
+    let telemetry_snapshot = shared.telemetry.lock().ok().map(|mut telemetry| {
+        telemetry.record_event(received_at);
+        telemetry.snapshot(received_at)
+    });
+    shared.health.send_modify(|health| {
+        health.status.last_received_at_utc = Some(received_at);
+        health.last_provider_at_utc = Some(provider_at);
+        health.last_data_lag_millis = (lag_ms >= -max_skew_ms)
+            .then(|| u64::try_from(lag_ms.max(0)).ok())
+            .flatten();
+        if let Some(snapshot) = telemetry_snapshot.as_ref() {
+            apply_telemetry_snapshot(&mut health.status, snapshot);
+        }
+    });
+}
+
 fn websocket_config(config: &PublicMarketFeedConfig) -> WebSocketConfig {
     WebSocketConfig::default()
         .read_buffer_size(config.max_message_bytes.min(16 * 1024))
@@ -704,9 +857,9 @@ async fn wait_for_pong_timeout(pending_ping: Option<Instant>, timeout: Duration)
     }
 }
 
-async fn wait_reconnect(
-    subscription_changes: &mut tokio::sync::watch::Receiver<Vec<PublicMarketSubscription>>,
-    subscriptions: &mut Vec<PublicMarketSubscription>,
+async fn wait_reconnect<T: Clone>(
+    subscription_changes: &mut tokio::sync::watch::Receiver<T>,
+    subscriptions: &mut T,
     delay: Duration,
     cancellation: &CancellationToken,
 ) -> Result<bool, LabError> {
@@ -771,6 +924,46 @@ fn record_reconnected(shared: &FeedShared, at: UtcTimestamp) {
             apply_telemetry_snapshot(&mut health.status, &snapshot);
         });
     }
+}
+
+fn set_idle_connection_state(shared: &FeedShared) {
+    let subscriptions = shared.subscriptions.borrow().clone();
+    if subscriptions.is_empty() {
+        set_connection_state(shared, RealtimeConnectionState::Idle, 0, false);
+        return;
+    }
+    let all_ready = shared
+        .cache
+        .lock()
+        .is_ok_and(|cache| cache.all_required_ready(&subscriptions, UtcTimestamp::now()));
+    let state = if all_ready {
+        RealtimeConnectionState::Ready
+    } else {
+        RealtimeConnectionState::Idle
+    };
+    set_connection_state(shared, state, 0, all_ready);
+}
+
+fn set_active_connection_state(
+    shared: &FeedShared,
+    targets: &WsSubscriptionTargets,
+    state: RealtimeConnectionState,
+    connections: u32,
+) {
+    let d1_only =
+        targets.candle_subscriptions.is_empty() && !shared.subscriptions.borrow().is_empty();
+    if d1_only {
+        shared.health.send_modify(|health| {
+            health.status.connection_count = connections;
+            if state == RealtimeConnectionState::Connecting
+                || (state == RealtimeConnectionState::Recovering && connections == 1)
+            {
+                health.last_pong_at_utc = None;
+            }
+        });
+        return;
+    }
+    set_connection_state(shared, state, connections, false);
 }
 
 fn set_connection_state(

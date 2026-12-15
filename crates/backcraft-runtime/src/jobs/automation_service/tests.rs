@@ -352,6 +352,10 @@ fn a_policy_source_past_the_bounded_feed_fences_the_session()
                 max_orders_per_interval: 1,
                 max_balance_age_seconds: 3_600,
                 max_feed_age_seconds: 3_600,
+                max_spread_bps: None,
+                max_estimated_slippage_bps: None,
+                max_orderbook_age_seconds: None,
+                block_warning_market_entries: false,
             },
             active_from: None,
             active_until: None,
@@ -561,6 +565,10 @@ fn frozen_policy_fills_through_mock_venue_and_restart_does_not_duplicate_it()
                 max_orders_per_interval: 1,
                 max_balance_age_seconds: 3_600,
                 max_feed_age_seconds: 3_600,
+                max_spread_bps: None,
+                max_estimated_slippage_bps: None,
+                max_orderbook_age_seconds: None,
+                block_warning_market_entries: false,
             },
             active_from: None,
             active_until: None,
@@ -592,6 +600,10 @@ fn frozen_policy_fills_through_mock_venue_and_restart_does_not_duplicate_it()
             max_orders_per_interval: 1,
             max_balance_age_seconds: 3_600,
             max_feed_age_seconds: 3_600,
+            max_spread_bps: None,
+            max_estimated_slippage_bps: None,
+            max_orderbook_age_seconds: None,
+            block_warning_market_entries: false,
         };
         let started_at = UtcTimestamp(close - chrono::Duration::seconds(1));
         let start_write = AutomationSessionWrite::Start {
@@ -1002,6 +1014,10 @@ fn live_disabled_blocks_private_reads_and_effects_before_adapter_access()
                         max_orders_per_interval: 1,
                         max_balance_age_seconds: 3_600,
                         max_feed_age_seconds: 3_600,
+                        max_spread_bps: None,
+                        max_estimated_slippage_bps: None,
+                        max_orderbook_age_seconds: None,
+                        block_warning_market_entries: false,
                     },
                     active_from: None,
                     active_until: None,
@@ -1230,8 +1246,14 @@ fn make_service_with_venue_overrides(
             risk_guard,
             automation_due_cursor: Mutex::new(None),
             live_market_rules: Mutex::new(std::collections::BTreeMap::new()),
+            market_catalog_cache: Mutex::new(None),
+            market_catalog_refresh_gate: tokio::sync::Mutex::new(()),
+            instrument_rule_cache: Mutex::new(std::collections::BTreeMap::new()),
             automation_mock_venue_override,
             automation_live_venue_override,
+            seeded_orderbooks: Mutex::new(std::collections::BTreeMap::new()),
+            seeded_market_catalog: Mutex::new(None),
+            seeded_instrument_rules: Mutex::new(std::collections::BTreeMap::new()),
             root,
             revision: None,
             build_identity: crate::jobs::build_identity::build_identity()
@@ -1785,6 +1807,10 @@ async fn seed_mock_order_fixture(
         max_orders_per_interval: 2,
         max_balance_age_seconds: 3_600,
         max_feed_age_seconds: 3_600,
+        max_spread_bps: None,
+        max_estimated_slippage_bps: None,
+        max_orderbook_age_seconds: None,
+        block_warning_market_entries: false,
     };
     let policy_write = PolicyWrite::Create {
         request_id: RequestId::new("automation-after-claim-policy")?,
@@ -2935,6 +2961,10 @@ fn live_midnight_baseline_rollover_watchdog_rolls_over_exact_ledger_and_fails_cl
                         max_orders_per_interval: 1,
                         max_balance_age_seconds: 60,
                         max_feed_age_seconds: 60,
+                        max_spread_bps: None,
+                        max_estimated_slippage_bps: None,
+                        max_orderbook_age_seconds: None,
+                        block_warning_market_entries: false,
                     };
                     store
                         .connection

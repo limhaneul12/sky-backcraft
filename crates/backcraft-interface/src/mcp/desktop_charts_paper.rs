@@ -3,16 +3,15 @@
 
 use super::{DesktopApiState, error_response, json_response, lab_error_response};
 use crate::contracts::{
-    AccountMark, CandleInterval, EpisodeRecord, FillRecord, FillTiming, LabError, LedgerSection,
-    ModelId, OrderRecord, PaperFreshness, PaperSessionState, PaperSessionView, PolicyId,
+    CandleInterval, EpisodeRecord, FillRecord, FillTiming, LabError, LedgerSection, ModelId,
+    OrderRecord, PaperFreshness, PaperSessionState, PaperSessionView, PolicyId,
     ProviderRecoveryProgressSummary, RealtimeConnectionState, RealtimeFeedStatus,
-    RealtimeReconnectSample, RealtimeStatus, RunId, Side, SignalOutcome, SignalRecord,
-    StrategyKind, UtcTimestamp,
+    RealtimeReconnectSample, RealtimeStatus, RunId, Side, SignalRecord, StrategyKind, UtcTimestamp,
 };
 use axum::{body::Bytes, extract::State, http::StatusCode, response::Response};
 use backcraft_storage::storage::{
     EquityChartProjection, ModelCostSummary, ModelResultSummary, ModelSectionRecords,
-    RunResultSummary,
+    RunChartBundleInputs, RunResultSummary,
 };
 use chrono::Duration;
 use rust_decimal::Decimal;
@@ -205,42 +204,38 @@ pub(super) async fn run_chart_bundle(
     let result = state
         .database
         .call("desktop_ui_run_chart_bundle", move |store| {
-            let summary = store
-                .load_run_summary(&run_id)?
-                .ok_or_else(|| LabError::InvalidConfig("unknown run ID".into()))?;
-            let selected_model = select_run_model(
-                &summary.models,
+            let RunChartBundleInputs {
+                summary,
+                selected_model_id,
+                model_costs,
+                equity_chart,
+                worst_drawdown_abs,
+                mark_time_bounds,
+                fallback_mark_prices,
+                dataset_closes,
+                fills,
+                blocked_signal_times,
+            } = store.load_run_chart_bundle_inputs(
+                &run_id,
                 requested_model_id.as_ref(),
                 preferred_policy_id.as_ref(),
-            )
-            .ok_or_else(|| LabError::InvalidConfig("run has no models".into()))?
-            .clone();
-            let selected_model_id = selected_model.model_id.clone();
-            let model_costs = store
-                .load_model_cost_summary(&run_id, &selected_model_id)?
-                .ok_or_else(|| LabError::InvalidConfig("unknown run/model ID".into()))?;
-            let equity_chart =
-                store.equity_chart_projection(&run_id, &selected_model_id, max_points)?;
-            let inputs = store.load_model_chart_ledger_inputs(
-                &run_id,
-                &summary.plan_id,
-                &selected_model_id,
-                &selected_model.market,
+                max_points,
             )?;
 
-            let full_marks = if inputs.marks.is_empty() {
-                &equity_chart.records
-            } else {
-                &inputs.marks
-            };
-            let net_pnl = compute_net_pnl_decimal(&selected_model);
-            let max_drawdown_ratio = compute_exact_max_drawdown_ratio(full_marks);
-            let (ema_20, ema_60) = compute_chart_emas(
-                &inputs.dataset_closes,
-                full_marks,
+            let selected_model = summary
+                .models
+                .iter()
+                .find(|entry| entry.model_id == selected_model_id)
+                .ok_or_else(|| LabError::InvalidConfig("unknown run/model ID".into()))?;
+            let net_pnl = compute_net_pnl_decimal(selected_model);
+            let max_drawdown_ratio = format_worst_drawdown_ratio(worst_drawdown_abs);
+            let (ema_20, ema_60) = compute_chart_emas_from_series(
+                &dataset_closes,
+                mark_time_bounds,
+                &fallback_mark_prices,
                 usize::try_from(max_points).unwrap_or(DEFAULT_CHART_BUNDLE_MAX_POINTS as usize),
             );
-            let markers = build_chart_markers(&inputs.fills, &inputs.signals);
+            let markers = build_chart_markers_from_blocked_times(&fills, &blocked_signal_times);
 
             Ok(RunChartBundleResponse {
                 summary,
@@ -339,12 +334,14 @@ pub(super) async fn policy_detail(State(state): State<DesktopApiState>, body: By
         .database
         .call("desktop_ui_policy_detail", move |store| {
             if let Some(run_id) = run_id
-                && let Some(summary) = store.load_run_summary(&run_id)?
-                && let Some(matched_ref) = summary
+                && let Some(header) = store.load_run_header(&run_id)?
+                && let Some(plan) = store.load_plan(&header.plan_id)?
+                && let Some(matched) = plan
+                    .resolved
                     .policy_revisions
                     .iter()
-                    .find(|reference| reference.policy_id == policy_id)
-                && let Some(revision) = store.load_policy_revision(matched_ref)?
+                    .find(|revision| revision.reference.policy_id == policy_id)
+                && let Some(revision) = store.load_policy_revision(&matched.reference)?
             {
                 return Ok(revision);
             }
@@ -413,29 +410,6 @@ pub(super) async fn paper_stop_all(State(state): State<DesktopApiState>, body: B
     }
 }
 
-fn select_run_model<'a>(
-    models: &'a [ModelResultSummary],
-    explicit_model_id: Option<&ModelId>,
-    preferred_policy_id: Option<&PolicyId>,
-) -> Option<&'a ModelResultSummary> {
-    if let Some(model_id) = explicit_model_id
-        && let Some(hit) = models.iter().find(|entry| &entry.model_id == model_id)
-    {
-        return Some(hit);
-    }
-    if let Some(policy_id) = preferred_policy_id
-        && let Some(hit) = models.iter().find(|entry| {
-            entry
-                .policy_ref
-                .as_ref()
-                .is_some_and(|reference| &reference.policy_id == policy_id)
-        })
-    {
-        return Some(hit);
-    }
-    models.first()
-}
-
 fn compute_net_pnl_decimal(model: &ModelResultSummary) -> Option<String> {
     let terminal = model.terminal_equity?;
     terminal
@@ -444,14 +418,7 @@ fn compute_net_pnl_decimal(model: &ModelResultSummary) -> Option<String> {
         .map(format_exact_decimal)
 }
 
-fn compute_exact_max_drawdown_ratio(marks: &[AccountMark]) -> Option<String> {
-    let mut worst: Option<Decimal> = None;
-    for mark in marks {
-        let magnitude = mark.drawdown.get().abs();
-        if worst.is_none_or(|current| magnitude > current) {
-            worst = Some(magnitude);
-        }
-    }
+fn format_worst_drawdown_ratio(worst: Option<Decimal>) -> Option<String> {
     worst.map(|magnitude| {
         let normalized = magnitude.normalize();
         if normalized.is_zero() {
@@ -462,9 +429,22 @@ fn compute_exact_max_drawdown_ratio(marks: &[AccountMark]) -> Option<String> {
     })
 }
 
-fn compute_chart_emas(
+#[cfg(test)]
+fn compute_exact_max_drawdown_ratio(marks: &[crate::contracts::AccountMark]) -> Option<String> {
+    let mut worst: Option<Decimal> = None;
+    for mark in marks {
+        let magnitude = mark.drawdown.get().abs();
+        if worst.is_none_or(|current| magnitude > current) {
+            worst = Some(magnitude);
+        }
+    }
+    format_worst_drawdown_ratio(worst)
+}
+
+fn compute_chart_emas_from_series(
     dataset_closes: &[(UtcTimestamp, Decimal)],
-    marks: &[AccountMark],
+    mark_time_bounds: Option<(UtcTimestamp, UtcTimestamp)>,
+    fallback_mark_prices: &[(UtcTimestamp, f64)],
     max_points: usize,
 ) -> (Vec<ChartOverlayPointDto>, Vec<ChartOverlayPointDto>) {
     let using_dataset = !dataset_closes.is_empty();
@@ -476,25 +456,14 @@ fn compute_chart_emas(
             })
             .collect()
     } else {
-        marks
-            .iter()
-            .filter_map(|mark| {
-                mark.mark_price
-                    .get()
-                    .to_f64()
-                    .filter(|v| v.is_finite())
-                    .map(|v| (mark.context.accounting_event_time, v))
-            })
-            .collect()
+        fallback_mark_prices.to_vec()
     };
 
     let deduped = deduplicate_price_series(&raw_series);
     let mut ema_20 = compute_causal_ema(&deduped, 20);
     let mut ema_60 = compute_causal_ema(&deduped, 60);
 
-    if using_dataset && let (Some(first_mark), Some(last_mark)) = (marks.first(), marks.last()) {
-        let start = first_mark.context.accounting_event_time;
-        let end = last_mark.context.accounting_event_time;
+    if using_dataset && let Some((start, end)) = mark_time_bounds {
         let filtered_20: Vec<ChartOverlayPointDto> = ema_20
             .iter()
             .filter(|pt| pt.time_utc >= start && pt.time_utc <= end)
@@ -514,6 +483,40 @@ fn compute_chart_emas(
     (
         downsample_overlay(ema_20, max_points),
         downsample_overlay(ema_60, max_points),
+    )
+}
+
+#[cfg(test)]
+fn compute_chart_emas(
+    dataset_closes: &[(UtcTimestamp, Decimal)],
+    marks: &[crate::contracts::AccountMark],
+    max_points: usize,
+) -> (Vec<ChartOverlayPointDto>, Vec<ChartOverlayPointDto>) {
+    let mark_time_bounds = marks.first().zip(marks.last()).map(|(first, last)| {
+        (
+            first.context.accounting_event_time,
+            last.context.accounting_event_time,
+        )
+    });
+    let fallback_prices: Vec<(UtcTimestamp, f64)> = if dataset_closes.is_empty() {
+        marks
+            .iter()
+            .filter_map(|mark| {
+                mark.mark_price
+                    .get()
+                    .to_f64()
+                    .filter(|v| v.is_finite())
+                    .map(|v| (mark.context.accounting_event_time, v))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    compute_chart_emas_from_series(
+        dataset_closes,
+        mark_time_bounds,
+        &fallback_prices,
+        max_points,
     )
 }
 
@@ -577,7 +580,10 @@ fn downsample_overlay(
     out
 }
 
-fn build_chart_markers(fills: &[FillRecord], signals: &[SignalRecord]) -> Vec<ChartMarkerDto> {
+fn build_chart_markers_from_blocked_times(
+    fills: &[FillRecord],
+    blocked_signal_times: &[UtcTimestamp],
+) -> Vec<ChartMarkerDto> {
     let mut fill_markers: Vec<ChartMarkerDto> = fills
         .iter()
         .map(|fill| {
@@ -593,27 +599,21 @@ fn build_chart_markers(fills: &[FillRecord], signals: &[SignalRecord]) -> Vec<Ch
         })
         .collect();
 
-    let blocked_markers: Vec<ChartMarkerDto> = signals
-        .iter()
-        .filter(|signal| {
-            !matches!(
-                signal.outcome,
-                SignalOutcome::Executed | SignalOutcome::NoAction
-            )
-        })
-        .map(|signal| ChartMarkerDto {
-            time_utc: signal.signal_time,
-            side: "BLOCKED".to_owned(),
-            text: "차단".to_owned(),
-        })
-        .collect();
-
     if fill_markers.len() > MAX_CHART_MARKERS {
         fill_markers.truncate(MAX_CHART_MARKERS);
     }
     let remaining_budget = MAX_CHART_MARKERS.saturating_sub(fill_markers.len());
     let mut markers = fill_markers;
-    markers.extend(blocked_markers.into_iter().take(remaining_budget));
+    markers.extend(
+        blocked_signal_times
+            .iter()
+            .take(remaining_budget)
+            .map(|&time_utc| ChartMarkerDto {
+                time_utc,
+                side: "BLOCKED".to_owned(),
+                text: "차단".to_owned(),
+            }),
+    );
     markers.sort_by(|left, right| {
         left.time_utc
             .cmp(&right.time_utc)
@@ -1173,11 +1173,12 @@ fn paper_market_status_meta(
 pub(in crate::mcp) mod tests {
     use super::*;
     use crate::contracts::{
-        AccountState, AssetQuantity, AttemptState, BasisPoints, ContentHash, CostPolicy, DatasetId,
-        EventContext, ExecutionPolicy, JobOutput, JobPayload, JobStatus, JobSubmission, MarkKind,
-        MarketId, ObservationId, PaperMarketRuleScenario, PaperMarketStart, PaperSessionWrite,
-        PlanId, PlanRequest, PolicyWrite, PriceKrw, QuoteAmount, RealtimeSubscriptionReadiness,
-        RequestId, RunHeader, RunRequest, SignedAmount, TickBand, Weight, experiment_config_digest,
+        AccountMark, AccountState, AssetQuantity, AttemptState, BasisPoints, ContentHash,
+        CostPolicy, DatasetId, EventContext, ExecutionPolicy, JobOutput, JobPayload, JobStatus,
+        JobSubmission, MarkKind, MarketId, ObservationId, PaperMarketRuleScenario,
+        PaperMarketStart, PaperSessionWrite, PlanId, PlanRequest, PolicyWrite, PriceKrw,
+        QuoteAmount, RealtimeSubscriptionReadiness, RequestId, RunHeader, RunRequest, SignedAmount,
+        TickBand, Weight, experiment_config_digest,
     };
     use axum::Router;
     use backcraft_storage::storage::owner::DatabaseOwner;
@@ -1763,6 +1764,47 @@ pub(in crate::mcp) mod tests {
         )
         .await;
         assert_eq!(bad_section_status, StatusCode::BAD_REQUEST);
+
+        // 2b. Single-pass compacted chart bundle & CSV export must remain identical to DETAIL.
+        let run_id_for_seal = RunId::new(run_id.clone()).expect("valid run id");
+        owner
+            .handle()
+            .call("seal_and_compact_for_bundle_parity", move |store| {
+                store
+                    .seal_and_compact_run_ledger(&run_id_for_seal)
+                    .map(|_| ())
+            })
+            .await
+            .expect("seal and compact run");
+        let (compacted_bundle_status, compacted_bundle_json) = call_route(
+            app.clone(),
+            HttpMethod::Post,
+            "/desktop/ui/run-chart-bundle",
+            serde_json::to_vec(&serde_json::json!({
+                "run_id": run_id,
+                "max_points": 64
+            }))
+            .expect("serialize compacted bundle req")
+            .as_slice(),
+        )
+        .await;
+        assert_eq!(compacted_bundle_status, StatusCode::OK);
+        assert_eq!(compacted_bundle_json, bundle_json);
+        let (compacted_csv_status, compacted_csv_json) = call_route(
+            app.clone(),
+            HttpMethod::Post,
+            "/desktop/ui/run-ledger-csv",
+            serde_json::to_vec(&serde_json::json!({
+                "run_id": run_id,
+                "model_id": first_model_id,
+                "section": "fills"
+            }))
+            .expect("serialize compacted csv req")
+            .as_slice(),
+        )
+        .await;
+        assert_eq!(compacted_csv_status, StatusCode::OK);
+        assert_eq!(compacted_csv_json, csv_json);
 
         // 3. Atomic strategies_and_runs prune deletes both completed runs and unreferenced USER policies.
         let (prune_status, prune_json) = call_route(

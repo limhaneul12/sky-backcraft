@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import {
   AreaSeries,
   CandlestickSeries,
@@ -185,6 +185,58 @@ export function ResearchMultiPaneChart({
   const equityContainerRef = useRef<HTMLDivElement>(null);
   const ddContainerRef = useRef<HTMLDivElement>(null);
 
+  const dedupedCandles = useMemo(() => {
+    if (candles.length === 0) return [];
+    const parsed: Array<{
+      time: UTCTimestamp;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+    }> = [];
+    for (const c of candles) {
+      const t = toUtcTimestamp(c.close_time_utc);
+      const o = parseDecimal(c.open)?.toNumber();
+      const h = parseDecimal(c.high)?.toNumber();
+      const l = parseDecimal(c.low)?.toNumber();
+      const cl = parseDecimal(c.close)?.toNumber();
+      if (t !== null && o !== undefined && h !== undefined && l !== undefined && cl !== undefined) {
+        parsed.push({ time: t, open: o, high: h, low: l, close: cl });
+      }
+    }
+    return dedupByTime(parsed);
+  }, [candles]);
+
+  const { uniqueEq, uniqueDd, uniqueMarks } = useMemo(() => {
+    const parsedEq: Array<{ time: UTCTimestamp; value: number }> = [];
+    const parsedDd: Array<{ time: UTCTimestamp; value: number }> = [];
+    const parsedMarkPrice: Array<{ time: UTCTimestamp; close: number }> = [];
+
+    for (const pt of equityPoints) {
+      const t = toUtcTimestamp(pt.context?.accounting_event_time ?? pt.timestamp ?? pt.mark_time);
+      const eq = parseDecimal(pt.equity)?.toNumber();
+      if (t !== null && eq !== undefined) {
+        parsedEq.push({ time: t, value: eq });
+        const rawDd = parseDecimal(pt.drawdown ?? pt.drawdown_ratio)?.toNumber();
+        if (rawDd !== undefined) {
+          parsedDd.push({ time: t, value: rawDd > 0 ? -rawDd * 100 : rawDd * 100 });
+        }
+        const mp = parseDecimal(pt.mark_price)?.toNumber();
+        if (mp !== undefined) {
+          parsedMarkPrice.push({ time: t, close: mp });
+        }
+      }
+    }
+    return {
+      uniqueEq: dedupByTime(parsedEq),
+      uniqueDd: dedupByTime(parsedDd),
+      uniqueMarks: dedupByTime(parsedMarkPrice),
+    };
+  }, [equityPoints]);
+
+  const memoEma20 = useMemo(() => parseOverlaySeries(ema20), [ema20]);
+  const memoEma60 = useMemo(() => parseOverlaySeries(ema60), [ema60]);
+
   useEffect(() => {
     const priceEl = priceContainerRef.current;
     const eqEl = equityContainerRef.current;
@@ -235,8 +287,8 @@ export function ResearchMultiPaneChart({
     const charts: IChartApi[] = [];
     // Every plotted timestamp, so all panes can share one padded time window.
     const allTimes: number[] = [];
-    const parsedEma20 = showEma ? parseOverlaySeries(ema20) : [];
-    const parsedEma60 = showEma ? parseOverlaySeries(ema60) : [];
+    const parsedEma20 = showEma ? memoEma20 : [];
+    const parsedEma60 = showEma ? memoEma60 : [];
     const preparedMarkers =
       showMarkers && markers.length > 0 ? buildSeriesMarkers(markers, upColor, downColor, markerNeutral) : [];
 
@@ -264,7 +316,7 @@ export function ResearchMultiPaneChart({
 
     // 1. Price + EMA + Markers Pane (when candles are available)
     let priceChart: IChartApi | null = null;
-    if (priceEl && candles.length > 0) {
+    if (priceEl && dedupedCandles.length > 0) {
       priceChart = createChart(priceEl, {
         layout: commonLayout,
         localization: priceLocalization,
@@ -287,26 +339,8 @@ export function ResearchMultiPaneChart({
         wickDownColor: downColor,
       });
 
-      const parsedCandles: Array<{
-        time: UTCTimestamp;
-        open: number;
-        high: number;
-        low: number;
-        close: number;
-      }> = [];
-
-      for (const c of candles) {
-        const t = toUtcTimestamp(c.close_time_utc);
-        const o = parseDecimal(c.open)?.toNumber();
-        const h = parseDecimal(c.high)?.toNumber();
-        const l = parseDecimal(c.low)?.toNumber();
-        const cl = parseDecimal(c.close)?.toNumber();
-        if (t !== null && o !== undefined && h !== undefined && l !== undefined && cl !== undefined) {
-          parsedCandles.push({ time: t, open: o, high: h, low: l, close: cl });
-        }
-      }
-      candleSeries.setData(dedupByTime(parsedCandles));
-      for (const point of parsedCandles) allTimes.push(Number(point.time));
+      candleSeries.setData(dedupedCandles);
+      for (const point of dedupedCandles) allTimes.push(Number(point.time));
       attachEmaOverlays(priceChart);
 
       if (preparedMarkers.length > 0) {
@@ -336,29 +370,6 @@ export function ResearchMultiPaneChart({
       priceLineVisible: false,
       lastValueVisible: false,
     });
-
-    const parsedEq: Array<{ time: UTCTimestamp; value: number }> = [];
-    const parsedDd: Array<{ time: UTCTimestamp; value: number }> = [];
-    const parsedMarkPrice: Array<{ time: UTCTimestamp; close: number }> = [];
-
-    for (const pt of equityPoints) {
-      const t = toUtcTimestamp(pt.context?.accounting_event_time ?? pt.timestamp ?? pt.mark_time);
-      const eq = parseDecimal(pt.equity)?.toNumber();
-      if (t !== null && eq !== undefined) {
-        parsedEq.push({ time: t, value: eq });
-        const rawDd = parseDecimal(pt.drawdown ?? pt.drawdown_ratio)?.toNumber();
-        if (rawDd !== undefined) {
-          parsedDd.push({ time: t, value: rawDd > 0 ? -rawDd * 100 : rawDd * 100 });
-        }
-        const mp = parseDecimal(pt.mark_price)?.toNumber();
-        if (mp !== undefined) {
-          parsedMarkPrice.push({ time: t, close: mp });
-        }
-      }
-    }
-    const uniqueEq = dedupByTime(parsedEq);
-    const uniqueDd = dedupByTime(parsedDd);
-    const uniqueMarks = dedupByTime(parsedMarkPrice);
 
     // Fallback price/EMA pane from AccountMark.mark_price when OHLC candles are not bundled
     if (!priceChart && priceEl && uniqueMarks.length > 0) {
@@ -484,7 +495,19 @@ export function ResearchMultiPaneChart({
         c.remove();
       }
     };
-  }, [balanceMasked, candles, ema20, ema60, equityPoints, markers, showEma, showMarkers, theme]);
+  }, [
+    balanceMasked,
+    dedupedCandles,
+    markers,
+    memoEma20,
+    memoEma60,
+    showEma,
+    showMarkers,
+    theme,
+    uniqueDd,
+    uniqueEq,
+    uniqueMarks,
+  ]);
 
   const hasPricePane = candles.length > 0 || equityPoints.some((pt) => Boolean(pt.mark_price));
   // The last value is read from the decimal strings, not from the plotted floats.

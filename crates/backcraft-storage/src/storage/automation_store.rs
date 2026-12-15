@@ -51,7 +51,7 @@ use day_baseline::{
     load_legacy_mock_baseline_view,
 };
 
-const MAX_AUTOMATION_SESSIONS: u32 = 8;
+const MAX_AUTOMATION_SESSIONS: u32 = 20;
 const MAX_AUTOMATION_PAGE: u32 = 100;
 
 pub(crate) type AutomationSessionStopFacts =
@@ -574,11 +574,7 @@ impl Store {
             risk.hard_stop_loss_bps,
             now,
         )?;
-        if !matches!(market.code().as_str(), "KRW-BTC" | "KRW-ETH" | "KRW-XRP") {
-            return Err(LabError::InvalidConfig(
-                "automation currently supports KRW-BTC, KRW-ETH, and KRW-XRP".into(),
-            ));
-        }
+        let _ = MarketId::parse_upbit(&market.code())?;
         let risk_json = serde_json::to_string(risk).map_err(json_error)?;
         let policy_ref_json = serde_json::to_string(policy_ref).map_err(json_error)?;
         let frozen_policy_json = serde_json::to_string(&frozen_policy).map_err(json_error)?;
@@ -8222,7 +8218,15 @@ fn load_account_risk_projection(
     } else {
         None
     };
-    let daily_loss = daily_loss_used(
+    let other_assets_equity = resolve_other_held_assets_equity_krw(
+        connection,
+        account_identity,
+        &balances,
+        base_code,
+        now,
+        risk.max_feed_age_seconds,
+    )?;
+    let daily_loss = daily_loss_used_with_other_assets(
         account_identity,
         mode,
         day_baseline.as_ref(),
@@ -8235,6 +8239,7 @@ fn load_account_risk_projection(
             balances: &balances,
             base_currency: base_code,
         },
+        other_assets_equity,
     )?;
     let activation_reference = if mode == AutomationSessionMode::Live {
         load_live_activation_reference(connection, account_identity)?
@@ -9536,12 +9541,76 @@ struct CurrentAccountRiskBalance<'a> {
     base_currency: &'a str,
 }
 
+fn resolve_other_held_assets_equity_krw(
+    connection: &Connection,
+    account_identity: &str,
+    balances: &[UpbitAccountBalance],
+    base_currency: &str,
+    now: UtcTimestamp,
+    max_feed_age_seconds: u32,
+) -> Result<Option<Decimal>, LabError> {
+    let mut total = Decimal::ZERO;
+    for balance in balances {
+        if balance.currency == "KRW" || balance.currency == base_currency {
+            continue;
+        }
+        let quantity = balance.balance.checked_add(balance.locked).ok_or_else(|| {
+            LabError::DataCorrupt("automation balance total exceeds decimal capacity".into())
+        })?;
+        if quantity == Decimal::ZERO {
+            continue;
+        }
+        let Ok(market) = MarketId::parse_upbit(&format!("KRW-{}", balance.currency)) else {
+            return Ok(None);
+        };
+        let observation = match latest_account_market_mark_with_time(
+            connection,
+            account_identity,
+            &market,
+            now,
+            max_feed_age_seconds,
+        ) {
+            Ok(observation) => observation,
+            Err(LabError::BlockedEvidence(_) | LabError::InvalidConfig(_)) => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        let value = quantity
+            .checked_mul(observation.candle.close.get())
+            .ok_or_else(|| {
+                LabError::DataCorrupt("automation asset value exceeds decimal capacity".into())
+            })?;
+        total = total.checked_add(value).ok_or_else(|| {
+            LabError::DataCorrupt("automation equity exceeds decimal capacity".into())
+        })?;
+    }
+    Ok(Some(total))
+}
+
+#[cfg(test)]
 fn daily_loss_used(
     account_identity: &str,
     mode: AutomationSessionMode,
     contract_baseline: Option<&AutomationAccountDayBaselineView>,
     legacy_mock_baseline: Option<&AutomationLegacyMockBaselineView>,
     current: CurrentAccountRiskBalance<'_>,
+) -> Result<Option<QuoteAmount>, LabError> {
+    daily_loss_used_with_other_assets(
+        account_identity,
+        mode,
+        contract_baseline,
+        legacy_mock_baseline,
+        current,
+        None,
+    )
+}
+
+fn daily_loss_used_with_other_assets(
+    account_identity: &str,
+    mode: AutomationSessionMode,
+    contract_baseline: Option<&AutomationAccountDayBaselineView>,
+    legacy_mock_baseline: Option<&AutomationLegacyMockBaselineView>,
+    current: CurrentAccountRiskBalance<'_>,
+    other_assets_equity: Option<Decimal>,
 ) -> Result<Option<QuoteAmount>, LabError> {
     let CurrentAccountRiskBalance {
         now,
@@ -9583,13 +9652,19 @@ fn daily_loss_used(
             ));
         }
     };
-    if balances.iter().any(|balance| {
+    let has_other_nonzero = balances.iter().any(|balance| {
         balance.currency != "KRW"
             && balance.currency != base_currency
             && (balance.balance != Decimal::ZERO || balance.locked != Decimal::ZERO)
-    }) {
-        return Ok(None);
-    }
+    });
+    let other_equity = if has_other_nonzero {
+        let Some(value) = other_assets_equity else {
+            return Ok(None);
+        };
+        value
+    } else {
+        Decimal::ZERO
+    };
     let (Some(baseline), Some(quote), Some(base), Some(mark)) =
         (baseline, quote_total, base_total, mark)
     else {
@@ -9603,6 +9678,7 @@ fn daily_loss_used(
         .checked_add(base.get().checked_mul(mark).ok_or_else(|| {
             LabError::DataCorrupt("automation asset value exceeds decimal capacity".into())
         })?)
+        .and_then(|value| value.checked_add(other_equity))
         .ok_or_else(|| {
             LabError::DataCorrupt("automation equity exceeds decimal capacity".into())
         })?;
@@ -10512,8 +10588,21 @@ fn read_mock_account(
             },
         )
         .optional()
-        .map_err(sql_error)?
-        .ok_or_else(|| LabError::DataCorrupt(format!("mock account lacks currency {currency}")))?;
+        .map_err(sql_error)?;
+    let Some(row) = row else {
+        if currency != "KRW" && backcraft_contracts::Asset::new(currency).is_ok() {
+            return Ok(MockAccount {
+                balance: Decimal::ZERO,
+                locked: Decimal::ZERO,
+                avg_buy_price: Decimal::ZERO,
+                avg_buy_price_modified: false,
+                unit_currency: "KRW".into(),
+            });
+        }
+        return Err(LabError::DataCorrupt(format!(
+            "mock account lacks currency {currency}"
+        )));
+    };
     Ok(MockAccount {
         balance: parse_decimal(&row.0)?,
         locked: parse_decimal(&row.1)?,
@@ -10537,8 +10626,16 @@ fn write_mock_account(
     }
     transaction
         .execute(
-            "UPDATE automation_mock_venue_accounts SET balance=?1,locked=?2,avg_buy_price=?3, \
-             avg_buy_price_modified=?4,unit_currency=?5,updated_at_utc=?6 WHERE currency=?7",
+            "INSERT INTO automation_mock_venue_accounts(\
+                 currency,balance,locked,avg_buy_price,avg_buy_price_modified,unit_currency,updated_at_utc\
+             ) VALUES (?7,?1,?2,?3,?4,?5,?6) \
+             ON CONFLICT(currency) DO UPDATE SET \
+                 balance=excluded.balance,\
+                 locked=excluded.locked,\
+                 avg_buy_price=excluded.avg_buy_price,\
+                 avg_buy_price_modified=excluded.avg_buy_price_modified,\
+                 unit_currency=excluded.unit_currency,\
+                 updated_at_utc=excluded.updated_at_utc",
             params![
                 account.balance.to_string(),
                 account.locked.to_string(),

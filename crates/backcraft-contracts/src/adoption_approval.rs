@@ -908,6 +908,50 @@ pub fn compare_session_against_approval(
             req_risk.max_feed_age_seconds.to_string(),
         );
     }
+    if let Some(approved_spread_bps) = approved_risk.max_spread_bps
+        && req_risk
+            .max_spread_bps
+            .is_none_or(|requested| requested > approved_spread_bps)
+    {
+        push(
+            "risk.max_spread_bps",
+            "APPROVAL_RISK_LIMIT_EXPANDED",
+            approved_spread_bps.to_string(),
+            format_opt_u32(req_risk.max_spread_bps),
+        );
+    }
+    if let Some(approved_slippage_bps) = approved_risk.max_estimated_slippage_bps
+        && req_risk
+            .max_estimated_slippage_bps
+            .is_none_or(|requested| requested > approved_slippage_bps)
+    {
+        push(
+            "risk.max_estimated_slippage_bps",
+            "APPROVAL_RISK_LIMIT_EXPANDED",
+            approved_slippage_bps.to_string(),
+            format_opt_u32(req_risk.max_estimated_slippage_bps),
+        );
+    }
+    if let Some(approved_orderbook_age) = approved_risk.max_orderbook_age_seconds
+        && req_risk
+            .max_orderbook_age_seconds
+            .is_none_or(|requested| requested > approved_orderbook_age)
+    {
+        push(
+            "risk.max_orderbook_age_seconds",
+            "APPROVAL_RISK_LIMIT_EXPANDED",
+            approved_orderbook_age.to_string(),
+            format_opt_u32(req_risk.max_orderbook_age_seconds),
+        );
+    }
+    if approved_risk.block_warning_market_entries && !req_risk.block_warning_market_entries {
+        push(
+            "risk.block_warning_market_entries",
+            "APPROVAL_RISK_LIMIT_EXPANDED",
+            "true".into(),
+            "false".into(),
+        );
+    }
 
     AutomationApprovalComparison {
         approval_id: approval.approval_id.clone(),
@@ -954,6 +998,10 @@ mod tests {
             max_orders_per_interval: 1,
             max_balance_age_seconds: 30,
             max_feed_age_seconds: 120,
+            max_spread_bps: None,
+            max_estimated_slippage_bps: None,
+            max_orderbook_age_seconds: None,
+            block_warning_market_entries: false,
         }
     }
 
@@ -1150,6 +1198,123 @@ mod tests {
             "approval_id: None must be omitted to keep legacy request_digest byte-identical"
         );
         assert_eq!(reencoded, legacy_json);
+        Ok(())
+    }
+
+    fn approval_from_input(
+        input: AutomationAdoptionApprovalInput,
+    ) -> Result<AutomationAdoptionApproval, LabError> {
+        let digest = input.canonical_digest()?;
+        let approval = AutomationAdoptionApproval {
+            approval_id: input.approval_id,
+            approval_digest: digest,
+            request_id: RequestId::new("req-reg-orderbook-guard")?,
+            registered_at_utc: at("2026-12-12T00:00:00Z"),
+            account_identity: input.account_identity,
+            mode: input.mode,
+            policy_ref: input.policy_ref,
+            dataset_id: input.dataset_id,
+            dataset_semantic_digest: input.dataset_semantic_digest,
+            market: input.market,
+            decision_interval: input.decision_interval,
+            cost_assumptions_digest: input.cost_assumptions_digest,
+            fee_bps: input.fee_bps,
+            slippage_bps: input.slippage_bps,
+            approved_capital_krw: input.approved_capital_krw,
+            warmup_bars: input.warmup_bars,
+            approved_active_from: input.approved_active_from,
+            approved_active_until: input.approved_active_until,
+            hard_stop_loss_bps: input.hard_stop_loss_bps,
+            reentry_cooldown_bars: input.reentry_cooldown_bars,
+            approved_risk: input.approved_risk,
+            acceptance_criteria_digest: input.acceptance_criteria_digest,
+            criteria_frozen_at_utc: input.criteria_frozen_at_utc,
+            evaluation_completed_at_utc: input.evaluation_completed_at_utc,
+            in_sample_run_id: input.in_sample_run_id,
+            out_of_sample_run_id: input.out_of_sample_run_id,
+            research_suite_id: input.research_suite_id,
+            paper_session_id: input.paper_session_id,
+            valid_from_utc: input.valid_from_utc,
+            valid_until_utc: input.valid_until_utc,
+            local_policy_verified: true,
+            local_evidence: AutomationApprovalLocalEvidenceVerification {
+                policy_revision: AutomationApprovalEvidenceStatus::VerifiedLocal,
+                dataset: AutomationApprovalEvidenceStatus::ExternalReference,
+                in_sample_run: AutomationApprovalEvidenceStatus::ExternalReference,
+                out_of_sample_run: AutomationApprovalEvidenceStatus::ExternalReference,
+                research_suite: AutomationApprovalEvidenceStatus::ExternalReference,
+                paper_session: AutomationApprovalEvidenceStatus::ExternalReference,
+            },
+            review_note: input.review_note,
+        };
+        approval.verify_integrity()?;
+        Ok(approval)
+    }
+
+    #[test]
+    fn orderbook_guard_approval_ceilings_reject_removal_or_expansion() -> Result<(), LabError> {
+        let mut input = sample_input();
+        input.approved_risk.max_spread_bps = Some(20);
+        input.approved_risk.max_estimated_slippage_bps = Some(15);
+        input.approved_risk.max_orderbook_age_seconds = Some(10);
+        input.approved_risk.block_warning_market_entries = true;
+        let approval = approval_from_input(input)?;
+
+        // Tighter or equal orderbook limits match.
+        let mut tighter = base_risk();
+        tighter.max_spread_bps = Some(10);
+        tighter.max_estimated_slippage_bps = Some(15);
+        tighter.max_orderbook_age_seconds = Some(5);
+        tighter.block_warning_market_entries = true;
+        let ok = compare_session_against_approval(
+            &approval,
+            AutomationApprovalComparisonTarget {
+                account_identity: &approval.account_identity,
+                mode: approval.mode,
+                policy_ref: &approval.policy_ref,
+                warmup_bars: approval.warmup_bars,
+                market: &approval.market,
+                decision_interval: approval.decision_interval,
+                risk: &tighter,
+                active_from: approval.approved_active_from,
+                active_until: approval.approved_active_until,
+            },
+            at("2026-12-15T00:00:00Z"),
+        );
+        assert!(ok.matched, "{ok:?}");
+
+        // Removing or loosening any of the 3 bounds produces its exact mismatch field.
+        let mut loosened = base_risk();
+        loosened.max_spread_bps = None;
+        loosened.max_estimated_slippage_bps = Some(16);
+        loosened.max_orderbook_age_seconds = None;
+        loosened.block_warning_market_entries = false;
+        let bad = compare_session_against_approval(
+            &approval,
+            AutomationApprovalComparisonTarget {
+                account_identity: &approval.account_identity,
+                mode: approval.mode,
+                policy_ref: &approval.policy_ref,
+                warmup_bars: approval.warmup_bars,
+                market: &approval.market,
+                decision_interval: approval.decision_interval,
+                risk: &loosened,
+                active_from: approval.approved_active_from,
+                active_until: approval.approved_active_until,
+            },
+            at("2026-12-15T00:00:00Z"),
+        );
+        assert!(!bad.matched);
+        let fields: Vec<&str> = bad.mismatches.iter().map(|m| m.field.as_str()).collect();
+        assert_eq!(
+            fields,
+            vec![
+                "risk.max_spread_bps",
+                "risk.max_estimated_slippage_bps",
+                "risk.max_orderbook_age_seconds",
+                "risk.block_warning_market_entries",
+            ]
+        );
         Ok(())
     }
 }

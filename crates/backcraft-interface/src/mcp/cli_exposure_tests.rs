@@ -43,6 +43,8 @@ const CLI_TOOLS: &[&str] = &[
     "history_query",
     "job_control",
     "lab_status",
+    "market_catalog_query",
+    "market_microstructure_query",
     "paper_review_query",
     "paper_session_query",
     "paper_session_write",

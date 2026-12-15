@@ -26,6 +26,7 @@ import { OverflowMenu, type OverflowMenuItem } from '@/components/ui/OverflowMen
 import { deriveQueryStatus, QueryState } from '@/components/ui/QueryState';
 import { RelativeTime } from '@/components/ui/RelativeTime';
 import { StatusGlyph } from '@/components/ui/StatusGlyph';
+import { MarketOrderbookAndTradesPanel } from '@/components/MarketOrderbookAndTradesPanel';
 
 type PaperControl = {
   action: 'pause' | 'resume' | 'stop';
@@ -659,16 +660,19 @@ export function PaperArenaWorkspace() {
         {/* Selected session */}
         <div className="flex-1 min-w-0 overflow-y-auto scroll-thin p-4 space-y-3">
           {!activeEntry || !activeSession ? (
-            <QueryState
-              status={overviewStatus === 'ready' || overviewStatus === 'empty' ? 'empty' : overviewStatus}
-              subject="모의투자 세션"
-              onRetry={retryOverview}
-              empty={{
-                title: '실행 중인 실시간 모의투자가 없습니다',
-                description:
-                  'AI 에이전트(MCP)에게 전략의 실시간 모의투자를 요청하면 Upbit WebSocket 시세(단절 시 REST 자동 보충)로 이곳에서 관제됩니다.',
-              }}
-            />
+            <>
+              <QueryState
+                status={overviewStatus === 'ready' || overviewStatus === 'empty' ? 'empty' : overviewStatus}
+                subject="모의투자 세션"
+                onRetry={retryOverview}
+                empty={{
+                  title: '실행 중인 실시간 모의투자가 없습니다',
+                  description:
+                    'AI 에이전트(MCP)에게 전략의 실시간 모의투자를 요청하면 Upbit WebSocket 시세(단절 시 REST 자동 보충)로 이곳에서 관제됩니다.',
+                }}
+              />
+              {overviewStatus === 'empty' ? <MarketOrderbookAndTradesPanel /> : null}
+            </>
           ) : (
             <>
               {overviewQuery.isError ? (
@@ -863,6 +867,18 @@ export function PaperArenaWorkspace() {
                   </tbody>
                 </table>
               </section>
+
+              <MarketOrderbookAndTradesPanel
+                pinnedMarket={
+                  activeSession.markets.length === 1 ? activeSession.markets[0]!.market : null
+                }
+                availableMarkets={
+                  activeSession.markets.length > 1
+                    ? activeSession.markets.map((m) => m.market)
+                    : undefined
+                }
+                syncLabel={activeSession.markets.length === 1 ? '선택 세션 연동' : undefined}
+              />
 
               {recentReconnects.length > 0 ? (
                 <section aria-label="최근 단절 복구" className="space-y-1">

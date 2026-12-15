@@ -2,15 +2,18 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use crate::contracts::{
-    CandleInterval, CandleObservation, ContentHash, LabError, PriceKrw, ProviderAbsenceAnchor,
-    ProviderAbsenceSpan, ProviderFeedRecoveryProgress, RawObjectRef, RawWebSocketTransport,
-    UtcTimestamp, observation_digest,
+    CandleInterval, CandleObservation, ContentHash, DEFAULT_ORDERBOOK_MAX_AGE_SECONDS, LabError,
+    MAX_ORDERBOOK_FUTURE_SKEW_SECONDS, MAX_TRADE_LIMIT, MarketId, MicrostructureDataSource,
+    OrderbookSnapshot, PriceKrw, ProviderAbsenceAnchor, ProviderAbsenceSpan,
+    ProviderFeedRecoveryProgress, RawObjectRef, RawWebSocketTransport, TradeTick, UtcTimestamp,
+    observation_digest,
 };
 
 use super::parser::ValidatedCandleFrame;
 use super::subscription::PublicMarketSubscription;
 
 const MAX_PENDING_CANDIDATES_PER_SUBSCRIPTION: usize = 2;
+const MAX_MICROSTRUCTURE_CACHED_MARKETS: usize = 256;
 const MIN_REST_TIP_CONFIRMATION_SECONDS: i64 = 1;
 const MIN_REST_RETRY_SECONDS: u64 = 1;
 const MAX_REST_RETRY_SECONDS: u64 = 30;
@@ -165,11 +168,26 @@ pub(super) struct SubscriptionCache {
     provider_recovery_progress: Option<ProviderFeedRecoveryProgress>,
 }
 
+#[derive(Debug, Clone)]
+struct CachedOrderbookState {
+    latest: OrderbookSnapshot,
+    latest_ws: Option<OrderbookSnapshot>,
+}
+
+#[derive(Debug, Default)]
+struct CachedTradeState {
+    ticks: VecDeque<TradeTick>,
+    ws_ticks: VecDeque<TradeTick>,
+    last_ws_received_at: Option<UtcTimestamp>,
+}
+
 #[derive(Debug)]
 pub(super) struct FeedCache {
     bars_per_subscription: usize,
     subscriptions: HashMap<String, SubscriptionCache>,
     latest_prices: HashMap<String, LatestMarketPrice>,
+    orderbooks: HashMap<String, CachedOrderbookState>,
+    trades: HashMap<String, CachedTradeState>,
     last_rest_probe_key: Option<String>,
 }
 
@@ -179,6 +197,8 @@ impl FeedCache {
             bars_per_subscription,
             subscriptions: HashMap::new(),
             latest_prices: HashMap::new(),
+            orderbooks: HashMap::new(),
+            trades: HashMap::new(),
             last_rest_probe_key: None,
         }
     }
@@ -1421,40 +1441,272 @@ impl FeedCache {
         }
     }
 
-    pub fn clear_reconciled_for(&mut self, subscriptions: &[PublicMarketSubscription]) {
+    pub fn clear_reconciled_for(
+        &mut self,
+        subscriptions: &[PublicMarketSubscription],
+        watched_markets: &[MarketId],
+    ) {
         let required = subscriptions
             .iter()
             .map(subscription_key)
             .collect::<std::collections::HashSet<_>>();
         self.subscriptions.retain(|key, _| required.contains(key));
         for subscription in subscriptions {
-            {
-                let cache = self
-                    .subscriptions
-                    .entry(subscription_key(subscription))
-                    .or_default();
-                cache.reconciled = false;
-                cache.rest_only_ready = false;
-                cache.stream_live = false;
-                cache.recovery_required = cache.rest_bootstrapped;
-                cache.last_message_sequence = None;
-                cache.current = None;
-                cache.closed_candidates.clear();
-            }
+            let cache = self
+                .subscriptions
+                .entry(subscription_key(subscription))
+                .or_default();
+            cache.reconciled = false;
+            cache.rest_only_ready = false;
+            cache.stream_live = false;
+            cache.recovery_required = cache.rest_bootstrapped;
+            cache.last_message_sequence = None;
+            cache.current = None;
+            cache.closed_candidates.clear();
         }
-        let markets = subscriptions
+        let mut markets = subscriptions
             .iter()
             .filter(|subscription| {
                 super::subscription::websocket_type_for_interval(subscription.interval).is_some()
             })
             .map(|subscription| subscription.market.code())
             .collect::<std::collections::HashSet<_>>();
+        for market in watched_markets {
+            markets.insert(market.code());
+        }
+        self.retain_market_state(&markets);
+    }
+
+    pub fn clear_websocket_reconciled_for(
+        &mut self,
+        supported_candles: &[PublicMarketSubscription],
+        microstructure_markets: &[MarketId],
+    ) {
+        for subscription in supported_candles {
+            let cache = self
+                .subscriptions
+                .entry(subscription_key(subscription))
+                .or_default();
+            cache.reconciled = false;
+            cache.stream_live = false;
+            cache.recovery_required = cache.rest_bootstrapped;
+            cache.last_message_sequence = None;
+            cache.current = None;
+            cache.closed_candidates.clear();
+        }
+        let markets = microstructure_markets
+            .iter()
+            .map(MarketId::code)
+            .collect::<std::collections::HashSet<_>>();
+        self.retain_market_state(&markets);
+        self.on_websocket_disconnect();
+    }
+
+    pub fn retain_active_markets(&mut self, active_markets: &[MarketId]) {
+        let markets = active_markets
+            .iter()
+            .map(MarketId::code)
+            .collect::<std::collections::HashSet<_>>();
+        self.retain_market_state(&markets);
+    }
+
+    pub fn on_websocket_disconnect(&mut self) {
+        for orderbook in self.orderbooks.values_mut() {
+            orderbook.latest_ws = None;
+        }
+        for trade in self.trades.values_mut() {
+            trade.ws_ticks.clear();
+            trade.last_ws_received_at = None;
+        }
+    }
+
+    fn retain_market_state(&mut self, active_markets: &std::collections::HashSet<String>) {
         self.latest_prices
-            .retain(|market, _| markets.contains(market));
+            .retain(|market, _| active_markets.contains(market));
+        self.orderbooks
+            .retain(|market, _| active_markets.contains(market));
+        self.trades
+            .retain(|market, _| active_markets.contains(market));
+    }
+
+    pub fn apply_orderbook(
+        &mut self,
+        snapshot: OrderbookSnapshot,
+        source: MicrostructureDataSource,
+    ) {
+        let key = snapshot.market.code();
+        if !self.orderbooks.contains_key(&key)
+            && self.orderbooks.len() >= MAX_MICROSTRUCTURE_CACHED_MARKETS
+            && let Some(oldest_key) = self
+                .orderbooks
+                .iter()
+                .min_by(|(left_key, left), (right_key, right)| {
+                    left.latest
+                        .observed_at_utc
+                        .cmp(&right.latest.observed_at_utc)
+                        .then_with(|| left_key.cmp(right_key))
+                })
+                .map(|(code, _)| code.clone())
+        {
+            self.orderbooks.remove(&oldest_key);
+        }
+        if let Some(existing) = self.orderbooks.get_mut(&key) {
+            if should_replace_orderbook(&existing.latest, &snapshot) {
+                existing.latest = snapshot.clone();
+            }
+            if source == MicrostructureDataSource::RealtimeWebsocket
+                && existing
+                    .latest_ws
+                    .as_ref()
+                    .is_none_or(|ws| should_replace_orderbook(ws, &snapshot))
+            {
+                existing.latest_ws = Some(snapshot);
+            }
+        } else {
+            let latest_ws =
+                (source == MicrostructureDataSource::RealtimeWebsocket).then(|| snapshot.clone());
+            self.orderbooks.insert(
+                key,
+                CachedOrderbookState {
+                    latest: snapshot,
+                    latest_ws,
+                },
+            );
+        }
+    }
+
+    pub fn apply_trade(&mut self, tick: TradeTick, source: MicrostructureDataSource) {
+        let key = tick.market.code();
+        if !self.trades.contains_key(&key)
+            && self.trades.len() >= MAX_MICROSTRUCTURE_CACHED_MARKETS
+            && let Some(oldest_key) = self
+                .trades
+                .iter()
+                .min_by(|(left_key, left), (right_key, right)| {
+                    let left_at = left.ticks.front().map(|item| item.observed_at_utc);
+                    let right_at = right.ticks.front().map(|item| item.observed_at_utc);
+                    left_at.cmp(&right_at).then_with(|| left_key.cmp(right_key))
+                })
+                .map(|(code, _)| code.clone())
+        {
+            self.trades.remove(&oldest_key);
+        }
+        let latest = LatestMarketPrice {
+            market: key.clone(),
+            price: tick.trade_price,
+            provider_at: tick.trade_at_utc,
+            received_at: tick.observed_at_utc,
+        };
+        let state = self.trades.entry(key.clone()).or_default();
+        if source == MicrostructureDataSource::RealtimeWebsocket {
+            state.last_ws_received_at = Some(
+                state
+                    .last_ws_received_at
+                    .map_or(tick.observed_at_utc, |prev| prev.max(tick.observed_at_utc)),
+            );
+            insert_trade_tick(&mut state.ws_ticks, tick.clone());
+        }
+        insert_trade_tick(&mut state.ticks, tick);
+        match self.latest_prices.get(&key) {
+            Some(current) if current.provider_at > latest.provider_at => {}
+            _ => {
+                self.latest_prices.insert(key, latest);
+            }
+        }
+    }
+
+    pub fn record_rest_trades(&mut self, market: &MarketId, ticks: &[TradeTick]) {
+        for tick in ticks {
+            if &tick.market == market {
+                self.apply_trade(tick.clone(), MicrostructureDataSource::RestSnapshot);
+            }
+        }
+    }
+
+    pub fn latest_ws_orderbook(&self, market: &MarketId) -> Option<OrderbookSnapshot> {
+        self.orderbooks
+            .get(&market.code())
+            .and_then(|entry| entry.latest_ws.clone())
+    }
+
+    pub fn recent_ws_trades(&self, market: &MarketId, limit: usize) -> Vec<TradeTick> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let cap = limit.min(trade_buffer_capacity());
+        self.trades
+            .get(&market.code())
+            .map(|state| state.ws_ticks.iter().take(cap).cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn recent_merged_trades_if_ws_active(
+        &self,
+        market: &MarketId,
+        limit: usize,
+        ws_connected: bool,
+        now: UtcTimestamp,
+    ) -> Option<Vec<TradeTick>> {
+        if limit == 0 {
+            return None;
+        }
+        let state = self.trades.get(&market.code())?;
+        if state.ws_ticks.is_empty() {
+            return None;
+        }
+        let max_age = chrono::Duration::seconds(i64::from(DEFAULT_ORDERBOOK_MAX_AGE_SECONDS));
+        let ws_fresh = state
+            .last_ws_received_at
+            .is_some_and(|received_at| now.0.signed_duration_since(received_at.0) <= max_age);
+        if !ws_connected && !ws_fresh {
+            return None;
+        }
+        let cap = limit.min(trade_buffer_capacity());
+        Some(state.ticks.iter().take(cap).cloned().collect())
     }
 
     pub fn latest_price(&self, market: &str) -> Option<&LatestMarketPrice> {
         self.latest_prices.get(market)
+    }
+}
+
+fn should_replace_orderbook(existing: &OrderbookSnapshot, incoming: &OrderbookSnapshot) -> bool {
+    if incoming.provider_at_utc >= existing.provider_at_utc {
+        return true;
+    }
+    let max_future_skew = chrono::Duration::seconds(MAX_ORDERBOOK_FUTURE_SKEW_SECONDS);
+    let existing_future_skewed = existing
+        .provider_at_utc
+        .0
+        .signed_duration_since(incoming.observed_at_utc.0)
+        > max_future_skew;
+    let incoming_clock_valid = incoming
+        .provider_at_utc
+        .0
+        .signed_duration_since(incoming.observed_at_utc.0)
+        <= max_future_skew;
+    existing_future_skewed && incoming_clock_valid
+}
+
+fn trade_buffer_capacity() -> usize {
+    usize::try_from(MAX_TRADE_LIMIT).unwrap_or(200)
+}
+
+fn insert_trade_tick(buffer: &mut VecDeque<TradeTick>, tick: TradeTick) {
+    let max_len = trade_buffer_capacity();
+    if let Some(index) = buffer
+        .iter()
+        .position(|existing| existing.sequential_id <= tick.sequential_id)
+    {
+        if buffer[index].sequential_id == tick.sequential_id {
+            return;
+        }
+        buffer.insert(index, tick);
+        if buffer.len() > max_len {
+            buffer.pop_back();
+        }
+    } else if buffer.len() < max_len {
+        buffer.push_back(tick);
     }
 }
 

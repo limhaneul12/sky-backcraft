@@ -20,6 +20,7 @@ use backcraft_contracts::{
 };
 use flate2::{Compression, GzBuilder, read::GzDecoder};
 use rusqlite::{OptionalExtension, params};
+use std::borrow::Cow;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -57,6 +58,250 @@ impl RunLedgerState {
     fn from_text(value: &str) -> Result<Self, LabError> {
         serde_json::from_value(serde_json::Value::String(value.to_owned()))
             .map_err(|error| LabError::DataCorrupt(format!("run ledger state: {error}")))
+    }
+}
+
+/// Zero-DOM borrowed view of one detailed ledger line inside a sealed chunk.
+///
+/// Validates envelope fields and `record_json` syntax in place so callers can
+/// skip unselected models/sections with zero heap allocations and deserialize
+/// matching records directly into typed structs without an intermediate
+/// `serde_json::Value` tree.
+#[derive(Debug)]
+pub(crate) struct BorrowedLedgerLine<'a> {
+    pub section: LedgerSection,
+    pub model_id: Cow<'a, str>,
+    pub event_seq: u64,
+    pub accounting_event_time_ms: i64,
+    pub liquidity_source_bar_id: Option<Cow<'a, str>>,
+    pub liquidity_source_close_time_ms: Option<i64>,
+    pub record_json: &'a str,
+}
+
+impl<'a> BorrowedLedgerLine<'a> {
+    pub(crate) fn from_line(line: &'a str) -> Result<Self, LabError> {
+        let Some(fields) = try_scan_top_level_object(line)? else {
+            return Err(parse_line_error_via_value(line));
+        };
+        let raw_kind = fields
+            .kind
+            .ok_or_else(|| LabError::DataCorrupt("sealed chunk line lacks kind".into()))?;
+        let kind_str = decode_json_string(raw_kind)
+            .ok_or_else(|| LabError::DataCorrupt("sealed chunk line lacks kind".into()))?;
+        let section = parse_section_kind(&kind_str)?;
+
+        let raw_model = fields
+            .model
+            .ok_or_else(|| LabError::DataCorrupt("sealed chunk line lacks model".into()))?;
+        let model_id = decode_json_string(raw_model)
+            .ok_or_else(|| LabError::DataCorrupt("sealed chunk line lacks model".into()))?;
+        ModelId::validate_str(&model_id)?;
+
+        let event_seq = fields
+            .seq
+            .and_then(|raw| serde_json::from_str::<u64>(raw).ok())
+            .ok_or_else(|| LabError::DataCorrupt("sealed chunk line lacks seq".into()))?;
+        let accounting_event_time_ms = fields
+            .time
+            .and_then(|raw| serde_json::from_str::<i64>(raw).ok())
+            .ok_or_else(|| LabError::DataCorrupt("sealed chunk line lacks time".into()))?;
+        let liquidity_source_bar_id = fields.lsb.and_then(decode_json_string);
+        let liquidity_source_close_time_ms = fields
+            .lst
+            .and_then(|raw| serde_json::from_str::<i64>(raw).ok());
+        let record_json = fields
+            .record
+            .ok_or_else(|| LabError::DataCorrupt("sealed chunk line lacks record".into()))?;
+
+        Ok(Self {
+            section,
+            model_id,
+            event_seq,
+            accounting_event_time_ms,
+            liquidity_source_bar_id,
+            liquidity_source_close_time_ms,
+            record_json,
+        })
+    }
+
+    pub(crate) fn into_owned(self) -> Result<LedgerLine, LabError> {
+        Ok(LedgerLine {
+            section: self.section,
+            model_id: ModelId::new(self.model_id.into_owned())?,
+            event_seq: self.event_seq,
+            accounting_event_time_ms: self.accounting_event_time_ms,
+            liquidity_source_bar_id: self.liquidity_source_bar_id.map(Cow::into_owned),
+            liquidity_source_close_time_ms: self.liquidity_source_close_time_ms,
+            record: serde_json::from_str(self.record_json).map_err(json_error)?,
+        })
+    }
+}
+
+#[derive(Default)]
+struct ScannedEnvelopeFields<'a> {
+    kind: Option<&'a str>,
+    model: Option<&'a str>,
+    seq: Option<&'a str>,
+    time: Option<&'a str>,
+    lsb: Option<&'a str>,
+    lst: Option<&'a str>,
+    record: Option<&'a str>,
+}
+
+fn parse_section_kind(kind: &str) -> Result<LedgerSection, LabError> {
+    match kind {
+        "SIGNAL" => Ok(LedgerSection::Signals),
+        "ORDER" => Ok(LedgerSection::Orders),
+        "ORDER_EVENT" => Ok(LedgerSection::OrderEvents),
+        "FILL" => Ok(LedgerSection::Fills),
+        "ACCOUNT_MARK" => Ok(LedgerSection::Equity),
+        other => Err(LabError::DataCorrupt(format!(
+            "sealed chunk line has unknown kind {other}"
+        ))),
+    }
+}
+
+fn decode_json_string(raw: &str) -> Option<Cow<'_, str>> {
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 2 && bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"' {
+        let inner = &raw[1..raw.len() - 1];
+        if !inner.as_bytes().contains(&b'\\') && !inner.as_bytes().iter().any(|&byte| byte < 0x20) {
+            return Some(Cow::Borrowed(inner));
+        }
+    }
+    serde_json::from_str::<String>(raw).ok().map(Cow::Owned)
+}
+
+fn skip_json_ws(bytes: &[u8], mut index: usize) -> usize {
+    while index < bytes.len() && matches!(bytes[index], b' ' | b'\t' | b'\n' | b'\r') {
+        index += 1;
+    }
+    index
+}
+
+fn scan_json_string_token(bytes: &[u8], start: usize) -> Option<usize> {
+    if bytes.get(start) != Some(&b'"') {
+        return None;
+    }
+    let mut index = start + 1;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\\' => index = index.checked_add(2)?,
+            b'"' => return Some(index + 1),
+            byte if byte < 0x20 => return None,
+            _ => index += 1,
+        }
+    }
+    None
+}
+
+fn scan_json_value_token(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
+    let first = *bytes.get(start)?;
+    if first == b'"' {
+        return scan_json_string_token(bytes, start).map(|end| (end, 0));
+    }
+    let mut index = start;
+    let mut depth = 0_usize;
+    let mut max_depth = 0_usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'"' => {
+                index = scan_json_string_token(bytes, index)?;
+                if depth == 0 {
+                    return Some((index, max_depth));
+                }
+                continue;
+            }
+            b'{' | b'[' => {
+                depth += 1;
+                if depth > max_depth {
+                    max_depth = depth;
+                }
+                if max_depth >= 127 {
+                    return None;
+                }
+            }
+            b'}' | b']' => {
+                if depth == 0 {
+                    return (index > start).then_some((index, max_depth));
+                }
+                depth -= 1;
+                if depth == 0 {
+                    return Some((index + 1, max_depth));
+                }
+            }
+            b',' | b' ' | b'\t' | b'\n' | b'\r' if depth == 0 => {
+                return (index > start).then_some((index, max_depth));
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    (depth == 0 && index > start).then_some((index, max_depth))
+}
+
+fn try_scan_top_level_object(line: &str) -> Result<Option<ScannedEnvelopeFields<'_>>, LabError> {
+    let bytes = line.as_bytes();
+    let mut index = skip_json_ws(bytes, 0);
+    if bytes.get(index) != Some(&b'{') {
+        return Ok(None);
+    }
+    index = skip_json_ws(bytes, index + 1);
+    let mut fields = ScannedEnvelopeFields::default();
+    if bytes.get(index) == Some(&b'}') {
+        let tail = skip_json_ws(bytes, index + 1);
+        return Ok((tail == bytes.len()).then_some(fields));
+    }
+    loop {
+        let Some(key_end) = scan_json_string_token(bytes, index) else {
+            return Ok(None);
+        };
+        let raw_key = &line[index..key_end];
+        let _: serde::de::IgnoredAny = serde_json::from_str(raw_key).map_err(json_error)?;
+        let Some(key) = decode_json_string(raw_key) else {
+            return Ok(None);
+        };
+        index = skip_json_ws(bytes, key_end);
+        if bytes.get(index) != Some(&b':') {
+            return Ok(None);
+        }
+        let val_start = skip_json_ws(bytes, index + 1);
+        let Some((val_end, _)) = scan_json_value_token(bytes, val_start) else {
+            return Ok(None);
+        };
+        let raw_val = &line[val_start..val_end];
+        let _: serde::de::IgnoredAny = serde_json::from_str(raw_val).map_err(json_error)?;
+        match key.as_ref() {
+            "kind" => fields.kind = Some(raw_val),
+            "model" => fields.model = Some(raw_val),
+            "seq" => fields.seq = Some(raw_val),
+            "t" => fields.time = Some(raw_val),
+            "lsb" => fields.lsb = Some(raw_val),
+            "lst" => fields.lst = Some(raw_val),
+            "r" => fields.record = Some(raw_val),
+            _ => {}
+        }
+        index = skip_json_ws(bytes, val_end);
+        match bytes.get(index) {
+            Some(b',') => {
+                index = skip_json_ws(bytes, index + 1);
+                if bytes.get(index) != Some(&b'"') {
+                    return Ok(None);
+                }
+            }
+            Some(b'}') => {
+                let tail = skip_json_ws(bytes, index + 1);
+                return Ok((tail == bytes.len()).then_some(fields));
+            }
+            _ => return Ok(None),
+        }
+    }
+}
+
+fn parse_line_error_via_value(line: &str) -> LabError {
+    match LedgerLine::from_line_value(line) {
+        Ok(_) => LabError::Internal("unexpected borrowed ledger line fallback".into()),
+        Err(error) => error,
     }
 }
 
@@ -111,24 +356,21 @@ impl LedgerLine {
         serde_json::to_string(&line).map_err(json_error)
     }
 
+    #[cfg(test)]
     fn from_line(line: &str) -> Result<Self, LabError> {
+        match BorrowedLedgerLine::from_line(line) {
+            Ok(borrowed) => borrowed.into_owned(),
+            Err(_) => Self::from_line_value(line),
+        }
+    }
+
+    fn from_line_value(line: &str) -> Result<Self, LabError> {
         let value: serde_json::Value = serde_json::from_str(line).map_err(json_error)?;
         let kind = value
             .get("kind")
             .and_then(|kind| kind.as_str())
             .ok_or_else(|| LabError::DataCorrupt("sealed chunk line lacks kind".into()))?;
-        let section = match kind {
-            "SIGNAL" => LedgerSection::Signals,
-            "ORDER" => LedgerSection::Orders,
-            "ORDER_EVENT" => LedgerSection::OrderEvents,
-            "FILL" => LedgerSection::Fills,
-            "ACCOUNT_MARK" => LedgerSection::Equity,
-            other => {
-                return Err(LabError::DataCorrupt(format!(
-                    "sealed chunk line has unknown kind {other}"
-                )));
-            }
-        };
+        let section = parse_section_kind(kind)?;
         let model = value
             .get("model")
             .and_then(|model| model.as_str())
@@ -430,10 +672,10 @@ fn line_is_nonblank(byte_count: u64, last_byte: Option<u8>) -> bool {
     byte_count > 0 && !(byte_count == 1 && last_byte == Some(b'\r'))
 }
 
-fn parse_streamed_line(
+fn parse_streamed_borrowed_line(
     line: &mut Vec<u8>,
     terminated_by_newline: bool,
-    visitor: &mut impl FnMut(LedgerLine),
+    visitor: &mut impl for<'a> FnMut(BorrowedLedgerLine<'a>),
 ) -> Result<(), LabError> {
     if terminated_by_newline && line.last() == Some(&b'\r') {
         line.pop();
@@ -444,10 +686,11 @@ fn parse_streamed_line(
     let text = std::str::from_utf8(line).map_err(|_| {
         LabError::DataCorrupt("sealed chunk line read: stream did not contain valid UTF-8".into())
     })?;
-    visitor(LedgerLine::from_line(text)?);
+    visitor(BorrowedLedgerLine::from_line(text)?);
     Ok(())
 }
 
+#[cfg(test)]
 fn visit_decompressed_chunk(
     compressed: &[u8],
     event_count: u64,
@@ -455,12 +698,40 @@ fn visit_decompressed_chunk(
     maximum_uncompressed_bytes: u64,
     mut visitor: impl FnMut(LedgerLine),
 ) -> Result<(), LabError> {
+    let mut conversion_error = None;
+    visit_decompressed_chunk_borrowed(
+        compressed,
+        event_count,
+        uncompressed_bytes,
+        maximum_uncompressed_bytes,
+        |borrowed| {
+            if conversion_error.is_none() {
+                match borrowed.into_owned() {
+                    Ok(owned) => visitor(owned),
+                    Err(error) => conversion_error = Some(error),
+                }
+            }
+        },
+    )?;
+    if let Some(error) = conversion_error {
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn visit_decompressed_chunk_borrowed(
+    compressed: &[u8],
+    event_count: u64,
+    uncompressed_bytes: u64,
+    maximum_uncompressed_bytes: u64,
+    mut visitor: impl for<'a> FnMut(BorrowedLedgerLine<'a>),
+) -> Result<(), LabError> {
     let read_limit = maximum_uncompressed_bytes
         .checked_add(1)
         .ok_or_else(|| LabError::ResourceLimit("sealed chunk size bound overflow".into()))?;
     let decoder = GzDecoder::new(compressed);
-    let mut reader = BufReader::new(decoder.take(read_limit));
-    let mut line = Vec::new();
+    let mut reader = BufReader::with_capacity(64 * 1024, decoder.take(read_limit));
+    let mut line = Vec::with_capacity(16 * 1024);
     let mut line_bytes = 0_u64;
     let mut line_last_byte = None;
     let mut decoded_bytes = 0_u64;
@@ -508,7 +779,7 @@ fn visit_decompressed_chunk(
             }
             if first_parse_error.is_none()
                 && line_bytes > 0
-                && let Err(error) = parse_streamed_line(&mut line, true, &mut visitor)
+                && let Err(error) = parse_streamed_borrowed_line(&mut line, true, &mut visitor)
             {
                 first_parse_error = Some(error);
             }
@@ -526,7 +797,7 @@ fn visit_decompressed_chunk(
             decoded_lines = decoded_lines.saturating_add(1);
         }
         if first_parse_error.is_none()
-            && let Err(error) = parse_streamed_line(&mut line, false, &mut visitor)
+            && let Err(error) = parse_streamed_borrowed_line(&mut line, false, &mut visitor)
         {
             first_parse_error = Some(error);
         }
@@ -1402,6 +1673,30 @@ impl Store {
         run_id: &RunId,
         mut visitor: impl FnMut(LedgerLine),
     ) -> Result<bool, LabError> {
+        let mut conversion_error = None;
+        let visited = self.visit_run_ledger_lines_borrowed(run_id, |borrowed| {
+            if conversion_error.is_none() {
+                match borrowed.into_owned() {
+                    Ok(owned) => visitor(owned),
+                    Err(error) => conversion_error = Some(error),
+                }
+            }
+        })?;
+        if let Some(error) = conversion_error {
+            return Err(error);
+        }
+        Ok(visited)
+    }
+
+    /// Visit verified lines from a sealed run as zero-DOM borrowed slices.
+    ///
+    /// # Errors
+    /// Reports corrupt or tampered chunk files.
+    pub(crate) fn visit_run_ledger_lines_borrowed(
+        &self,
+        run_id: &RunId,
+        mut visitor: impl for<'a> FnMut(BorrowedLedgerLine<'a>),
+    ) -> Result<bool, LabError> {
         let rows: Vec<(String, String, i64, i64)> = self.connection.prepare(
             "SELECT relative_path,sha256,event_count,uncompressed_bytes FROM run_ledger_chunks WHERE run_id=?1 ORDER BY chunk_index",
         ).map_err(sql_error)?
@@ -1417,7 +1712,7 @@ impl Store {
         for (relative_path, sha256, event_count, uncompressed_bytes) in rows {
             let compressed =
                 read_verified_compressed_chunk(&self.raw.root, &relative_path, &sha256)?;
-            visit_decompressed_chunk(
+            visit_decompressed_chunk_borrowed(
                 &compressed,
                 stored_u64(event_count, "sealed event count")?,
                 stored_u64(uncompressed_bytes, "sealed uncompressed byte count")?,
@@ -1473,18 +1768,19 @@ pub(crate) fn read_run_ledger_state(
     RunLedgerState::from_text(&state)
 }
 
-/// Visit a compacted run's verified lines, returning `false` for DETAIL/SEALED.
+/// Visit a compacted run's verified lines as zero-DOM borrowed slices,
+/// returning `false` for DETAIL/SEALED.
 ///
 /// # Errors
 /// Reports corrupt stored state, missing compacted chunks, or chunk verification failures.
-pub(crate) fn visit_run_ledger_source(
+pub(crate) fn visit_run_ledger_source_borrowed(
     store: &Store,
     run_id: &RunId,
-    visitor: impl FnMut(LedgerLine),
+    visitor: impl for<'a> FnMut(BorrowedLedgerLine<'a>),
 ) -> Result<bool, LabError> {
     match read_run_ledger_state(store, run_id)? {
         RunLedgerState::Compacted => store
-            .visit_run_ledger_lines(run_id, visitor)?
+            .visit_run_ledger_lines_borrowed(run_id, visitor)?
             .then_some(true)
             .ok_or_else(|| LabError::DataCorrupt("compacted run has no ledger chunks".into())),
         _ => Ok(false),
@@ -1582,10 +1878,21 @@ pub(crate) fn line_in_range(
     line: &LedgerLine,
     range: Option<&backcraft_contracts::UtcRange>,
 ) -> bool {
+    timestamp_ms_in_range(line.accounting_event_time_ms, range)
+}
+
+/// True when a borrowed line's accounting time is inside the half-open UTC range.
+pub(crate) fn borrowed_line_in_range(
+    line: &BorrowedLedgerLine<'_>,
+    range: Option<&backcraft_contracts::UtcRange>,
+) -> bool {
+    timestamp_ms_in_range(line.accounting_event_time_ms, range)
+}
+
+fn timestamp_ms_in_range(ms: i64, range: Option<&backcraft_contracts::UtcRange>) -> bool {
     match range {
         None => true,
         Some(range) => {
-            let ms = line.accounting_event_time_ms;
             ms >= range.start().0.timestamp_millis() && ms < range.end().0.timestamp_millis()
         }
     }

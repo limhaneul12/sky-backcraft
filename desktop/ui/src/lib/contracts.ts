@@ -1229,6 +1229,10 @@ export interface AutomationRiskPolicy {
   max_orders_per_interval: number;
   max_balance_age_seconds: number;
   max_feed_age_seconds: number;
+  max_spread_bps?: number | null;
+  max_estimated_slippage_bps?: number | null;
+  max_orderbook_age_seconds?: number | null;
+  block_warning_market_entries?: boolean;
 }
 
 export interface AutomationBalanceProjection {

@@ -15,12 +15,14 @@ use crate::contracts::{
     AlexandriaDebriefReceipt, ArtifactId, AttemptState, AutomationAdoptionEnforcementMode,
     AutomationAdoptionWrite, AutomationCapitalWrite, AutomationSessionMode, AutomationSessionQuery,
     AutomationSessionWrite, CandleInterval, CandleObservation, CollectRequest, ContentHash,
-    DatasetId, DatasetManifest, DatasetStatus, DecisionAnalysisQuery, DeleteResource,
-    HardDeleteRequest, HistoryQuery, JobAttempt, JobControl, JobId, JobPayload, JobRecord,
-    JobSubmission, LabError, MarketDataOrigin, MarketId, McpDiagnosticError,
-    McpDiagnosticErrorCode, PaperReviewQuery, PaperSessionQuery, PaperSessionWrite, PlanRequest,
-    PolicyDeleteQueryRequest, PolicyDeleteWriteRequest, PolicyQuery, PolicyWrite, ProbeCount,
-    RequestId, ResultQuery, RunId, RunRequest, UtcRange, alexandria_daily_debrief_logical_key,
+    DEFAULT_ORDERBOOK_MAX_AGE_SECONDS, DatasetId, DatasetManifest, DatasetStatus,
+    DecisionAnalysisQuery, DeleteResource, HardDeleteRequest, HistoryQuery, JobAttempt, JobControl,
+    JobId, JobPayload, JobRecord, JobSubmission, LabError, MAX_EXPERIMENT_MARKETS,
+    MarketCatalogQuery, MarketDataOrigin, MarketId, MarketMicrostructureQuery, McpDiagnosticError,
+    McpDiagnosticErrorCode, MicrostructureSourcePreference, OrderbookLiquidityGuard,
+    PaperReviewQuery, PaperSessionQuery, PaperSessionWrite, PlanRequest, PolicyDeleteQueryRequest,
+    PolicyDeleteWriteRequest, PolicyQuery, PolicyWrite, ProbeCount, RequestId, ResultQuery, RunId,
+    RunRequest, UtcRange, alexandria_daily_debrief_logical_key,
     validate_automation_account_identity,
 };
 use crate::oauth::OAuthPermissions;
@@ -34,7 +36,9 @@ use backcraft_upbit::upbit::UpbitExchangeService;
 use backcraft_upbit::upbit::client::{UpbitOrderDetail, UpbitTestOrderRequest};
 use backcraft_upbit::upbit::control::TradingControlRequest;
 use backcraft_upbit::upbit::live_order_control::LiveOrderControlRequest;
-use backcraft_upbit::upbit::preview::{OrderPreview, OrderPreviewRequest};
+use backcraft_upbit::upbit::preview::{
+    OrderPreview, OrderPreviewLiquidityContext, OrderPreviewRequest,
+};
 use backcraft_upbit::upbit::reconciliation::reconcile_order_detail;
 use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler,
@@ -82,6 +86,8 @@ const CLI_TOOL_NAMES: &[&str] = &[
     "history_query",
     "job_control",
     "lab_status",
+    "market_catalog_query",
+    "market_microstructure_query",
     "paper_review_query",
     "paper_session_query",
     "paper_session_write",
@@ -136,6 +142,8 @@ const DESKTOP_TOOL_NAMES: &[&str] = &[
     "job_control",
     "lab_status",
     "live_order_control",
+    "market_catalog_query",
+    "market_microstructure_query",
     "paper_review_query",
     "paper_session_query",
     "paper_session_write",
@@ -448,6 +456,27 @@ pub struct UpbitOrderPreviewParams {
     pub stop_price: Option<String>,
     #[serde(default)]
     pub max_loss_krw: Option<String>,
+    /// When `true` (or when any liquidity guard cap below is set), resolve a live/REST
+    /// orderbook snapshot and evaluate VWAP, slippage, depth, and freshness before approving.
+    #[serde(default)]
+    pub check_orderbook: bool,
+    /// Optional maximum allowed top-of-book spread in basis points (`1..=10_000`).
+    #[serde(default)]
+    pub max_spread_bps: Option<u32>,
+    /// Optional maximum allowed estimated VWAP slippage vs top-of-book in basis points (`1..=10_000`).
+    #[serde(default)]
+    pub max_estimated_slippage_bps: Option<u32>,
+    /// Optional maximum allowed orderbook snapshot age in seconds (`1..=300`; defaults to `15` when spread/slippage is active).
+    #[serde(default)]
+    pub max_orderbook_age_seconds: Option<u32>,
+    /// When `true`, resolve authoritative Upbit orderbook `tick_size_krw` and
+    /// investment-warning status before validating the order preview.
+    #[serde(default)]
+    pub check_instrument_rules: bool,
+    /// Explicitly allow previewing a `bid` order on a market flagged with an
+    /// active Upbit investment warning when `check_instrument_rules` is `true`.
+    #[serde(default)]
+    pub allow_investment_warning: bool,
 }
 
 /// Tool input for `upbit_order_test`.
@@ -2106,12 +2135,52 @@ impl LabMcpService {
                 "public_job_attempts": MAX_PUBLIC_JOB_ATTEMPTS,
                 "request_limits": crate::contracts::active_limits(),
                 "artifact_chunk_bytes": crate::contracts::MAX_ARTIFACT_CHUNK_BYTES,
-                "markets": 3,
+                "markets": MAX_EXPERIMENT_MARKETS,
                 "models": crate::contracts::MAX_MODELS,
                 "policy_selections": 7,
             }
         });
         text_result(&status)
+    }
+
+    #[tool(
+        description = "Query the full Upbit KRW spot market catalog with Korean/English search, investment-warning/caution flags, and optional authoritative orderbook tick rules",
+        input_schema = rmcp::handler::server::common::schema_for_type::<MarketCatalogQuery>(),
+        annotations(
+            title = "Market Catalog Query",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn market_catalog_query(
+        &self,
+        arguments: JsonObject,
+    ) -> Result<CallToolResult, McpError> {
+        let query: MarketCatalogQuery = parse_arguments(arguments)?;
+        query.validate().map_err(|error| invalid_params(&error))?;
+        result_or_error(self.jobs.query_market_catalog(&query).await)
+    }
+
+    #[tool(
+        description = "Query Upbit public orderbook depth, recent trade ticks, trade-tape summary, and optional exact-Decimal VWAP/slippage liquidity estimate",
+        input_schema = rmcp::handler::server::common::schema_for_type::<MarketMicrostructureQuery>(),
+        annotations(
+            title = "Market Microstructure Query",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn market_microstructure_query(
+        &self,
+        arguments: JsonObject,
+    ) -> Result<CallToolResult, McpError> {
+        let query: MarketMicrostructureQuery = parse_arguments(arguments)?;
+        query.validate().map_err(|error| invalid_params(&error))?;
+        result_or_error(self.jobs.query_market_microstructure(&query).await)
     }
 
     #[tool(
@@ -3289,8 +3358,91 @@ impl LabMcpService {
         }
     }
 
+    async fn resolve_order_preview_liquidity(
+        &self,
+        params: &UpbitOrderPreviewParams,
+        guard: OrderbookLiquidityGuard,
+    ) -> Result<Option<OrderPreviewLiquidityContext>, LabError> {
+        let check_book = params.check_orderbook || guard.is_active();
+        if !check_book && !params.check_instrument_rules {
+            return Ok(None);
+        }
+        let Ok(market_id) = MarketId::parse_upbit(&params.market.to_uppercase()) else {
+            return Ok(None);
+        };
+
+        let (orderbook, orderbook_source, effective_guard) = if check_book {
+            let resolved = self
+                .jobs
+                .resolve_orderbook_snapshot(
+                    &market_id,
+                    MicrostructureSourcePreference::RealtimeOrRest,
+                    guard.effective_max_orderbook_age_seconds(),
+                )
+                .await?;
+            let (orderbook, orderbook_source) = match resolved {
+                Some((book, source)) => (Some(book), Some(source)),
+                None => (None, None),
+            };
+            // Fail closed with OrderbookUnavailable when check_orderbook was explicitly
+            // requested even if no spread/slippage/age bound was provided.
+            let effective_guard = if orderbook.is_none() && !guard.is_active() {
+                OrderbookLiquidityGuard {
+                    max_orderbook_age_seconds: Some(DEFAULT_ORDERBOOK_MAX_AGE_SECONDS),
+                    ..guard
+                }
+            } else {
+                guard
+            };
+            (orderbook, orderbook_source, effective_guard)
+        } else {
+            (None, None, guard)
+        };
+
+        let (instrument_tick_size, investment_warning) = if params.check_instrument_rules {
+            let ord_type_lower = params.ord_type.to_lowercase();
+            let side_lower = params.side.to_lowercase();
+
+            let instrument_tick_size = match self.jobs.resolve_instrument_rule(&market_id).await? {
+                Some(rule) => Some(rule.tick_size_krw),
+                None if ord_type_lower == "limit" => {
+                    return Err(LabError::BlockedEvidence(format!(
+                        "INSTRUMENT_TICK_RULE_UNAVAILABLE: no Upbit orderbook instrument rule found for {market_id}"
+                    )));
+                }
+                None => None,
+            };
+
+            let investment_warning = match self
+                .jobs
+                .resolve_market_catalog_entry(&market_id)
+                .await?
+            {
+                Some(entry) => Some(entry.investment_warning),
+                None if side_lower == "bid" => {
+                    return Err(LabError::BlockedEvidence(format!(
+                        "MARKET_NOT_LISTED_IN_KRW_CATALOG: {market_id} is not listed in the Upbit KRW market catalog"
+                    )));
+                }
+                None => None,
+            };
+            (instrument_tick_size, investment_warning)
+        } else {
+            (None, None)
+        };
+
+        Ok(Some(OrderPreviewLiquidityContext {
+            orderbook,
+            orderbook_source,
+            guard: effective_guard,
+            instrument_tick_size,
+            investment_warning,
+            allow_investment_warning: params.allow_investment_warning,
+        }))
+    }
+
     #[tool(
-        description = "Deterministically preview and validate an order with tick rules, minimum notional (5,000 KRW), fees, and cryptographic intent digest",
+        description = "Deterministically preview and validate an order with tick rules, minimum notional (5,000 KRW), fees, optional live orderbook liquidity guard and authoritative instrument/warning rules, and cryptographic intent digest",
         input_schema = rmcp::handler::server::common::schema_for_type::<UpbitOrderPreviewParams>(),
         annotations(
             title = "Upbit Order Preview",
@@ -3302,6 +3454,13 @@ impl LabMcpService {
     )]
     async fn upbit_order_preview(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
         let params: UpbitOrderPreviewParams = parse_arguments(arguments)?;
+        let guard = OrderbookLiquidityGuard {
+            max_spread_bps: params.max_spread_bps,
+            max_estimated_slippage_bps: params.max_estimated_slippage_bps,
+            max_orderbook_age_seconds: params.max_orderbook_age_seconds,
+        };
+        guard.validate().map_err(|error| invalid_params(&error))?;
+
         let price = params
             .price
             .as_deref()
@@ -3339,6 +3498,11 @@ impl LabMcpService {
             .transpose()
             .map_err(|e| upbit_invalid_params(format!("invalid max_loss_krw: {e}")))?;
 
+        let liquidity_ctx = match self.resolve_order_preview_liquidity(&params, guard).await {
+            Ok(ctx) => ctx,
+            Err(error) => return tool_error(&error),
+        };
+
         let req = OrderPreviewRequest {
             market: params.market,
             side: params.side,
@@ -3351,7 +3515,7 @@ impl LabMcpService {
             max_loss_krw,
         };
 
-        match OrderPreview::build(req, chrono::Utc::now()) {
+        match OrderPreview::build_with_liquidity(req, liquidity_ctx, chrono::Utc::now()) {
             Ok(preview) => text_result(&preview),
             Err(error) => Ok(preview_tool_error(&error)),
         }
@@ -4216,6 +4380,8 @@ fn mcp_tool_is_read_only(tool_name: &str) -> bool {
     matches!(
         tool_name,
         "lab_status"
+            | "market_catalog_query"
+            | "market_microstructure_query"
             | "realtime_status"
             | "preflight_backtest"
             | "automation_session_query"
@@ -4253,6 +4419,8 @@ fn mcp_tool_is_open_world(tool_name: &str) -> bool {
     matches!(
         tool_name,
         "realtime_private_restart"
+            | "market_catalog_query"
+            | "market_microstructure_query"
             | "probe_upbit"
             | "collect_data"
             | "collection_schedule"
@@ -4311,6 +4479,14 @@ fn mcp_tool_state_write_is_idempotent(tool_name: &str) -> bool {
 #[must_use]
 pub fn tool_minimal_invocation_example(tool_name: &str) -> Option<serde_json::Value> {
     match tool_name {
+        "market_catalog_query" => Some(serde_json::json!({
+            "limit": 50
+        })),
+        "market_microstructure_query" => Some(serde_json::json!({
+            "market": "KRW-BTC",
+            "orderbook_levels": 15,
+            "trade_limit": 20
+        })),
         "probe_upbit" => Some(serde_json::json!({
             "market": "KRW-BTC",
             "interval": "m1",

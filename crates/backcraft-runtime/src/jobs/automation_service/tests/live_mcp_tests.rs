@@ -735,6 +735,10 @@ fn live_risk() -> TestResult<crate::contracts::AutomationRiskPolicy> {
         max_orders_per_interval: 1,
         max_balance_age_seconds: 3_600,
         max_feed_age_seconds: 3_600,
+        max_spread_bps: None,
+        max_estimated_slippage_bps: None,
+        max_orderbook_age_seconds: None,
+        block_warning_market_entries: false,
     })
 }
 
@@ -3914,6 +3918,10 @@ async fn a_new_session_after_a_hand_sale_and_release_recovers_through_an_acknowl
         max_orders_per_interval: 1,
         max_balance_age_seconds: 3_600,
         max_feed_age_seconds: 300,
+        max_spread_bps: None,
+        max_estimated_slippage_bps: None,
+        max_orderbook_age_seconds: None,
+        block_warning_market_entries: false,
     };
 
     // Session A buys 0.002 BTC at 100,000,000 (fee 100) from 350,000 KRW.

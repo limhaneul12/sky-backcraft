@@ -93,6 +93,10 @@ pub mod counterfactual;
 pub use counterfactual::*;
 pub mod venue;
 pub use venue::*;
+pub mod microstructure;
+pub use microstructure::*;
+pub mod market_catalog;
+pub use market_catalog::*;
 mod limits;
 pub use limits::*;
 pub mod error_hint;
@@ -349,6 +353,16 @@ impl MarketId {
     #[must_use]
     pub fn code(&self) -> String {
         format!("KRW-{}", self.base.0)
+    }
+
+    /// Canonical default `Upbit` `KRW-BTC` spot market.
+    #[must_use]
+    pub fn krw_btc() -> Self {
+        Self {
+            venue: Venue::Upbit,
+            base: Asset("BTC".to_owned()),
+            quote: QuoteCurrency::Krw,
+        }
     }
 }
 

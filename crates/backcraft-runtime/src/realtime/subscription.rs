@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::contracts::{CandleInterval, LabError, MarketId, Venue};
 
@@ -16,24 +16,43 @@ impl PublicMarketSubscription {
     }
 }
 
+/// Effective public WebSocket subscription targets combining WS-supported candle
+/// subscriptions and bounded on-demand microstructure markets.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct WsSubscriptionTargets {
+    pub(super) candle_subscriptions: Vec<PublicMarketSubscription>,
+    pub(super) microstructure_markets: Vec<MarketId>,
+}
+
+impl WsSubscriptionTargets {
+    pub(super) fn is_empty(&self) -> bool {
+        self.candle_subscriptions.is_empty() && self.microstructure_markets.is_empty()
+    }
+}
+
+pub(super) fn validate_upbit_market(market: &MarketId) -> Result<MarketId, LabError> {
+    if market.venue != Venue::Upbit {
+        return Err(LabError::InvalidConfig(
+            "public market feed accepts Upbit market identities only".into(),
+        ));
+    }
+    let code = market.code();
+    let parsed = MarketId::parse_upbit(&code)?;
+    if parsed != *market {
+        return Err(LabError::InvalidConfig(
+            "public feed market identity is not canonical".into(),
+        ));
+    }
+    Ok(parsed)
+}
+
 pub(super) fn canonical_subscriptions(
     subscriptions: impl IntoIterator<Item = PublicMarketSubscription>,
     maximum: usize,
 ) -> Result<Vec<PublicMarketSubscription>, LabError> {
     let mut canonical = Vec::new();
     for subscription in subscriptions {
-        if subscription.market.venue != Venue::Upbit {
-            return Err(LabError::InvalidConfig(
-                "public market feed accepts Upbit market identities only".into(),
-            ));
-        }
-        let code = subscription.market.code();
-        let parsed = MarketId::parse_upbit(&code)?;
-        if parsed != subscription.market {
-            return Err(LabError::InvalidConfig(
-                "public feed market identity is not canonical".into(),
-            ));
-        }
+        let _ = validate_upbit_market(&subscription.market)?;
         canonical.push(subscription);
     }
     canonical.sort_by(|left, right| {
@@ -76,21 +95,27 @@ pub(super) fn interval_for_websocket_type(value: &str) -> Option<CandleInterval>
 
 pub(super) fn websocket_subscription_message(
     subscriptions: &[PublicMarketSubscription],
+    watched_markets: &[MarketId],
     ticket: &str,
 ) -> Result<String, LabError> {
     let mut groups: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
+    let mut microstructure_codes: BTreeSet<String> = BTreeSet::new();
     for subscription in subscriptions {
         let Some(stream_type) = websocket_type_for_interval(subscription.interval) else {
             continue;
         };
-        groups
-            .entry(stream_type)
-            .or_default()
-            .push(subscription.market.code());
+        let code = subscription.market.code();
+        microstructure_codes.insert(code.clone());
+        groups.entry(stream_type).or_default().push(code);
     }
-    if groups.is_empty() {
+    for market in watched_markets {
+        let canonical = validate_upbit_market(market)?;
+        microstructure_codes.insert(canonical.code());
+    }
+    if groups.is_empty() && microstructure_codes.is_empty() {
         return Err(LabError::InvalidConfig(
-            "WebSocket subscription requires at least one supported timeframe".into(),
+            "WebSocket subscription requires at least one supported timeframe or watched market"
+                .into(),
         ));
     }
     let mut objects = vec![serde_json::json!({"ticket": ticket})];
@@ -104,6 +129,24 @@ pub(super) fn websocket_subscription_message(
         }
         objects.push(serde_json::json!({
             "type": stream_type,
+            "codes": codes,
+            "is_only_realtime": false
+        }));
+    }
+    if !microstructure_codes.is_empty() {
+        if microstructure_codes.len() > 200 {
+            return Err(LabError::CapacityExceeded(
+                "Upbit accepts at most 200 market codes per microstructure type".into(),
+            ));
+        }
+        let codes: Vec<String> = microstructure_codes.into_iter().collect();
+        objects.push(serde_json::json!({
+            "type": "orderbook",
+            "codes": codes,
+            "is_only_realtime": false
+        }));
+        objects.push(serde_json::json!({
+            "type": "trade",
             "codes": codes,
             "is_only_realtime": false
         }));

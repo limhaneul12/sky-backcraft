@@ -10,7 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const MAX_PORTFOLIO_MARKETS: usize = 3;
+pub const MAX_PORTFOLIO_MARKETS: usize = 20;
 /// Bounded ledger facts per portfolio run (fills + rejections + marks + intents).
 pub const MAX_PORTFOLIO_EVENTS: usize = 100_000;
 
@@ -376,4 +376,53 @@ pub struct BenchmarkResult {
     /// dataset bar and is not comparable with the run's drawdown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drawdown_method: Option<BenchmarkDrawdownMethod>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::str::FromStr;
+
+    #[test]
+    fn portfolio_spec_accepts_five_markets_and_rejects_above_twenty() -> Result<(), LabError> {
+        let weight = |text: &str| Weight::new(Decimal::from_str(text)?);
+        let risk = PortfolioRiskPolicy {
+            max_gross_exposure: weight("0.9")?,
+            min_cash_weight: weight("0.1")?,
+            drawdown_stop: weight("0.2")?,
+        };
+        let five_assets = ["KRW-BTC", "KRW-ETH", "KRW-XRP", "KRW-SOL", "KRW-DOGE"]
+            .into_iter()
+            .map(|code| {
+                Ok(PortfolioAssetSpec {
+                    market: MarketId::parse_upbit(code)?,
+                    max_weight: weight("0.25")?,
+                })
+            })
+            .collect::<Result<Vec<_>, LabError>>()?;
+        let five_market_spec = PortfolioSpec {
+            initial_cash: QuoteAmount::new(Decimal::from(10_000_000))?,
+            assets: five_assets,
+            risk: risk.clone(),
+            arbitration: ArbitrationPolicy::Priority,
+        };
+        five_market_spec.validate()?;
+
+        let twenty_one_assets = (1..=21)
+            .map(|index| {
+                Ok(PortfolioAssetSpec {
+                    market: MarketId::parse_upbit(&format!("KRW-COIN{index}"))?,
+                    max_weight: weight("0.1")?,
+                })
+            })
+            .collect::<Result<Vec<_>, LabError>>()?;
+        let oversized = PortfolioSpec {
+            initial_cash: QuoteAmount::new(Decimal::from(10_000_000))?,
+            assets: twenty_one_assets,
+            risk,
+            arbitration: ArbitrationPolicy::ProRata,
+        };
+        assert!(oversized.validate().is_err());
+        Ok(())
+    }
 }

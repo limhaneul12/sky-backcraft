@@ -7,6 +7,8 @@ use super::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub const MAX_EVIDENCE_MARKETS: usize = 20;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum EvidencePurpose {
@@ -72,7 +74,7 @@ impl EvidenceVersion {
                 .as_ref()
                 .is_some_and(|label| label.len() > 128)
             || self.markets.is_empty()
-            || self.markets.len() > 3
+            || self.markets.len() > MAX_EVIDENCE_MARKETS
             || self.source_refs.is_empty()
             || self.source_refs.len() > 16
             || self.source_refs.iter().any(|s| s.len() > 2048)

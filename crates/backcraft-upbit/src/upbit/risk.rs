@@ -2,7 +2,7 @@
 //!
 //! Enforces:
 //! - Emergency Stop switch (fails closed immediately if triggered).
-//! - Market allowlist (`KRW-BTC`, `KRW-ETH`, `KRW-XRP`).
+//! - Canonical Upbit `KRW-*` market validation and optional `allowed_markets` restriction.
 //! - Maximum single order notional limit.
 //! - Maximum daily cumulative order volume ceiling.
 //! - Order submission rate limiting / minimum spacing.

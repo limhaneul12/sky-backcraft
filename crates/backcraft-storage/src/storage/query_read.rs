@@ -1,6 +1,6 @@
 //! Bounded read projections for MCP status and result inspection.
 
-use super::ledger_seal::{RunLedgerState, read_run_ledger_state, visit_run_ledger_source};
+use super::ledger_seal::{RunLedgerState, read_run_ledger_state, visit_run_ledger_source_borrowed};
 use super::{Store, enum_text, json_error, sql_error};
 use backcraft_contracts::{
     AccountMark, ContentHash, FillRecord, JobStatus, LabError, LedgerSection, MAX_MODEL_EVENTS,
@@ -157,9 +157,9 @@ impl Store {
                     cost_facts.insert(model.model_id.clone(), ModelCostFacts::default());
                 }
             }
-            if !self.visit_run_ledger_lines(run_id, |line| {
-                if let Some(facts) = cost_facts.get_mut(&line.model_id) {
-                    facts.observe(line.section, line.event_seq, line.record);
+            if !self.visit_run_ledger_lines_borrowed(run_id, |line| {
+                if let Some(facts) = cost_facts.get_mut(line.model_id.as_ref()) {
+                    facts.observe_borrowed(line.section, line.event_seq, line.record_json);
                 }
             })? {
                 return Err(LabError::DataCorrupt(
@@ -230,9 +230,9 @@ impl Store {
                 .map(Some);
         }
         let mut facts = ModelCostFacts::default();
-        if visit_run_ledger_source(self, run_id, |line| {
-            if line.model_id == *model_id {
-                facts.observe(line.section, line.event_seq, line.record);
+        if visit_run_ledger_source_borrowed(self, run_id, |line| {
+            if line.model_id.as_ref() == model_id.as_str() {
+                facts.observe_borrowed(line.section, line.event_seq, line.record_json);
             }
         })? {
             Self::model_cost_summary_from_facts(run_id, model_id, header, &mut facts).map(Some)
@@ -284,7 +284,7 @@ impl Store {
             status,
             policy_ref,
             expected_fill_count,
-            fills,
+            &fills,
             terminal,
         )
     }
@@ -306,7 +306,7 @@ impl Store {
         )
     }
 
-    fn model_cost_summary_from_facts_parts(
+    pub(super) fn model_cost_summary_from_facts_parts(
         run_id: &RunId,
         model_id: &ModelId,
         status: Option<ModelStatus>,
@@ -314,33 +314,51 @@ impl Store {
         expected_fill_count: u64,
         facts: &mut ModelCostFacts,
     ) -> Result<ModelCostSummary, LabError> {
-        if let Some(error) = facts.fill_error.take() {
-            return Err(error);
-        }
-        let fills = std::mem::take(&mut facts.fills);
-        let terminal = facts
-            .terminal
-            .take()
-            .map(|(_, record)| serde_json::from_value::<AccountMark>(record).map_err(json_error))
-            .transpose()?;
-        Self::finish_model_cost_summary(
+        Self::model_cost_summary_and_fills_from_facts_parts(
             run_id,
             model_id,
             status,
             policy_ref,
             expected_fill_count,
-            fills,
-            terminal,
+            facts,
         )
+        .map(|(summary, _)| summary)
     }
 
-    fn finish_model_cost_summary(
+    pub(super) fn model_cost_summary_and_fills_from_facts_parts(
         run_id: &RunId,
         model_id: &ModelId,
         status: Option<ModelStatus>,
         policy_ref: Option<PolicyRevisionRef>,
         expected_fill_count: u64,
-        fills: Vec<FillRecord>,
+        facts: &mut ModelCostFacts,
+    ) -> Result<(ModelCostSummary, Vec<FillRecord>), LabError> {
+        if let Some(error) = facts.fill_error.take() {
+            return Err(error);
+        }
+        let mut fills_with_seq = std::mem::take(&mut facts.fills);
+        fills_with_seq.sort_by_key(|(seq, _)| *seq);
+        let fills: Vec<FillRecord> = fills_with_seq.into_iter().map(|(_, fill)| fill).collect();
+        let terminal = facts.take_terminal_mark()?;
+        let summary = Self::finish_model_cost_summary(
+            run_id,
+            model_id,
+            status,
+            policy_ref,
+            expected_fill_count,
+            &fills,
+            terminal,
+        )?;
+        Ok((summary, fills))
+    }
+
+    pub(super) fn finish_model_cost_summary(
+        run_id: &RunId,
+        model_id: &ModelId,
+        status: Option<ModelStatus>,
+        policy_ref: Option<PolicyRevisionRef>,
+        expected_fill_count: u64,
+        fills: &[FillRecord],
         terminal: Option<AccountMark>,
     ) -> Result<ModelCostSummary, LabError> {
         let costs = fold_model_costs(fills)?;
@@ -376,7 +394,7 @@ impl Store {
             terminal_mark_seq: terminal.map(|mark| mark.context.event_seq),
         })
     }
-    fn complete_model_summary(
+    pub(super) fn complete_model_summary(
         &self,
         run_id: &RunId,
         model: &mut ModelResultSummary,
@@ -412,7 +430,7 @@ impl Store {
         self.complete_model_summary_from_costs(run_id, model, &costs)
     }
 
-    fn complete_model_summary_from_costs(
+    pub(super) fn complete_model_summary_from_costs(
         &self,
         run_id: &RunId,
         model: &mut ModelResultSummary,
@@ -536,7 +554,7 @@ impl Store {
     }
 }
 
-fn query_models(
+pub(super) fn query_models(
     store: &Store,
     run_id: &RunId,
     initial_cash: QuoteAmount,
@@ -723,32 +741,67 @@ struct ModelCostHeader {
 }
 
 #[derive(Default)]
-struct ModelCostFacts {
-    fills: Vec<FillRecord>,
+pub(super) struct ModelCostFacts {
+    fills: Vec<(u64, FillRecord)>,
     fill_error: Option<LabError>,
-    terminal: Option<(u64, serde_json::Value)>,
+    terminal_json: Option<(u64, String)>,
+    terminal_parsed: Option<(u64, AccountMark)>,
 }
 
 impl ModelCostFacts {
-    fn observe(&mut self, section: LedgerSection, event_seq: u64, record: serde_json::Value) {
+    pub(super) fn observe_borrowed(
+        &mut self,
+        section: LedgerSection,
+        event_seq: u64,
+        record_json: &str,
+    ) {
         match section {
             LedgerSection::Fills if self.fill_error.is_none() => {
-                match serde_json::from_value(record).map_err(json_error) {
-                    Ok(fill) => self.fills.push(fill),
+                match serde_json::from_str::<FillRecord>(record_json).map_err(json_error) {
+                    Ok(fill) => self.fills.push((event_seq, fill)),
                     Err(error) => self.fill_error = Some(error),
                 }
             }
-            LedgerSection::Equity
-                if self
-                    .terminal
-                    .as_ref()
-                    .is_none_or(|(sequence, _)| event_seq >= *sequence) =>
-            {
-                // Iterator::max_by_key keeps the last equal maximum.
-                self.terminal = Some((event_seq, record));
+            LedgerSection::Equity if self.terminal_seq().is_none_or(|seq| event_seq >= seq) => {
+                self.terminal_parsed = None;
+                self.terminal_json = Some((event_seq, record_json.to_owned()));
             }
             _ => {}
         }
+    }
+
+    pub(super) fn observe_fill(&mut self, event_seq: u64, record_json: &str) {
+        if self.fill_error.is_none() {
+            match serde_json::from_str::<FillRecord>(record_json).map_err(json_error) {
+                Ok(fill) => self.fills.push((event_seq, fill)),
+                Err(error) => self.fill_error = Some(error),
+            }
+        }
+    }
+
+    pub(super) fn observe_parsed_mark(&mut self, event_seq: u64, mark: &AccountMark) {
+        if self.terminal_seq().is_none_or(|seq| event_seq >= seq) {
+            self.terminal_json = None;
+            self.terminal_parsed = Some((event_seq, mark.clone()));
+        }
+    }
+
+    fn terminal_seq(&self) -> Option<u64> {
+        self.terminal_parsed
+            .as_ref()
+            .map(|(seq, _)| *seq)
+            .or_else(|| self.terminal_json.as_ref().map(|(seq, _)| *seq))
+    }
+
+    fn take_terminal_mark(&mut self) -> Result<Option<AccountMark>, LabError> {
+        if let Some((_, mark)) = self.terminal_parsed.take() {
+            self.terminal_json = None;
+            return Ok(Some(mark));
+        }
+        self.terminal_json
+            .take()
+            .map(|(_, raw)| serde_json::from_str::<AccountMark>(&raw).map_err(json_error))
+            .transpose()
     }
 }
 
@@ -797,7 +850,7 @@ fn query_model_cost_header(
         .map_err(sql_error)
 }
 
-fn load_cost_fills(
+pub(super) fn load_cost_fills(
     store: &Store,
     run_id: &RunId,
     model_id: &ModelId,
@@ -818,7 +871,7 @@ fn load_cost_fills(
     .collect()
 }
 
-fn fold_model_costs(fills: Vec<FillRecord>) -> Result<ModelCosts, LabError> {
+fn fold_model_costs(fills: &[FillRecord]) -> Result<ModelCosts, LabError> {
     let mut costs = ModelCosts {
         fill_count: 0,
         buy_notional: rust_decimal::Decimal::ZERO,
@@ -849,7 +902,7 @@ fn fold_model_costs(fills: Vec<FillRecord>) -> Result<ModelCosts, LabError> {
         costs.total_fees = checked_add(costs.total_fees, fill.fee.get(), "fees")?;
         costs.price_cost_attribution = checked_add(
             costs.price_cost_attribution,
-            backcraft_reporting::reporting::fill_price_cost_quote(&fill)?.get(),
+            backcraft_reporting::reporting::fill_price_cost_quote(fill)?.get(),
             "quantity-weighted quote cost attribution",
         )?;
     }
@@ -876,7 +929,7 @@ fn policy_reference(
     }
 }
 
-fn query_validations(
+pub(super) fn query_validations(
     store: &Store,
     run_id: &RunId,
 ) -> Result<(Vec<ValidationResultSummary>, Option<String>), LabError> {

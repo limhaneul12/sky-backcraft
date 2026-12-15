@@ -1,7 +1,7 @@
 //! Upbit Order Preview Engine.
 //!
 //! Validates:
-//! - Market allowlist (`KRW-BTC`, `KRW-ETH`, `KRW-XRP`).
+//! - Canonical Upbit KRW market format (`KRW-<ASSET>`).
 //! - Order side (`bid`, `ask`).
 //! - Order types (`limit`, `price`, `market`).
 //! - Upbit market buy parameter semantics:
@@ -14,6 +14,12 @@
 //! - Balance sufficiency against available snapshot.
 //! - Cryptographic intent digest generation (SHA-256) and short TTL (60s).
 
+use backcraft_contracts::{
+    AssetQuantity, MarketId, MicrostructureDataSource, OrderbookExecutionTarget,
+    OrderbookGuardFailure, OrderbookGuardViolationCode, OrderbookLiquidityEstimate,
+    OrderbookLiquidityGuard, OrderbookSnapshot, PriceKrw, QuoteAmount, TradeSide, UtcTimestamp,
+    evaluate_orderbook_liquidity_guard,
+};
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -33,7 +39,7 @@ pub const UPBIT_VOLUME_SCALE: u32 = 8;
 /// Preview errors.
 #[derive(Debug, thiserror::Error)]
 pub enum PreviewError {
-    #[error("Disallowed market: '{0}' (allowed: KRW-BTC, KRW-ETH, KRW-XRP)")]
+    #[error("Disallowed market: '{0}' (expected canonical Upbit KRW-<ASSET> market)")]
     DisallowedMarket(String),
     #[error("Invalid order side: '{0}' (expected 'bid' or 'ask')")]
     InvalidSide(String),
@@ -70,6 +76,33 @@ pub enum PreviewError {
     Expired { expired_at: DateTime<Utc> },
     #[error("Digest mismatch: expected '{expected}', got '{actual}'")]
     DigestMismatch { expected: String, actual: String },
+    #[error("Orderbook liquidity guard rejected order ({code:?}): {detail}")]
+    OrderbookLiquidityRejected {
+        code: OrderbookGuardViolationCode,
+        detail: String,
+        failure: Box<OrderbookGuardFailure>,
+    },
+    #[error("Market '{market}' has an active investment warning (신규 진입 유의 종목 차단)")]
+    InvestmentWarningMarketBlocked { market: String },
+}
+
+/// Optional live orderbook snapshot, instrument tick rule, investment-warning
+/// status, and liquidity guard bounds passed into
+/// [`OrderPreview::build_with_liquidity`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct OrderPreviewLiquidityContext {
+    #[serde(default)]
+    pub orderbook: Option<OrderbookSnapshot>,
+    #[serde(default)]
+    pub orderbook_source: Option<MicrostructureDataSource>,
+    #[serde(default)]
+    pub guard: OrderbookLiquidityGuard,
+    #[serde(default)]
+    pub instrument_tick_size: Option<PriceKrw>,
+    #[serde(default)]
+    pub investment_warning: Option<bool>,
+    #[serde(default)]
+    pub allow_investment_warning: bool,
 }
 
 /// Request to preview an order.
@@ -108,6 +141,38 @@ pub struct OrderPreview {
     pub estimated_fee_krw: Decimal,
     pub total_required_krw: Decimal,
     pub balance_verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orderbook_source: Option<MicrostructureDataSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_spread_bps: Option<QuoteAmount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub liquidity_estimate: Option<OrderbookLiquidityEstimate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_tick_size_krw: Option<PriceKrw>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub investment_warning: Option<bool>,
+}
+
+struct ParsedPreviewOrder {
+    market_id: MarketId,
+    market: String,
+    side: String,
+    ord_type: String,
+    price: Option<Decimal>,
+    volume: Option<Decimal>,
+    notional: Decimal,
+    current_krw_balance: Option<Decimal>,
+    current_coin_balance: Option<Decimal>,
+    target: OrderbookExecutionTarget,
+}
+
+#[derive(Default)]
+struct LiquidityEvaluationOutcome {
+    orderbook_source: Option<MicrostructureDataSource>,
+    observed_spread_bps: Option<QuoteAmount>,
+    liquidity_estimate: Option<OrderbookLiquidityEstimate>,
+    effective_tick_size_krw: Option<PriceKrw>,
+    investment_warning: Option<bool>,
 }
 
 impl OrderPreview {
@@ -116,71 +181,53 @@ impl OrderPreview {
     /// # Errors
     /// Returns `PreviewError` on any validation failure.
     pub fn build(req: OrderPreviewRequest, now: DateTime<Utc>) -> Result<Self, PreviewError> {
-        // 1. Canonical Upbit KRW market check (KRW-<SYMBOL>)
-        let market = req.market.to_uppercase();
-        if backcraft_contracts::MarketId::parse_upbit(&market).is_err() {
-            return Err(PreviewError::DisallowedMarket(req.market));
+        Self::build_with_liquidity(req, None, now)
+    }
+
+    /// Validate input parameters against optional orderbook depth, instrument
+    /// tick size, investment-warning guard, and liquidity guard bounds, and
+    /// generate an immutable order preview.
+    ///
+    /// # Errors
+    /// Returns `PreviewError` on parameter validation failure, balance
+    /// insufficiency, investment-warning market entry block, or fail-closed
+    /// [`OrderbookLiquidityGuard`] rejection.
+    pub fn build_with_liquidity(
+        req: OrderPreviewRequest,
+        liquidity: Option<OrderPreviewLiquidityContext>,
+        now: DateTime<Utc>,
+    ) -> Result<Self, PreviewError> {
+        let instrument_tick_size = liquidity.as_ref().and_then(|ctx| ctx.instrument_tick_size);
+        let ParsedPreviewOrder {
+            market_id,
+            market,
+            side,
+            ord_type,
+            price,
+            volume,
+            mut notional,
+            current_krw_balance,
+            current_coin_balance,
+            target,
+        } = parse_validated_order(req, instrument_tick_size)?;
+
+        if ord_type != "market" && notional < MIN_NOTIONAL_KRW {
+            return Err(PreviewError::UnderMinimumNotional {
+                notional_krw: notional,
+                min_krw: MIN_NOTIONAL_KRW,
+            });
         }
 
-        // 2. Side validation
-        let side = req.side.to_lowercase();
-        if !matches!(side.as_str(), "bid" | "ask") {
-            return Err(PreviewError::InvalidSide(req.side));
+        let liquidity_outcome =
+            evaluate_preview_liquidity(&market_id, &side, target, liquidity, now)?;
+        if ord_type == "market"
+            && let Some(estimate) = &liquidity_outcome.liquidity_estimate
+            && estimate.fully_fillable
+        {
+            notional = estimate.filled_quote_krw.get();
         }
 
-        // 3. Order type validation and parameter consistency
-        let ord_type = req.ord_type.to_lowercase();
-        let (price, volume, notional) = match ord_type.as_str() {
-            "limit" => {
-                let p = req.price.ok_or(PreviewError::MissingPrice)?;
-                if p <= Decimal::ZERO {
-                    return Err(PreviewError::MissingPrice);
-                }
-                validate_krw_tick_size(p)?;
-                let v =
-                    resolve_limit_volume(&side, p, req.volume, req.stop_price, req.max_loss_krw)?;
-                let notional = p * v;
-                (Some(p), Some(v), notional)
-            }
-            "price" => {
-                if req.stop_price.is_some() || req.max_loss_krw.is_some() {
-                    return Err(PreviewError::InvalidStopSizing(
-                        "stop_price and max_loss_krw are only supported for limit bid orders"
-                            .into(),
-                    ));
-                }
-                // Market buy: price is total KRW amount, volume must be None
-                if req.volume.is_some() {
-                    return Err(PreviewError::UnexpectedVolume);
-                }
-                let p = req.price.ok_or(PreviewError::MissingPrice)?;
-                if p <= Decimal::ZERO {
-                    return Err(PreviewError::MissingPrice);
-                }
-                (Some(p), None, p)
-            }
-            "market" => {
-                if req.stop_price.is_some() || req.max_loss_krw.is_some() {
-                    return Err(PreviewError::InvalidStopSizing(
-                        "stop_price and max_loss_krw are only supported for limit bid orders"
-                            .into(),
-                    ));
-                }
-                // Market sell: volume is coin quantity, price must be None
-                if req.price.is_some() {
-                    return Err(PreviewError::UnexpectedPrice);
-                }
-                let v = req.volume.ok_or(PreviewError::MissingVolume)?;
-                if v <= Decimal::ZERO {
-                    return Err(PreviewError::MissingVolume);
-                }
-                // For market sell, notional depends on live price; assume estimate or min threshold
-                (None, Some(v), MIN_NOTIONAL_KRW)
-            }
-            _ => return Err(PreviewError::InvalidOrderType(req.ord_type)),
-        };
-
-        // 4. Minimum notional check (5,000 KRW)
+        // Minimum notional check (5,000 KRW), including market sell depth-derived notional.
         if notional < MIN_NOTIONAL_KRW {
             return Err(PreviewError::UnderMinimumNotional {
                 notional_krw: notional,
@@ -188,7 +235,7 @@ impl OrderPreview {
             });
         }
 
-        // 5. Fee calculation
+        // Fee calculation
         let estimated_fee = notional * DEFAULT_UPBIT_FEE_RATE;
         let total_required = if side == "bid" {
             notional + estimated_fee
@@ -196,19 +243,19 @@ impl OrderPreview {
             notional
         };
 
-        // 6. Optional balance verification
+        // Optional balance verification
         let balance_verified = check_balances(
             &side,
             total_required,
             volume,
-            req.current_krw_balance,
-            req.current_coin_balance,
+            current_krw_balance,
+            current_coin_balance,
         )?;
 
-        // 7. Expiration
+        // Expiration
         let valid_until = now + chrono::Duration::seconds(PREVIEW_TTL_SECONDS);
 
-        // 8. Cryptographic digest
+        // Cryptographic digest
         let digest = compute_preview_digest(&DigestParams {
             market: &market,
             side: &side,
@@ -218,6 +265,11 @@ impl OrderPreview {
             notional,
             fee: estimated_fee,
             valid_until,
+            orderbook_source: liquidity_outcome.orderbook_source,
+            observed_spread_bps: liquidity_outcome.observed_spread_bps,
+            liquidity_estimate: liquidity_outcome.liquidity_estimate.as_ref(),
+            effective_tick_size_krw: liquidity_outcome.effective_tick_size_krw,
+            investment_warning: liquidity_outcome.investment_warning,
         });
 
         Ok(Self {
@@ -234,6 +286,11 @@ impl OrderPreview {
             estimated_fee_krw: estimated_fee,
             total_required_krw: total_required,
             balance_verified,
+            orderbook_source: liquidity_outcome.orderbook_source,
+            observed_spread_bps: liquidity_outcome.observed_spread_bps,
+            liquidity_estimate: liquidity_outcome.liquidity_estimate,
+            effective_tick_size_krw: liquidity_outcome.effective_tick_size_krw,
+            investment_warning: liquidity_outcome.investment_warning,
         })
     }
 
@@ -257,6 +314,11 @@ impl OrderPreview {
             notional: self.calculated_notional_krw,
             fee: self.estimated_fee_krw,
             valid_until: self.valid_until_utc,
+            orderbook_source: self.orderbook_source,
+            observed_spread_bps: self.observed_spread_bps,
+            liquidity_estimate: self.liquidity_estimate.as_ref(),
+            effective_tick_size_krw: self.effective_tick_size_krw,
+            investment_warning: self.investment_warning,
         });
         if self.preview_digest == expected {
             Ok(())
@@ -269,12 +331,214 @@ impl OrderPreview {
     }
 }
 
+type ParsedOrderParts = (
+    Option<Decimal>,
+    Option<Decimal>,
+    Decimal,
+    OrderbookExecutionTarget,
+);
+
+fn parse_limit_preview_order(
+    req: &OrderPreviewRequest,
+    side: &str,
+    instrument_tick_size: Option<PriceKrw>,
+) -> Result<ParsedOrderParts, PreviewError> {
+    let p = req.price.ok_or(PreviewError::MissingPrice)?;
+    if p <= Decimal::ZERO {
+        return Err(PreviewError::MissingPrice);
+    }
+    validate_krw_tick_size_with(p, instrument_tick_size)?;
+    let v = resolve_limit_volume(
+        side,
+        p,
+        req.volume,
+        req.stop_price,
+        req.max_loss_krw,
+        instrument_tick_size,
+    )?;
+    let qty =
+        AssetQuantity::new(v).map_err(|err| PreviewError::InvalidStopSizing(err.to_string()))?;
+    let target = if side == "bid" {
+        OrderbookExecutionTarget::BuyBaseVolume { volume: qty }
+    } else {
+        OrderbookExecutionTarget::SellBaseVolume { volume: qty }
+    };
+    Ok((Some(p), Some(v), p * v, target))
+}
+
+fn parse_market_buy_preview_order(
+    req: &OrderPreviewRequest,
+    side: &str,
+) -> Result<ParsedOrderParts, PreviewError> {
+    if side != "bid" {
+        return Err(PreviewError::InvalidOrderType(format!(
+            "{} (market-buy 'price' order type requires side 'bid')",
+            req.ord_type
+        )));
+    }
+    if req.stop_price.is_some() || req.max_loss_krw.is_some() {
+        return Err(PreviewError::InvalidStopSizing(
+            "stop_price and max_loss_krw are only supported for limit bid orders".into(),
+        ));
+    }
+    if req.volume.is_some() {
+        return Err(PreviewError::UnexpectedVolume);
+    }
+    let p = req.price.ok_or(PreviewError::MissingPrice)?;
+    if p <= Decimal::ZERO {
+        return Err(PreviewError::MissingPrice);
+    }
+    let budget_krw =
+        QuoteAmount::new(p).map_err(|err| PreviewError::InvalidStopSizing(err.to_string()))?;
+    Ok((
+        Some(p),
+        None,
+        p,
+        OrderbookExecutionTarget::BuyQuoteBudget { budget_krw },
+    ))
+}
+
+fn parse_market_sell_preview_order(
+    req: &OrderPreviewRequest,
+    side: &str,
+) -> Result<ParsedOrderParts, PreviewError> {
+    if side != "ask" {
+        return Err(PreviewError::InvalidOrderType(format!(
+            "{} (market-sell 'market' order type requires side 'ask')",
+            req.ord_type
+        )));
+    }
+    if req.stop_price.is_some() || req.max_loss_krw.is_some() {
+        return Err(PreviewError::InvalidStopSizing(
+            "stop_price and max_loss_krw are only supported for limit bid orders".into(),
+        ));
+    }
+    if req.price.is_some() {
+        return Err(PreviewError::UnexpectedPrice);
+    }
+    let v = req.volume.ok_or(PreviewError::MissingVolume)?;
+    if v <= Decimal::ZERO {
+        return Err(PreviewError::MissingVolume);
+    }
+    let qty =
+        AssetQuantity::new(v).map_err(|err| PreviewError::InvalidStopSizing(err.to_string()))?;
+    // Without an orderbook snapshot, fall back to the 5,000 KRW floor; when
+    // orderbook liquidity is supplied, build_with_liquidity replaces this
+    // with estimate.filled_quote_krw.
+    Ok((
+        None,
+        Some(v),
+        MIN_NOTIONAL_KRW,
+        OrderbookExecutionTarget::SellBaseVolume { volume: qty },
+    ))
+}
+
+fn parse_validated_order(
+    req: OrderPreviewRequest,
+    instrument_tick_size: Option<PriceKrw>,
+) -> Result<ParsedPreviewOrder, PreviewError> {
+    let market = req.market.to_uppercase();
+    let Ok(market_id) = MarketId::parse_upbit(&market) else {
+        return Err(PreviewError::DisallowedMarket(req.market));
+    };
+
+    let side = req.side.to_lowercase();
+    if !matches!(side.as_str(), "bid" | "ask") {
+        return Err(PreviewError::InvalidSide(req.side));
+    }
+
+    let ord_type = req.ord_type.to_lowercase();
+    let (price, volume, notional, target) = match ord_type.as_str() {
+        "limit" => parse_limit_preview_order(&req, &side, instrument_tick_size)?,
+        "price" => parse_market_buy_preview_order(&req, &side)?,
+        "market" => parse_market_sell_preview_order(&req, &side)?,
+        _ => return Err(PreviewError::InvalidOrderType(req.ord_type)),
+    };
+
+    Ok(ParsedPreviewOrder {
+        market_id,
+        market,
+        side,
+        ord_type,
+        price,
+        volume,
+        notional,
+        current_krw_balance: req.current_krw_balance,
+        current_coin_balance: req.current_coin_balance,
+        target,
+    })
+}
+
+fn evaluate_preview_liquidity(
+    market_id: &MarketId,
+    side: &str,
+    target: OrderbookExecutionTarget,
+    liquidity: Option<OrderPreviewLiquidityContext>,
+    now: DateTime<Utc>,
+) -> Result<LiquidityEvaluationOutcome, PreviewError> {
+    let Some(ctx) = liquidity else {
+        return Ok(LiquidityEvaluationOutcome::default());
+    };
+    if ctx.investment_warning == Some(true) && side == "bid" && !ctx.allow_investment_warning {
+        return Err(PreviewError::InvestmentWarningMarketBlocked {
+            market: market_id.code(),
+        });
+    }
+    let effective_tick_size_krw = ctx.instrument_tick_size;
+    let investment_warning = ctx.investment_warning;
+    if ctx.orderbook.is_none() && !ctx.guard.is_active() {
+        return Ok(LiquidityEvaluationOutcome {
+            effective_tick_size_krw,
+            investment_warning,
+            ..LiquidityEvaluationOutcome::default()
+        });
+    }
+    if let Some(book) = &ctx.orderbook
+        && book.market != *market_id
+    {
+        let detail = format!(
+            "orderbook snapshot market {} does not match preview market {}",
+            book.market, market_id
+        );
+        return Err(PreviewError::OrderbookLiquidityRejected {
+            code: OrderbookGuardViolationCode::OrderbookInvalidOrCrossed,
+            detail: detail.clone(),
+            failure: Box::new(OrderbookGuardFailure {
+                code: OrderbookGuardViolationCode::OrderbookInvalidOrCrossed,
+                detail,
+                observed_spread_bps: Some(book.spread_bps),
+                estimated_slippage_bps: None,
+                orderbook_age_seconds: None,
+            }),
+        });
+    }
+    let estimate = evaluate_orderbook_liquidity_guard(
+        ctx.orderbook.as_ref(),
+        target,
+        &ctx.guard,
+        UtcTimestamp(now),
+    )
+    .map_err(|failure| PreviewError::OrderbookLiquidityRejected {
+        code: failure.code,
+        detail: failure.detail.clone(),
+        failure: Box::new(failure),
+    })?;
+    Ok(LiquidityEvaluationOutcome {
+        orderbook_source: ctx.orderbook_source,
+        observed_spread_bps: ctx.orderbook.as_ref().map(|book| book.spread_bps),
+        liquidity_estimate: Some(estimate),
+        effective_tick_size_krw,
+        investment_warning,
+    })
+}
+
 fn resolve_limit_volume(
     side: &str,
     price: Decimal,
     explicit_volume: Option<Decimal>,
     stop_price: Option<Decimal>,
     max_loss_krw: Option<Decimal>,
+    instrument_tick_size: Option<PriceKrw>,
 ) -> Result<Decimal, PreviewError> {
     if stop_price.is_none() && max_loss_krw.is_none() {
         let volume = explicit_volume.ok_or(PreviewError::MissingVolume)?;
@@ -304,7 +568,7 @@ fn resolve_limit_volume(
             "stop_price ({stop}) must be strictly below limit bid price ({price})"
         )));
     }
-    validate_krw_tick_size(stop)?;
+    validate_krw_tick_size_with(stop, instrument_tick_size)?;
     if max_loss <= Decimal::ZERO {
         return Err(PreviewError::InvalidStopSizing(
             "max_loss_krw must be positive".into(),
@@ -383,17 +647,24 @@ struct DigestParams<'a> {
     notional: Decimal,
     fee: Decimal,
     valid_until: DateTime<Utc>,
+    orderbook_source: Option<MicrostructureDataSource>,
+    observed_spread_bps: Option<QuoteAmount>,
+    liquidity_estimate: Option<&'a OrderbookLiquidityEstimate>,
+    effective_tick_size_krw: Option<PriceKrw>,
+    investment_warning: Option<bool>,
 }
 
 /// Compute SHA-256 preview digest over canonical string representation.
 fn compute_preview_digest(params: &DigestParams<'_>) -> String {
+    use std::fmt::Write as _;
+
     let p_str = params
         .price
         .map_or_else(|| "NONE".into(), |p| p.to_string());
     let v_str = params
         .volume
         .map_or_else(|| "NONE".into(), |v| v.to_string());
-    let canonical = format!(
+    let mut canonical = format!(
         "{}:{}:{}:{}:{}:{}:{}:{}",
         params.market,
         params.side,
@@ -404,15 +675,74 @@ fn compute_preview_digest(params: &DigestParams<'_>) -> String {
         params.fee,
         params.valid_until.to_rfc3339()
     );
+    if params.orderbook_source.is_some()
+        || params.observed_spread_bps.is_some()
+        || params.liquidity_estimate.is_some()
+    {
+        let source_str = match params.orderbook_source {
+            Some(MicrostructureDataSource::RealtimeWebsocket) => "REALTIME_WEBSOCKET",
+            Some(MicrostructureDataSource::RestSnapshot) => "REST_SNAPSHOT",
+            None => "NONE",
+        };
+        let spread_str = params
+            .observed_spread_bps
+            .map_or_else(|| "NONE".into(), |s| s.get().to_string());
+        let _ = write!(canonical, "|{source_str}|{spread_str}");
+        if let Some(est) = params.liquidity_estimate {
+            let side_str = match est.side {
+                TradeSide::Ask => "ASK",
+                TradeSide::Bid => "BID",
+            };
+            let _ = write!(
+                canonical,
+                "|{side_str}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+                est.fully_fillable,
+                est.levels_consumed,
+                est.requested_quote_krw
+                    .map_or_else(|| "NONE".into(), |v| v.get().to_string()),
+                est.requested_base_volume
+                    .map_or_else(|| "NONE".into(), |v| v.get().to_string()),
+                est.filled_quote_krw.get(),
+                est.filled_base_volume.get(),
+                est.unfilled_quote_krw.get(),
+                est.unfilled_base_volume.get(),
+                est.reference_top_price_krw.get(),
+                est.estimated_vwap_krw
+                    .map_or_else(|| "NONE".into(), |v| v.get().to_string()),
+                est.worst_price_krw
+                    .map_or_else(|| "NONE".into(), |v| v.get().to_string()),
+                est.estimated_slippage_vs_top_bps
+                    .map_or_else(|| "NONE".into(), |v| v.get().to_string()),
+                est.estimated_effective_cost_vs_mid_bps
+                    .map_or_else(|| "NONE".into(), |v| v.get().to_string()),
+            );
+        } else {
+            canonical.push_str("|NONE");
+        }
+    }
+    if params.effective_tick_size_krw.is_some() || params.investment_warning.is_some() {
+        let tick_str = params
+            .effective_tick_size_krw
+            .map_or_else(|| "NONE".into(), |tick| tick.get().to_string());
+        let warn_str = params
+            .investment_warning
+            .map_or("NONE", |flag| if flag { "true" } else { "false" });
+        let _ = write!(canonical, "|INSTRUMENT:{tick_str}|{warn_str}");
+    }
     let mut hasher = Sha256::new();
     hasher.update(canonical.as_bytes());
     let result = hasher.finalize();
     crate::upbit::auth::hex_encode(&result)
 }
 
-/// Validate price against Upbit KRW order tick sizes.
-fn validate_krw_tick_size(price: Decimal) -> Result<(), PreviewError> {
-    let tick_size = get_upbit_krw_tick_size(price);
+/// Validate price against authoritative instrument tick size if supplied,
+/// falling back to the generic Upbit KRW order tick table otherwise.
+fn validate_krw_tick_size_with(
+    price: Decimal,
+    instrument_tick_size: Option<PriceKrw>,
+) -> Result<(), PreviewError> {
+    let tick_size =
+        instrument_tick_size.map_or_else(|| get_upbit_krw_tick_size(price), PriceKrw::get);
     let remainder = price % tick_size;
     if remainder.is_zero() {
         Ok(())
@@ -449,209 +779,4 @@ pub fn get_upbit_krw_tick_size(price: Decimal) -> Decimal {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn revised_krw_ticks_use_exact_decimal_boundaries() {
-        for (price, expected) in [
-            ("1000000", "1000"),
-            ("999999.9", "500"),
-            ("500000", "500"),
-            ("499999.9", "100"),
-            ("50000", "50"),
-            ("5000", "5"),
-            ("100", "1"),
-            ("10", "0.1"),
-            ("1", "0.01"),
-            ("0.1", "0.001"),
-            ("0.00001", "0.0000001"),
-            ("0.00000999", "0.00000001"),
-        ] {
-            assert_eq!(
-                get_upbit_krw_tick_size(Decimal::from_str_exact(price).unwrap()),
-                Decimal::from_str_exact(expected).unwrap()
-            );
-        }
-    }
-
-    #[test]
-    fn test_preview_valid_limit_bid() {
-        let req = OrderPreviewRequest {
-            market: "KRW-BTC".into(),
-            side: "bid".into(),
-            ord_type: "limit".into(),
-            price: Some(Decimal::new(95_000_000, 0)),
-            volume: Some(Decimal::new(1, 2)), // 0.01 BTC
-            current_krw_balance: Some(Decimal::new(2_000_000, 0)),
-            current_coin_balance: None,
-            stop_price: None,
-            max_loss_krw: None,
-        };
-        let preview = OrderPreview::build(req, Utc::now()).unwrap();
-        assert_eq!(preview.status, "PREVIEW_VALIDATED");
-        assert_eq!(preview.calculated_notional_krw, Decimal::new(950_000, 0));
-        assert!(preview.balance_verified);
-        assert!(preview.verify_digest().is_ok());
-    }
-
-    #[test]
-    fn test_preview_reject_under_min_notional() {
-        let req = OrderPreviewRequest {
-            market: "KRW-BTC".into(),
-            side: "bid".into(),
-            ord_type: "limit".into(),
-            price: Some(Decimal::new(95_000_000, 0)),
-            volume: Some(Decimal::new(1, 5)), // 0.00001 BTC = 950 KRW < 5,000 KRW
-            current_krw_balance: None,
-            current_coin_balance: None,
-            stop_price: None,
-            max_loss_krw: None,
-        };
-        assert!(OrderPreview::build(req, Utc::now()).is_err());
-    }
-
-    #[test]
-    fn test_preview_reject_disallowed_market() {
-        let disallowed = OrderPreviewRequest {
-            market: "USDT-BTC".into(),
-            side: "bid".into(),
-            ord_type: "limit".into(),
-            price: Some(Decimal::new(150, 0)),
-            volume: Some(Decimal::new(100, 0)),
-            current_krw_balance: None,
-            current_coin_balance: None,
-            stop_price: None,
-            max_loss_krw: None,
-        };
-        assert!(matches!(
-            OrderPreview::build(disallowed, Utc::now()),
-            Err(PreviewError::DisallowedMarket(_))
-        ));
-
-        let valid_altcoin = OrderPreviewRequest {
-            market: "KRW-DOGE".into(),
-            side: "bid".into(),
-            ord_type: "limit".into(),
-            price: Some(Decimal::new(150, 0)),
-            volume: Some(Decimal::new(100, 0)),
-            current_krw_balance: None,
-            current_coin_balance: None,
-            stop_price: None,
-            max_loss_krw: None,
-        };
-        assert!(OrderPreview::build(valid_altcoin, Utc::now()).is_ok());
-    }
-
-    #[test]
-    fn test_preview_insufficient_krw() {
-        let req = OrderPreviewRequest {
-            market: "KRW-ETH".into(),
-            side: "bid".into(),
-            ord_type: "limit".into(),
-            price: Some(Decimal::new(3_500_000, 0)),
-            volume: Some(Decimal::new(1, 0)), // 1 ETH = 3,500,000 KRW
-            current_krw_balance: Some(Decimal::new(100_000, 0)), // only 100k
-            current_coin_balance: None,
-            stop_price: None,
-            max_loss_krw: None,
-        };
-        assert!(matches!(
-            OrderPreview::build(req, Utc::now()),
-            Err(PreviewError::InsufficientKrw { .. })
-        ));
-    }
-
-    #[test]
-    fn test_preview_stop_distance_risk_sizing_derives_fee_inclusive_volume() {
-        // Entry = 100,000,000 KRW, Stop = 99,000,000 KRW (1% = 100 bps stop distance).
-        // Unit loss = (100M - 99M) + (100M + 99M) * 0.0005 = 1,099,500 KRW / BTC.
-        // Max loss = 50,000 KRW -> 50,000 / 1,099,500 = 0.04547521 BTC (rounded down to 8 dp).
-        let req = OrderPreviewRequest {
-            market: "KRW-BTC".into(),
-            side: "bid".into(),
-            ord_type: "limit".into(),
-            price: Some(Decimal::new(100_000_000, 0)),
-            volume: None,
-            current_krw_balance: Some(Decimal::new(10_000_000, 0)),
-            current_coin_balance: None,
-            stop_price: Some(Decimal::new(99_000_000, 0)),
-            max_loss_krw: Some(Decimal::new(50_000, 0)),
-        };
-        let preview = OrderPreview::build(req, Utc::now()).unwrap();
-        let expected_volume = Decimal::from_str_exact("0.04547521").unwrap();
-        assert_eq!(preview.volume, Some(expected_volume));
-        assert_eq!(
-            preview.calculated_notional_krw,
-            Decimal::from_str_exact("4547521.00000000").unwrap()
-        );
-        let realized_loss_if_stopped = expected_volume * Decimal::new(1_099_500, 0);
-        assert!(realized_loss_if_stopped <= Decimal::new(50_000, 0));
-        assert!(preview.verify_digest().is_ok());
-    }
-
-    #[test]
-    fn test_preview_stop_distance_rejects_tight_stop_and_excess_explicit_volume() {
-        // 10 bps stop (< 15 bps minimum) must be rejected.
-        let tight_stop = OrderPreviewRequest {
-            market: "KRW-BTC".into(),
-            side: "bid".into(),
-            ord_type: "limit".into(),
-            price: Some(Decimal::new(100_000_000, 0)),
-            volume: None,
-            current_krw_balance: None,
-            current_coin_balance: None,
-            stop_price: Some(Decimal::new(99_900_000, 0)),
-            max_loss_krw: Some(Decimal::new(50_000, 0)),
-        };
-        assert!(matches!(
-            OrderPreview::build(tight_stop, Utc::now()),
-            Err(PreviewError::InvalidStopSizing(_))
-        ));
-
-        // Explicit volume exceeding risk-sized cap must be rejected.
-        let excess_volume = OrderPreviewRequest {
-            market: "KRW-BTC".into(),
-            side: "bid".into(),
-            ord_type: "limit".into(),
-            price: Some(Decimal::new(100_000_000, 0)),
-            volume: Some(Decimal::new(1, 1)), // 0.1 BTC > 0.04547521 BTC cap
-            current_krw_balance: None,
-            current_coin_balance: None,
-            stop_price: Some(Decimal::new(99_000_000, 0)),
-            max_loss_krw: Some(Decimal::new(50_000, 0)),
-        };
-        assert!(matches!(
-            OrderPreview::build(excess_volume, Utc::now()),
-            Err(PreviewError::InvalidStopSizing(_))
-        ));
-    }
-
-    #[test]
-    fn test_daytrader_rules_example_validates_against_policy_contract() {
-        const FIXTURE_RAW: &str =
-            include_str!("../../tests/fixtures/policy-create-daytrader-rules.json");
-        let docs_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../docs/examples/policy-create-daytrader-rules.json");
-        if docs_path.exists() {
-            let docs_raw = std::fs::read_to_string(&docs_path).unwrap();
-            assert_eq!(
-                docs_raw.trim(),
-                FIXTURE_RAW.trim(),
-                "docs/examples/policy-create-daytrader-rules.json drifted from committed CI fixture"
-            );
-        }
-        let write: backcraft_contracts::PolicyWrite = serde_json::from_str(FIXTURE_RAW).unwrap();
-        match write {
-            backcraft_contracts::PolicyWrite::Create { definition, .. } => {
-                definition.validate().unwrap();
-            }
-            backcraft_contracts::PolicyWrite::Revise { .. }
-            | backcraft_contracts::PolicyWrite::Sweep { .. }
-            | backcraft_contracts::PolicyWrite::Preflight { .. }
-            | backcraft_contracts::PolicyWrite::CompilePreview { .. } => {
-                panic!("expected PolicyWrite::Create in policy-create-daytrader-rules.json");
-            }
-        }
-    }
-}
+mod tests;

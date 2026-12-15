@@ -84,6 +84,32 @@ const fn default_prune_compact() -> bool {
     true
 }
 
+impl Default for StoragePruneRequest {
+    fn default() -> Self {
+        Self {
+            target: default_prune_target(),
+            keep_recent: default_prune_keep_recent(),
+            compact: default_prune_compact(),
+        }
+    }
+}
+
+fn parse_optional_json_body<T: Default + serde::de::DeserializeOwned>(
+    body: &Bytes,
+    label: &str,
+) -> Result<T, Box<Response>> {
+    if body.is_empty() {
+        return Ok(T::default());
+    }
+    serde_json::from_slice(body).map_err(|error| {
+        Box::new(error_response(
+            StatusCode::BAD_REQUEST,
+            "INVALID_REQUEST",
+            &format!("invalid {label} payload: {error}"),
+        ))
+    })
+}
+
 /// Request payload for `POST /desktop/ui/resource-delete`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -158,6 +184,11 @@ fn build_router(state: DesktopApiState) -> Router {
             "/desktop/ui/live-ops-bundle",
             post(desktop_liveops::live_ops_bundle),
         )
+        .route(
+            "/desktop/ui/market-microstructure",
+            post(market_microstructure),
+        )
+        .route("/desktop/ui/market-catalog", post(market_catalog))
         .route("/desktop/ui/datasets-catalog", get(datasets_catalog))
         .route("/desktop/ui/storage-prune", post(storage_prune))
         .route("/desktop/ui/resource-delete", post(resource_delete))
@@ -194,19 +225,9 @@ async fn oauth_grants(State(state): State<DesktopApiState>) -> Response {
 }
 
 async fn oauth_revoke(State(state): State<DesktopApiState>, body: Bytes) -> Response {
-    let request: OAuthRevokeRequest = if body.is_empty() {
-        OAuthRevokeRequest::default()
-    } else {
-        match serde_json::from_slice(&body) {
-            Ok(parsed) => parsed,
-            Err(error) => {
-                return error_response(
-                    StatusCode::BAD_REQUEST,
-                    "INVALID_REQUEST",
-                    &format!("invalid oauth-revoke payload: {error}"),
-                );
-            }
-        }
+    let request: OAuthRevokeRequest = match parse_optional_json_body(&body, "oauth-revoke") {
+        Ok(parsed) => parsed,
+        Err(response) => return *response,
     };
     if let Some(client_id) = &request.client_id
         && client_id.trim().is_empty()
@@ -247,23 +268,9 @@ async fn datasets_catalog(State(state): State<DesktopApiState>) -> Response {
 }
 
 async fn storage_prune(State(state): State<DesktopApiState>, body: Bytes) -> Response {
-    let request: StoragePruneRequest = if body.is_empty() {
-        StoragePruneRequest {
-            target: default_prune_target(),
-            keep_recent: default_prune_keep_recent(),
-            compact: default_prune_compact(),
-        }
-    } else {
-        match serde_json::from_slice(&body) {
-            Ok(parsed) => parsed,
-            Err(error) => {
-                return error_response(
-                    StatusCode::BAD_REQUEST,
-                    "INVALID_REQUEST",
-                    &format!("invalid storage-prune payload: {error}"),
-                );
-            }
-        }
+    let request: StoragePruneRequest = match parse_optional_json_body(&body, "storage-prune") {
+        Ok(parsed) => parsed,
+        Err(response) => return *response,
     };
     let result = state
         .database
@@ -312,6 +319,46 @@ async fn policies_overview(State(state): State<DesktopApiState>) -> Response {
         .await;
     match result {
         Ok(page) => json_response(StatusCode::OK, &page),
+        Err(error) => lab_error_response(&error),
+    }
+}
+
+async fn market_microstructure(State(state): State<DesktopApiState>, body: Bytes) -> Response {
+    let query: crate::contracts::MarketMicrostructureQuery =
+        match parse_optional_json_body(&body, "market-microstructure") {
+            Ok(parsed) => parsed,
+            Err(response) => return *response,
+        };
+    if let Err(error) = query.validate() {
+        return lab_error_response(&error);
+    }
+    let Some(jobs) = &state.jobs else {
+        return lab_error_response(&LabError::BlockedEvidence(
+            "REALTIME_MARKET_FEED_UNAVAILABLE: service has no active realtime runtime".into(),
+        ));
+    };
+    match jobs.query_market_microstructure(&query).await {
+        Ok(snapshot) => json_response(StatusCode::OK, &snapshot),
+        Err(error) => lab_error_response(&error),
+    }
+}
+
+async fn market_catalog(State(state): State<DesktopApiState>, body: Bytes) -> Response {
+    let query: crate::contracts::MarketCatalogQuery =
+        match parse_optional_json_body(&body, "market-catalog") {
+            Ok(parsed) => parsed,
+            Err(response) => return *response,
+        };
+    if let Err(error) = query.validate() {
+        return lab_error_response(&error);
+    }
+    let Some(jobs) = &state.jobs else {
+        return lab_error_response(&LabError::BlockedEvidence(
+            "MARKET_CATALOG_UNAVAILABLE: service has no active realtime runtime".into(),
+        ));
+    };
+    match jobs.query_market_catalog(&query).await {
+        Ok(snapshot) => json_response(StatusCode::OK, &snapshot),
         Err(error) => lab_error_response(&error),
     }
 }

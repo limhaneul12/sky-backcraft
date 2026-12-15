@@ -20,10 +20,10 @@ Not in the public MCP list. Run with `backcraft call paper_session_write --reque
 | `start` | `request_id`, `policy_ref`, `decision_interval`, `execution_resolution`, `latency_ms`, `execution`, `markets` | create and start a new session |
 | `pause` / `resume` / `stop` | `request_id`, `session_id`, `expected_sequence` | state change. `stop` is irreversible |
 
-- `markets[]`: 1~3 entries. Each entry `{market, initial_cash, costs, market_rules}`. `market_rules`
+- `markets[]`: 1~20 entries. Each entry `{market, initial_cash, costs, market_rules}`. `market_rules`
   accepts only `{"kind":"SIMULATED_SCENARIO", assumption_label, min_notional, quantity_step, ticks}`.
 - `execution`: `NEXT_BAR_OPEN`(`participation_cap`), `PASSIVE_BUY`, `PASSIVE_LIMIT`.
-- `start_options` limits (measured): `active_sessions` 8, `markets_per_session` 3,
+- `start_options` limits (measured): `active_sessions` 8, `markets_per_session` 20,
   `recovery_bars_per_market_interval` 199. Check per-policy startability with `policy_options[].supported` and
   `unavailable_reason`.
 - `request_id`: same ID with same content returns the first receipt with `"outcome":"REPLAYED"`. Same ID with different
@@ -122,7 +122,7 @@ replay rejects such policies, and review audit source-indicator reconciliation r
 - `CONFLICT: cannot apply Resume to paper session … in state Stopped`: a stopped session cannot be resumed.
 - `INPUT_HASH_MISMATCH: policy reference definition digest mismatch`: `definition_digest` differs from the
   revision. Use the value from `policy_query` (`get`) verbatim.
-- `INVALID_CONFIG: paper session requires 1..=3 markets`.
+- `INVALID_CONFIG: paper session requires 1..=20 markets`.
 - `unknown field \`mode\`, expected one of \`request_id\`, \`policy_ref\`, ...` (`code -32602`).
 
 ## When you need more schema

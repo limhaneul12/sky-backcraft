@@ -4,6 +4,7 @@ mod automation_service;
 mod build_identity;
 mod collection_reason;
 mod coordinator;
+mod market_microstructure;
 #[cfg(any(test, feature = "test-support"))]
 mod mock_venue;
 mod operations_dashboard;
@@ -101,10 +102,32 @@ struct Inner {
     live_market_rules: Mutex<
         std::collections::BTreeMap<(String, crate::contracts::MarketId), LiveMarketRulesCacheEntry>,
     >,
+    market_catalog_cache: Mutex<Option<market_microstructure::CachedMarketCatalog>>,
+    market_catalog_refresh_gate: tokio::sync::Mutex<()>,
+    instrument_rule_cache: Mutex<
+        std::collections::BTreeMap<
+            crate::contracts::MarketId,
+            (crate::contracts::UpbitInstrumentRule, std::time::Instant),
+        >,
+    >,
     #[cfg(any(test, feature = "test-support"))]
     automation_mock_venue_override: Option<Arc<dyn VenueAdapter>>,
     #[cfg(any(test, feature = "test-support"))]
     automation_live_venue_override: Option<Arc<dyn VenueAdapter>>,
+    #[cfg(any(test, feature = "test-support"))]
+    seeded_orderbooks: Mutex<
+        std::collections::BTreeMap<crate::contracts::MarketId, crate::contracts::OrderbookSnapshot>,
+    >,
+    #[cfg(any(test, feature = "test-support"))]
+    seeded_market_catalog:
+        Mutex<Option<(Vec<crate::contracts::UpbitKrwMarketEntry>, UtcTimestamp)>>,
+    #[cfg(any(test, feature = "test-support"))]
+    seeded_instrument_rules: Mutex<
+        std::collections::BTreeMap<
+            crate::contracts::MarketId,
+            crate::contracts::UpbitInstrumentRule,
+        >,
+    >,
     root: PathBuf,
     revision: Option<String>,
     build_identity: &'static backcraft_reporting::reporting::BuildIdentity,
@@ -329,10 +352,19 @@ impl JobRuntime {
                 risk_guard,
                 automation_due_cursor: Mutex::new(None),
                 live_market_rules: Mutex::new(std::collections::BTreeMap::new()),
+                market_catalog_cache: Mutex::new(None),
+                market_catalog_refresh_gate: tokio::sync::Mutex::new(()),
+                instrument_rule_cache: Mutex::new(std::collections::BTreeMap::new()),
                 #[cfg(any(test, feature = "test-support"))]
                 automation_mock_venue_override: None,
                 #[cfg(any(test, feature = "test-support"))]
                 automation_live_venue_override: None,
+                #[cfg(any(test, feature = "test-support"))]
+                seeded_orderbooks: Mutex::new(std::collections::BTreeMap::new()),
+                #[cfg(any(test, feature = "test-support"))]
+                seeded_market_catalog: Mutex::new(None),
+                #[cfg(any(test, feature = "test-support"))]
+                seeded_instrument_rules: Mutex::new(std::collections::BTreeMap::new()),
                 root,
                 revision,
                 build_identity,

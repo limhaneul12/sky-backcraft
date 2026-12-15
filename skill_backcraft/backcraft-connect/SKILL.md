@@ -78,16 +78,30 @@ emergency-stop release; OFF locally rejects unsent live decisions and releases t
 but does not cancel already-sent exchange orders or liquidate holdings.
 
 Starting a `LIVE` strategy puts into `automation_session_write` the exact `policy_ref`
-(`policy_id`/`revision_id`/`definition_digest`), `market`, `decision_interval`, explicit `LIVE`
-mode, optional `approval_id`, and full `risk` (including optional `hard_stop_loss_bps` `1..=10_000`).
-Set per-order, daily order amount, max asset exposure, loss limits, order-count, and freshness limits
-to the user's intent without inventing numbers or filling missing defaults. Session start/resume,
-send ON, and order control require explicit confirmation per single action (never bulk "yes to all").
+(`policy_id`/`revision_id`/`definition_digest`), any listed Upbit `KRW-*` `market` (up to `20`
+concurrent distinct-market active sessions per account; `1..=20` markets across collection,
+schedules, experiments, portfolios, evidence, and paper sessions; `MAX_MODELS = 84`),
+`decision_interval`, explicit `LIVE` mode, optional `approval_id`, and full `risk` (including
+optional `hard_stop_loss_bps` `1..=10_000`, optional orderbook liquidity guard ceilings
+`max_spread_bps` `1..=10_000`, `max_estimated_slippage_bps` `1..=10_000`,
+`max_orderbook_age_seconds` `1..=300` — defaulting to 15s freshness when spread/slippage gating is
+active — and optional `block_warning_market_entries` boolean, default `false`). Set per-order,
+daily order amount, max asset exposure, loss limits, order-count, and freshness limits to the
+user's intent without inventing numbers or filling missing defaults. Session start/resume, send ON,
+and order control require explicit confirmation per single action (never bulk "yes to all").
 Position reduction/liquidation (`ask`), `pause`, `stop`, and `EmergencyStop` are never blocked by
-daily loss limits or new-entry count limits (Exit-Never-Blocked). In `upbit_order_preview`, for a
-limit buy (`limit` `bid`), passing `stop_price` and `max_loss_krw` instead of `volume` deterministically
-computes an 8-decimal coin volume reflecting round-trip fees (5 bps × 2), tick size, and minimum
-stop distance (15 bps).
+daily loss limits, new-entry count limits, orderbook spread/slippage guards, or
+`block_warning_market_entries` (Exit-Never-Blocked); risk-increasing `BUY` entries fail closed when
+active liquidity or warning-market guards trip (`ORDERBOOK_UNAVAILABLE`, `ORDERBOOK_STALE`,
+`ORDERBOOK_INVALID_OR_CROSSED`, `INSUFFICIENT_ORDERBOOK_DEPTH`, `ORDERBOOK_SPREAD_EXCEEDED`,
+`ORDERBOOK_SLIPPAGE_EXCEEDED`, `MARKET_INVESTMENT_WARNING_ACTIVE`, `MARKET_CATALOG_UNVERIFIED`,
+`MARKET_NOT_LISTED_IN_KRW_CATALOG`). In `upbit_order_preview`, for a limit buy (`limit` `bid`),
+passing `stop_price` and `max_loss_krw` instead of `volume` deterministically computes an 8-decimal
+coin volume reflecting round-trip fees (5 bps × 2), tick size, and minimum stop distance (15 bps);
+pass `check_orderbook: true` or optional `max_spread_bps`/`max_estimated_slippage_bps`/
+`max_orderbook_age_seconds` for live/REST orderbook VWAP/slippage/depth validation, and optional
+`check_instrument_rules: true` (plus `allow_investment_warning` if explicitly overriding buy blocks
+on warning markets) to validate authoritative `tick_size_krw` and investment-warning status.
 
 With `trading:control` permission, use:
 - `automation_session_write`: `start`, `pause`, `resume`, `stop`, `set_window`, and inflow-only
@@ -175,7 +189,13 @@ are persisted as `ProviderAbsenceSpan` (`PROVIDER_GAP` blocks only when absence 
 contradicted). For `09` walk-forward provenance (`assumptions_provenance`, `eliminated_candidates`)
 and shared-capital `execution_constraints`, follow `backcraft-research`.
 
-Also available on MCP: `realtime_status` for feed state, `policy_delete_query`/`policy_delete_write`
+Also available on MCP (and CLI `backcraft call`): `realtime_status` for feed state,
+`market_catalog_query` for the full Upbit `KRW-*` spot catalog (`search`, `markets`,
+`exclude_investment_warnings`, `include_instruments`, `limit` `1..=500`, returning Korean/English
+names, `investment_warning`, `caution` flags, and authoritative `tick_size_krw`),
+`market_microstructure_query` for public Upbit orderbook (`1..=30` levels), recent trades (`1..=200`),
+trade-tape summary, and optional exact-Decimal VWAP/slippage liquidity estimation (`source`:
+`realtime_or_rest` / `realtime_only` / `rest_only`), `policy_delete_query`/`policy_delete_write`
 for policy delete inventory/audit, and `result_query(action="equity_chart")` for downsampled chart curves.
 
 Related workflow skills:

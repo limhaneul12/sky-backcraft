@@ -45,12 +45,27 @@ const METADATA_URL: &str = "https://skybackcraft.store/.well-known/oauth-protect
 /// `session_capital`, `capital_allocations`, `capital_events`), and Desktop/
 /// trading-control OAuth exposures gained additive `automation_adoption_write`
 /// and `automation_capital_write` tools.
-const MCP_SURFACE_DIGEST: &str = "9385f14bd8238c1b13ba8ef9969bed21e175647d43346534cc364a99a80564f3";
+/// Re-pinned for Wave 2C market microstructure & liquidity guards: added public
+/// quotation tool `market_microstructure_query` across all exposures (`CLI`,
+/// `Desktop`, `Local`, `PublicNoAuth`, `Bearer`, `OAuth`), extended
+/// `upbit_order_preview` with optional `check_orderbook`, `max_spread_bps`,
+/// `max_estimated_slippage_bps`, and `max_orderbook_age_seconds` liquidity
+/// guard inputs, and extended `AutomationRiskPolicy` with those 3 optional
+/// roll-forward orderbook liquidity guard fields.
+/// Re-pinned for full Upbit `KRW-*` market catalog & `>3` cardinality expansion:
+/// added public quotation tool `market_catalog_query` across all exposures,
+/// extended `upbit_order_preview` with optional `check_instrument_rules` and
+/// `allow_investment_warning`, and extended `AutomationRiskPolicy` with
+/// optional `block_warning_market_entries`.
+const MCP_SURFACE_DIGEST: &str = "21f02a98623fc9c594b8a717b18e4a0cb651681f57e4329ea14d51719abe6b39";
 
 /// Method and path of every desktop API route, with the status the route and
 /// the other method answer to a request without a valid body.
+/// Re-pinned for Wave 2C: added `POST /desktop/ui/market-microstructure`
+/// (`400` on invalid payload, `405` on `GET`) and `POST /desktop/ui/market-catalog`
+/// (`400` on invalid payload, `405` on `GET`).
 const DESKTOP_ROUTES_DIGEST: &str =
-    "cbafd0502d490448cfa34f0e580f0f08250697997b03ec38908f0d554f64a6e6";
+    "4015c42bb33a99f2a2998460439dfcb191c34a084f8b220f0c666be2c9045053";
 
 struct Root(std::path::PathBuf);
 
@@ -134,6 +149,8 @@ async fn desktop_api_route_table_is_pinned() -> TestResult {
         ("GET", "/desktop/ui/paper-overview"),
         ("POST", "/desktop/ui/paper-stop-all"),
         ("POST", "/desktop/ui/live-ops-bundle"),
+        ("POST", "/desktop/ui/market-microstructure"),
+        ("POST", "/desktop/ui/market-catalog"),
         ("GET", "/desktop/ui/datasets-catalog"),
         ("POST", "/desktop/ui/storage-prune"),
         ("POST", "/desktop/ui/resource-delete"),

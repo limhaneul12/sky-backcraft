@@ -13,11 +13,16 @@ use tokio_tungstenite::accept_async;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::contracts::{
-    AssetQuantity, ContentHash, MarketDataOrigin, PriceKrw, ProviderAbsenceSnapshotRef,
-    QuoteAmount, RawObjectId, RawWebSocketTransport,
+    AssetQuantity, ContentHash, MarketDataOrigin, MarketMicrostructureQuery,
+    MicrostructureDataSource, MicrostructureSourcePreference, OrderbookSnapshot, OrderbookUnit,
+    PriceKrw, ProviderAbsenceSnapshotRef, QuoteAmount, RawObjectId, RawWebSocketTransport,
+    SignedAmount, TradeChange, TradeSide, TradeTick,
 };
 
-use super::parser::{CandleStreamKind, ValidatedCandleFrame, decode_candle_frame};
+use super::parser::{
+    CandleStreamKind, ValidatedCandleFrame, ValidatedPublicFrame, decode_candle_frame,
+    decode_public_frame,
+};
 use super::state::{FeedCache, FrameDisposition};
 use super::subscription::{
     PublicMarketSubscription, canonical_subscriptions, websocket_subscription_message,
@@ -85,7 +90,7 @@ fn subscription_union_deduplicates_and_keeps_daily_rest_only() -> Result<(), Lab
             .count(),
         1
     );
-    let message = websocket_subscription_message(&union, "spot-lab-public-test")?;
+    let message = websocket_subscription_message(&union, &[], "spot-lab-public-test")?;
     let payload: serde_json::Value = serde_json::from_str(&message)?;
     let objects = payload
         .as_array()
@@ -96,7 +101,19 @@ fn subscription_union_deduplicates_and_keeps_daily_rest_only() -> Result<(), Lab
         .collect::<Vec<_>>();
     assert!(types.contains(&"candle.1m"));
     assert!(types.contains(&"candle.60m"));
+    assert!(types.contains(&"orderbook"));
+    assert!(types.contains(&"trade"));
     assert!(!types.iter().any(|stream_type| stream_type.contains("1d")));
+    for stream_type in ["orderbook", "trade"] {
+        let object = objects
+            .iter()
+            .find(|item| item.get("type").and_then(serde_json::Value::as_str) == Some(stream_type))
+            .ok_or_else(|| {
+                LabError::ContractParse(format!("missing {stream_type} subscription"))
+            })?;
+        assert_eq!(object["codes"], serde_json::json!(["KRW-BTC"]));
+        assert_eq!(object["is_only_realtime"], serde_json::json!(false));
+    }
     Ok(())
 }
 
@@ -197,7 +214,7 @@ fn stalled_confirmation_backlog_recovers_without_disconnect_or_epoch_poisoning()
             .len()
             <= 3
     );
-    cache.clear_reconciled_for(std::slice::from_ref(&subscription));
+    cache.clear_reconciled_for(std::slice::from_ref(&subscription), &[]);
     assert!(
         cache
             .due_candidates(&subscription, time("2026-01-01T04:00:00Z")?, 10)
@@ -547,7 +564,7 @@ fn confirmation_from_a_closed_epoch_cannot_resurrect_dropped_candidates() -> Res
         .due_candidates(&subscription, time("2026-01-01T01:00:00Z")?, 4)
         .pop()
         .ok_or_else(|| LabError::Internal("missing fixture candidate".into()))?;
-    cache.clear_reconciled_for(std::slice::from_ref(&subscription));
+    cache.clear_reconciled_for(std::slice::from_ref(&subscription), &[]);
     cache.apply_frame(
         state_frame("2026-01-01T01:00:00Z", "101", "2")?,
         vec![],
@@ -2792,6 +2809,1473 @@ async fn unbootstrapped_m1_paper_session_ignores_dormant_and_wedged_cursors_whil
         .await?;
 
     runtime.shutdown().await?;
+    owner.shutdown()?;
+    Ok(())
+}
+
+fn orderbook_frame_json(
+    code: &str,
+    timestamp_ms: i64,
+    total_ask_size: &str,
+    total_bid_size: &str,
+    units: &[(&str, &str, &str, &str)],
+    stream_type: &str,
+) -> String {
+    let unit_entries = units
+        .iter()
+        .map(|(ask_p, bid_p, ask_s, bid_s)| {
+            format!(
+                r#"{{"ask_price":{ask_p},"bid_price":{bid_p},"ask_size":{ask_s},"bid_size":{bid_s}}}"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        r#"{{"type":"orderbook","code":"{code}","timestamp":{timestamp_ms},"total_ask_size":{total_ask_size},"total_bid_size":{total_bid_size},"orderbook_units":[{unit_entries}],"stream_type":"{stream_type}"}}"#
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "helper mirrors distinct Upbit WebSocket trade wire fields"
+)]
+fn trade_frame_json(
+    code: &str,
+    timestamp_ms: i64,
+    trade_timestamp_ms: Option<i64>,
+    trade_price: &str,
+    trade_volume: &str,
+    ask_bid: &str,
+    prev_closing_price: &str,
+    change: Option<&str>,
+    change_price: &str,
+    sequential_id: u64,
+    best_ask_price: Option<&str>,
+    best_bid_price: Option<&str>,
+    stream_type: &str,
+) -> String {
+    let trade_ts_field = trade_timestamp_ms
+        .map(|ts| format!(r#","trade_timestamp":{ts}"#))
+        .unwrap_or_default();
+    let change_field = change
+        .map(|c| format!(r#","change":"{c}""#))
+        .unwrap_or_default();
+    let best_ask_field = best_ask_price
+        .map(|p| format!(r#","best_ask_price":{p}"#))
+        .unwrap_or_default();
+    let best_bid_field = best_bid_price
+        .map(|p| format!(r#","best_bid_price":{p}"#))
+        .unwrap_or_default();
+    format!(
+        r#"{{"type":"trade","code":"{code}","timestamp":{timestamp_ms}{trade_ts_field},"trade_price":{trade_price},"trade_volume":{trade_volume},"ask_bid":"{ask_bid}","prev_closing_price":{prev_closing_price}{change_field},"change_price":{change_price},"sequential_id":{sequential_id}{best_ask_field}{best_bid_field},"stream_type":"{stream_type}"}}"#
+    )
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "single unit test verifies valid and fail-closed orderbook and trade frame decoding"
+)]
+#[test]
+fn public_frame_decoder_handles_orderbook_suffix_and_signed_trade_frames() -> Result<(), LabError> {
+    let received_at = time("2026-12-15T09:00:05Z")?;
+    let ob_ts = time("2026-12-15T09:00:04Z")?.0.timestamp_millis();
+    let ob_raw = orderbook_frame_json(
+        "KRW-BTC.15",
+        ob_ts,
+        "10.5",
+        "15.5",
+        &[
+            ("100050000", "99950000", "1.25", "2.75"),
+            ("100100000", "99900000", "3.5", "4.25"),
+        ],
+        "REALTIME",
+    );
+    let ValidatedPublicFrame::Orderbook(book) = decode_public_frame(
+        ob_raw.as_bytes(),
+        received_at,
+        65_536,
+        MarketDataOrigin::SyntheticTestOnly,
+    )?
+    else {
+        return Err(LabError::Internal("expected orderbook frame".into()));
+    };
+    assert_eq!(book.market, MarketId::parse_upbit("KRW-BTC")?);
+    assert_eq!(book.best_ask_price.get(), Decimal::from(100_050_000));
+    assert_eq!(book.best_bid_price.get(), Decimal::from(99_950_000));
+    assert_eq!(book.mid_price_krw.get(), Decimal::from(100_000_000));
+    assert_eq!(book.spread_krw.get(), Decimal::from(100_000));
+    assert_eq!(book.spread_bps.get(), Decimal::from(10));
+    assert_eq!(book.units.len(), 2);
+
+    // Invalid code suffix and crossed book fail closed.
+    let bad_suffix = orderbook_frame_json(
+        "KRW-BTC.abc",
+        ob_ts,
+        "1",
+        "1",
+        &[("100050000", "99950000", "1", "1")],
+        "REALTIME",
+    );
+    assert!(
+        decode_public_frame(
+            bad_suffix.as_bytes(),
+            received_at,
+            65_536,
+            MarketDataOrigin::SyntheticTestOnly
+        )
+        .is_err()
+    );
+    let crossed = orderbook_frame_json(
+        "KRW-BTC",
+        ob_ts,
+        "1",
+        "1",
+        &[("99900000", "99950000", "1", "1")],
+        "REALTIME",
+    );
+    assert!(
+        decode_public_frame(
+            crossed.as_bytes(),
+            received_at,
+            65_536,
+            MarketDataOrigin::SyntheticTestOnly
+        )
+        .is_err()
+    );
+
+    // Trade frame with FALL and unsigned change_price normalizes sign and uses trade_timestamp.
+    let msg_ts = time("2026-12-15T09:00:04Z")?.0.timestamp_millis();
+    let trade_ts = time("2026-12-15T09:00:03Z")?.0.timestamp_millis();
+    let trade_raw = trade_frame_json(
+        "KRW-BTC",
+        msg_ts,
+        Some(trade_ts),
+        "99500000",
+        "0.25",
+        "ASK",
+        "100000000",
+        Some("FALL"),
+        "500000",
+        9_001,
+        Some("99550000"),
+        Some("99500000"),
+        "REALTIME",
+    );
+    let ValidatedPublicFrame::Trade(tick) = decode_public_frame(
+        trade_raw.as_bytes(),
+        received_at,
+        65_536,
+        MarketDataOrigin::SyntheticTestOnly,
+    )?
+    else {
+        return Err(LabError::Internal("expected trade frame".into()));
+    };
+    assert_eq!(tick.market, MarketId::parse_upbit("KRW-BTC")?);
+    assert_eq!(tick.sequential_id, 9_001);
+    assert_eq!(tick.trade_at_utc.0.timestamp_millis(), trade_ts);
+    assert_eq!(tick.change, TradeChange::Fall);
+    assert_eq!(tick.change_price.get(), Decimal::from(-500_000));
+    assert_eq!(tick.ask_bid, TradeSide::Ask);
+    assert_eq!(tick.notional_krw.get(), Decimal::from(24_875_000));
+    assert_eq!(
+        tick.best_ask_price.map(PriceKrw::get),
+        Some(Decimal::from(99_550_000))
+    );
+    assert_eq!(
+        tick.best_bid_price.map(PriceKrw::get),
+        Some(Decimal::from(99_500_000))
+    );
+
+    // Zero sequential_id fails closed.
+    let zero_seq = trade_frame_json(
+        "KRW-BTC",
+        msg_ts,
+        None,
+        "100000000",
+        "0.1",
+        "BID",
+        "100000000",
+        Some("EVEN"),
+        "0",
+        0,
+        None,
+        None,
+        "REALTIME",
+    );
+    assert!(
+        decode_public_frame(
+            zero_seq.as_bytes(),
+            received_at,
+            65_536,
+            MarketDataOrigin::SyntheticTestOnly
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "single unit test verifies bounded trade ring-buffer ordering, deduplication, and orderbook source separation"
+)]
+#[test]
+fn feed_cache_microstructure_ring_buffer_deduplicates_orders_and_bounds() -> Result<(), LabError> {
+    let mut cache = FeedCache::new(4);
+    let btc = MarketId::parse_upbit("KRW-BTC")?;
+    let base_ts = time("2026-12-15T09:00:00Z")?;
+
+    let make_tick = |seq: u64, offset_secs: i64, price: i64| -> Result<TradeTick, LabError> {
+        let trade_at = UtcTimestamp(base_ts.0 + chrono::Duration::seconds(offset_secs));
+        let trade_price = PriceKrw::new(Decimal::from(price))?;
+        let trade_volume = AssetQuantity::new(Decimal::new(1, 1))?;
+        Ok(TradeTick {
+            market: btc.clone(),
+            sequential_id: seq,
+            trade_at_utc: trade_at,
+            observed_at_utc: trade_at,
+            trade_price,
+            trade_volume,
+            notional_krw: QuoteAmount::new(Decimal::from(price) / Decimal::from(10))?,
+            ask_bid: TradeSide::Bid,
+            change: TradeChange::Even,
+            change_price: SignedAmount::new(Decimal::ZERO)?,
+            prev_closing_price: trade_price,
+            best_ask_price: None,
+            best_bid_price: None,
+            origin: MarketDataOrigin::SyntheticTestOnly,
+        })
+    };
+
+    // Out-of-order + duplicate sequential_id insertion.
+    cache.apply_trade(
+        make_tick(100, 1, 100_000_000)?,
+        MicrostructureDataSource::RealtimeWebsocket,
+    );
+    cache.apply_trade(
+        make_tick(102, 3, 100_200_000)?,
+        MicrostructureDataSource::RealtimeWebsocket,
+    );
+    cache.apply_trade(
+        make_tick(101, 2, 100_100_000)?,
+        MicrostructureDataSource::RealtimeWebsocket,
+    );
+    cache.apply_trade(
+        make_tick(101, 2, 100_100_000)?,
+        MicrostructureDataSource::RealtimeWebsocket,
+    );
+    let ordered = cache.recent_ws_trades(&btc, 10);
+    assert_eq!(
+        ordered.iter().map(|t| t.sequential_id).collect::<Vec<_>>(),
+        vec![102, 101, 100]
+    );
+    // Older trade (101 at t+2) must not overwrite newer latest_price (102 at t+3).
+    assert_eq!(
+        cache.latest_price("KRW-BTC").map(|p| p.price.get()),
+        Some(Decimal::from(100_200_000))
+    );
+
+    // Bounded cap at MAX_TRADE_LIMIT (200) evicts oldest ticks.
+    for seq in 1_000_u64..1_250_u64 {
+        let offset =
+            i64::try_from(seq).map_err(|_| LabError::Internal("seq offset overflow".into()))?;
+        cache.apply_trade(
+            make_tick(seq, offset, 101_000_000)?,
+            MicrostructureDataSource::RealtimeWebsocket,
+        );
+    }
+    let capped = cache.recent_ws_trades(&btc, 500);
+    assert_eq!(capped.len(), 200);
+    assert_eq!(capped.first().map(|t| t.sequential_id), Some(1_249));
+    assert_eq!(capped.last().map(|t| t.sequential_id), Some(1_050));
+
+    // Orderbook monotonic replacement and WS/REST separation.
+    let make_book = |offset_secs: i64, ask: i64, bid: i64| -> Result<OrderbookSnapshot, LabError> {
+        let at = UtcTimestamp(base_ts.0 + chrono::Duration::seconds(offset_secs));
+        OrderbookSnapshot::build_validated(
+            btc.clone(),
+            at,
+            at,
+            AssetQuantity::new(Decimal::ONE)?,
+            AssetQuantity::new(Decimal::ONE)?,
+            vec![OrderbookUnit {
+                ask_price: PriceKrw::new(Decimal::from(ask))?,
+                bid_price: PriceKrw::new(Decimal::from(bid))?,
+                ask_size: AssetQuantity::new(Decimal::ONE)?,
+                bid_size: AssetQuantity::new(Decimal::ONE)?,
+            }],
+            MarketDataOrigin::SyntheticTestOnly,
+        )
+    };
+    cache.apply_orderbook(
+        make_book(10, 100_050_000, 99_950_000)?,
+        MicrostructureDataSource::RestSnapshot,
+    );
+    assert!(
+        cache.latest_ws_orderbook(&btc).is_none(),
+        "REST orderbook must never masquerade as WS orderbook"
+    );
+    cache.apply_orderbook(
+        make_book(12, 100_060_000, 99_960_000)?,
+        MicrostructureDataSource::RealtimeWebsocket,
+    );
+    assert_eq!(
+        cache
+            .latest_ws_orderbook(&btc)
+            .map(|b| b.best_ask_price.get()),
+        Some(Decimal::from(100_060_000))
+    );
+    // Older snapshot must not overwrite newer snapshot.
+    cache.apply_orderbook(
+        make_book(11, 100_040_000, 99_940_000)?,
+        MicrostructureDataSource::RealtimeWebsocket,
+    );
+    assert_eq!(
+        cache
+            .latest_ws_orderbook(&btc)
+            .map(|b| b.best_ask_price.get()),
+        Some(Decimal::from(100_060_000))
+    );
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "single loopback WebSocket test verifies watched-market multiplexing, deduplication, readiness isolation, and TTL idle return"
+)]
+#[tokio::test]
+async fn local_websocket_multiplexes_watched_market_orderbook_and_trade_without_corrupting_readiness()
+-> Result<(), TestError> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let endpoint = local_endpoint(address);
+    let connection_count = Arc::new(AtomicU64::new(0));
+    let server_connections = Arc::clone(&connection_count);
+    let (sub_tx, mut sub_rx) = mpsc::channel(4);
+    let (closed_tx, closed_rx) = oneshot::channel();
+    let now_ms = UtcTimestamp::now().0.timestamp_millis();
+    let ob_msg = orderbook_frame_json(
+        "KRW-BTC.15",
+        now_ms,
+        "6.0",
+        "9.0",
+        &[
+            ("100050000", "99950000", "1.0", "2.0"),
+            ("100100000", "99900000", "2.0", "3.0"),
+            ("100200000", "99800000", "3.0", "4.0"),
+        ],
+        "REALTIME",
+    );
+    let t1 = trade_frame_json(
+        "KRW-BTC",
+        now_ms - 2_000,
+        Some(now_ms - 2_000),
+        "99950000",
+        "0.5",
+        "ASK",
+        "100000000",
+        Some("FALL"),
+        "50000",
+        2001,
+        None,
+        None,
+        "REALTIME",
+    );
+    let t3 = trade_frame_json(
+        "KRW-BTC",
+        now_ms,
+        Some(now_ms),
+        "100050000",
+        "0.4",
+        "BID",
+        "100000000",
+        Some("RISE"),
+        "50000",
+        2003,
+        Some("100050000"),
+        Some("99950000"),
+        "REALTIME",
+    );
+    let t2 = trade_frame_json(
+        "KRW-BTC",
+        now_ms - 1_000,
+        Some(now_ms - 1_000),
+        "100000000",
+        "0.2",
+        "BID",
+        "100000000",
+        Some("EVEN"),
+        "0",
+        2002,
+        None,
+        None,
+        "REALTIME",
+    );
+
+    let server = tokio::spawn(async move {
+        let (stream, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept()).await??;
+        server_connections.fetch_add(1, Ordering::SeqCst);
+        let mut socket = accept_async(stream).await?;
+        let request = next_text(&mut socket).await?;
+        sub_tx
+            .send(request)
+            .await
+            .map_err(|_| io::Error::other("subscription receiver closed"))?;
+        socket.send(Message::Text(ob_msg.into())).await?;
+        socket.send(Message::Text(t1.into())).await?;
+        socket.send(Message::Text(t3.clone().into())).await?;
+        socket.send(Message::Text(t2.into())).await?;
+        // Duplicate sequential_id=2003 must be deduplicated cleanly.
+        socket.send(Message::Text(t3.into())).await?;
+        loop {
+            match socket.next().await {
+                Some(Ok(Message::Ping(payload))) => {
+                    socket.send(Message::Pong(payload)).await?;
+                }
+                Some(Ok(Message::Close(_))) => {
+                    let _sent = closed_tx.send(());
+                    break;
+                }
+                Some(Err(_)) | None => break,
+                Some(Ok(_)) => {}
+            }
+        }
+        Ok::<(), TestError>(())
+    });
+
+    let root = TestRoot::new("ws-watched-microstructure")?;
+    let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.0.clone())?;
+    let (feed, runtime) = PublicMarketFeed::start(
+        UpbitClient::new(crate::TEST_UPBIT_USER_AGENT)?,
+        owner.handle(),
+        PublicMarketFeedConfig::loopback_fixture(&endpoint)?,
+    )?;
+    assert_eq!(feed.health().status.state, RealtimeConnectionState::Idle);
+    assert_eq!(feed.health().status.connection_count, 0);
+
+    let btc = MarketId::parse_upbit("KRW-BTC")?;
+    feed.watch_microstructure_market(btc.clone());
+    let raw_sub = tokio::time::timeout(Duration::from_secs(3), sub_rx.recv())
+        .await?
+        .ok_or_else(|| io::Error::other("watched subscription missing"))?;
+    let sub_json: serde_json::Value = serde_json::from_str(&raw_sub)?;
+    assert_eq!(sub_json[0]["ticket"], "spot-lab-public-1");
+    let types = sub_json
+        .as_array()
+        .ok_or_else(|| io::Error::other("subscription payload must be array"))?
+        .iter()
+        .filter_map(|item| item.get("type").and_then(serde_json::Value::as_str))
+        .collect::<Vec<_>>();
+    assert_eq!(types, vec!["orderbook", "trade"]);
+
+    wait_for(|| {
+        feed.latest_ws_orderbook(&btc).is_some() && feed.recent_ws_trades(&btc, 10).len() == 3
+    })
+    .await?;
+
+    let book = feed
+        .latest_ws_orderbook(&btc)
+        .ok_or_else(|| io::Error::other("missing orderbook"))?;
+    assert_eq!(book.best_ask_price.get(), Decimal::from(100_050_000));
+    assert_eq!(book.best_bid_price.get(), Decimal::from(99_950_000));
+    assert_eq!(book.units.len(), 3);
+
+    let trades = feed.recent_ws_trades(&btc, 10);
+    assert_eq!(
+        trades.iter().map(|t| t.sequential_id).collect::<Vec<_>>(),
+        vec![2003, 2002, 2001]
+    );
+    assert_eq!(trades[2].change, TradeChange::Fall);
+    assert_eq!(trades[2].change_price.get(), Decimal::from(-50_000));
+    assert_eq!(
+        feed.latest_price(&btc)?.map(|p| p.price.get()),
+        Some(Decimal::from(100_050_000))
+    );
+
+    // Watched-only market must not inject fake candle readiness entries.
+    let health = feed.health();
+    assert_eq!(health.status.connection_count, 1);
+    assert_eq!(health.status.subscription_count, 0);
+    assert!(health.status.subscription_readiness.is_empty());
+    assert!(!health.status.ready_for_decisions);
+
+    // Refreshing the same watched market must not trigger a reconnect.
+    feed.watch_microstructure_market(btc.clone());
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(connection_count.load(Ordering::SeqCst), 1);
+
+    // Expiring the 90s watch TTL returns the feed cleanly to Idle and prunes cached state.
+    feed.prune_watched_markets_at_for_test(tokio::time::Instant::now() + Duration::from_secs(91));
+    tokio::time::timeout(Duration::from_secs(2), closed_rx).await??;
+    wait_for(|| {
+        let status = feed.health().status;
+        status.state == RealtimeConnectionState::Idle && status.connection_count == 0
+    })
+    .await?;
+    assert!(feed.latest_ws_orderbook(&btc).is_none());
+    assert!(feed.recent_ws_trades(&btc, 10).is_empty());
+    assert!(feed.latest_price(&btc)?.is_none());
+
+    runtime.shutdown().await?;
+    server.await??;
+    owner.shutdown()?;
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end loopback WS + REST test verifies source routing, full-depth VWAP before truncation, staleness fallback, and test seeds"
+)]
+#[tokio::test]
+async fn job_service_microstructure_resolves_ws_rest_fallback_truncation_and_seeds()
+-> Result<(), TestError> {
+    let btc = MarketId::parse_upbit("KRW-BTC")?;
+    let eth = MarketId::parse_upbit("KRW-ETH")?;
+    let rest_ob_calls = Arc::new(AtomicU64::new(0));
+    let rest_trade_calls = Arc::new(AtomicU64::new(0));
+    let rest_ob_calls_srv = Arc::clone(&rest_ob_calls);
+    let rest_trade_calls_srv = Arc::clone(&rest_trade_calls);
+
+    let rest_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let rest_address = rest_listener.local_addr()?;
+    let app = axum::Router::new()
+        .route(
+            "/v1/orderbook",
+            axum::routing::get(move |uri: axum::http::Uri| {
+                let calls = Arc::clone(&rest_ob_calls_srv);
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    let query = uri.query().unwrap_or_default();
+                    let now_ms = UtcTimestamp::now().0.timestamp_millis();
+                    if query.contains("KRW-ETH") {
+                        serde_json::json!([{
+                            "market": "KRW-ETH",
+                            "timestamp": now_ms,
+                            "total_ask_size": 5.0,
+                            "total_bid_size": 5.0,
+                            "orderbook_units": [
+                                {"ask_price": 4_005_000, "bid_price": 3_995_000, "ask_size": 2.0, "bid_size": 2.0},
+                                {"ask_price": 4_010_000, "bid_price": 3_990_000, "ask_size": 3.0, "bid_size": 3.0}
+                            ]
+                        }])
+                        .to_string()
+                    } else {
+                        serde_json::json!([{
+                            "market": "KRW-BTC",
+                            "timestamp": now_ms,
+                            "total_ask_size": 5.0,
+                            "total_bid_size": 5.0,
+                            "orderbook_units": [
+                                {"ask_price": 100_000_000, "bid_price": 99_900_000, "ask_size": 1.0, "bid_size": 1.0},
+                                {"ask_price": 100_500_000, "bid_price": 99_500_000, "ask_size": 2.0, "bid_size": 2.0},
+                                {"ask_price": 101_000_000, "bid_price": 99_000_000, "ask_size": 2.0, "bid_size": 2.0}
+                            ]
+                        }])
+                        .to_string()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/v1/trades/ticks",
+            axum::routing::get(move |uri: axum::http::Uri| {
+                let calls = Arc::clone(&rest_trade_calls_srv);
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    let query = uri.query().unwrap_or_default();
+                    let market = if query.contains("KRW-ETH") {
+                        "KRW-ETH"
+                    } else {
+                        "KRW-BTC"
+                    };
+                    let now_ms = UtcTimestamp::now().0.timestamp_millis();
+                    serde_json::json!([
+                        {
+                            "market": market,
+                            "timestamp": now_ms,
+                            "trade_price": 100_000_000,
+                            "trade_volume": 0.5,
+                            "prev_closing_price": 99_500_000,
+                            "change_price": 500_000,
+                            "ask_bid": "BID",
+                            "sequential_id": 5002
+                        },
+                        {
+                            "market": market,
+                            "timestamp": now_ms - 1_000,
+                            "trade_price": 99_900_000,
+                            "trade_volume": 0.25,
+                            "prev_closing_price": 99_500_000,
+                            "change_price": 400_000,
+                            "ask_bid": "ASK",
+                            "sequential_id": 5001
+                        }
+                    ])
+                    .to_string()
+                }
+            }),
+        );
+    let (rest_stop, rest_stopped) = oneshot::channel();
+    let rest_server = tokio::spawn(async move {
+        axum::serve(rest_listener, app)
+            .with_graceful_shutdown(async {
+                let _ignored = rest_stopped.await;
+            })
+            .await
+    });
+
+    let ws_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let ws_address = ws_listener.local_addr()?;
+    let ws_endpoint = local_endpoint(ws_address);
+    let (ws_stop_tx, mut ws_stop_rx) = watch::channel(false);
+    let ws_server = tokio::spawn(async move {
+        'outer: loop {
+            if *ws_stop_rx.borrow() {
+                break 'outer;
+            }
+            let accept = tokio::select! {
+                _ = ws_stop_rx.changed() => break 'outer,
+                res = ws_listener.accept() => res,
+            };
+            let Ok((stream, _)) = accept else {
+                break;
+            };
+            let Ok(mut socket) = accept_async(stream).await else {
+                continue;
+            };
+            let Ok(request) = next_text(&mut socket).await else {
+                continue;
+            };
+            let now_ms = UtcTimestamp::now().0.timestamp_millis();
+            if request.contains("KRW-BTC") {
+                let btc_ob = orderbook_frame_json(
+                    "KRW-BTC",
+                    now_ms,
+                    "6.0",
+                    "6.0",
+                    &[
+                        ("100000000", "99900000", "1.0", "1.0"),
+                        ("101000000", "99000000", "2.0", "2.0"),
+                        ("102000000", "98000000", "3.0", "3.0"),
+                    ],
+                    "REALTIME",
+                );
+                let btc_t1 = trade_frame_json(
+                    "KRW-BTC",
+                    now_ms,
+                    Some(now_ms),
+                    "100000000",
+                    "1.0",
+                    "BID",
+                    "99900000",
+                    Some("RISE"),
+                    "100000",
+                    7002,
+                    None,
+                    None,
+                    "REALTIME",
+                );
+                let btc_t0 = trade_frame_json(
+                    "KRW-BTC",
+                    now_ms - 1_000,
+                    Some(now_ms - 1_000),
+                    "99900000",
+                    "0.5",
+                    "ASK",
+                    "99900000",
+                    Some("EVEN"),
+                    "0",
+                    7001,
+                    None,
+                    None,
+                    "REALTIME",
+                );
+                let _ = socket.send(Message::Text(btc_ob.into())).await;
+                let _ = socket.send(Message::Text(btc_t1.into())).await;
+                let _ = socket.send(Message::Text(btc_t0.into())).await;
+            }
+            if request.contains("KRW-ETH") {
+                // Intentionally stale orderbook (60s old) to force RealtimeOrRest -> REST fallback.
+                let stale_eth_ob = orderbook_frame_json(
+                    "KRW-ETH",
+                    now_ms - 60_000,
+                    "4.0",
+                    "4.0",
+                    &[("4005000", "3995000", "2.0", "2.0")],
+                    "REALTIME",
+                );
+                let _ = socket.send(Message::Text(stale_eth_ob.into())).await;
+            }
+            loop {
+                tokio::select! {
+                    _ = ws_stop_rx.changed() => break,
+                    msg = socket.next() => match msg {
+                        Some(Ok(Message::Ping(payload))) => {
+                            let _ = socket.send(Message::Pong(payload)).await;
+                        }
+                        Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                        Some(Ok(_)) => {}
+                    }
+                }
+            }
+        }
+        Ok::<(), TestError>(())
+    });
+
+    let root = TestRoot::new("job-service-microstructure")?;
+    let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.0.clone())?;
+    let rest_client = UpbitClient::synthetic_local(&format!("http://{rest_address}"))?;
+    let (_guard, risk_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
+        backcraft_upbit::upbit::risk::RiskConfig::default(),
+    );
+    let runtime = crate::jobs::JobRuntime::start_with_test_market_feed_config(
+        owner.handle(),
+        rest_client.clone(),
+        backcraft_upbit::upbit::client::UpbitPrivateClient::new_mock(),
+        Arc::new(risk_control),
+        root.0.clone(),
+        None,
+        PublicMarketFeedConfig::loopback_fixture(&ws_endpoint)?,
+    )
+    .await?;
+    let service = runtime.service();
+
+    // 1) RealtimeOnly triggers watch without hitting REST; once WS delivers, RealtimeOnly returns WS data.
+    let rt_only_query = MarketMicrostructureQuery {
+        market: btc.clone(),
+        source: MicrostructureSourcePreference::RealtimeOnly,
+        orderbook_levels: 1,
+        trade_limit: 10,
+        estimate_side: Some(TradeSide::Bid),
+        estimate_notional_krw: Some(QuoteAmount::new(Decimal::from(201_000_000))?),
+        estimate_volume: None,
+    };
+    let _initial = service.query_market_microstructure(&rt_only_query).await?;
+    assert_eq!(rest_ob_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(rest_trade_calls.load(Ordering::SeqCst), 0);
+
+    // Wait for WS frames to populate cache.
+    let mut snapshot = None;
+    for _ in 0..60 {
+        let candidate = service.query_market_microstructure(&rt_only_query).await?;
+        if candidate.orderbook.is_some() && candidate.recent_trades.len() == 2 {
+            snapshot = Some(candidate);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let snapshot = snapshot.ok_or_else(|| io::Error::other("WS microstructure did not arrive"))?;
+    assert_eq!(
+        snapshot.orderbook_source,
+        Some(MicrostructureDataSource::RealtimeWebsocket)
+    );
+    assert_eq!(
+        snapshot.trades_source,
+        Some(MicrostructureDataSource::RealtimeWebsocket)
+    );
+    // Returned book is truncated to orderbook_levels=1, while liquidity_estimate walked 2 full levels!
+    let ob = snapshot
+        .orderbook
+        .as_ref()
+        .ok_or_else(|| io::Error::other("missing orderbook"))?;
+    assert_eq!(ob.units.len(), 1);
+    let est = snapshot
+        .liquidity_estimate
+        .as_ref()
+        .ok_or_else(|| io::Error::other("missing liquidity estimate"))?;
+    assert!(est.fully_fillable);
+    assert_eq!(est.levels_consumed, 2);
+    assert_eq!(est.filled_base_volume.get(), Decimal::from(2));
+    assert_eq!(
+        est.estimated_vwap_krw.map(PriceKrw::get),
+        Some(Decimal::from(100_500_000))
+    );
+    assert_eq!(snapshot.trade_summary.tick_count, 2);
+    assert_eq!(snapshot.trade_summary.buy_tick_count, 1);
+    assert_eq!(snapshot.trade_summary.sell_tick_count, 1);
+
+    // 2) RealtimeOrRest serves fresh WS data with zero REST requests.
+    let rt_or_rest = MarketMicrostructureQuery {
+        source: MicrostructureSourcePreference::RealtimeOrRest,
+        ..rt_only_query.clone()
+    };
+    let live_snap = service.query_market_microstructure(&rt_or_rest).await?;
+    assert_eq!(
+        live_snap.orderbook_source,
+        Some(MicrostructureDataSource::RealtimeWebsocket)
+    );
+    assert_eq!(
+        live_snap.trades_source,
+        Some(MicrostructureDataSource::RealtimeWebsocket)
+    );
+    assert_eq!(rest_ob_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(rest_trade_calls.load(Ordering::SeqCst), 0);
+
+    // 3) RestOnly always queries REST, computes full-depth VWAP before truncation, and returns RestSnapshot.
+    let rest_only = MarketMicrostructureQuery {
+        source: MicrostructureSourcePreference::RestOnly,
+        ..rt_only_query.clone()
+    };
+    let rest_snap = service.query_market_microstructure(&rest_only).await?;
+    assert_eq!(
+        rest_snap.orderbook_source,
+        Some(MicrostructureDataSource::RestSnapshot)
+    );
+    assert_eq!(
+        rest_snap.trades_source,
+        Some(MicrostructureDataSource::RestSnapshot)
+    );
+    assert_eq!(rest_snap.orderbook.as_ref().map(|b| b.units.len()), Some(1));
+    assert_eq!(
+        rest_snap
+            .liquidity_estimate
+            .as_ref()
+            .map(|e| e.levels_consumed),
+        Some(2)
+    );
+    assert_eq!(rest_ob_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(rest_trade_calls.load(Ordering::SeqCst), 1);
+
+    // 4) Stale WS orderbook on KRW-ETH falls back to REST under RealtimeOrRest.
+    let _ = service
+        .resolve_orderbook_snapshot(&eth, MicrostructureSourcePreference::RealtimeOnly, None)
+        .await?;
+    for _ in 0..60 {
+        if service
+            .resolve_orderbook_snapshot(&eth, MicrostructureSourcePreference::RealtimeOnly, None)
+            .await?
+            .is_some()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let (eth_book, eth_source) = service
+        .resolve_orderbook_snapshot(
+            &eth,
+            MicrostructureSourcePreference::RealtimeOrRest,
+            Some(15),
+        )
+        .await?
+        .ok_or_else(|| io::Error::other("missing KRW-ETH fallback orderbook"))?;
+    assert_eq!(eth_source, MicrostructureDataSource::RestSnapshot);
+    assert_eq!(eth_book.units.len(), 2);
+
+    // 5) Test seed override + clear.
+    let seeded_at = UtcTimestamp::now();
+    let seeded_book = OrderbookSnapshot::build_validated(
+        btc.clone(),
+        seeded_at,
+        seeded_at,
+        AssetQuantity::new(Decimal::from(10))?,
+        AssetQuantity::new(Decimal::from(10))?,
+        vec![OrderbookUnit {
+            ask_price: PriceKrw::new(Decimal::from(123_456_000))?,
+            bid_price: PriceKrw::new(Decimal::from(123_400_000))?,
+            ask_size: AssetQuantity::new(Decimal::from(10))?,
+            bid_size: AssetQuantity::new(Decimal::from(10))?,
+        }],
+        MarketDataOrigin::SyntheticTestOnly,
+    )?;
+    service.seed_orderbook_for_test(seeded_book);
+    let (got_seeded, _) = service
+        .resolve_orderbook_snapshot(&btc, MicrostructureSourcePreference::RealtimeOrRest, None)
+        .await?
+        .ok_or_else(|| io::Error::other("missing seeded orderbook"))?;
+    assert_eq!(got_seeded.best_ask_price.get(), Decimal::from(123_456_000));
+    service.clear_seeded_orderbooks_for_test();
+    let (got_live_again, got_live_source) = service
+        .resolve_orderbook_snapshot(&btc, MicrostructureSourcePreference::RealtimeOrRest, None)
+        .await?
+        .ok_or_else(|| io::Error::other("missing live orderbook after clear"))?;
+    assert_eq!(got_live_source, MicrostructureDataSource::RealtimeWebsocket);
+    assert_eq!(
+        got_live_again.best_ask_price.get(),
+        Decimal::from(100_000_000)
+    );
+
+    // 6) Side-effect-free peek reads cached WS/seeded orderbook without registering watches or hitting REST.
+    let (peeked_live, peeked_source) = service
+        .peek_realtime_orderbook(&btc)
+        .ok_or_else(|| io::Error::other("missing peeked live orderbook"))?;
+    assert_eq!(peeked_source, MicrostructureDataSource::RealtimeWebsocket);
+    assert_eq!(peeked_live.best_ask_price.get(), Decimal::from(100_000_000));
+    let unwatched = MarketId::parse_upbit("KRW-XRP")?;
+    let rest_ob_before_peek = rest_ob_calls.load(Ordering::SeqCst);
+    assert!(service.peek_realtime_orderbook(&unwatched).is_none());
+    assert_eq!(rest_ob_calls.load(Ordering::SeqCst), rest_ob_before_peek);
+
+    let _ = ws_stop_tx.send(true);
+    runtime.shutdown().await?;
+    let _ = rest_stop.send(());
+    let _ = rest_server.await;
+    let _ = ws_server.await;
+    owner.shutdown()?;
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end loopback HTTP test verifies catalog filtering, batch instrument enrichment, 60s caching, test seeding, and REST-only helper"
+)]
+#[tokio::test]
+async fn job_service_market_catalog_filters_enriches_caches_and_supports_seeds()
+-> Result<(), TestError> {
+    use crate::contracts::{
+        MarketCatalogQuery, MarketCautionFlags, UpbitInstrumentRule, UpbitKrwMarketEntry,
+    };
+
+    let btc = MarketId::parse_upbit("KRW-BTC")?;
+    let sol = MarketId::parse_upbit("KRW-SOL")?;
+    let pepe = MarketId::parse_upbit("KRW-PEPE")?;
+    let unlisted = MarketId::parse_upbit("KRW-NOPE")?;
+
+    let catalog_calls = Arc::new(AtomicU64::new(0));
+    let instrument_calls = Arc::new(AtomicU64::new(0));
+    let instrument_queries = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let catalog_calls_srv = Arc::clone(&catalog_calls);
+    let instrument_calls_srv = Arc::clone(&instrument_calls);
+    let instrument_queries_srv = Arc::clone(&instrument_queries);
+
+    let rest_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let rest_address = rest_listener.local_addr()?;
+    let app = axum::Router::new()
+        .route(
+            "/v1/market/all",
+            axum::routing::get(move || {
+                let calls = Arc::clone(&catalog_calls_srv);
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    serde_json::json!([
+                        {
+                            "market": "KRW-BTC",
+                            "korean_name": "비트코인",
+                            "english_name": "Bitcoin",
+                            "market_event": {
+                                "warning": false,
+                                "caution": {}
+                            }
+                        },
+                        {
+                            "market": "KRW-SOL",
+                            "korean_name": "솔라나",
+                            "english_name": "Solana",
+                            "market_event": {
+                                "warning": false,
+                                "caution": {}
+                            }
+                        },
+                        {
+                            "market": "KRW-PEPE",
+                            "korean_name": "페페",
+                            "english_name": "Pepe",
+                            "market_event": {
+                                "warning": true,
+                                "caution": {
+                                    "PRICE_FLUCTUATIONS": true
+                                }
+                            }
+                        },
+                        {
+                            "market": "BTC-ETH",
+                            "korean_name": "이더리움",
+                            "english_name": "Ethereum",
+                            "market_event": {
+                                "warning": false,
+                                "caution": {}
+                            }
+                        }
+                    ])
+                    .to_string()
+                }
+            }),
+        )
+        .route(
+            "/v1/orderbook/instruments",
+            axum::routing::get(move |uri: axum::http::Uri| {
+                let calls = Arc::clone(&instrument_calls_srv);
+                let queries = Arc::clone(&instrument_queries_srv);
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    let query = uri.query().unwrap_or_default().to_owned();
+                    if let Ok(mut guard) = queries.lock() {
+                        guard.push(query.clone());
+                    }
+                    let mut rows = Vec::new();
+                    if query.contains("KRW-BTC") {
+                        rows.push(serde_json::json!({
+                            "market": "KRW-BTC",
+                            "quote_currency": "KRW",
+                            "tick_size": "1000",
+                            "supported_levels": ["0", "10000"]
+                        }));
+                    }
+                    if query.contains("KRW-SOL") {
+                        rows.push(serde_json::json!({
+                            "market": "KRW-SOL",
+                            "quote_currency": "KRW",
+                            "tick_size": "100",
+                            "supported_levels": ["0", "1000"]
+                        }));
+                    }
+                    if query.contains("KRW-PEPE") {
+                        rows.push(serde_json::json!({
+                            "market": "KRW-PEPE",
+                            "quote_currency": "KRW",
+                            "tick_size": "0.0001",
+                            "supported_levels": ["0"]
+                        }));
+                    }
+                    serde_json::Value::Array(rows).to_string()
+                }
+            }),
+        );
+    let (rest_stop, rest_stopped) = oneshot::channel();
+    let rest_server = tokio::spawn(async move {
+        axum::serve(rest_listener, app)
+            .with_graceful_shutdown(async {
+                let _ignored = rest_stopped.await;
+            })
+            .await
+    });
+
+    let root = TestRoot::new("job-service-market-catalog")?;
+    let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.0.clone())?;
+    let rest_client = UpbitClient::synthetic_local(&format!("http://{rest_address}"))?;
+    let runtime =
+        crate::jobs::JobRuntime::start(owner.handle(), rest_client.clone(), root.0.clone(), None)
+            .await?;
+    let service = runtime.service();
+
+    // 1) Multilingual search + warning exclusion + instrument enrichment.
+    let sol_query = MarketCatalogQuery {
+        search: Some("솔라".into()),
+        markets: Vec::new(),
+        exclude_investment_warnings: true,
+        include_instruments: true,
+        limit: 10,
+    };
+    let snap1 = service.query_market_catalog(&sol_query).await?;
+    assert_eq!(snap1.total_krw_markets, 3);
+    assert_eq!(snap1.warning_market_count, 1);
+    assert_eq!(snap1.items.len(), 1);
+    assert_eq!(snap1.items[0].market, sol);
+    assert_eq!(
+        snap1.items[0].tick_size_krw.map(PriceKrw::get),
+        Some(Decimal::from(100))
+    );
+    assert_eq!(snap1.items[0].supported_levels, vec!["0", "1000"]);
+    assert_eq!(catalog_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(instrument_calls.load(Ordering::SeqCst), 1);
+
+    // 2) Second query within 60s hits BOTH catalog & instrument caches (zero HTTP requests).
+    let snap2 = service.query_market_catalog(&sol_query).await?;
+    assert_eq!(snap2.items, snap1.items);
+    assert_eq!(catalog_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(instrument_calls.load(Ordering::SeqCst), 1);
+
+    // 3) Batch query for [KRW-BTC, KRW-SOL] hits catalog cache and fetches ONLY uncached KRW-BTC.
+    let batch_query = MarketCatalogQuery {
+        search: None,
+        markets: vec![btc.clone(), sol.clone()],
+        exclude_investment_warnings: false,
+        include_instruments: true,
+        limit: 10,
+    };
+    let snap3 = service.query_market_catalog(&batch_query).await?;
+    assert_eq!(snap3.items.len(), 2);
+    assert_eq!(snap3.items[0].market, btc);
+    assert_eq!(
+        snap3.items[0].tick_size_krw.map(PriceKrw::get),
+        Some(Decimal::from(1_000))
+    );
+    assert_eq!(snap3.items[1].market, sol);
+    assert_eq!(
+        snap3.items[1].tick_size_krw.map(PriceKrw::get),
+        Some(Decimal::from(100))
+    );
+    assert_eq!(catalog_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(instrument_calls.load(Ordering::SeqCst), 2);
+    let recorded = instrument_queries
+        .lock()
+        .map_err(|_| io::Error::other("instrument_queries lock poisoned"))?
+        .clone();
+    assert_eq!(recorded.len(), 2);
+    assert!(recorded[1].contains("KRW-BTC"));
+    assert!(!recorded[1].contains("KRW-SOL"));
+
+    // 4) Single-market resolvers reuse the 60s caches.
+    let pepe_entry = service
+        .resolve_market_catalog_entry(&pepe)
+        .await?
+        .ok_or_else(|| io::Error::other("missing KRW-PEPE catalog entry"))?;
+    assert!(pepe_entry.investment_warning);
+    assert!(pepe_entry.caution.price_fluctuations);
+    assert!(
+        service
+            .resolve_market_catalog_entry(&unlisted)
+            .await?
+            .is_none()
+    );
+    assert_eq!(catalog_calls.load(Ordering::SeqCst), 1);
+
+    let btc_rule = service
+        .resolve_instrument_rule(&btc)
+        .await?
+        .ok_or_else(|| io::Error::other("missing cached KRW-BTC instrument rule"))?;
+    assert_eq!(btc_rule.tick_size_krw.get(), Decimal::from(1_000));
+    assert_eq!(instrument_calls.load(Ordering::SeqCst), 2);
+
+    let pepe_rule = service
+        .resolve_instrument_rule(&pepe)
+        .await?
+        .ok_or_else(|| io::Error::other("missing fetched KRW-PEPE instrument rule"))?;
+    assert_eq!(pepe_rule.tick_size_krw.get(), Decimal::new(1, 4));
+    assert_eq!(instrument_calls.load(Ordering::SeqCst), 3);
+    let _pepe_rule_cached = service.resolve_instrument_rule(&pepe).await?;
+    assert_eq!(instrument_calls.load(Ordering::SeqCst), 3);
+
+    // 5) Test seed overrides bypass HTTP completely and clear restores cached/live behavior.
+    service.seed_market_catalog_for_test(vec![UpbitKrwMarketEntry {
+        market: pepe.clone(),
+        korean_name: "페페".into(),
+        english_name: "Pepe".into(),
+        investment_warning: true,
+        caution: MarketCautionFlags {
+            price_fluctuations: true,
+            ..MarketCautionFlags::default()
+        },
+        tick_size_krw: None,
+        supported_levels: Vec::new(),
+    }]);
+    service.seed_instrument_rule_for_test(UpbitInstrumentRule {
+        market: pepe.clone(),
+        quote_currency: "KRW".into(),
+        tick_size_krw: PriceKrw::new(Decimal::new(5, 3))?,
+        supported_levels: vec!["0".into(), "0.05".into()],
+    });
+    let seeded_snap = service
+        .query_market_catalog(&MarketCatalogQuery {
+            include_instruments: true,
+            limit: 10,
+            ..MarketCatalogQuery::default()
+        })
+        .await?;
+    assert_eq!(seeded_snap.origin, MarketDataOrigin::SyntheticTestOnly);
+    assert_eq!(seeded_snap.total_krw_markets, 1);
+    assert_eq!(seeded_snap.warning_market_count, 1);
+    assert_eq!(
+        seeded_snap.items[0].tick_size_krw.map(PriceKrw::get),
+        Some(Decimal::new(5, 3))
+    );
+    assert_eq!(catalog_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(instrument_calls.load(Ordering::SeqCst), 3);
+
+    service.clear_seeded_market_catalog_for_test();
+    service.clear_seeded_instrument_rules_for_test();
+    let restored = service.resolve_instrument_rule(&pepe).await?;
+    assert_eq!(
+        restored.map(|r| r.tick_size_krw.get()),
+        Some(Decimal::new(1, 4))
+    );
+
+    // 6) Invalid market catalog queries fail closed without issuing HTTP calls.
+    assert!(
+        service
+            .query_market_catalog(&MarketCatalogQuery {
+                include_instruments: true,
+                limit: 31,
+                ..MarketCatalogQuery::default()
+            })
+            .await
+            .is_err()
+    );
+    assert_eq!(catalog_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(instrument_calls.load(Ordering::SeqCst), 3);
+
+    runtime.shutdown().await?;
+    let _ = rest_stop.send(());
+    let _ = rest_server.await;
+    owner.shutdown()?;
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "focused unit test verifies future-clock WS frame rejection, cache self-healing, disconnect clearing, and unsubscribed pruning"
+)]
+#[test]
+fn future_clock_ws_frames_fail_closed_and_orderbook_cache_self_heals() -> Result<(), LabError> {
+    let received_at = time("2026-12-15T09:00:00Z")?;
+    let boundary_ms = (received_at.0 + chrono::Duration::seconds(30)).timestamp_millis();
+    let skewed_ms = (received_at.0 + chrono::Duration::seconds(31)).timestamp_millis();
+    let normal_ms = received_at.0.timestamp_millis();
+
+    // Orderbook frame at exact 30s skew boundary succeeds; +31s fails closed.
+    let ob_boundary = orderbook_frame_json(
+        "KRW-BTC",
+        boundary_ms,
+        "1.0",
+        "1.0",
+        &[("100050000", "99950000", "1.0", "1.0")],
+        "REALTIME",
+    );
+    assert!(matches!(
+        decode_public_frame(
+            ob_boundary.as_bytes(),
+            received_at,
+            65_536,
+            MarketDataOrigin::SyntheticTestOnly
+        )?,
+        ValidatedPublicFrame::Orderbook(_)
+    ));
+
+    let ob_skewed = orderbook_frame_json(
+        "KRW-BTC",
+        skewed_ms,
+        "1.0",
+        "1.0",
+        &[("100050000", "99950000", "1.0", "1.0")],
+        "REALTIME",
+    );
+    assert!(matches!(
+        decode_public_frame(
+            ob_skewed.as_bytes(),
+            received_at,
+            65_536,
+            MarketDataOrigin::SyntheticTestOnly,
+        ),
+        Err(LabError::ContractParse(ref msg)) if msg.contains("future clock skew")
+    ));
+
+    // Trade frame with future message timestamp or future trade_timestamp fails closed.
+    let trade_msg_skewed = trade_frame_json(
+        "KRW-BTC",
+        skewed_ms,
+        Some(normal_ms),
+        "100000000",
+        "0.1",
+        "BID",
+        "100000000",
+        Some("EVEN"),
+        "0",
+        3001,
+        None,
+        None,
+        "REALTIME",
+    );
+    assert!(matches!(
+        decode_public_frame(
+            trade_msg_skewed.as_bytes(),
+            received_at,
+            65_536,
+            MarketDataOrigin::SyntheticTestOnly,
+        ),
+        Err(LabError::ContractParse(ref msg)) if msg.contains("future clock skew")
+    ));
+
+    let trade_exec_skewed = trade_frame_json(
+        "KRW-BTC",
+        normal_ms,
+        Some(skewed_ms),
+        "100000000",
+        "0.1",
+        "BID",
+        "100000000",
+        Some("EVEN"),
+        "0",
+        3002,
+        None,
+        None,
+        "REALTIME",
+    );
+    assert!(matches!(
+        decode_public_frame(
+            trade_exec_skewed.as_bytes(),
+            received_at,
+            65_536,
+            MarketDataOrigin::SyntheticTestOnly,
+        ),
+        Err(LabError::ContractParse(ref msg)) if msg.contains("future clock skew")
+    ));
+
+    // Self-healing cache replacement when existing snapshot is future-skewed beyond 5s.
+    let mut cache = FeedCache::new(4);
+    let btc = MarketId::parse_upbit("KRW-BTC")?;
+    let eth = MarketId::parse_upbit("KRW-ETH")?;
+    let make_book = |market: &MarketId,
+                     provider_offset_secs: i64,
+                     observed_offset_secs: i64,
+                     ask: i64|
+     -> Result<OrderbookSnapshot, LabError> {
+        OrderbookSnapshot::build_validated(
+            market.clone(),
+            UtcTimestamp(received_at.0 + chrono::Duration::seconds(provider_offset_secs)),
+            UtcTimestamp(received_at.0 + chrono::Duration::seconds(observed_offset_secs)),
+            AssetQuantity::new(Decimal::ONE)?,
+            AssetQuantity::new(Decimal::ONE)?,
+            vec![OrderbookUnit {
+                ask_price: PriceKrw::new(Decimal::from(ask))?,
+                bid_price: PriceKrw::new(Decimal::from(ask - 100_000))?,
+                ask_size: AssetQuantity::new(Decimal::ONE)?,
+                bid_size: AssetQuantity::new(Decimal::ONE)?,
+            }],
+            MarketDataOrigin::SyntheticTestOnly,
+        )
+    };
+
+    cache.apply_orderbook(
+        make_book(&btc, 20, 0, 105_000_000)?,
+        MicrostructureDataSource::RealtimeWebsocket,
+    );
+    assert_eq!(
+        cache
+            .latest_ws_orderbook(&btc)
+            .map(|book| book.best_ask_price.get()),
+        Some(Decimal::from(105_000_000))
+    );
+
+    // Valid incoming frame at t+1s heals the +20s poisoned entry immediately.
+    cache.apply_orderbook(
+        make_book(&btc, 1, 1, 100_050_000)?,
+        MicrostructureDataSource::RealtimeWebsocket,
+    );
+    assert_eq!(
+        cache
+            .latest_ws_orderbook(&btc)
+            .map(|book| book.best_ask_price.get()),
+        Some(Decimal::from(100_050_000))
+    );
+
+    // Older valid frame at t+0s must still not regress the healthy t+1s entry.
+    cache.apply_orderbook(
+        make_book(&btc, 0, 2, 99_000_000)?,
+        MicrostructureDataSource::RealtimeWebsocket,
+    );
+    assert_eq!(
+        cache
+            .latest_ws_orderbook(&btc)
+            .map(|book| book.best_ask_price.get()),
+        Some(Decimal::from(100_050_000))
+    );
+
+    // Unsubscribed market pruning removes orderbooks, trades, and latest_prices.
+    cache.apply_orderbook(
+        make_book(&eth, 2, 2, 4_000_000)?,
+        MicrostructureDataSource::RealtimeWebsocket,
+    );
+    cache.apply_trade(
+        TradeTick {
+            market: eth.clone(),
+            sequential_id: 9001,
+            trade_at_utc: received_at,
+            observed_at_utc: received_at,
+            trade_price: PriceKrw::new(Decimal::from(4_000_000))?,
+            trade_volume: AssetQuantity::new(Decimal::ONE)?,
+            notional_krw: QuoteAmount::new(Decimal::from(4_000_000))?,
+            ask_bid: TradeSide::Bid,
+            change: TradeChange::Even,
+            change_price: SignedAmount::new(Decimal::ZERO)?,
+            prev_closing_price: PriceKrw::new(Decimal::from(4_000_000))?,
+            best_ask_price: None,
+            best_bid_price: None,
+            origin: MarketDataOrigin::SyntheticTestOnly,
+        },
+        MicrostructureDataSource::RealtimeWebsocket,
+    );
+    cache.retain_active_markets(std::slice::from_ref(&btc));
+    assert!(cache.latest_ws_orderbook(&btc).is_some());
+    assert!(cache.latest_ws_orderbook(&eth).is_none());
+    assert!(cache.recent_ws_trades(&eth, 10).is_empty());
+    assert!(cache.latest_price("KRW-ETH").is_none());
+
+    // Disconnect clears live WS microstructure so disconnected state never appears live.
+    cache.on_websocket_disconnect();
+    assert!(cache.latest_ws_orderbook(&btc).is_none());
+    assert!(cache.recent_ws_trades(&btc, 10).is_empty());
+    assert!(
+        cache
+            .recent_merged_trades_if_ws_active(&btc, 10, false, received_at)
+            .is_none()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn concurrent_market_catalog_queries_single_flight_deduplicate_http_requests()
+-> Result<(), TestError> {
+    use crate::contracts::MarketCatalogQuery;
+
+    let catalog_calls = Arc::new(AtomicU64::new(0));
+    let catalog_calls_srv = Arc::clone(&catalog_calls);
+    let rest_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let rest_address = rest_listener.local_addr()?;
+    let app = axum::Router::new().route(
+        "/v1/market/all",
+        axum::routing::get(move || {
+            let calls = Arc::clone(&catalog_calls_srv);
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                serde_json::json!([
+                    {
+                        "market": "KRW-BTC",
+                        "korean_name": "비트코인",
+                        "english_name": "Bitcoin",
+                        "market_event": { "warning": false, "caution": {} }
+                    },
+                    {
+                        "market": "KRW-ETH",
+                        "korean_name": "이더리움",
+                        "english_name": "Ethereum",
+                        "market_event": { "warning": false, "caution": {} }
+                    }
+                ])
+                .to_string()
+            }
+        }),
+    );
+    let (rest_stop, rest_stopped) = oneshot::channel();
+    let rest_server = tokio::spawn(async move {
+        axum::serve(rest_listener, app)
+            .with_graceful_shutdown(async {
+                let _ignored = rest_stopped.await;
+            })
+            .await
+    });
+
+    let root = TestRoot::new("job-service-catalog-single-flight")?;
+    let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.0.clone())?;
+    let rest_client = UpbitClient::synthetic_local(&format!("http://{rest_address}"))?;
+    let runtime =
+        crate::jobs::JobRuntime::start(owner.handle(), rest_client, root.0.clone(), None).await?;
+    let service = runtime.service();
+    let query = MarketCatalogQuery {
+        include_instruments: false,
+        limit: 10,
+        ..MarketCatalogQuery::default()
+    };
+
+    let (r1, r2, r3, r4) = tokio::join!(
+        service.query_market_catalog(&query),
+        service.query_market_catalog(&query),
+        service.query_market_catalog(&query),
+        service.query_market_catalog(&query),
+    );
+    for result in [r1, r2, r3, r4] {
+        let snapshot = result?;
+        assert_eq!(snapshot.total_krw_markets, 2);
+        assert_eq!(snapshot.items.len(), 2);
+        assert_eq!(snapshot.origin, MarketDataOrigin::ExchangeObserved);
+    }
+    assert_eq!(
+        catalog_calls.load(Ordering::SeqCst),
+        1,
+        "4 concurrent cold-cache catalog queries must coalesce into 1 upstream HTTP request"
+    );
+
+    runtime.shutdown().await?;
+    let _ = rest_stop.send(());
+    let _ = rest_server.await;
     owner.shutdown()?;
     Ok(())
 }

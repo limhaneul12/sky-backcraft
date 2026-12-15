@@ -51,7 +51,7 @@ pub const PAPER_CHECKPOINT_SCHEMA_VERSION: &str = "paper-market-checkpoint-v1";
 /// Maximum active (`RUNNING` or `PAUSED`) paper sessions.
 pub const MAX_ACTIVE_PAPER_SESSIONS: u32 = 8;
 /// Maximum independent markets per paper session.
-pub const MAX_PAPER_MARKETS_PER_SESSION: u32 = 3;
+pub const MAX_PAPER_MARKETS_PER_SESSION: u32 = 20;
 /// Maximum completed candles fetched per market/interval recovery pass.
 pub const MAX_PAPER_RECOVERY_BARS: u32 = 199;
 

@@ -375,6 +375,8 @@ export function StrategyBacktestWorkspace() {
     retry: false,
   });
 
+  const effectivePreferredPolicyId = selectedModelId ? null : selectedPolicyId;
+
   // 1-trip Desktop Fast Batch route (summary + costs + equity + EMA 20/60 + markers + Net PnL + MDD)
   const bundleQuery = useQuery<RunChartBundle | null>({
     queryKey: [
@@ -382,7 +384,7 @@ export function StrategyBacktestWorkspace() {
       client?.getBaseUrl(),
       activeRunId,
       selectedModelId,
-      selectedPolicyId,
+      effectivePreferredPolicyId,
     ],
     queryFn: async ({ signal }) => {
       if (!client || !activeRunId) return null;
@@ -391,7 +393,7 @@ export function StrategyBacktestWorkspace() {
           {
             run_id: activeRunId,
             model_id: selectedModelId,
-            preferred_policy_id: selectedPolicyId,
+            preferred_policy_id: effectivePreferredPolicyId,
             max_points: 600,
           },
           signal,
@@ -413,6 +415,8 @@ export function StrategyBacktestWorkspace() {
       }
     },
     enabled: Boolean(client) && Boolean(activeRunId),
+    staleTime: (query) =>
+      query.state.data?.summary?.state === 'COMPLETED' ? 5 * 60_000 : 8_000,
     retry: false,
   });
 
@@ -446,6 +450,7 @@ export function StrategyBacktestWorkspace() {
         signal,
       ),
     enabled: Boolean(client) && Boolean(activeRunId) && Boolean(activeModel),
+    staleTime: activeModel?.status === 'COMPLETED' ? 5 * 60_000 : 8_000,
     retry: false,
   });
 
@@ -534,6 +539,8 @@ export function StrategyBacktestWorkspace() {
       });
       setSelectedRunId(null);
       setSelectedModelId(null);
+      queryClient.removeQueries({ queryKey: ['run-chart-bundle'] });
+      queryClient.removeQueries({ queryKey: ['result-ledger'] });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['policies-overview'] }),
         queryClient.invalidateQueries({ queryKey: ['history-runs'] }),
@@ -580,6 +587,8 @@ export function StrategyBacktestWorkspace() {
       await client.deleteResource('run', activeRunId);
       setSelectedRunId(null);
       setSelectedModelId(null);
+      queryClient.removeQueries({ queryKey: ['run-chart-bundle', client.getBaseUrl(), activeRunId] });
+      queryClient.removeQueries({ queryKey: ['result-ledger', client.getBaseUrl(), activeRunId] });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['history-runs'] }),
         queryClient.invalidateQueries({ queryKey: ['policies-overview'] }),

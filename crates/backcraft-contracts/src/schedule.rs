@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub const MAX_ACTIVE_SCHEDULES: usize = 8;
-pub const MAX_SCHEDULE_MARKETS: usize = 3;
+pub const MAX_SCHEDULE_MARKETS: usize = 20;
 pub const MIN_SCHEDULE_CADENCE_SECONDS: u32 = 60;
 pub const MAX_SCHEDULE_CADENCE_SECONDS: u32 = 86_400;
 pub const MIN_SCHEDULE_RETRIES: u32 = 1;
@@ -288,9 +288,9 @@ impl CollectionScheduleRequest {
     /// retry values outside the public contract.
     pub fn validate(&self) -> Result<(), super::LabError> {
         if self.markets.is_empty() || self.markets.len() > MAX_SCHEDULE_MARKETS {
-            return Err(super::LabError::InvalidConfig(
-                "collection schedule requires 1..=3 markets".into(),
-            ));
+            return Err(super::LabError::InvalidConfig(format!(
+                "collection schedule requires 1..={MAX_SCHEDULE_MARKETS} markets"
+            )));
         }
         let unique = self
             .markets

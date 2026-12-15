@@ -19,10 +19,11 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::contracts::{
-    CandleInterval, CandleObservation, LabError, MarketId, ProbeCount, ProviderAbsenceAnchor,
+    CandleInterval, CandleObservation, LabError, MarketDataOrigin, MarketId,
+    MicrostructureDataSource, OrderbookSnapshot, ProbeCount, ProviderAbsenceAnchor,
     ProviderAbsenceSpan, ProviderFeedRecoveryProgress, RawObjectRef, RealtimeConnectionState,
-    RealtimeFeedStatus, RealtimeReadinessBlocker, RealtimeSubscriptionReadiness, UtcTimestamp,
-    observation_digest,
+    RealtimeFeedStatus, RealtimeReadinessBlocker, RealtimeSubscriptionReadiness, TradeTick,
+    UtcTimestamp, observation_digest,
 };
 use backcraft_market::market_data::UpbitClient;
 use backcraft_market::telemetry::FeedTelemetry;
@@ -33,7 +34,10 @@ use backcraft_storage::storage::{
 
 use runtime::run_feed;
 use state::FeedCache;
-use subscription::{canonical_subscriptions, websocket_type_for_interval};
+use subscription::{
+    WsSubscriptionTargets, canonical_subscriptions, validate_upbit_market,
+    websocket_type_for_interval,
+};
 
 pub use state::LatestMarketPrice;
 pub use subscription::PublicMarketSubscription;
@@ -50,6 +54,8 @@ struct ProviderRecoveryPage<'a> {
 
 const DEFAULT_MAX_SUBSCRIPTIONS: usize = 200;
 const MAX_ALLOWED_SUBSCRIPTIONS: usize = 200;
+const MAX_WATCHED_MICROSTRUCTURE_MARKETS: usize = 32;
+const WATCHED_MICROSTRUCTURE_TTL: Duration = Duration::from_secs(90);
 const DEFAULT_MAX_MESSAGE_BYTES: usize = 64 * 1024;
 const MAX_ALLOWED_MESSAGE_BYTES: usize = 64 * 1024;
 const DEFAULT_CACHED_BARS_PER_SUBSCRIPTION: usize = 200;
@@ -227,6 +233,21 @@ impl PublicMarketFeedConfig {
             loopback_fixture: true,
         })
     }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::unused_self,
+            reason = "test builds inspect self.loopback_fixture to distinguish loopback fixtures from exchange traffic"
+        )
+    )]
+    pub(super) const fn market_data_origin(&self) -> MarketDataOrigin {
+        #[cfg(test)]
+        if self.loopback_fixture {
+            return MarketDataOrigin::SyntheticTestOnly;
+        }
+        MarketDataOrigin::ExchangeObserved
+    }
 }
 
 fn validate_production_endpoint(
@@ -306,11 +327,122 @@ pub enum PublicFeedErrorCategory {
 
 struct FeedShared {
     subscriptions: watch::Sender<Vec<PublicMarketSubscription>>,
+    watched_markets: std::sync::Mutex<BTreeMap<String, (MarketId, tokio::time::Instant)>>,
+    ws_targets: watch::Sender<WsSubscriptionTargets>,
     health: watch::Sender<PublicMarketFeedHealth>,
     cache: std::sync::Mutex<FeedCache>,
     telemetry: std::sync::Mutex<FeedTelemetry>,
     notify: Arc<Notify>,
     config: PublicMarketFeedConfig,
+}
+
+impl FeedShared {
+    fn compute_ws_targets(
+        candle_subscriptions: &[PublicMarketSubscription],
+        watched_markets: &BTreeMap<String, (MarketId, tokio::time::Instant)>,
+    ) -> WsSubscriptionTargets {
+        let supported_candles = candle_subscriptions
+            .iter()
+            .filter(|subscription| websocket_type_for_interval(subscription.interval).is_some())
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut microstructure_set = BTreeMap::<String, MarketId>::new();
+        for subscription in &supported_candles {
+            microstructure_set
+                .entry(subscription.market.code())
+                .or_insert_with(|| subscription.market.clone());
+        }
+        for (code, (market, _expires_at)) in watched_markets {
+            if microstructure_set.len() >= MAX_ALLOWED_SUBSCRIPTIONS {
+                break;
+            }
+            microstructure_set
+                .entry(code.clone())
+                .or_insert_with(|| market.clone());
+        }
+        WsSubscriptionTargets {
+            candle_subscriptions: supported_candles,
+            microstructure_markets: microstructure_set.into_values().collect(),
+        }
+    }
+
+    fn sync_ws_targets_locked(
+        &self,
+        watched_markets: &BTreeMap<String, (MarketId, tokio::time::Instant)>,
+    ) -> WsSubscriptionTargets {
+        let candle_subscriptions = self.subscriptions.borrow().clone();
+        let next = Self::compute_ws_targets(&candle_subscriptions, watched_markets);
+        if *self.ws_targets.borrow() != next {
+            self.ws_targets.send_replace(next.clone());
+        }
+        next
+    }
+
+    pub(super) fn sync_ws_targets(&self) -> WsSubscriptionTargets {
+        if let Ok(mut watched) = self.watched_markets.lock() {
+            let now = tokio::time::Instant::now();
+            watched.retain(|_, (_, expires_at)| *expires_at > now);
+            self.sync_ws_targets_locked(&watched)
+        } else {
+            let candle_subscriptions = self.subscriptions.borrow().clone();
+            let next = Self::compute_ws_targets(&candle_subscriptions, &BTreeMap::new());
+            if *self.ws_targets.borrow() != next {
+                self.ws_targets.send_replace(next.clone());
+            }
+            next
+        }
+    }
+
+    pub(super) fn prune_expired_watched_markets(&self, now: tokio::time::Instant) {
+        let next_targets = {
+            let Ok(mut watched) = self.watched_markets.lock() else {
+                return;
+            };
+            let before = watched.len();
+            watched.retain(|_, (_, expires_at)| *expires_at > now);
+            if watched.len() == before {
+                return;
+            }
+            self.sync_ws_targets_locked(&watched)
+        };
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.retain_active_markets(&next_targets.microstructure_markets);
+        }
+    }
+
+    fn watch_microstructure_market_at(&self, market: MarketId, now: tokio::time::Instant) {
+        if validate_upbit_market(&market).is_err() {
+            return;
+        }
+        let (next_targets, evicted_any) = {
+            let Ok(mut watched) = self.watched_markets.lock() else {
+                return;
+            };
+            let before_retain = watched.len();
+            watched.retain(|_, (_, expires_at)| *expires_at > now);
+            let mut evicted_any = watched.len() != before_retain;
+            let code = market.code();
+            let expires_at = now + WATCHED_MICROSTRUCTURE_TTL;
+            if let Some((_, existing_expiry)) = watched.get_mut(&code) {
+                *existing_expiry = expires_at;
+            } else {
+                if watched.len() >= MAX_WATCHED_MICROSTRUCTURE_MARKETS
+                    && let Some(oldest_code) = watched
+                        .iter()
+                        .min_by_key(|(_, (_, expiry))| *expiry)
+                        .map(|(key, _)| key.clone())
+                {
+                    watched.remove(&oldest_code);
+                    evicted_any = true;
+                }
+                watched.insert(code, (market, expires_at));
+            }
+            (self.sync_ws_targets_locked(&watched), evicted_any)
+        };
+        if evicted_any && let Ok(mut cache) = self.cache.lock() {
+            cache.retain_active_markets(&next_targets.microstructure_markets);
+        }
+    }
 }
 
 /// Cloneable read/control handle for the one process-wide public market feed.
@@ -366,11 +498,14 @@ impl PublicMarketFeed {
             rest_only_intervals: Vec::new(),
             last_error_category: None,
         };
-        let (subscription_tx, subscription_rx) = watch::channel(Vec::new());
+        let (subscription_tx, _subscription_rx) = watch::channel(Vec::new());
+        let (ws_targets_tx, ws_targets_rx) = watch::channel(WsSubscriptionTargets::default());
         let (health_tx, _health_rx) = watch::channel(status);
         let cancellation = CancellationToken::new();
         let shared = Arc::new(FeedShared {
             subscriptions: subscription_tx,
+            watched_markets: std::sync::Mutex::new(BTreeMap::new()),
+            ws_targets: ws_targets_tx,
             health: health_tx,
             cache: std::sync::Mutex::new(FeedCache::new(cached_bars_per_subscription)),
             telemetry: std::sync::Mutex::new(FeedTelemetry::new()),
@@ -385,7 +520,7 @@ impl PublicMarketFeed {
         };
         let task = runtime.spawn(run_feed(
             Arc::clone(&shared),
-            subscription_rx,
+            ws_targets_rx,
             cancellation.clone(),
         ));
         let owner = PublicMarketFeedRuntime {
@@ -413,11 +548,23 @@ impl PublicMarketFeed {
         if self.shared.subscriptions.borrow().as_slice() == canonical.as_slice() {
             return Ok(());
         }
+        let watched_markets = self
+            .shared
+            .watched_markets
+            .lock()
+            .map(|guard| {
+                guard
+                    .values()
+                    .map(|(market, _)| market.clone())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
         self.with_cache(|cache| {
-            cache.clear_reconciled_for(&canonical);
+            cache.clear_reconciled_for(&canonical, &watched_markets);
             Ok(())
         })?;
         self.shared.subscriptions.send_replace(canonical.clone());
+        let ws_targets = self.shared.sync_ws_targets();
         self.shared.health.send_modify(|health| {
             health.status.subscription_count = u32::try_from(canonical.len()).unwrap_or(u32::MAX);
             health.rest_only_intervals = canonical
@@ -430,7 +577,7 @@ impl PublicMarketFeed {
                 .sort_by_key(|interval| interval.duration());
             health.rest_only_intervals.dedup();
             health.status.ready_for_decisions = false;
-            if canonical.is_empty() {
+            if canonical.is_empty() && ws_targets.is_empty() {
                 health.status.state = RealtimeConnectionState::Idle;
                 health.status.connection_count = 0;
             } else {
@@ -1539,18 +1686,18 @@ impl PublicMarketFeed {
 
     /// Subscribe to coalesced health snapshots without exposing mutable feed state.
     #[must_use]
-    pub fn subscribe_health(&self) -> watch::Receiver<PublicMarketFeedHealth> {
+    pub(crate) fn subscribe_health(&self) -> watch::Receiver<PublicMarketFeedHealth> {
         self.shared.health.subscribe()
     }
 
     /// Wake signal for persistent consumers. Updates are coalesced state, not a
     /// durable event history or a replay cursor.
     #[must_use]
-    pub fn wake(&self) -> Arc<Notify> {
+    pub(crate) fn wake(&self) -> Arc<Notify> {
         Arc::clone(&self.shared.notify)
     }
 
-    /// Latest price from the most recently accepted candle frame for a market.
+    /// Latest price from the most recently accepted candle or trade frame for a market.
     ///
     /// # Errors
     /// Returns an internal error if the bounded feed cache lock is poisoned.
@@ -1561,6 +1708,63 @@ impl PublicMarketFeed {
             .lock()
             .map_err(|_| LabError::Internal("public feed cache lock poisoned".into()))?;
         Ok(cache.latest_price(&market.code()).cloned())
+    }
+
+    /// Register or refresh a bounded on-demand microstructure watch (`90s` TTL,
+    /// max 32 Upbit markets). Triggers a WebSocket subscription update only if
+    /// the effective subscribed market set changes.
+    pub(crate) fn watch_microstructure_market(&self, market: MarketId) {
+        self.shared
+            .watch_microstructure_market_at(market, tokio::time::Instant::now());
+    }
+
+    /// Merge a REST-fetched orderbook snapshot into the bounded cache if its
+    /// `provider_at_utc` is at least as new as the cached entry.
+    pub(crate) fn record_rest_orderbook(&self, snapshot: OrderbookSnapshot) {
+        if let Ok(mut cache) = self.shared.cache.lock() {
+            cache.apply_orderbook(snapshot, MicrostructureDataSource::RestSnapshot);
+        }
+    }
+
+    /// Merge REST-fetched trade ticks into the bounded newest-first ring buffer.
+    pub(crate) fn record_rest_trades(&self, market: &MarketId, ticks: &[TradeTick]) {
+        if let Ok(mut cache) = self.shared.cache.lock() {
+            cache.record_rest_trades(market, ticks);
+        }
+    }
+
+    pub(crate) fn latest_ws_orderbook(&self, market: &MarketId) -> Option<OrderbookSnapshot> {
+        self.shared
+            .cache
+            .lock()
+            .ok()
+            .and_then(|cache| cache.latest_ws_orderbook(market))
+    }
+
+    pub(crate) fn recent_ws_trades(&self, market: &MarketId, limit: usize) -> Vec<TradeTick> {
+        self.shared
+            .cache
+            .lock()
+            .ok()
+            .map(|cache| cache.recent_ws_trades(market, limit))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn recent_realtime_trades_if_active(
+        &self,
+        market: &MarketId,
+        limit: usize,
+        now: UtcTimestamp,
+    ) -> Option<Vec<TradeTick>> {
+        let ws_connected = self.shared.health.borrow().status.connection_count == 1;
+        self.shared.cache.lock().ok().and_then(|cache| {
+            cache.recent_merged_trades_if_ws_active(market, limit, ws_connected, now)
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn prune_watched_markets_at_for_test(&self, now: tokio::time::Instant) {
+        self.shared.prune_expired_watched_markets(now);
     }
 
     fn with_cache<T>(

@@ -1,6 +1,6 @@
 //! Bounded, server-owned equity chart projection over the verified run ledger.
 
-use super::ledger_seal::{records_of_kind, visit_run_ledger_source};
+use super::ledger_seal::{records_of_kind, visit_run_ledger_source_borrowed};
 use super::{Store, json_error, sql_error};
 use backcraft_contracts::{AccountMark, LabError, LedgerSection, ModelId, RunId};
 use rusqlite::{OptionalExtension, params};
@@ -8,11 +8,20 @@ use rust_decimal::Decimal;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-const MIN_POINTS: u32 = 4;
-const MAX_POINTS: u32 = 4_096;
+pub(super) const MIN_POINTS: u32 = 4;
+pub(super) const MAX_POINTS: u32 = 4_096;
 // The HTTP transport owns a 512 KiB response cap. Keep headroom for the MCP
 // content envelope instead of authorizing a larger storage payload.
 const MAX_SERIALIZED_PROJECTION_BYTES: usize = 352 * 1024;
+
+pub(super) fn validate_equity_chart_max_points(max_points: u32) -> Result<(), LabError> {
+    if !(MIN_POINTS..=MAX_POINTS).contains(&max_points) {
+        return Err(LabError::ResourceLimit(format!(
+            "equity chart max_points must be {MIN_POINTS}..={MAX_POINTS}"
+        )));
+    }
+    Ok(())
+}
 
 /// Exact authoritative marks selected for chart rendering.
 ///
@@ -56,11 +65,7 @@ impl Store {
         model_id: &ModelId,
         max_points: u32,
     ) -> Result<EquityChartProjection, LabError> {
-        if !(MIN_POINTS..=MAX_POINTS).contains(&max_points) {
-            return Err(LabError::ResourceLimit(format!(
-                "equity chart max_points must be {MIN_POINTS}..={MAX_POINTS}"
-            )));
-        }
+        validate_equity_chart_max_points(max_points)?;
 
         let expected_count = self
             .connection
@@ -84,8 +89,9 @@ impl Store {
         let mut sampler = usize::try_from(expected_count)
             .ok()
             .map(|count| StreamingExtremaSampler::new(count, max_points as usize));
-        let sealed = visit_run_ledger_source(self, run_id, |line| {
-            if line.section != LedgerSection::Equity || line.model_id != *model_id {
+        let sealed = visit_run_ledger_source_borrowed(self, run_id, |line| {
+            if line.section != LedgerSection::Equity || line.model_id.as_ref() != model_id.as_str()
+            {
                 return;
             }
             if previous_sequence.is_some_and(|previous| line.event_seq < previous) {
@@ -100,7 +106,7 @@ impl Store {
                 return;
             }
             let envelope_sequence = line.event_seq;
-            let mark = match serde_json::from_value::<AccountMark>(line.record) {
+            let mark = match serde_json::from_str::<AccountMark>(line.record_json) {
                 Ok(mark) => mark,
                 Err(error) => {
                     deserialize_error = Some(json_error(error));
@@ -158,42 +164,55 @@ impl Store {
                 (line_count, sampler.finish())
             }
         } else {
-            let expected_capacity = usize::try_from(expected_count).unwrap_or(0).min(100_000);
-            let marks = load_detail_marks(self, run_id, model_id, expected_capacity)?;
-            let total_count = u64::try_from(marks.len())
-                .map_err(|_| LabError::ResourceLimit("account mark count exceeds u64".into()))?;
+            let expected_len = usize::try_from(expected_count)
+                .map_err(|_| LabError::ResourceLimit("account mark count exceeds usize".into()))?;
+            let mut detail_sampler =
+                StreamingExtremaSampler::new(expected_len, max_points as usize);
+            let total_count = stream_detail_marks(self, run_id, model_id, |mark| {
+                let (equity, drawdown) = (mark.equity.get(), mark.drawdown.get());
+                detail_sampler.push(mark, equity, drawdown);
+            })?;
             if total_count != expected_count {
                 return Err(LabError::DataCorrupt(
                     "account mark ledger count differs from model projection".into(),
                 ));
             }
-            (total_count, sample_extrema(marks, max_points as usize))
+            (total_count, detail_sampler.finish())
         };
-        let sample_count = u64::try_from(records.len())
-            .map_err(|_| LabError::ResourceLimit("equity sample count exceeds u64".into()))?;
-        let mut projection = EquityChartProjection {
-            run_id: run_id.clone(),
-            model_id: model_id.clone(),
-            total_count,
-            sampled: sample_count < total_count,
-            sample_count,
-            records,
-            byte_budget_limited: false,
-        };
-        let mut encoded = serde_json::to_vec(&projection).map_err(json_error)?;
-        if encoded.len() > MAX_SERIALIZED_PROJECTION_BYTES
-            && projection.records.len() > MIN_POINTS as usize
-        {
-            fit_byte_budget(&mut projection)?;
-            encoded = serde_json::to_vec(&projection).map_err(json_error)?;
-        }
-        if encoded.len() > MAX_SERIALIZED_PROJECTION_BYTES {
-            return Err(LabError::ResourceLimit(format!(
-                "equity chart projection exceeds {MAX_SERIALIZED_PROJECTION_BYTES} bytes"
-            )));
-        }
-        Ok(projection)
+        finalize_equity_chart_projection(run_id, model_id, total_count, records)
     }
+}
+
+pub(super) fn finalize_equity_chart_projection(
+    run_id: &RunId,
+    model_id: &ModelId,
+    total_count: u64,
+    records: Vec<AccountMark>,
+) -> Result<EquityChartProjection, LabError> {
+    let sample_count = u64::try_from(records.len())
+        .map_err(|_| LabError::ResourceLimit("equity sample count exceeds u64".into()))?;
+    let mut projection = EquityChartProjection {
+        run_id: run_id.clone(),
+        model_id: model_id.clone(),
+        total_count,
+        sampled: sample_count < total_count,
+        sample_count,
+        records,
+        byte_budget_limited: false,
+    };
+    let mut encoded = serde_json::to_vec(&projection).map_err(json_error)?;
+    if encoded.len() > MAX_SERIALIZED_PROJECTION_BYTES
+        && projection.records.len() > MIN_POINTS as usize
+    {
+        fit_byte_budget(&mut projection)?;
+        encoded = serde_json::to_vec(&projection).map_err(json_error)?;
+    }
+    if encoded.len() > MAX_SERIALIZED_PROJECTION_BYTES {
+        return Err(LabError::ResourceLimit(format!(
+            "equity chart projection exceeds {MAX_SERIALIZED_PROJECTION_BYTES} bytes"
+        )));
+    }
+    Ok(projection)
 }
 
 /// Replace the selection with the largest resample of it whose compact
@@ -253,12 +272,12 @@ fn column_text<'a>(row: &'a rusqlite::Row<'_>, index: usize) -> Result<&'a str, 
         })
 }
 
-fn load_detail_marks(
+pub(super) fn stream_detail_marks(
     store: &Store,
     run_id: &RunId,
     model_id: &ModelId,
-    expected_capacity: usize,
-) -> Result<Vec<AccountMark>, LabError> {
+    mut on_mark: impl FnMut(AccountMark),
+) -> Result<u64, LabError> {
     let mut statement = store
         .connection
         .prepare(
@@ -269,7 +288,8 @@ fn load_detail_marks(
     let mut rows = statement
         .query(params![run_id.as_str(), model_id.as_str()])
         .map_err(sql_error)?;
-    let mut marks = Vec::with_capacity(expected_capacity);
+    let mut previous = None;
+    let mut count = 0_u64;
     while let Some(row) = rows.next().map_err(sql_error)? {
         let indexed_run = column_text(row, 0)?;
         let indexed_model = column_text(row, 1)?;
@@ -292,13 +312,16 @@ fn load_detail_marks(
                 "account mark record identity differs from indexed columns".into(),
             ));
         }
-        marks.push(mark);
+        previous = Some(validate_next_mark(run_id, model_id, &mark, None, previous)?);
+        count = count
+            .checked_add(1)
+            .ok_or_else(|| LabError::ResourceLimit("account mark count exceeds u64".into()))?;
+        on_mark(mark);
     }
-    validate_marks(run_id, model_id, &marks, None)?;
-    Ok(marks)
+    Ok(count)
 }
 
-fn load_compacted_marks_fallback(
+pub(super) fn load_compacted_marks_fallback(
     store: &Store,
     run_id: &RunId,
     model_id: &ModelId,
@@ -341,7 +364,7 @@ fn validate_marks(
     Ok(())
 }
 
-fn validate_next_mark(
+pub(super) fn validate_next_mark(
     run_id: &RunId,
     model_id: &ModelId,
     mark: &AccountMark,
@@ -371,7 +394,7 @@ fn validate_next_mark(
 /// deepest-drawdown item are kept; where a bucket's peak and trough coincide,
 /// the freed slots go to items from an evenly spaced grid, so a request is
 /// never answered with fewer points than it allows.
-struct StreamingExtremaSampler<T> {
+pub(super) struct StreamingExtremaSampler<T> {
     total_len: usize,
     max_points: usize,
     seen: usize,
@@ -386,7 +409,7 @@ struct StreamingExtremaSampler<T> {
 }
 
 impl<T: Clone> StreamingExtremaSampler<T> {
-    fn new(total_len: usize, max_points: usize) -> Self {
+    pub(super) fn new(total_len: usize, max_points: usize) -> Self {
         let interior_budget = max_points - 2;
         let last_index = total_len.saturating_sub(1);
         let interior_len = last_index.saturating_sub(1);
@@ -418,7 +441,7 @@ impl<T: Clone> StreamingExtremaSampler<T> {
         step * (self.total_len - 1) / (self.max_points - 1)
     }
 
-    fn push(&mut self, item: T, equity: Decimal, drawdown: Decimal) {
+    pub(super) fn push(&mut self, item: T, equity: Decimal, drawdown: Decimal) {
         let index = self.seen;
         self.seen += 1;
         if self.total_len <= self.max_points {
@@ -479,7 +502,7 @@ impl<T: Clone> StreamingExtremaSampler<T> {
         }
     }
 
-    fn finish(mut self) -> Vec<T> {
+    pub(super) fn finish(mut self) -> Vec<T> {
         if self.total_len > self.max_points {
             self.flush_bucket();
         }
@@ -512,7 +535,7 @@ impl<T: Clone> StreamingExtremaSampler<T> {
     }
 }
 
-fn sample_extrema(marks: Vec<AccountMark>, max_points: usize) -> Vec<AccountMark> {
+pub(super) fn sample_extrema(marks: Vec<AccountMark>, max_points: usize) -> Vec<AccountMark> {
     let mut sampler = StreamingExtremaSampler::new(marks.len(), max_points);
     for mark in marks {
         let (equity, drawdown) = (mark.equity.get(), mark.drawdown.get());

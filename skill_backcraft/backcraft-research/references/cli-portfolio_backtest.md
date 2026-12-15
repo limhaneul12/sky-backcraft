@@ -32,7 +32,7 @@ Not in the public MCP list. Run with `backcraft call portfolio_backtest --reques
 | `regime` (optional) | `{classifier, rules}` |
 | `split_at_utc` (optional) | Interior close of the shared `decision_interval` grid. Runs as two segments in the same run, carrying cash, intents and state |
 
-- At most 3 markets, at most 100,000 run events (`contracts/portfolio.rs`).
+- At most 20 markets, at most 100,000 run events (`contracts/portfolio.rs`).
 - Plan constraints: `latency_ms` 0, passive fills (`PASSIVE_BUY`/`PASSIVE_LIMIT`) not allowed (`result_query(action="portfolio_summary")` discloses these explicitly under `execution_constraints`: `fill_model: "NEXT_BAR_OPEN"`, `configured_latency_bars: 0`, `passive_limit_supported: false`). `protection` is supported.
 - `regime.classifier`: `revision` (1~64 chars), `sma_long`, `sma_short`, `sma_mid`, `slope_lookback`,
   `vol_lookback`, `atr_lookback` (each 2~5,000), optional `high_vol_annualized`/`low_vol_annualized`.

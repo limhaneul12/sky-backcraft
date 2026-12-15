@@ -16,7 +16,9 @@ pub const INDICATOR_VERSION: &str = "ema-sma-seed-rsi-wilder-sample-vol-v1";
 pub const ROUNDING_VERSION: &str = "decimal-checked-tick-qty-floor-reconciliation-1e-8-v2";
 /// Maximum aggregate equity reconciliation residual; ledger amounts are never adjusted.
 pub const NUMERIC_TOLERANCE: Decimal = Decimal::from_parts(1, 0, 0, false, 8);
-pub const MAX_MODELS: usize = 21;
+pub const MAX_EXPERIMENT_MARKETS: usize = 20;
+pub const MAX_EXPERIMENT_DATASETS: usize = 20;
+pub const MAX_MODELS: usize = 84;
 pub const MAX_MODEL_EVENTS: usize = 100_000;
 pub const MAX_RUN_EVENTS: usize = 400_000;
 
@@ -912,8 +914,12 @@ impl ExperimentSpec {
             "policy_selections"
         };
         for (field, count, max) in [
-            ("dataset_ids", self.dataset_ids.len(), 6),
-            ("markets", self.markets.len(), 3),
+            (
+                "dataset_ids",
+                self.dataset_ids.len(),
+                MAX_EXPERIMENT_DATASETS,
+            ),
+            ("markets", self.markets.len(), MAX_EXPERIMENT_MARKETS),
             (selection_field, selections, 7),
         ] {
             if count == 0 || count > max {
@@ -926,7 +932,9 @@ impl ExperimentSpec {
             .checked_mul(selections)
             .is_none_or(|n| n > MAX_MODELS)
         {
-            return Err(LabError::ResourceLimit("model count exceeds 21".into()));
+            return Err(LabError::ResourceLimit(format!(
+                "model count exceeds {MAX_MODELS}"
+            )));
         }
         let markets: BTreeSet<_> = self.markets.iter().map(MarketId::code).collect();
         let kinds: BTreeSet<_> = self.strategies.iter().map(StrategySpec::kind).collect();
