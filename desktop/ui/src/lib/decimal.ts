@@ -108,18 +108,6 @@ export function formatPrice(
   return `${parsed.isNeg() ? '−' : ''}₩${grouped}`;
 }
 
-export function formatSignedKrw(
-  value: DecimalInput,
-  options?: { decimals?: number; masked?: boolean; unavailableText?: string },
-): string {
-  return formatKrw(value, {
-    decimals: options?.decimals ?? 2,
-    signed: true,
-    masked: options?.masked,
-    unavailableText: options?.unavailableText,
-  });
-}
-
 export function formatQty(
   value: DecimalInput,
   options?: { maxDecimals?: number; masked?: boolean; unavailableText?: string },
@@ -231,42 +219,6 @@ export function formatBytes(bytes: number | null | undefined): string {
   return `${bytes} B`;
 }
 
-/**
- * Formats an exact raw Decimal string for CSV export (never rounded display values).
- */
-export function exactDecimalCell(value: DecimalInput): string {
-  const parsed = parseDecimal(value);
-  if (parsed === null) {
-    return 'UNAVAILABLE';
-  }
-  return parsed.toFixed();
-}
-
-/**
- * Escapes RFC 4180 CSV field while preserving exact Decimal strings.
- */
-export function csvEscape(value: string | number | boolean | null | undefined): string {
-  if (value === null || value === undefined) {
-    return 'UNAVAILABLE';
-  }
-  const raw = String(value);
-  if (/[",\r\n]/.test(raw)) {
-    return `"${raw.replace(/"/g, '""')}"`;
-  }
-  return raw;
-}
-
-export function buildExactDecimalCsv(
-  headers: readonly string[],
-  rows: ReadonlyArray<ReadonlyArray<string | number | boolean | null | undefined>>,
-): string {
-  const lines = [headers.map(csvEscape).join(',')];
-  for (const row of rows) {
-    lines.push(row.map(csvEscape).join(','));
-  }
-  return `${lines.join('\r\n')}\r\n`;
-}
-
 export function triggerCsvDownload(filename: string, csvContent: string): void {
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
@@ -345,12 +297,4 @@ export function formatKstDate(iso: string | Date | null | undefined): string {
   if (Number.isNaN(date.getTime())) return typeof iso === 'string' ? iso : UNAVAILABLE_PLACEHOLDER;
   const f = kstFields(date);
   return `${f.year}-${f.month}-${f.day}`;
-}
-
-export function todayKstDate(): string {
-  return formatKstDate(new Date());
-}
-
-export function todayUtcDate(): string {
-  return new Date().toISOString().slice(0, 10);
 }

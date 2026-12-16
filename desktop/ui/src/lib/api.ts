@@ -1,40 +1,23 @@
 import type {
   AutomationAccountDayBaselineStatus,
-  AutomationLedgerPage,
-  AutomationOperationalDashboard,
+  AutomationPositionRelease,
   AutomationSessionMode,
   AutomationSessionView,
-  BacktestPreflightResponse,
   CandleInterval,
   CollectionFreshness,
   CollectionScheduleRecord,
   DatasetCatalogPage,
-  DatasetListResult,
-  DatasetPageResult,
-  DecisionAnalysisDecisionDetail,
-  DecisionAnalysisDecisionRow,
-  DecisionAnalysisOverviewResponse,
-  AutomationPositionRelease,
-  DeletePreview,
-  EmergencyStopClearResponse,
-  DeleteResource,
   DirectResourceDeleteOutcome,
+  EmergencyStopClearResponse,
   LiveOpsBundleResponse,
   LiveOrderControlResponse,
-  ModelCostSummary,
   OAuthGrantsResponse,
   PaperOverviewResponse,
   PaperSessionView,
-  PaperShadowReport,
-  PolicyDefinition,
   PolicyHeader,
   PolicyOverviewPage,
   PolicyRevision,
   PolicyRevisionRef,
-  PolicyRevisionSummary,
-  PortfolioContributions,
-  PortfolioResultSummary,
-  ProbeReport,
   RealtimeStatus,
   RunChartBundle,
   RunHistoryEntry,
@@ -49,253 +32,28 @@ import type {
   UpbitOrdersPage,
 } from './contracts';
 import { normalizeBaseUrl } from './tauri';
+import { McpToolError, parseMcpResponseBody, unwrapMcpToolResult } from './api/mcpProtocol';
+import type {
+  MarketCatalogQueryDto,
+  MarketCatalogSnapshotDto,
+  MarketMicrostructureQueryDto,
+  MarketMicrostructureSnapshotDto,
+} from './api/microstructure';
 
-export interface MarketMicrostructureQueryDto {
-  market?: string;
-  source?: 'realtime_or_rest' | 'realtime_only' | 'rest_only';
-  orderbook_levels?: number;
-  trade_limit?: number;
-  estimate_side?: 'ASK' | 'BID';
-  estimate_notional_krw?: string;
-  estimate_volume?: string;
-}
-
-export type MicrostructureDataSourceDto = 'REALTIME_WEBSOCKET' | 'REST_SNAPSHOT';
-
-export interface OrderbookUnitDto {
-  ask_price: string;
-  bid_price: string;
-  ask_size: string;
-  bid_size: string;
-}
-
-export interface OrderbookSnapshotDto {
-  market: string;
-  provider_at_utc: string;
-  observed_at_utc: string;
-  total_ask_size: string;
-  total_bid_size: string;
-  best_ask_price: string;
-  best_bid_price: string;
-  mid_price_krw: string;
-  spread_krw: string;
-  spread_bps: string;
-  imbalance_ratio?: string | null;
-  units: OrderbookUnitDto[];
-  origin: string;
-}
-
-export interface TradeTickDto {
-  market: string;
-  sequential_id: number;
-  trade_at_utc: string;
-  observed_at_utc: string;
-  trade_price: string;
-  trade_volume: string;
-  notional_krw: string;
-  ask_bid: 'ASK' | 'BID';
-  change: 'RISE' | 'EVEN' | 'FALL';
-  change_price: string;
-  prev_closing_price: string;
-  best_ask_price?: string | null;
-  best_bid_price?: string | null;
-  origin: string;
-}
-
-export interface TradeTapeSummaryDto {
-  tick_count: number;
-  buy_tick_count: number;
-  sell_tick_count: number;
-  buy_volume: string;
-  sell_volume: string;
-  buy_notional_krw: string;
-  sell_notional_krw: string;
-  net_buy_volume: string;
-  trade_intensity_pct?: string | null;
-  buy_volume_ratio?: string | null;
-  window_start_utc?: string | null;
-  window_end_utc?: string | null;
-}
-
-export interface OrderbookLiquidityEstimateDto {
-  side: 'ASK' | 'BID';
-  fully_fillable: boolean;
-  levels_consumed: number;
-  requested_quote_krw?: string | null;
-  requested_base_volume?: string | null;
-  filled_quote_krw: string;
-  filled_base_volume: string;
-  unfilled_quote_krw: string;
-  unfilled_base_volume: string;
-  reference_top_price_krw: string;
-  estimated_vwap_krw?: string | null;
-  worst_price_krw?: string | null;
-  estimated_slippage_vs_top_bps?: string | null;
-  estimated_effective_cost_vs_mid_bps?: string | null;
-}
-
-export interface MarketMicrostructureSnapshotDto {
-  market: string;
-  evaluated_at_utc: string;
-  orderbook_source?: MicrostructureDataSourceDto | null;
-  trades_source?: MicrostructureDataSourceDto | null;
-  orderbook?: OrderbookSnapshotDto | null;
-  recent_trades: TradeTickDto[];
-  trade_summary: TradeTapeSummaryDto;
-  liquidity_estimate?: OrderbookLiquidityEstimateDto | null;
-}
-
-export interface MarketCautionFlagsDto {
-  price_fluctuations: boolean;
-  trading_volume_soaring: boolean;
-  deposit_amount_soaring: boolean;
-  global_price_differences: boolean;
-  concentration_of_small_accounts: boolean;
-}
-
-export interface UpbitKrwMarketEntryDto {
-  market: string;
-  korean_name: string;
-  english_name: string;
-  investment_warning: boolean;
-  caution: MarketCautionFlagsDto;
-  tick_size_krw?: string | null;
-  supported_levels?: string[];
-}
-
-export interface MarketCatalogQueryDto {
-  search?: string;
-  markets?: string[];
-  exclude_investment_warnings?: boolean;
-  include_instruments?: boolean;
-  limit?: number;
-}
-
-export interface MarketCatalogSnapshotDto {
-  observed_at_utc: string;
-  total_krw_markets: number;
-  warning_market_count: number;
-  items: UpbitKrwMarketEntryDto[];
-  origin: string;
-}
-
-export class McpToolError extends Error {
-  readonly code: string;
-  readonly httpStatus?: number;
-  readonly payload?: unknown;
-
-  constructor(message: string, options?: { code?: string; httpStatus?: number; payload?: unknown }) {
-    super(message);
-    this.name = 'McpToolError';
-    this.code = options?.code ?? 'MCP_ERROR';
-    this.httpStatus = options?.httpStatus;
-    this.payload = options?.payload;
-  }
-}
-
-interface JsonRpcResponse {
-  jsonrpc?: string;
-  id?: number | string | null;
-  result?: {
-    content?: Array<{ type?: string; text?: string }>;
-    structuredContent?: unknown;
-    isError?: boolean;
-  };
-  error?: {
-    code?: number;
-    message?: string;
-    data?: unknown;
-  };
-}
-
-/**
- * Parses an MCP Streamable HTTP response body that may be either direct JSON
- * or an SSE frame stream (`event: message\ndata: {...}`).
- */
-export function parseMcpResponseBody(contentType: string, rawBody: string): JsonRpcResponse {
-  const trimmed = rawBody.trim();
-  if (!trimmed) {
-    return {};
-  }
-  if (contentType.toLowerCase().includes('text/event-stream') || trimmed.startsWith('event:') || trimmed.startsWith('data:')) {
-    const dataLines: string[] = [];
-    const blocks = trimmed.split(/\r?\n\r?\n/);
-    for (let i = blocks.length - 1; i >= 0; i--) {
-      const block = blocks[i];
-      if (!block) continue;
-      const lines = block.split(/\r?\n/);
-      const blockData: string[] = [];
-      for (const line of lines) {
-        if (line.startsWith('data:')) {
-          blockData.push(line.slice(5).trimStart());
-        }
-      }
-      if (blockData.length > 0) {
-        dataLines.push(blockData.join('\n'));
-        break;
-      }
-    }
-    const candidate = dataLines[0];
-    if (!candidate) {
-      throw new McpToolError('Empty SSE JSON-RPC frame from MCP endpoint', { code: 'EMPTY_SSE_FRAME' });
-    }
-    return JSON.parse(candidate) as JsonRpcResponse;
-  }
-  return JSON.parse(trimmed) as JsonRpcResponse;
-}
-
-/**
- * Extracts typed payload from an MCP CallToolResult.
- */
-export function unwrapMcpToolResult<T>(rpc: JsonRpcResponse): T {
-  if (rpc.error) {
-    throw new McpToolError(rpc.error.message ?? 'MCP JSON-RPC error', {
-      code: String(rpc.error.code ?? 'RPC_ERROR'),
-      payload: rpc.error.data,
-    });
-  }
-  const result = rpc.result;
-  if (!result) {
-    return undefined as T;
-  }
-
-  let parsedPayload: unknown = result.structuredContent;
-  if (parsedPayload === undefined && Array.isArray(result.content)) {
-    const textPart = result.content.find((part) => part.type === 'text' && typeof part.text === 'string');
-    if (textPart && typeof textPart.text === 'string') {
-      const rawText = textPart.text.trim();
-      try {
-        parsedPayload = JSON.parse(rawText);
-      } catch {
-        parsedPayload = rawText;
-      }
-    }
-  }
-
-  if (result.isError) {
-    const errObj =
-      parsedPayload && typeof parsedPayload === 'object'
-        ? (parsedPayload as Record<string, unknown>)
-        : null;
-    const nestedError =
-      errObj && errObj.error && typeof errObj.error === 'object'
-        ? (errObj.error as Record<string, unknown>)
-        : null;
-    const message =
-      (typeof nestedError?.message === 'string' && nestedError.message) ||
-      (typeof errObj?.message === 'string' && errObj.message) ||
-      (typeof errObj?.reason === 'string' && errObj.reason) ||
-      (typeof parsedPayload === 'string' && parsedPayload) ||
-      'MCP tool reported an error';
-    const code =
-      (typeof nestedError?.code === 'string' && nestedError.code) ||
-      (typeof errObj?.code === 'string' && errObj.code) ||
-      'TOOL_ERROR';
-    throw new McpToolError(message, { code, payload: parsedPayload });
-  }
-
-  return parsedPayload as T;
-}
+export type {
+  MarketCatalogQueryDto,
+  MarketCatalogSnapshotDto,
+  MarketCautionFlagsDto,
+  MarketMicrostructureQueryDto,
+  MarketMicrostructureSnapshotDto,
+  MicrostructureDataSourceDto,
+  OrderbookLiquidityEstimateDto,
+  OrderbookSnapshotDto,
+  OrderbookUnitDto,
+  TradeTickDto,
+  UpbitKrwMarketEntryDto,
+} from './api/microstructure';
+export { McpToolError, parseMcpResponseBody, unwrapMcpToolResult };
 
 export class McpDesktopClient {
   private readonly baseUrl: string;
@@ -695,10 +453,6 @@ export class McpDesktopClient {
 
   /* ==================== Typed MCP Tool Wrappers ==================== */
 
-  labStatus(signal?: AbortSignal) {
-    return this.callTool<Record<string, unknown>>('lab_status', {}, { signal });
-  }
-
   realtimeStatus(signal?: AbortSignal) {
     return this.callTool<RealtimeStatus>('realtime_status', {}, { signal });
   }
@@ -708,33 +462,6 @@ export class McpDesktopClient {
     return this.callTool<{ accepted: boolean }>('realtime_private_restart', {}, { signal, retryOnSessionReset: false });
   }
 
-  probeUpbit(params: { market: string; interval: CandleInterval; count: number; save_raw: boolean }) {
-    return this.callTool<ProbeReport>('probe_upbit', params);
-  }
-
-  collectData(params: {
-    request_id: string;
-    markets: string[];
-    range: { start: string; end: string };
-    data_resolution: CandleInterval;
-    warmup_bars: number;
-    completed_only: true;
-  }) {
-    return this.callTool<Record<string, unknown>>('collect_data', params);
-  }
-
-  datasetQueryList(limit = 100, signal?: AbortSignal) {
-    return this.callTool<DatasetListResult>('dataset_query', { action: 'list', limit }, { signal });
-  }
-
-  datasetQueryGet(dataset_id: string, offset = 0, limit = 100, signal?: AbortSignal) {
-    return this.callTool<DatasetPageResult>(
-      'dataset_query',
-      { action: 'get', dataset_id, offset, limit },
-      { signal },
-    );
-  }
-
   collectionSchedule(args: Record<string, unknown>, signal?: AbortSignal) {
     return this.callTool<
       | { items: CollectionScheduleRecord[]; total_count: number; returned_count: number }
@@ -742,13 +469,6 @@ export class McpDesktopClient {
       | CollectionFreshness
       | Record<string, unknown>
     >('collection_schedule', args, { signal });
-  }
-
-  evidenceRegister(args: Record<string, unknown>) {
-    return this.callTool<{ snapshot_id: string; digest: string; version_count: number }>(
-      'evidence_register',
-      args,
-    );
   }
 
   policyQueryList(limit = 100, after_policy_id: string | null = null, signal?: AbortSignal) {
@@ -761,56 +481,6 @@ export class McpDesktopClient {
 
   policyQueryGet(reference: PolicyRevisionRef, signal?: AbortSignal) {
     return this.callTool<PolicyRevision>('policy_query', { action: 'get', reference }, { signal });
-  }
-
-  policyQueryHistory(policy_id: string, limit = 50, signal?: AbortSignal) {
-    return this.callTool<{ items: PolicyRevisionSummary[]; total_count: number }>(
-      'policy_query',
-      { action: 'history', policy_id, before_revision_number: null, limit },
-      { signal },
-    );
-  }
-
-  policyWriteCreate(request_id: string, definition: PolicyDefinition) {
-    return this.callTool<PolicyRevision>('policy_write', {
-      action: 'create',
-      request_id,
-      definition,
-    });
-  }
-
-  policyWriteRevise(
-    request_id: string,
-    policy_id: string,
-    expected_parent_revision_id: string,
-    definition: PolicyDefinition,
-  ) {
-    return this.callTool<PolicyRevision>('policy_write', {
-      action: 'revise',
-      request_id,
-      policy_id,
-      expected_parent_revision_id,
-      definition,
-    });
-  }
-
-  policyDeleteWrite(args: {
-    request_id: string;
-    items: Array<{
-      policy_id: string;
-      preview?: {
-        scope_digest?: string | null;
-        expires_at?: string | null;
-        confirmation_token?: string | null;
-      } | null;
-    }>;
-    confirmation_text: string;
-  }) {
-    return this.callTool<Record<string, unknown>>('policy_delete_write', args);
-  }
-
-  policyDeleteQuery(request_id: string, signal?: AbortSignal) {
-    return this.callTool<Record<string, unknown>>('policy_delete_query', { request_id }, { signal });
   }
 
   historyQueryRuns(limit = 50, signal?: AbortSignal) {
@@ -829,40 +499,8 @@ export class McpDesktopClient {
     );
   }
 
-  preflightBacktest(spec: Record<string, unknown>, signal?: AbortSignal) {
-    return this.callTool<BacktestPreflightResponse>('preflight_backtest', spec, { signal });
-  }
-
-  planBacktest(request_id: string, spec: Record<string, unknown>) {
-    return this.callTool<Record<string, unknown>>('plan_backtest', { request_id, spec });
-  }
-
-  runBacktests(params: Record<string, unknown>) {
-    return this.callTool<Record<string, unknown>>('run_backtests', params);
-  }
-
-  portfolioBacktest(params: Record<string, unknown>) {
-    return this.callTool<Record<string, unknown>>('portfolio_backtest', params);
-  }
-
-  researchSuite(params: Record<string, unknown>, signal?: AbortSignal) {
-    return this.callTool<Record<string, unknown>>('research_suite', params, { signal });
-  }
-
   resultQuerySummary(run_id: string, signal?: AbortSignal) {
     return this.callTool<RunResultSummary>('result_query', { action: 'summary', run_id }, { signal });
-  }
-
-  resultQueryCosts(run_id: string, model_id: string, signal?: AbortSignal) {
-    return this.callTool<ModelCostSummary>('result_query', { action: 'costs', run_id, model_id }, { signal });
-  }
-
-  resultQueryEquityChart(run_id: string, model_id: string, max_points = 500, signal?: AbortSignal) {
-    return this.callTool<Record<string, unknown>>(
-      'result_query',
-      { action: 'equity_chart', run_id, model_id, max_points },
-      { signal },
-    );
   }
 
   resultQueryLedger(
@@ -892,46 +530,6 @@ export class McpDesktopClient {
     );
   }
 
-  resultQueryPortfolioSummary(run_id: string, signal?: AbortSignal) {
-    return this.callTool<{ status: 'AVAILABLE' | 'UNAVAILABLE'; data?: PortfolioResultSummary; reason?: string }>(
-      'result_query',
-      { action: 'portfolio_summary', run_id },
-      { signal },
-    );
-  }
-
-  resultQueryPortfolioContributions(run_id: string, signal?: AbortSignal) {
-    return this.callTool<{ status: 'AVAILABLE' | 'UNAVAILABLE'; data?: PortfolioContributions; reason?: string }>(
-      'result_query',
-      { action: 'portfolio_contributions', run_id },
-      { signal },
-    );
-  }
-
-  resultQueryPortfolioAllocations(run_id: string, offset = 0, limit = 100, signal?: AbortSignal) {
-    return this.callTool<Record<string, unknown>>(
-      'result_query',
-      { action: 'portfolio_allocations', run_id, offset, limit },
-      { signal },
-    );
-  }
-
-  verifyRun(params: { request_id: string; artifact_id: string; replay: boolean }) {
-    return this.callTool<Record<string, unknown>>('verify_run', params);
-  }
-
-  exportReport(params: { request_id: string; run_id: string; market?: string | null }) {
-    return this.callTool<Record<string, unknown>>('export_report', params);
-  }
-
-  artifactQuery(params: Record<string, unknown>, signal?: AbortSignal) {
-    return this.callTool<Record<string, unknown>>('artifact_query', params, { signal });
-  }
-
-  jobControl(params: { action: 'get' | 'cancel' | 'retry'; job_id: string }) {
-    return this.callTool<Record<string, unknown>>('job_control', params);
-  }
-
   paperSessionQuery(args: Record<string, unknown>, signal?: AbortSignal) {
     return this.callTool<
       | { items: PaperSessionView[]; total_count: number; capital_mode?: string }
@@ -944,40 +542,10 @@ export class McpDesktopClient {
     return this.callTool<Record<string, unknown>>('paper_session_write', args, { retryOnSessionReset: false });
   }
 
-  paperReviewShadow(
-    request: {
-      session_id: string;
-      market: string;
-      expected_session_sequence: number;
-      expected_baseline_policy_ref: PolicyRevisionRef;
-      candidate_policy_ref: PolicyRevisionRef;
-      cutoff: string;
-    },
-    signal?: AbortSignal,
-  ) {
-    return this.callTool<PaperShadowReport>('paper_review_query', { action: 'shadow', request }, { signal });
-  }
-
   automationSessionList(offset = 0, limit = 50, signal?: AbortSignal) {
     return this.callTool<{ items: AutomationSessionView[]; returned_count: number; total_count: number }>(
       'automation_session_query',
       { action: 'list', offset, limit },
-      { signal },
-    );
-  }
-
-  automationSessionDashboard(session_id: string, kst_date?: string, signal?: AbortSignal) {
-    return this.callTool<AutomationOperationalDashboard>(
-      'automation_session_query',
-      kst_date ? { action: 'dashboard', session_id, kst_date } : { action: 'dashboard', session_id },
-      { signal },
-    );
-  }
-
-  automationSessionLedger(session_id: string, limit = 50, signal?: AbortSignal) {
-    return this.callTool<AutomationLedgerPage>(
-      'automation_session_query',
-      { action: 'ledger', session_id, after_sequence: null, limit },
       { signal },
     );
   }
@@ -1041,60 +609,6 @@ export class McpDesktopClient {
     return this.callTool<Record<string, unknown>>('automation_session_write', args);
   }
 
-  decisionAnalysisOverview(args: {
-    source: { family: 'paper' | 'automation'; session_id: string };
-    period: { start: string; end: string };
-    market?: string;
-  }, signal?: AbortSignal) {
-    return this.callTool<DecisionAnalysisOverviewResponse>(
-      'decision_analysis_query',
-      { action: 'overview', population: args },
-      { signal },
-    );
-  }
-
-  decisionAnalysisList(
-    selection: Record<string, unknown>,
-    page: { offset: number; limit: number },
-    signal?: AbortSignal,
-  ) {
-    return this.callTool<{
-      action: 'decisions';
-      page: { items: DecisionAnalysisDecisionRow[]; total_count: number; returned_count: number };
-    }>('decision_analysis_query', { action: 'decisions', selection, page }, { signal });
-  }
-
-  decisionAnalysisDetail(
-    selection: Record<string, unknown>,
-    decision_id: Record<string, unknown>,
-    signal?: AbortSignal,
-  ) {
-    return this.callTool<{ action: 'decision'; decision: DecisionAnalysisDecisionDetail }>(
-      'decision_analysis_query',
-      { action: 'decision', selection, decision_id },
-      { signal },
-    );
-  }
-
-  decisionAnalysisComparePrevious(
-    selection: Record<string, unknown>,
-    decision_id: Record<string, unknown>,
-    signal?: AbortSignal,
-  ) {
-    return this.callTool<{
-      action: 'compare';
-      comparison: {
-        kind: string;
-        changed_fields: string[];
-        unavailable_reason?: string | null;
-      };
-    }>(
-      'decision_analysis_query',
-      { action: 'compare', selection, decision_id, against: { kind: 'previous' } },
-      { signal },
-    );
-  }
-
   liveOrderControl(args: {
     action: 'status' | 'enable' | 'disable' | 'request';
     request_id?: string;
@@ -1144,14 +658,6 @@ export class McpDesktopClient {
     return this.callTool<Record<string, unknown>>('storage_maintenance', args);
   }
 
-  resourceDeletePreview(resource: DeleteResource) {
-    return this.callTool<DeletePreview>('resource_delete_preview', { resource });
-  }
-
-  resourceHardDelete(preview: DeletePreview, cascade: boolean) {
-    return this.callTool<Record<string, unknown>>('resource_hard_delete', { preview, cascade });
-  }
-
   upbitAccountBalances(signal?: AbortSignal) {
     return this.callTool<UpbitAccountBalancesResponse>('upbit_account_balances', {}, { signal });
   }
@@ -1162,14 +668,6 @@ export class McpDesktopClient {
 
   upbitOrdersClosed(params: { market?: string; page?: number; limit?: number } = {}, signal?: AbortSignal) {
     return this.callTool<UpbitOrdersPage>('upbit_orders_closed', params, { signal });
-  }
-
-  upbitOrderChance(market: string, signal?: AbortSignal) {
-    return this.callTool<Record<string, unknown>>('upbit_order_chance', { market }, { signal });
-  }
-
-  upbitOrderPreview(params: Record<string, unknown>, signal?: AbortSignal) {
-    return this.callTool<Record<string, unknown>>('upbit_order_preview', params, { signal });
   }
 
   upbitOrderReconcile(params: { uuid?: string; identifier?: string }, signal?: AbortSignal) {

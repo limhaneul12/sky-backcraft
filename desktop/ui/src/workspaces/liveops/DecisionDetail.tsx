@@ -34,8 +34,8 @@ export function findDecisiveRowIndex(rows: ConditionRowModel[], strategyAction: 
     const wanted = short.outcome.reason === 'AND_SHORT_CIRCUIT' ? 'FALSE' : 'TRUE';
     const scope = JSON.stringify(short.rawTrace.scope);
     for (let index = shortIndex - 1; index >= 0; index -= 1) {
-      const row = rows[index]!;
-      if (row.outcome.status === wanted && row.rawTrace.evidence && JSON.stringify(row.rawTrace.scope) === scope) {
+      const row = rows[index];
+      if (row && row.outcome.status === wanted && row.rawTrace.evidence && JSON.stringify(row.rawTrace.scope) === scope) {
         return index;
       }
     }
@@ -44,7 +44,8 @@ export function findDecisiveRowIndex(rows: ConditionRowModel[], strategyAction: 
   const unmet = rows.flatMap((row, index) =>
     row.outcome.status === 'FALSE' && row.rawTrace.evidence ? [index] : [],
   );
-  return unmet.length === 1 ? unmet[0]! : -1;
+  const onlyUnmet = unmet.length === 1 ? unmet[0] : undefined;
+  return onlyUnmet ?? -1;
 }
 
 function conclusionText(explanation: DecisionAnalysisDecisionDetail['explanation']): string {

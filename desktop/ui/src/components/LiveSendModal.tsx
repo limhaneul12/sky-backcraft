@@ -20,7 +20,10 @@ export function LiveSendModal() {
 
   const statusQuery = useQuery({
     queryKey: ['live-order-control-status', client?.getBaseUrl()],
-    queryFn: ({ signal }) => client!.liveOrderControl({ action: 'status' }, signal),
+    queryFn: ({ signal }) => {
+      if (!client) throw new Error('Desktop client unavailable');
+      return client.liveOrderControl({ action: 'status' }, signal);
+    },
     enabled: Boolean(client) && liveSendModalOpen,
     retry: false,
   });

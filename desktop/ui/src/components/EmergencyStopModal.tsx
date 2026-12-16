@@ -61,7 +61,10 @@ export function EmergencyStopModal() {
   // Re-read at the moment of sending: the dialog may have been open for a while, and the clear is
   // a compare-and-set on the trading-control sequence.
   const prepareClear = async () => {
-    const fresh = await client!.tradingControl({ action: 'status' });
+    if (!client) {
+      return { ok: false as const, text: '서버 연결이 준비되지 않아 긴급 정지 상태를 확인할 수 없습니다.' };
+    }
+    const fresh = await client.tradingControl({ action: 'status' });
     void refetch();
     if (!clearOffered(fresh)) {
       return { ok: false as const, text: '방금 읽은 상태에서 긴급 정지가 걸려 있지 않아 보내지 않았습니다. 서버에는 아무것도 보내지 않았습니다' };

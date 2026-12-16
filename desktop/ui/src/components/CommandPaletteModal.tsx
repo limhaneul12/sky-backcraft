@@ -35,21 +35,30 @@ export function CommandPaletteModal() {
 
   const sessionsQuery = useQuery({
     queryKey: ['automation-sessions-summary', client?.getBaseUrl()],
-    queryFn: ({ signal }) => client!.automationSessionList(0, 30, signal),
+    queryFn: ({ signal }) => {
+      if (!client) throw new Error('Desktop client unavailable');
+      return client.automationSessionList(0, 30, signal);
+    },
     enabled: Boolean(client) && commandPaletteOpen,
     retry: false,
   });
 
   const policiesQuery = useQuery({
     queryKey: ['policies-list-palette', client?.getBaseUrl()],
-    queryFn: ({ signal }) => client!.policyQueryList(30, null, signal),
+    queryFn: ({ signal }) => {
+      if (!client) throw new Error('Desktop client unavailable');
+      return client.policyQueryList(30, null, signal);
+    },
     enabled: Boolean(client) && commandPaletteOpen,
     retry: false,
   });
 
   const runsQuery = useQuery({
     queryKey: ['runs-list-palette', client?.getBaseUrl()],
-    queryFn: ({ signal }) => client!.historyQueryRuns(20, signal),
+    queryFn: ({ signal }) => {
+      if (!client) throw new Error('Desktop client unavailable');
+      return client.historyQueryRuns(20, signal);
+    },
     enabled: Boolean(client) && commandPaletteOpen,
     retry: false,
   });

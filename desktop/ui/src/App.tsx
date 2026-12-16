@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { memo, useEffect } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { TopAuthorityRail } from '@/components/TopAuthorityRail';
 import { GlobalAuthorityBanner } from '@/components/GlobalAuthorityBanner';
@@ -12,7 +12,12 @@ import { StrategyBacktestWorkspace } from '@/workspaces/StrategyBacktestWorkspac
 import { PaperArenaWorkspace } from '@/workspaces/PaperArenaWorkspace';
 import { LiveOpsWorkspace } from '@/workspaces/LiveOpsWorkspace';
 import { SystemGuardStorageWorkspace } from '@/workspaces/SystemGuardStorageWorkspace';
-import { WorkbenchProvider, useWorkbench, type WorkbenchProviderProps } from '@/state/workbench';
+import {
+  WorkbenchProvider,
+  useWorkbench,
+  type WorkbenchProviderProps,
+  type WorkspaceId,
+} from '@/state/workbench';
 
 const defaultQueryClient = new QueryClient({
   defaultOptions: {
@@ -49,12 +54,66 @@ function useShellShortcuts() {
   }, [setEstopModalOpen, toggleRail, authExpired, pushToast]);
 }
 
-function WorkbenchShell() {
-  const { workspace, toasts, dismissToast } = useWorkbench();
+function ShellShortcuts() {
   useShellShortcuts();
+  return null;
+}
+
+const WorkspaceViewport = memo(function WorkspaceViewport({ workspace }: { workspace: WorkspaceId }) {
+  return (
+    <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
+      {workspace === 'strategy' ? <StrategyBacktestWorkspace /> : null}
+      {workspace === 'paper' ? <PaperArenaWorkspace /> : null}
+      {workspace === 'live' ? <LiveOpsWorkspace /> : null}
+      {workspace === 'system' ? <SystemGuardStorageWorkspace /> : null}
+    </main>
+  );
+});
+
+function ToastStack() {
+  const { toasts, dismissToast } = useWorkbench();
+  if (toasts.length === 0) return null;
+
+  return (
+    <div
+      aria-live="polite"
+      className="fixed top-13 right-4 z-50 flex flex-col gap-2 max-w-md pointer-events-none"
+    >
+      {toasts.map((t) => (
+        <div
+          key={t.id}
+          className={`px-3.5 py-2.5 rounded-md border shadow-xl text-caption pointer-events-auto flex items-start justify-between gap-3 bg-[var(--card)] ${
+            t.tone === 'ok'
+              ? 'border-[var(--success)]/70 text-[var(--foreground)]'
+              : t.tone === 'warn'
+                ? 'border-[var(--warning)]/70 text-[var(--foreground)]'
+                : t.tone === 'err'
+                  ? 'border-[var(--error)]/80 text-[var(--foreground)]'
+                  : 'border-[var(--primary)]/60 text-[var(--foreground)]'
+          }`}
+        >
+          <span className="font-medium leading-snug break-words">{t.message}</span>
+          <button
+            type="button"
+            onClick={() => dismissToast(t.id)}
+            className="shrink-0 text-[var(--muted-foreground)] hover:text-[var(--foreground)] px-1"
+            aria-label="알림 닫기"
+          >
+            ×
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function WorkbenchShell() {
+  const { workspace } = useWorkbench();
 
   return (
     <div className="flex flex-col h-full w-full overflow-hidden bg-[var(--background)] text-[var(--foreground)]">
+      <ShellShortcuts />
+
       {/* ZONE 1: Global Command & Authority Rail */}
       <TopAuthorityRail />
       <GlobalAuthorityBanner />
@@ -64,12 +123,7 @@ function WorkbenchShell() {
         <LeftActivityBar />
 
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden bg-[var(--background)]">
-          <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            {workspace === 'strategy' ? <StrategyBacktestWorkspace /> : null}
-            {workspace === 'paper' ? <PaperArenaWorkspace /> : null}
-            {workspace === 'live' ? <LiveOpsWorkspace /> : null}
-            {workspace === 'system' ? <SystemGuardStorageWorkspace /> : null}
-          </main>
+          <WorkspaceViewport workspace={workspace} />
         </div>
 
         <EvidenceInspector />
@@ -84,37 +138,7 @@ function WorkbenchShell() {
       <EmergencyStopModal />
 
       {/* Toast Notification Stack */}
-      {toasts.length > 0 ? (
-        <div
-          aria-live="polite"
-          className="fixed top-13 right-4 z-50 flex flex-col gap-2 max-w-md pointer-events-none"
-        >
-          {toasts.map((t) => (
-            <div
-              key={t.id}
-              className={`px-3.5 py-2.5 rounded-md border shadow-xl text-caption pointer-events-auto flex items-start justify-between gap-3 bg-[var(--card)] ${
-                t.tone === 'ok'
-                  ? 'border-[var(--success)]/70 text-[var(--foreground)]'
-                  : t.tone === 'warn'
-                    ? 'border-[var(--warning)]/70 text-[var(--foreground)]'
-                    : t.tone === 'err'
-                      ? 'border-[var(--error)]/80 text-[var(--foreground)]'
-                      : 'border-[var(--primary)]/60 text-[var(--foreground)]'
-              }`}
-            >
-              <span className="font-medium leading-snug break-words">{t.message}</span>
-              <button
-                type="button"
-                onClick={() => dismissToast(t.id)}
-                className="shrink-0 text-[var(--muted-foreground)] hover:text-[var(--foreground)] px-1"
-                aria-label="알림 닫기"
-              >
-                ×
-              </button>
-            </div>
-          ))}
-        </div>
-      ) : null}
+      <ToastStack />
     </div>
   );
 }

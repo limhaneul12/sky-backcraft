@@ -176,7 +176,10 @@ export function TelemetryFooterAndWsDrawer() {
 
   const pollRealtimeQuery = useQuery({
     queryKey: ['realtime-status', client?.getBaseUrl()],
-    queryFn: ({ signal }) => client!.realtimeStatus(signal),
+    queryFn: ({ signal }) => {
+      if (!client) throw new Error('Desktop client unavailable');
+      return client.realtimeStatus(signal);
+    },
     // One read when the drawer opens or on demand; the provider owns realtime polling.
     enabled: Boolean(client) && wsDrawerOpen && !authExpired,
     retry: false,
@@ -184,7 +187,10 @@ export function TelemetryFooterAndWsDrawer() {
 
   const storageQuery = useQuery({
     queryKey: ['storage-usage', client?.getBaseUrl()],
-    queryFn: ({ signal }) => client!.storageMaintenanceUsage(signal),
+    queryFn: ({ signal }) => {
+      if (!client) throw new Error('Desktop client unavailable');
+      return client.storageMaintenanceUsage(signal);
+    },
     enabled: Boolean(client),
     refetchInterval: 60_000,
     retry: false,
@@ -192,7 +198,10 @@ export function TelemetryFooterAndWsDrawer() {
 
   const jobsQuery = useQuery({
     queryKey: ['history-jobs-footer', client?.getBaseUrl()],
-    queryFn: ({ signal }) => client!.historyQueryJobs(20, signal),
+    queryFn: ({ signal }) => {
+      if (!client) throw new Error('Desktop client unavailable');
+      return client.historyQueryJobs(20, signal);
+    },
     enabled: Boolean(client),
     refetchInterval: 30_000,
     retry: false,

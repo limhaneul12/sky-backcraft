@@ -31,8 +31,10 @@ export function LeftActivityBar() {
 
   const paperQuery = useQuery({
     queryKey: ['paper-sessions-summary', client?.getBaseUrl()],
-    queryFn: ({ signal }) =>
-      client!.paperSessionQuery({ action: 'list', after_session_id: null, limit: 50 }, signal),
+    queryFn: ({ signal }) => {
+      if (!client) throw new Error('Desktop client unavailable');
+      return client.paperSessionQuery({ action: 'list', after_session_id: null, limit: 50 }, signal);
+    },
     enabled: Boolean(client),
     refetchInterval: 25_000,
     retry: false,
@@ -40,7 +42,10 @@ export function LeftActivityBar() {
 
   const storageQuery = useQuery({
     queryKey: ['storage-usage', client?.getBaseUrl()],
-    queryFn: ({ signal }) => client!.storageMaintenanceUsage(signal),
+    queryFn: ({ signal }) => {
+      if (!client) throw new Error('Desktop client unavailable');
+      return client.storageMaintenanceUsage(signal);
+    },
     enabled: Boolean(client),
     refetchInterval: 60_000,
     retry: false,

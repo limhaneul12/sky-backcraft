@@ -1,195 +1,46 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import type {
-  DesktopBootstrapDto,
-  PolicyConditionEvidence,
-  PolicyConditionOutcome,
-  PolicyConditionRole,
-  PolicyConditionScope,
-  PolicyRevision,
-  PolicyRevisionRef,
-  RealtimeConnectionState,
-  RealtimeStatus,
-  RealtimeThroughputSample,
-  RuntimeStatusDto,
-} from '@/lib/contracts';
+import type { DesktopBootstrapDto, RealtimeStatus, RuntimeStatusDto } from '@/lib/contracts';
 import { McpDesktopClient } from '@/lib/api';
-import {
-  DesktopRealtimeSseClient,
-  type SseConnectionPhase,
-  type StreamHealth,
-} from '@/lib/sse';
+import type { SseConnectionPhase, StreamHealth } from '@/lib/sse';
 import {
   getDesktopBootstrap,
   isTauriEnvironment,
   normalizeBaseUrl,
   type TransportMode,
 } from '@/lib/tauri';
+import type { EvidenceRecord } from './workbench/evidence';
+import {
+  RAIL_MODE_STORAGE_KEY,
+  WORKSPACE_META,
+  readStoredRailMode,
+  writeStoredRailMode,
+  type RailMode,
+  type WorkspaceId,
+} from './workbench/layout';
+import {
+  REALTIME_FALLBACK_POLL_MS,
+  areThroughputBucketsEqual,
+  deriveThroughputBucketsByFeed,
+  deriveThroughputSeriesFromStatus,
+  isRealtimeChannelDisconnected,
+  isRealtimeStatusDisconnected,
+  type ThroughputBucket,
+} from './workbench/realtimeSeries';
+import { useRealtimeSubscription } from './workbench/useRealtimeSubscription';
+import { useToasts, type ToastNotice } from './workbench/useToasts';
 
-export type { StreamHealth };
-export type RailMode = 'expanded' | 'collapsed';
-export type WorkspaceId = 'strategy' | 'paper' | 'live' | 'system';
-
-/**
- * Single source of truth for realtime channel disconnection:
- * ERROR | STALE | RECOVERING are disconnected; IDLE is NOT disconnected.
- */
-export function isRealtimeChannelDisconnected(
-  state: RealtimeConnectionState | string | null | undefined,
-): boolean {
-  return state === 'ERROR' || state === 'STALE' || state === 'RECOVERING';
-}
-
-export function isRealtimeStatusDisconnected(status: RealtimeStatus | null | undefined): boolean {
-  if (!status) return false;
-  return (
-    isRealtimeChannelDisconnected(status.market.state) ||
-    isRealtimeChannelDisconnected(status.private.state)
-  );
-}
-
-export interface DecisionConditionMappingEntry {
-  displayName: string;
-  role: PolicyConditionRole;
-  roleLabel: string;
-  tier: 1 | 2;
-  expression: string | null;
-  astPath: string;
-  scope: PolicyConditionScope;
-}
-
-export interface DecisionOutcomeRawEntry {
-  astPath: string;
-  outcome: PolicyConditionOutcome;
-  engineResult?: boolean | null;
-}
-
-export interface DecisionEvidenceRawEntry {
-  astPath: string;
-  evidence: PolicyConditionEvidence | null;
-}
-
-export interface DecisionPolicyRevisionSection {
-  reference: PolicyRevisionRef | null;
-  revision: PolicyRevision | null;
-}
-
-export interface DecisionIdentificationSection {
-  intent_id: string;
-  snapshot_digest: string | null;
-  saved_fact_digest?: string | null;
-  session_id?: string | null;
-  market?: string | null;
-  decision_time?: string | null;
-}
-
-export interface EvidenceDecisionData {
-  /** 1. 표시 이름 ↔ 조건 원문 대응표 */
-  conditionMappings: DecisionConditionMappingEntry[];
-  /** 2. 판정 원문 */
-  rawOutcomes: {
-    strategy_action: string;
-    constrained_action: string;
-    execution_state: string;
-    matched_rule_id: string | null;
-    condition_trace_capture: string;
-    conditions: DecisionOutcomeRawEntry[];
-  };
-  /** 3. 근거 원문 */
-  rawEvidences: {
-    conditions: DecisionEvidenceRawEntry[];
-    reasons: Array<{ stage: string; code: string; label_ko: string }>;
-  };
-  /** 4. 정책 리비전 */
-  policyRevision: DecisionPolicyRevisionSection;
-  /** 5. 판단 식별 (intent_id, snapshot_digest) */
-  identification: DecisionIdentificationSection;
-}
-
-export type DecisionEvidencePayload = EvidenceDecisionData;
-
-export interface EvidenceRecord {
-  kind: string;
-  title: string;
-  subtitle?: string;
-  immutableIds?: Array<{ label: string; value: string }>;
-  digests?: Array<{ label: string; value: string }>;
-  f08Status?: { status: string; detail?: string } | null;
-  costBreakdown?: Array<{ label: string; value: string; masked?: boolean }>;
-  decision?: EvidenceDecisionData;
-  rawJson: unknown;
-}
-
-export interface ThroughputBucket {
-  atUtc: string;
-  eventsPerMin: number;
-  disconnected: boolean;
-}
-
-/**
- * Derives up to 30 ordered throughput samples from backend `throughput_history`
- * across market & private feeds (merging events/min and disconnect flags by timestamp).
- * Returns null when backend history is not populated on the status payload.
- */
-export function deriveThroughputSeriesFromStatus(
-  status: RealtimeStatus | null | undefined,
-): ThroughputBucket[] | null {
-  if (!status) return null;
-  const marketHistory = status.market.throughput_history ?? [];
-  const privateHistory = status.private.throughput_history ?? [];
-  if (marketHistory.length === 0 && privateHistory.length === 0) {
-    return null;
-  }
-  const byTimestamp = new Map<string, ThroughputBucket>();
-  const addSamples = (samples: RealtimeThroughputSample[]) => {
-    for (const sample of samples) {
-      const existing = byTimestamp.get(sample.at_utc);
-      if (existing) {
-        existing.eventsPerMin += sample.events_per_min;
-        existing.disconnected = existing.disconnected || sample.disconnected;
-      } else {
-        byTimestamp.set(sample.at_utc, {
-          atUtc: sample.at_utc,
-          eventsPerMin: sample.events_per_min,
-          disconnected: sample.disconnected,
-        });
-      }
-    }
-  };
-  addSamples(marketHistory);
-  addSamples(privateHistory);
-  return Array.from(byTimestamp.values())
-    .sort((a, b) => a.atUtc.localeCompare(b.atUtc))
-    .slice(-30);
-}
-
-/**
- * Each feed's own throughput samples, newest 30, with that feed's own `disconnected` flag.
- * Nothing is summed or OR-ed across feeds. Returns null when neither feed reports a history.
- */
-export function deriveThroughputBucketsByFeed(
-  status: RealtimeStatus | null | undefined,
-): { market: ThroughputBucket[]; account: ThroughputBucket[] } | null {
-  if (!status) return null;
-  const toBuckets = (samples: RealtimeThroughputSample[] | undefined): ThroughputBucket[] =>
-    [...(samples ?? [])]
-      .sort((a, b) => a.at_utc.localeCompare(b.at_utc))
-      .slice(-30)
-      .map((sample) => ({
-        atUtc: sample.at_utc,
-        eventsPerMin: sample.events_per_min,
-        disconnected: sample.disconnected,
-      }));
-  const market = toBuckets(status.market.throughput_history);
-  const account = toBuckets(status.private.throughput_history);
-  return market.length === 0 && account.length === 0 ? null : { market, account };
-}
-
-export interface ToastNotice {
-  id: number;
-  tone: 'info' | 'ok' | 'warn' | 'err';
-  message: string;
-}
+export type { StreamHealth, WorkspaceId, ThroughputBucket };
+export type { EvidenceDecisionData, EvidenceRecord } from './workbench/evidence';
+export {
+  RAIL_MODE_STORAGE_KEY,
+  REALTIME_FALLBACK_POLL_MS,
+  WORKSPACE_META,
+  deriveThroughputBucketsByFeed,
+  deriveThroughputSeriesFromStatus,
+  isRealtimeChannelDisconnected,
+  isRealtimeStatusDisconnected,
+};
 
 export interface WorkbenchContextValue {
   // Transport & host
@@ -253,15 +104,6 @@ export interface WorkbenchContextValue {
 
 const WorkbenchContext = createContext<WorkbenchContextValue | null>(null);
 
-export const WORKSPACE_META: Record<WorkspaceId, { label: string; authorityLabel: string }> = {
-  strategy: { label: '전략 · 백테스트', authorityLabel: 'AI 리서치 관제' },
-  paper: { label: '모의투자', authorityLabel: '실시간 WS · REST 복구' },
-  live: { label: '실투자', authorityLabel: 'UPBIT 실계좌 LIVE' },
-  system: { label: '서버 · 시스템', authorityLabel: 'MCP · 연결 · 저장소' },
-};
-
-export const RAIL_MODE_STORAGE_KEY = 'sky-backcraft.railMode';
-export const REALTIME_FALLBACK_POLL_MS = 10_000;
 const STARTING_BOOTSTRAP_POLL_MS = 500;
 // Allow the host's 60 s readiness watchdog to report a terminal result.
 const STARTING_BOOTSTRAP_LIMIT = 130;
@@ -271,24 +113,6 @@ function runtimeIsReady(status: RuntimeStatusDto): boolean {
   return status.state === 'running' || status.state === 'READY';
 }
 
-function readStoredRailMode(): RailMode | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = window.localStorage.getItem(RAIL_MODE_STORAGE_KEY);
-    return raw === 'expanded' || raw === 'collapsed' ? raw : null;
-  } catch {
-    return null;
-  }
-}
-
-function writeStoredRailMode(mode: RailMode): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(RAIL_MODE_STORAGE_KEY, mode);
-  } catch {
-    // Ignore storage quota / security errors
-  }
-}
 
 export interface WorkbenchProviderProps {
   children: React.ReactNode;
@@ -355,11 +179,11 @@ export function WorkbenchProvider({
   const [focusedPolicyId, setFocusedPolicyId] = useState<string | null>(null);
   const [focusedSessionId, setFocusedSessionId] = useState<string | null>(null);
 
-  const [toasts, setToasts] = useState<ToastNotice[]>([]);
-  const toastIdRef = useRef(1);
+  const { toasts, pushToast, dismissToast } = useToasts();
+  const lastRealtimeStatusRef = useRef<RealtimeStatus | null>(initialRealtimeStatus);
 
-  // 4-guard bootstrap lifecycle refs:
-  // 1) single-flight promise, 2) monotonic sequence counter, 3) credential value equality, 4) 1 retry per expired token
+  // Bootstrap lifecycle refs: 1) single-flight promise, 2) monotonic sequence counter, 3) credential value
+  // equality. Guard 4 (one retry per expired token) lives in useRealtimeSubscription.
   const inFlightBootstrapRef = useRef<Promise<void> | null>(null);
   const bootstrapSeqRef = useRef<number>(0);
   const runtimeRevisionRef = useRef(0);
@@ -371,28 +195,9 @@ export function WorkbenchProvider({
         }
       : null,
   );
-  const retriedExpiredTokensRef = useRef<Set<string>>(new Set());
-
-  const pushToast = useCallback((message: string, tone: ToastNotice['tone'] = 'info') => {
-    const id = toastIdRef.current++;
-    setToasts((prev) => [...prev.slice(-4), { id, tone, message }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((item) => item.id !== id));
-    }, 5000);
-  }, []);
-
-  const dismissToast = useCallback((id: number) => {
-    setToasts((prev) => prev.filter((item) => item.id !== id));
-  }, []);
 
   const toggleTheme = useCallback(() => {
-    setTheme((prev) => {
-      const next = prev === 'dark' ? 'light' : 'dark';
-      if (typeof document !== 'undefined') {
-        document.documentElement.setAttribute('data-theme', next);
-      }
-      return next;
-    });
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }, []);
 
   useEffect(() => {
@@ -421,10 +226,28 @@ export function WorkbenchProvider({
   }, []);
 
   const recordRealtimeObservation = useCallback((status: RealtimeStatus) => {
-    setRealtimeStatus(status);
+    const prevStatus = lastRealtimeStatusRef.current;
+    const sameObservation =
+      prevStatus !== null &&
+      prevStatus.observed_at_utc === status.observed_at_utc &&
+      prevStatus.market.state === status.market.state &&
+      prevStatus.private.state === status.private.state;
+    lastRealtimeStatusRef.current = status;
+
+    setRealtimeStatus((prev) =>
+      sameObservation && prev !== null && JSON.stringify(prev) === JSON.stringify(status)
+        ? prev
+        : status,
+    );
+
     const backendSeries = deriveThroughputSeriesFromStatus(status);
     if (backendSeries) {
-      setThroughputSeries(backendSeries);
+      setThroughputSeries((prev) =>
+        areThroughputBucketsEqual(prev, backendSeries) ? prev : backendSeries,
+      );
+      return;
+    }
+    if (sameObservation) {
       return;
     }
     const marketEvents60s = status.market.events_last_60s ?? 0;
@@ -446,6 +269,7 @@ export function WorkbenchProvider({
       // Removing the reads aborts their signals without replaying or dropping mutations.
       queryClient.removeQueries();
       activeCredentialsRef.current = null;
+      lastRealtimeStatusRef.current = null;
       setClient(null);
       setAuthExpired(false);
       setRealtimeStatus(null);
@@ -577,6 +401,7 @@ export function WorkbenchProvider({
     bootstrapSeqRef.current += 1;
     inFlightBootstrapRef.current = null;
     activeCredentialsRef.current = null;
+    lastRealtimeStatusRef.current = null;
     setClient(null);
     setAuthExpired(false);
     setLastStreamEventAtMs(null);
@@ -587,6 +412,7 @@ export function WorkbenchProvider({
     queryClient.clear();
     pushToast('Desktop 연결이 해제되었습니다.', 'info');
   }, [pushToast, queryClient]);
+
 
   useEffect(() => {
     return () => {
@@ -649,115 +475,20 @@ export function WorkbenchProvider({
     };
   }, [disableAutoBootstrap, initialClient, refreshBootstrap, retireDesktopClient]);
 
-  const realtimeEnabled = Boolean(client) && (!disableAutoBootstrap || Boolean(sseFetchFn));
-
-  // Authenticated SSE Realtime Subscription with 20s/35s watchdog & 1-per-token auth retry
-  useEffect(() => {
-    if (!client || !realtimeEnabled) {
-      return;
-    }
-    const baseUrl = normalizeBaseUrl(client.getBaseUrl());
-    const token = client.getToken().trim();
-    if (!baseUrl) return;
-
-    let cancelled = false;
-    const probeSingleStatus = async () => {
-      try {
-        const status = await client.realtimeStatus();
-        if (!cancelled) {
-          recordRealtimeObservation(status);
-        }
-      } catch {
-        // Keep last observed status if one-shot probe fails
-      }
-    };
-
-    const sse = new DesktopRealtimeSseClient({
-      baseUrl,
-      token,
-      fetchFn: sseFetchFn,
-      callbacks: {
-        onStatus: (status, eventType) => {
-          if (cancelled) return;
-          recordRealtimeObservation(status);
-          if (eventType === 'status') {
-            void queryClient.invalidateQueries({ queryKey: ['realtime-status'] });
-            void queryClient.invalidateQueries({ queryKey: ['automation-dashboard'] });
-            void queryClient.invalidateQueries({ queryKey: ['live-ops-bundle'] });
-            void queryClient.invalidateQueries({ queryKey: ['paper-sessions'] });
-          }
-        },
-        onActivity: (tsMs) => {
-          if (cancelled) return;
-          setLastStreamEventAtMs(tsMs);
-        },
-        onWatchdogTimeout: () => {
-          if (cancelled) return;
-          // > 35s idle abort -> single realtimeStatus() probe alongside RECONNECTING
-          void probeSingleStatus();
-        },
-        onPhaseChange: (phase, detail) => {
-          if (cancelled) return;
-          setSsePhase(phase);
-          setSseDetail(detail ?? null);
-          if (phase === 'OPEN') {
-            setAuthExpired(false);
-          }
-        },
-        onAuthExpired: () => {
-          if (cancelled) return;
-          setAuthExpired(true);
-          const tokenKey = `${baseUrl}::${token}`;
-          // Guard 4: Retry bootstrap at most ONCE per expired token
-          if (!retriedExpiredTokensRef.current.has(tokenKey)) {
-            retriedExpiredTokensRef.current.add(tokenKey);
-            void refreshBootstrap();
-          }
-          pushToast('실시간 스트림 인증이 만료되었습니다. 런타임 상태를 확인하세요.', 'err');
-        },
-      },
-    });
-    sse.start();
-    return () => {
-      cancelled = true;
-      sse.stop();
-    };
-  }, [
+  useRealtimeSubscription({
     client,
-    pushToast,
-    queryClient,
-    realtimeEnabled,
+    enabled: Boolean(client) && (!disableAutoBootstrap || Boolean(sseFetchFn)),
+    sseFetchFn,
+    ssePhase,
+    authExpired,
     recordRealtimeObservation,
     refreshBootstrap,
-    sseFetchFn,
-  ]);
-
-  // Fallback 10s realtimeStatus polling ONLY when stream is NOT OPEN and NOT AUTH_EXPIRED
-  useEffect(() => {
-    if (!client || !realtimeEnabled) {
-      return;
-    }
-    if (ssePhase === 'OPEN' || ssePhase === 'AUTH_EXPIRED' || authExpired) {
-      return;
-    }
-    let cancelled = false;
-    const sample = async () => {
-      try {
-        const status = await client.realtimeStatus();
-        if (cancelled) return;
-        recordRealtimeObservation(status);
-      } catch {
-        // Keep last observed status if transient fallback poll fails
-      }
-    };
-    const timer = window.setInterval(() => {
-      void sample();
-    }, REALTIME_FALLBACK_POLL_MS);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [authExpired, client, realtimeEnabled, recordRealtimeObservation, ssePhase]);
+    pushToast,
+    setLastStreamEventAtMs,
+    setSsePhase,
+    setSseDetail,
+    setAuthExpired,
+  });
 
   // Global keyboard shortcuts: ⌘K Command Palette, ⌘I Inspector Toggle, Escape closes modals
   useEffect(() => {
@@ -875,3 +606,4 @@ export function useWorkbench(): WorkbenchContextValue {
   }
   return ctx;
 }
+

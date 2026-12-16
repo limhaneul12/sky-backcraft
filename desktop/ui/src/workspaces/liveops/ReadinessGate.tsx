@@ -7,8 +7,8 @@ import { StatusGlyph } from '@/components/ui/StatusGlyph';
 /** Money cells put the used amount on the value line so digits are never clipped by the limit. */
 function cellLines(cell: GateCellModel): { value: string; detail: string } {
   const [used, limit] = cell.maskedSensitive ? cell.headline.split(' / ') : [cell.headline];
-  return limit
-    ? { value: used!, detail: `한도 ${limit} · ${cell.detail}` }
+  return used !== undefined && limit
+    ? { value: used, detail: `한도 ${limit} · ${cell.detail}` }
     : { value: cell.headline, detail: cell.detail };
 }
 

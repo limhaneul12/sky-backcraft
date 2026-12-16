@@ -29,10 +29,6 @@ export async function getDesktopBootstrap(): Promise<DesktopBootstrapDto> {
   return tauriInvoke<DesktopBootstrapDto>('get_desktop_bootstrap');
 }
 
-export async function getRuntimeStatus(): Promise<RuntimeStatusDto> {
-  return tauriInvoke<RuntimeStatusDto>('get_runtime_status');
-}
-
 export async function updateRuntimeConfig(config: AppConfigDto): Promise<RuntimeStatusDto> {
   return tauriInvoke<RuntimeStatusDto>('update_runtime_config', { config });
 }

@@ -2,17 +2,14 @@ import { describe, expect, it } from 'vitest';
 import {
   MASKED_PLACEHOLDER,
   UNAVAILABLE_PLACEHOLDER,
-  buildExactDecimalCsv,
   compareDecimalStrings,
   decimalSign,
-  exactDecimalCell,
   formatBytes,
   formatClock,
   formatKrw,
   formatKstDate,
   formatPercentFromRatio,
   formatQty,
-  formatSignedKrw,
   formatUtcDetail,
   parseDecimal,
   ratioPercent,
@@ -29,23 +26,21 @@ describe('strict decimal helpers', () => {
     expect(parseDecimal(Number.POSITIVE_INFINITY)).toBeNull();
 
     expect(formatKrw(null)).toBe(UNAVAILABLE_PLACEHOLDER);
-    expect(formatSignedKrw(undefined)).toBe(UNAVAILABLE_PLACEHOLDER);
+    expect(formatKrw(undefined, { signed: true, decimals: 2 })).toBe(UNAVAILABLE_PLACEHOLDER);
     expect(formatQty('')).toBe(UNAVAILABLE_PLACEHOLDER);
     expect(formatPercentFromRatio(null)).toBe(UNAVAILABLE_PLACEHOLDER);
     expect(decimalSign(null)).toBe('unknown');
-    expect(exactDecimalCell(null)).toBe('UNAVAILABLE');
   });
 
   it('preserves high-precision Decimal strings beyond JS MAX_SAFE_INTEGER', () => {
     const huge = '9007199254740993123.45';
     expect(formatKrw(huge, { decimals: 2 })).toBe('₩9,007,199,254,740,993,123.45');
-    expect(exactDecimalCell(huge)).toBe('9007199254740993123.45');
   });
 
   it('formats signed KRW, negative values, ratios, and privacy masking accurately', () => {
-    expect(formatSignedKrw('79150.5')).toBe('+₩79,150.50');
-    expect(formatSignedKrw('-12400.25')).toBe('−₩12,400.25');
-    expect(formatSignedKrw('0')).toBe('₩0.00');
+    expect(formatKrw('79150.5', { signed: true, decimals: 2 })).toBe('+₩79,150.50');
+    expect(formatKrw('-12400.25', { signed: true, decimals: 2 })).toBe('−₩12,400.25');
+    expect(formatKrw('0', { signed: true, decimals: 2 })).toBe('₩0.00');
     expect(formatKrw('10412500', { masked: true })).toBe(MASKED_PLACEHOLDER);
     // Missing values stay unavailable even when privacy mask is enabled
     expect(formatKrw(null, { masked: true })).toBe(UNAVAILABLE_PLACEHOLDER);
@@ -60,14 +55,6 @@ describe('strict decimal helpers', () => {
       compareDecimalStrings(a, b, 'desc'),
     );
     expect(sortedDesc).toEqual(['10.0000000002', '10.0000000001', '-5', null, undefined]);
-  });
-
-  it('builds RFC-4180 CSV preserving exact Decimal strings without display rounding', () => {
-    const csv = buildExactDecimalCsv(
-      ['run_id', 'pnl', 'missing'],
-      [['run-1', exactDecimalCell('1482190.428917'), null]],
-    );
-    expect(csv).toBe('run_id,pnl,missing\r\nrun-1,1482190.428917,UNAVAILABLE\r\n');
   });
 
   it('computes ratioPercent and byte formatting cleanly', () => {

@@ -64,6 +64,13 @@ export interface SharedLiveOpsQueryOptions {
   enabled?: boolean;
 }
 
+function requireDesktopClient(client: McpDesktopClient | null | undefined): McpDesktopClient {
+  if (!client) {
+    throw new Error('Desktop client unavailable');
+  }
+  return client;
+}
+
 export function sessionListQuery(
   client: McpDesktopClient | null | undefined,
   options?: SharedLiveOpsQueryOptions & { limit?: number },
@@ -76,7 +83,7 @@ export function sessionListQuery(
     total_count: number;
   }>({
     queryKey: sessionListQueryKey(client),
-    queryFn: ({ signal }) => client!.automationSessionList(0, limit, signal),
+    queryFn: ({ signal }) => requireDesktopClient(client).automationSessionList(0, limit, signal),
     enabled,
     staleTime: LIVEOPS_SHARED_STALE_TIME_MS,
     refetchInterval: enabled ? LIVEOPS_SHARED_REFETCH_INTERVAL_MS : false,
@@ -92,7 +99,7 @@ export function tradingControlStatusQuery(
   const enabled = Boolean(client) && (options?.enabled ?? true);
   return queryOptions<TradingControlStatus>({
     queryKey: tradingControlStatusQueryKey(client),
-    queryFn: ({ signal }) => client!.tradingControl({ action: 'status' }, signal),
+    queryFn: ({ signal }) => requireDesktopClient(client).tradingControl({ action: 'status' }, signal),
     enabled,
     staleTime: LIVEOPS_SHARED_STALE_TIME_MS,
     refetchInterval: enabled ? LIVEOPS_SHARED_REFETCH_INTERVAL_MS : false,
@@ -108,7 +115,7 @@ export function liveOrderControlStatusQuery(
   const enabled = Boolean(client) && (options?.enabled ?? true);
   return queryOptions<LiveOrderControlResponse>({
     queryKey: liveOrderControlStatusQueryKey(client),
-    queryFn: ({ signal }) => client!.liveOrderControl({ action: 'status' }, signal),
+    queryFn: ({ signal }) => requireDesktopClient(client).liveOrderControl({ action: 'status' }, signal),
     enabled,
     staleTime: LIVEOPS_SHARED_STALE_TIME_MS,
     refetchInterval: enabled ? LIVEOPS_SHARED_REFETCH_INTERVAL_MS : false,
@@ -125,7 +132,13 @@ export function policyRevisionQuery(
   const enabled = Boolean(client) && Boolean(reference) && (options?.enabled ?? true);
   return queryOptions<PolicyRevision>({
     queryKey: policyRevisionQueryKey(client, reference),
-    queryFn: ({ signal }) => client!.policyQueryGet(reference!, signal),
+    queryFn: ({ signal }) => {
+      const activeClient = requireDesktopClient(client);
+      if (!reference) {
+        throw new Error('Policy revision reference unavailable');
+      }
+      return activeClient.policyQueryGet(reference, signal);
+    },
     enabled,
     staleTime: POLICY_REVISION_STALE_TIME_MS,
     refetchOnWindowFocus: false,
@@ -161,7 +174,7 @@ export function liveOpsBundleQuery(
   return queryOptions<LiveOpsBundleResponse>({
     queryKey: liveOpsBundleQueryKey(client, params),
     queryFn: ({ signal }) =>
-      client!.fetchLiveOpsBundle(
+      requireDesktopClient(client).fetchLiveOpsBundle(
         {
           selected_session_id: params.selectedSessionId ?? null,
           kst_date: params.kstDate ?? null,
@@ -176,8 +189,3 @@ export function liveOpsBundleQuery(
     retry: false,
   });
 }
-
-export const sessionListQueryOptions = sessionListQuery;
-export const tradingControlStatusQueryOptions = tradingControlStatusQuery;
-export const liveOrderControlStatusQueryOptions = liveOrderControlStatusQuery;
-export const policyRevisionQueryOptions = policyRevisionQuery;

@@ -8,8 +8,10 @@ const INTERVAL_UNITS: Record<string, string> = { s: '초', m: '분', h: '시간'
 
 export function intervalLabel(interval: CandleInterval | string): string {
   const match = /^([smhdw])(\d+)$/.exec(interval);
-  const unit = match ? INTERVAL_UNITS[match[1]!] : undefined;
-  return match && unit ? `${match[2]}${unit}` : '주기 미상';
+  const unitKey = match?.[1];
+  const count = match?.[2];
+  const unit = unitKey ? INTERVAL_UNITS[unitKey] : undefined;
+  return count && unit ? `${count}${unit}` : '주기 미상';
 }
 
 /** Mode is told apart by words, weight and border style, never by color. */

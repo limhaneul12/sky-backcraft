@@ -2,19 +2,12 @@ import type {
   AutomationBaselineSource,
   AutomationBaselineVerificationState,
   AutomationDailyDebrief,
-  AutomationFreshness,
-  AutomationLossReferenceBasis,
   AutomationOrderState,
   AutomationSessionMode,
   AutomationSessionState,
   AutomationSide,
   EntryBlockCategory,
-  PolicyConditionEvidence,
-  PolicyConditionOutcome,
-  PolicyConditionReason,
   PolicyConditionRole,
-  PositionState,
-  RealtimeConnectionState,
   TradingControlState,
 } from '@/lib/contracts';
 
@@ -115,75 +108,6 @@ export function labelOfOrderSide(side: AutomationSide | string): string {
   }
 }
 
-export function labelOfPositionState(state: PositionState | string): string {
-  switch (state) {
-    case 'CASH':
-      return '현금';
-    case 'LONG':
-      return '보유';
-    default:
-      return '미상';
-  }
-}
-
-export function labelOfOutcomeStatus(status: PolicyConditionOutcome['status'] | string): string {
-  switch (status) {
-    case 'TRUE':
-      return '충족';
-    case 'FALSE':
-      return '미충족';
-    case 'NOT_EVALUATED':
-      return '평가 안 함';
-    case 'NOT_CAPTURED':
-      return '기록 없음';
-    case 'UNKNOWN':
-      return '확인 불가';
-    default:
-      return '확인 불가';
-  }
-}
-
-export function labelOfConditionReason(reason: PolicyConditionReason | string): string {
-  switch (reason) {
-    case 'AND_SHORT_CIRCUIT':
-    case 'OR_SHORT_CIRCUIT':
-      return '앞 조건에서 결정';
-    case 'IF_BRANCH_NOT_SELECTED':
-      return '선택되지 않은 분기';
-    case 'PRIOR_RULE_MATCHED':
-      return '선행 규칙 충족';
-    case 'RULE_NOT_MATCHED':
-      return '규칙 미일치';
-    case 'CROSS_HISTORY_UNAVAILABLE':
-      return '이전 교차 이력 부족';
-    case 'TRACE_NOT_CAPTURED':
-      return '조건 기록 미수집';
-    case 'RISK_LIMIT_BLOCKED':
-      return '위험 한도 차단';
-    default:
-      return `알 수 없는 사유 (${reason})`;
-  }
-}
-
-export function labelOfEvidenceKind(kind: PolicyConditionEvidence['kind'] | string): string {
-  switch (kind) {
-    case 'COMPARISON':
-      return '값 비교';
-    case 'CROSSING':
-      return '교차 비교';
-    case 'POSITION':
-      return '보유 상태 비교';
-    case 'COUNT_COMPARISON':
-      return '횟수 비교';
-    case 'WEIGHT_BAND':
-      return '비중 편차 비교';
-    case 'WEIGHT_COMPARISON':
-      return '비중 비교';
-    default:
-      return '조건 비교';
-  }
-}
-
 export function labelOfRole(role: PolicyConditionRole | string): string {
   switch (role) {
     case 'ENTRY':
@@ -201,8 +125,6 @@ export function labelOfRole(role: PolicyConditionRole | string): string {
       return '조건';
   }
 }
-
-export const labelOfConditionRole = labelOfRole;
 
 export function labelOfDecisionAction(action: string): string {
   switch (action) {
@@ -243,19 +165,6 @@ export function labelOfExecutionState(state: string): string {
       return '기록 없음';
     default:
       return '상태 미상';
-  }
-}
-
-export function labelOfConditionTraceCapture(capture: string | null | undefined): string {
-  switch (capture) {
-    case 'CAPTURED':
-      return '전체 기록됨';
-    case 'PARTIAL_CAPTURE':
-      return '일부 기록됨';
-    case 'NOT_CAPTURED':
-      return '기록 없음';
-    default:
-      return '확인 불가';
   }
 }
 
@@ -385,18 +294,6 @@ export function labelOfDebriefUnavailable(code: string): { label: string; known:
   return label ? { label, known: true } : { label: code, known: false };
 }
 
-export function labelOfLossBasis(basis: AutomationLossReferenceBasis | string | null | undefined): string {
-  switch (basis) {
-    case 'UTC_DAY_BASELINE':
-      return '일일 개시 기준선';
-    case 'LIVE_ACTIVATION_OBSERVED':
-      return '활성화 시점 기준';
-    case 'UNAVAILABLE':
-    default:
-      return '기준선 미확보';
-  }
-}
-
 export function labelOfBaselineSource(source: AutomationBaselineSource | string | null | undefined): string {
   switch (source) {
     case 'OPERATOR_ATTESTED':
@@ -454,42 +351,6 @@ export function labelOfRegimeStatus(status: string | null | undefined): string {
     case 'UNAVAILABLE':
     default:
       return '산출 불가';
-  }
-}
-
-export function labelOfFreshness(freshness: AutomationFreshness | string | null | undefined): string {
-  switch (freshness) {
-    case 'FRESH':
-      return '최신';
-    case 'DELAYED':
-      return '지연';
-    case 'STALE':
-      return '오래됨';
-    case 'UNAVAILABLE':
-    default:
-      return '확인 불가';
-  }
-}
-
-export function labelOfRealtimeState(state: RealtimeConnectionState | string | null | undefined): string {
-  switch (state) {
-    case 'READY':
-      return '연결됨';
-    case 'IDLE':
-      return '시세 대기 · 구독 없음';
-    case 'CONNECTING':
-      return '접속 중';
-    case 'RECOVERING':
-      return '복구 중';
-    case 'STALE':
-      return '수신 지연';
-    case 'STOPPED':
-      return '중지됨';
-    case 'ERROR':
-      return '연결 오류';
-    case 'UNAVAILABLE':
-    default:
-      return '확인 불가';
   }
 }
 
