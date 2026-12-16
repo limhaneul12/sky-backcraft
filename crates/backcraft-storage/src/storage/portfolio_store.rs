@@ -93,14 +93,19 @@ impl Store {
             };
         }
         insert_portfolio_run(&transaction, request, ledger, &prepared)?;
-        for fact in portfolio_fact_rows(ledger)? {
-            transaction
-                .execute(
+        let facts = portfolio_fact_rows(ledger)?;
+        if !facts.is_empty() {
+            let mut insert_fact = transaction
+                .prepare(
                     "INSERT INTO portfolio_facts(run_id,event_seq,kind,fact_json) \
                      VALUES (?1,?2,?3,?4)",
-                    params![ledger.run_id.as_str(), fact.0, fact.1, fact.2],
                 )
                 .map_err(sql_error)?;
+            for fact in facts {
+                insert_fact
+                    .execute(params![ledger.run_id.as_str(), fact.0, fact.1, fact.2])
+                    .map_err(sql_error)?;
+            }
         }
         insert_projection_meta(&transaction, request, ledger, &prepared)?;
         insert_projection_rows(
@@ -183,7 +188,10 @@ impl Store {
         &self,
         run_id: &RunId,
     ) -> Result<Option<PortfolioProjection<PortfolioResultSummary>>, LabError> {
-        self.projection_meta(run_id, "summary_json")
+        self.projection_meta(
+            run_id,
+            "SELECT summary_json FROM portfolio_projection_meta WHERE run_id=?1",
+        )
     }
 
     /// Bounded equity page in mark order.
@@ -240,7 +248,10 @@ impl Store {
         &self,
         run_id: &RunId,
     ) -> Result<Option<PortfolioProjection<PortfolioContributions>>, LabError> {
-        self.projection_meta(run_id, "contributions_json")
+        self.projection_meta(
+            run_id,
+            "SELECT contributions_json FROM portfolio_projection_meta WHERE run_id=?1",
+        )
     }
 
     /// Bounded causal regime timeline.
@@ -283,21 +294,23 @@ impl Store {
                 reason: unavailable,
             }));
         }
-        self.projection_meta(run_id, "regime_summary_json")
+        self.projection_meta(
+            run_id,
+            "SELECT regime_summary_json FROM portfolio_projection_meta WHERE run_id=?1",
+        )
     }
 
     fn projection_meta<T: DeserializeOwned>(
         &self,
         run_id: &RunId,
-        column: &'static str,
+        sql: &'static str,
     ) -> Result<Option<PortfolioProjection<T>>, LabError> {
         if !self.portfolio_run_exists(run_id)? {
             return Ok(None);
         }
-        let sql = format!("SELECT {column} FROM portfolio_projection_meta WHERE run_id=?1");
         let json = self
             .connection
-            .query_row(&sql, [run_id.as_str()], |row| row.get::<_, String>(0))
+            .query_row(sql, [run_id.as_str()], |row| row.get::<_, String>(0))
             .optional()
             .map_err(sql_error)?;
         Ok(Some(match json {
@@ -699,20 +712,24 @@ fn insert_projection_rows<T: serde::Serialize>(
     kind: &'static str,
     rows: &[T],
 ) -> Result<(), LabError> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut insert_row = transaction
+        .prepare(
+            "INSERT INTO portfolio_projection_rows(run_id,kind,ordinal,row_json) \
+             VALUES (?1,?2,?3,?4)",
+        )
+        .map_err(sql_error)?;
     for (ordinal, row) in rows.iter().enumerate() {
-        transaction
-            .execute(
-                "INSERT INTO portfolio_projection_rows(run_id,kind,ordinal,row_json) \
-                 VALUES (?1,?2,?3,?4)",
-                params![
-                    run_id.as_str(),
-                    kind,
-                    i64::try_from(ordinal).map_err(|_| {
-                        LabError::ResourceLimit("projection ordinal overflow".into())
-                    })?,
-                    serde_json::to_string(row).map_err(json_error)?,
-                ],
-            )
+        insert_row
+            .execute(params![
+                run_id.as_str(),
+                kind,
+                i64::try_from(ordinal)
+                    .map_err(|_| LabError::ResourceLimit("projection ordinal overflow".into()))?,
+                serde_json::to_string(row).map_err(json_error)?,
+            ])
             .map_err(sql_error)?;
     }
     Ok(())
@@ -722,7 +739,14 @@ fn insert_projection_rows<T: serde::Serialize>(
 fn portfolio_fact_rows(
     ledger: &PortfolioLedger,
 ) -> Result<Vec<(i64, &'static str, String)>, LabError> {
-    let mut rows = Vec::new();
+    let mut rows = Vec::with_capacity(
+        ledger
+            .intents
+            .len()
+            .saturating_add(ledger.fills.len())
+            .saturating_add(ledger.rejections.len())
+            .saturating_add(ledger.marks.len()),
+    );
     for intent in &ledger.intents {
         rows.push((
             i64::try_from(intent.event_seq)

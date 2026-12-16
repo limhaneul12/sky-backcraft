@@ -7,11 +7,14 @@
     reason = "fixture builders fail loudly; built only for tests or the test-support feature"
 )]
 
-use super::{Decimal, NumericExpr, PositionView, RulesProgram, UtcTimestamp, Weight};
+use crate::strategy::PositionView;
+use backcraft_contracts::policy::{NumericExpr, RulesProgram};
 use backcraft_contracts::{
     AssetQuantity, ContentHash, FrozenPolicyRevision, MarketId, PolicyDefinition, PolicyId,
-    PolicyOrigin, PolicyProgram, PolicyRevisionId, PolicyRevisionRef, StrategyKind,
+    PolicyOrigin, PolicyProgram, PolicyRevisionId, PolicyRevisionRef, StrategyKind, UtcTimestamp,
+    Weight,
 };
+use rust_decimal::Decimal;
 
 pub fn constant(value: f64) -> NumericExpr {
     NumericExpr::Constant { value }

@@ -509,7 +509,7 @@ impl Store {
         page_by_extra(items, limit, total, |item| item.revision_number)
     }
 
-    pub(super) fn reference_for(
+    fn reference_for(
         &self,
         policy_id: &PolicyId,
         revision_id: &PolicyRevisionId,
@@ -524,6 +524,46 @@ impl Store {
             revision_id: revision_id.clone(),
             definition_digest: ContentHash::try_from(digest)?,
         })
+    }
+
+    /// Load the head immutable policy revision for one policy ID in a single Store call.
+    ///
+    /// # Errors
+    /// Reports digest/validation corruption or SQLite failure.
+    pub fn load_head_policy_revision(
+        &self,
+        policy_id: &PolicyId,
+    ) -> Result<Option<PolicyRevision>, LabError> {
+        let head_id: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT head_revision_id FROM policies WHERE policy_id=?1",
+                [policy_id.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql_error)?;
+        let Some(head_id) = head_id else {
+            return Ok(None);
+        };
+        let revision_id = PolicyRevisionId::new(head_id)?;
+        let reference = self.reference_for(policy_id, &revision_id)?;
+        self.load_policy_revision(&reference)
+    }
+
+    /// Look up the human display name of one policy by ID.
+    ///
+    /// # Errors
+    /// Reports SQLite failure.
+    pub fn load_policy_name(&self, policy_id: &PolicyId) -> Result<Option<String>, LabError> {
+        self.connection
+            .query_row(
+                "SELECT name FROM policies WHERE policy_id=?1",
+                [policy_id.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql_error)
     }
 }
 

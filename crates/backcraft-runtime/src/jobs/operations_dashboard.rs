@@ -19,11 +19,16 @@ use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
 use serde_json::Value;
 
 impl JobService {
-    pub(super) async fn automation_operational_dashboard(
+    /// Project the bounded operational dashboard for an automation session without
+    /// intermediate `serde_json::Value` serialization.
+    ///
+    /// # Errors
+    /// Rejects future `KST` debrief dates and propagates bounded review/storage failures.
+    pub async fn automation_operational_dashboard_typed(
         &self,
         session_id: AutomationSessionId,
         kst_date: Option<String>,
-    ) -> Result<Value, LabError> {
+    ) -> Result<AutomationOperationalDashboard, LabError> {
         let policy = self.live_execution_policy();
         let observed_at = UtcTimestamp::now();
         let kst_date = kst_date.map_or_else(|| metrics::utc_to_kst_date_string(observed_at), Ok)?;
@@ -67,34 +72,43 @@ impl JobService {
         let account = venue.is_live().then(|| venue.account_identity());
         let feed = self.inner.public_market_feed.clone();
         let service = self.clone();
+        self.bounded_saved_review(
+            "automation_operational_dashboard",
+            move |store| load_dashboard_inputs(store, &session_id, observed_at, policy, period),
+            move |mut input| {
+                let session = &input.session;
+                if session.mode == crate::contracts::AutomationSessionMode::Live {
+                    let cached =
+                        service.live_market_rules_state(&session.account_identity, &session.market);
+                    input.rules = resolve_market_rules(cached, input.rules);
+                }
+                let controls = Controls {
+                    admission,
+                    live_send_enabled,
+                    private_ready: account.as_ref() == Some(&session.account_identity)
+                        && realtime.private.state == RealtimeConnectionState::Ready
+                        && realtime.private.ready_for_decisions,
+                    market_ready: feed.is_some_and(|feed| {
+                        feed.is_ready(&session.market, session.decision_interval)
+                            && input
+                                .sources
+                                .iter()
+                                .all(|(market, interval, _)| feed.is_ready(market, *interval))
+                    }),
+                };
+                project_dashboard(input, observed_at, realtime, &controls)
+            },
+        )
+        .await
+    }
+
+    pub(super) async fn automation_operational_dashboard(
+        &self,
+        session_id: AutomationSessionId,
+        kst_date: Option<String>,
+    ) -> Result<Value, LabError> {
         let dashboard = self
-            .bounded_saved_review(
-                "automation_operational_dashboard",
-                move |store| load_dashboard_inputs(store, &session_id, observed_at, policy, period),
-                move |mut input| {
-                    let session = &input.session;
-                    if session.mode == crate::contracts::AutomationSessionMode::Live {
-                        let cached = service
-                            .live_market_rules_state(&session.account_identity, &session.market);
-                        input.rules = resolve_market_rules(cached, input.rules);
-                    }
-                    let controls = Controls {
-                        admission,
-                        live_send_enabled,
-                        private_ready: account.as_ref() == Some(&session.account_identity)
-                            && realtime.private.state == RealtimeConnectionState::Ready
-                            && realtime.private.ready_for_decisions,
-                        market_ready: feed.is_some_and(|feed| {
-                            feed.is_ready(&session.market, session.decision_interval)
-                                && input
-                                    .sources
-                                    .iter()
-                                    .all(|(market, interval, _)| feed.is_ready(market, *interval))
-                        }),
-                    };
-                    project_dashboard(input, observed_at, realtime, &controls)
-                },
-            )
+            .automation_operational_dashboard_typed(session_id, kst_date)
             .await?;
         Ok(serde_json::to_value(dashboard)?)
     }

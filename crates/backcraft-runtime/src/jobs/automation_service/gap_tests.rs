@@ -1,8 +1,9 @@
 //! Provider-confirmed absent bars and full-weight cash sizing in automation.
 
-use super::{
-    AutomationAccountPosition, AutomationCheckpoint, advance_position_checkpoint,
-    apply_protection_breach, fit_buy_to_unreserved_cash, plan_order,
+use super::admission::{PlannedOrder, fit_buy_to_unreserved_cash, plan_order};
+use super::decision::{
+    advance_position_checkpoint, apply_protection_breach, backlog_page_misses_cursor,
+    catch_up_fetch,
 };
 use crate::contracts::{
     AssetQuantity, AutomationOrderKind, AutomationSide, CandleInterval, CandleObservation,
@@ -15,6 +16,7 @@ use crate::contracts::{
 use backcraft_engine::automation::protection::{
     compute_position_protection, evaluate_protection_breached,
 };
+use backcraft_engine::automation::{AutomationAccountPosition, AutomationCheckpoint};
 use rust_decimal::Decimal;
 
 fn time(value: &str) -> UtcTimestamp {
@@ -234,30 +236,18 @@ fn only_a_clamped_backlog_names_the_feed_page_for_an_unexplained_gap() -> Result
     let cursor = time("2026-01-01T00:10:00Z");
     // Three minutes due; the provider page lacks 00:10 and also holds 00:13,
     // which closed between the clock read and the fetch. A short-backlog gap.
-    let fetch = super::catch_up_fetch(cursor, CandleInterval::M1, time("2026-01-01T00:13:59Z"))?;
+    let fetch = catch_up_fetch(cursor, CandleInterval::M1, time("2026-01-01T00:13:59Z"))?;
     assert_eq!(fetch.count, 3);
     let short = m1_page_after(cursor, 1, 3);
-    assert!(!super::backlog_page_misses_cursor(
-        Some(cursor),
-        fetch,
-        &short
-    ));
+    assert!(!backlog_page_misses_cursor(Some(cursor), fetch, &short));
     // 205 minutes due: the page is clamped and cannot reach the cursor.
-    let fetch = super::catch_up_fetch(cursor, CandleInterval::M1, time("2026-01-01T03:35:00Z"))?;
+    let fetch = catch_up_fetch(cursor, CandleInterval::M1, time("2026-01-01T03:35:00Z"))?;
     assert_eq!(fetch.count, 199);
     let clamped = m1_page_after(cursor, 6, 199);
-    assert!(super::backlog_page_misses_cursor(
-        Some(cursor),
-        fetch,
-        &clamped
-    ));
+    assert!(backlog_page_misses_cursor(Some(cursor), fetch, &clamped));
     // A clamped page that still reaches the cursor is not the backlog.
     let reaching = m1_page_after(cursor, -1, 199);
-    assert!(!super::backlog_page_misses_cursor(
-        Some(cursor),
-        fetch,
-        &reaching
-    ));
+    assert!(!backlog_page_misses_cursor(Some(cursor), fetch, &reaching));
     Ok(())
 }
 
@@ -275,7 +265,7 @@ fn cash_account(krw: i64) -> AutomationAccountPosition {
     }
 }
 
-fn budget_of(plan: &super::PlannedOrder) -> Decimal {
+fn budget_of(plan: &PlannedOrder) -> Decimal {
     match &plan.order {
         AutomationOrderKind::MarketBuy { budget } => budget.get(),
         other => panic!("expected a market buy, got {other:?}"),
@@ -333,7 +323,7 @@ fn buys_that_already_fit_and_sells_are_unchanged() -> Result<(), LabError> {
     let empty = cash_account(0);
     let mut buy = plan_order(Weight::new(Decimal::ONE)?, &long, price(100_000_000))?;
     assert!(buy.is_none());
-    buy = Some(super::PlannedOrder {
+    buy = Some(PlannedOrder {
         side: AutomationSide::Bid,
         order: AutomationOrderKind::MarketBuy {
             budget: QuoteAmount::new(Decimal::from(5_000))?,

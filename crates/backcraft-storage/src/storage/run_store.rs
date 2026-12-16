@@ -117,13 +117,28 @@ impl Store {
             "INSERT INTO runs(id,job_id,attempt_id,plan_id,state,created_at_ms,last_committed_event_seq,manifest_json) VALUES (?1,?2,?3,?4,?5,?6,0,?7)",
             params![header.manifest.run_id.as_str(), header.manifest.job_id.as_str(), header.manifest.attempt_id.as_str(), header.plan_id.as_str(), enum_text(&JobStatus::Running)?, timestamp_ms(header.manifest.created_at), header_json],
         ).map_err(sql_error)?;
-        for admission in &plan.resolved.admissions {
-            let strategy = strategy_binding(&plan.resolved, admission)?;
-            let policy = strategy.policy_ref();
-            transaction.execute(
-                "INSERT INTO run_models(run_id,model_id,market,strategy_kind,strategy_json,policy_id,policy_revision_id,policy_definition_digest) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-                params![header.manifest.run_id.as_str(), admission.model_id.as_str(), admission.market.code(), enum_text(&admission.strategy)?, serde_json::to_string(&strategy).map_err(json_error)?, policy.map(|reference| reference.policy_id.as_str()), policy.map(|reference| reference.revision_id.as_str()), policy.map(|reference| reference.definition_digest.as_str())],
-            ).map_err(sql_error)?;
+        if !plan.resolved.admissions.is_empty() {
+            let mut insert_model = transaction
+                .prepare(
+                    "INSERT INTO run_models(run_id,model_id,market,strategy_kind,strategy_json,policy_id,policy_revision_id,policy_definition_digest) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                )
+                .map_err(sql_error)?;
+            for admission in &plan.resolved.admissions {
+                let strategy = strategy_binding(&plan.resolved, admission)?;
+                let policy = strategy.policy_ref();
+                insert_model
+                    .execute(params![
+                        header.manifest.run_id.as_str(),
+                        admission.model_id.as_str(),
+                        admission.market.code(),
+                        enum_text(&admission.strategy)?,
+                        serde_json::to_string(&strategy).map_err(json_error)?,
+                        policy.map(|reference| reference.policy_id.as_str()),
+                        policy.map(|reference| reference.revision_id.as_str()),
+                        policy.map(|reference| reference.definition_digest.as_str())
+                    ])
+                    .map_err(sql_error)?;
+            }
         }
         transaction.commit().map_err(sql_error)?;
         Ok(header.manifest.run_id.clone())
@@ -173,11 +188,24 @@ impl Store {
             .ok_or_else(|| LabError::Internal("validated batch empty".into()))?
             .seq;
         let transaction = self.connection.transaction().map_err(sql_error)?;
-        for event in &events {
-            transaction.execute(
-                "INSERT INTO run_events(run_id,event_seq,model_id,event_kind,accounting_event_time_ms,record_id) VALUES (?1,?2,?3,?4,?5,?6)",
-                params![run_id.as_str(), u64_to_i64(event.seq)?, model_id.as_str(), event.kind, timestamp_ms(event.at), event.record_id],
-            ).map_err(sql_error)?;
+        {
+            let mut insert_event = transaction
+                .prepare(
+                    "INSERT INTO run_events(run_id,event_seq,model_id,event_kind,accounting_event_time_ms,record_id) VALUES (?1,?2,?3,?4,?5,?6)",
+                )
+                .map_err(sql_error)?;
+            for event in &events {
+                insert_event
+                    .execute(params![
+                        run_id.as_str(),
+                        u64_to_i64(event.seq)?,
+                        model_id.as_str(),
+                        event.kind,
+                        timestamp_ms(event.at),
+                        event.record_id
+                    ])
+                    .map_err(sql_error)?;
+            }
         }
         insert_signals(&transaction, run_id, model_id, &batch.signals)?;
         insert_order_events(&transaction, run_id, model_id, &batch.order_events)?;
@@ -246,11 +274,25 @@ impl Store {
         }
         validate_final_projections(ledger)?;
         let transaction = self.connection.transaction().map_err(sql_error)?;
-        for order in &ledger.orders {
-            transaction.execute(
-                "INSERT INTO orders(run_id,model_id,order_id,final_status,event_seq,accounting_event_time_ms,record_json) VALUES (?1,?2,?3,?4,?5,?6,?7)",
-                params![run_id.as_str(), ledger.model_id.as_str(), order.order_id.as_str(), enum_text(&order.status)?, u64_to_i64(order.context.event_seq)?, timestamp_ms(order.context.accounting_event_time), serde_json::to_string(order).map_err(json_error)?],
-            ).map_err(sql_error)?;
+        if !ledger.orders.is_empty() {
+            let mut insert_order = transaction
+                .prepare(
+                    "INSERT INTO orders(run_id,model_id,order_id,final_status,event_seq,accounting_event_time_ms,record_json) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                )
+                .map_err(sql_error)?;
+            for order in &ledger.orders {
+                insert_order
+                    .execute(params![
+                        run_id.as_str(),
+                        ledger.model_id.as_str(),
+                        order.order_id.as_str(),
+                        enum_text(&order.status)?,
+                        u64_to_i64(order.context.event_seq)?,
+                        timestamp_ms(order.context.accounting_event_time),
+                        serde_json::to_string(order).map_err(json_error)?
+                    ])
+                    .map_err(sql_error)?;
+            }
         }
         insert_episodes(&transaction, run_id, ledger)?;
         let fact_digest = backcraft_contracts::ContentHash::of_value(&(
@@ -577,11 +619,22 @@ pub(super) fn insert_run_comparisons(
     transaction: &Transaction<'_>,
     comparisons: &[RunModelComparison],
 ) -> Result<(), LabError> {
-    for comparison in comparisons {
-        transaction.execute(
+    if comparisons.is_empty() {
+        return Ok(());
+    }
+    let mut insert_comparison = transaction
+        .prepare(
             "INSERT INTO run_model_comparisons(run_id,model_id,comparison_json) VALUES (?1,?2,?3)",
-            params![comparison.run_id.as_str(), comparison.model_id.as_str(), serde_json::to_string(comparison).map_err(json_error)?],
-        ).map_err(sql_error)?;
+        )
+        .map_err(sql_error)?;
+    for comparison in comparisons {
+        insert_comparison
+            .execute(params![
+                comparison.run_id.as_str(),
+                comparison.model_id.as_str(),
+                serde_json::to_string(comparison).map_err(json_error)?
+            ])
+            .map_err(sql_error)?;
     }
     Ok(())
 }
@@ -641,7 +694,14 @@ struct BatchEvent {
 }
 
 fn batch_events(batch: &ModelFactBatch) -> Result<Vec<BatchEvent>, LabError> {
-    let mut events = Vec::new();
+    let mut events = Vec::with_capacity(
+        batch
+            .signals
+            .len()
+            .saturating_add(batch.order_events.len())
+            .saturating_add(batch.fills.len())
+            .saturating_add(batch.account_marks.len()),
+    );
     events.extend(batch.signals.iter().map(|record| BatchEvent {
         seq: record.context.event_seq,
         at: record.context.accounting_event_time,
@@ -751,16 +811,43 @@ fn insert_signals(
     model_id: &ModelId,
     records: &[SignalRecord],
 ) -> Result<(), LabError> {
-    for record in records {
-        transaction.execute(
+    if records.is_empty() {
+        return Ok(());
+    }
+    let mut insert_signal = transaction
+        .prepare(
             "INSERT INTO signals(signal_id,run_id,model_id,event_seq,market,signal_time_ms,decision_available_at_ms,valid_until_ms,record_json) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-            params![record.signal_id.as_str(), run_id.as_str(), model_id.as_str(), u64_to_i64(record.context.event_seq)?, record.context.market.code(), timestamp_ms(record.signal_time), timestamp_ms(record.decision_available_at), timestamp_ms(record.valid_until), serde_json::to_string(record).map_err(json_error)?],
-        ).map_err(sql_error)?;
+        )
+        .map_err(sql_error)?;
+    let mut insert_source_bar = transaction
+        .prepare(
+            "INSERT INTO signal_source_bars(run_id,model_id,signal_id,observation_id,position) VALUES (?1,?2,?3,?4,?5)",
+        )
+        .map_err(sql_error)?;
+    for record in records {
+        insert_signal
+            .execute(params![
+                record.signal_id.as_str(),
+                run_id.as_str(),
+                model_id.as_str(),
+                u64_to_i64(record.context.event_seq)?,
+                record.context.market.code(),
+                timestamp_ms(record.signal_time),
+                timestamp_ms(record.decision_available_at),
+                timestamp_ms(record.valid_until),
+                serde_json::to_string(record).map_err(json_error)?
+            ])
+            .map_err(sql_error)?;
         for (position, source) in record.source_bar_ids.iter().enumerate() {
-            transaction.execute(
-                "INSERT INTO signal_source_bars(run_id,model_id,signal_id,observation_id,position) VALUES (?1,?2,?3,?4,?5)",
-                params![run_id.as_str(), model_id.as_str(), record.signal_id.as_str(), source.as_str(), usize_to_i64(position)?],
-            ).map_err(sql_error)?;
+            insert_source_bar
+                .execute(params![
+                    run_id.as_str(),
+                    model_id.as_str(),
+                    record.signal_id.as_str(),
+                    source.as_str(),
+                    usize_to_i64(position)?
+                ])
+                .map_err(sql_error)?;
         }
     }
     Ok(())
@@ -772,25 +859,55 @@ fn insert_order_events(
     model_id: &ModelId,
     records: &[OrderRecord],
 ) -> Result<(), LabError> {
-    for record in records {
-        transaction.execute(
+    if records.is_empty() {
+        return Ok(());
+    }
+    let mut insert_identity = transaction
+        .prepare(
             "INSERT OR IGNORE INTO order_identities(run_id,model_id,order_id,parent_signal_id) VALUES (?1,?2,?3,?4)",
-            params![run_id.as_str(), model_id.as_str(), record.order_id.as_str(), record.parent_signal_id.as_str()],
-        ).map_err(sql_error)?;
-        let identity: (String, String) = transaction.query_row(
+        )
+        .map_err(sql_error)?;
+    let mut select_identity = transaction
+        .prepare(
             "SELECT model_id,parent_signal_id FROM order_identities WHERE run_id=?1 AND model_id=?2 AND order_id=?3",
-            params![run_id.as_str(), model_id.as_str(), record.order_id.as_str()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ).map_err(sql_error)?;
-        if identity != (model_id.to_string(), record.parent_signal_id.to_string()) {
+        )
+        .map_err(sql_error)?;
+    let mut insert_order_event = transaction
+        .prepare(
+            "INSERT INTO order_events(run_id,model_id,event_seq,order_id,status,effective_at_ms,record_json) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+        )
+        .map_err(sql_error)?;
+    for record in records {
+        insert_identity
+            .execute(params![
+                run_id.as_str(),
+                model_id.as_str(),
+                record.order_id.as_str(),
+                record.parent_signal_id.as_str()
+            ])
+            .map_err(sql_error)?;
+        let identity: (String, String) = select_identity
+            .query_row(
+                params![run_id.as_str(), model_id.as_str(), record.order_id.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(sql_error)?;
+        if identity.0 != model_id.as_str() || identity.1 != record.parent_signal_id.as_str() {
             return Err(LabError::Conflict(
                 "order identity changed across lifecycle events".into(),
             ));
         }
-        transaction.execute(
-            "INSERT INTO order_events(run_id,model_id,event_seq,order_id,status,effective_at_ms,record_json) VALUES (?1,?2,?3,?4,?5,?6,?7)",
-            params![run_id.as_str(), model_id.as_str(), u64_to_i64(record.context.event_seq)?, record.order_id.as_str(), enum_text(&record.status)?, timestamp_ms(record.effective_at), serde_json::to_string(record).map_err(json_error)?],
-        ).map_err(sql_error)?;
+        insert_order_event
+            .execute(params![
+                run_id.as_str(),
+                model_id.as_str(),
+                u64_to_i64(record.context.event_seq)?,
+                record.order_id.as_str(),
+                enum_text(&record.status)?,
+                timestamp_ms(record.effective_at),
+                serde_json::to_string(record).map_err(json_error)?
+            ])
+            .map_err(sql_error)?;
     }
     Ok(())
 }
@@ -801,37 +918,75 @@ fn insert_fills(
     model_id: &ModelId,
     records: &[FillRecord],
 ) -> Result<(), LabError> {
-    for record in records {
-        transaction.execute(
+    if records.is_empty() {
+        return Ok(());
+    }
+    let mut insert_episode_identity = transaction
+        .prepare(
             "INSERT OR IGNORE INTO episode_identities(run_id,model_id,episode_id) VALUES (?1,?2,?3)",
-            params![run_id.as_str(), model_id.as_str(), record.episode_id.as_str()],
-        ).map_err(sql_error)?;
-        let episode_model: String = transaction
+        )
+        .map_err(sql_error)?;
+    let mut select_episode_model = transaction
+        .prepare(
+            "SELECT model_id FROM episode_identities WHERE run_id=?1 AND model_id=?2 AND episode_id=?3",
+        )
+        .map_err(sql_error)?;
+    let mut select_source_close = transaction
+        .prepare("SELECT close_time_ms FROM candle_observations WHERE id=?1")
+        .map_err(sql_error)?;
+    let mut insert_fill = transaction
+        .prepare(
+            "INSERT INTO fills(fill_id,run_id,model_id,event_seq,order_id,episode_id,accounting_mark_seq,price_decimal,qty_decimal,notional_decimal,fee_decimal,source_bar_id,record_json,liquidity_source_bar_id,liquidity_source_close_time_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+        )
+        .map_err(sql_error)?;
+    for record in records {
+        insert_episode_identity
+            .execute(params![
+                run_id.as_str(),
+                model_id.as_str(),
+                record.episode_id.as_str()
+            ])
+            .map_err(sql_error)?;
+        let episode_model: String = select_episode_model
             .query_row(
-                "SELECT model_id FROM episode_identities WHERE run_id=?1 AND model_id=?2 AND episode_id=?3",
-                params![run_id.as_str(), model_id.as_str(), record.episode_id.as_str()],
+                params![
+                    run_id.as_str(),
+                    model_id.as_str(),
+                    record.episode_id.as_str()
+                ],
                 |row| row.get(0),
             )
             .map_err(sql_error)?;
         if episode_model != model_id.as_str() {
             return Err(LabError::Conflict("episode identity changed models".into()));
         }
-        let source_close: i64 = transaction
-            .query_row(
-                "SELECT close_time_ms FROM candle_observations WHERE id=?1",
-                [record.liquidity_source_bar_id.as_str()],
-                |row| row.get(0),
-            )
+        let source_close: i64 = select_source_close
+            .query_row([record.liquidity_source_bar_id.as_str()], |row| row.get(0))
             .map_err(sql_error)?;
         if source_close != timestamp_ms(record.liquidity_source_close_time) {
             return Err(LabError::Conflict(
                 "fill liquidity source close time disagrees with observation".into(),
             ));
         }
-        transaction.execute(
-            "INSERT INTO fills(fill_id,run_id,model_id,event_seq,order_id,episode_id,accounting_mark_seq,price_decimal,qty_decimal,notional_decimal,fee_decimal,source_bar_id,record_json,liquidity_source_bar_id,liquidity_source_close_time_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
-            params![record.fill_id.as_str(), run_id.as_str(), model_id.as_str(), u64_to_i64(record.context.event_seq)?, record.order_id.as_str(), record.episode_id.as_str(), u64_to_i64(record.accounting_mark_seq)?, canonical_decimal(record.price.get()), canonical_decimal(record.qty.get()), canonical_decimal(record.notional.get()), canonical_decimal(record.fee.get()), record.source_bar_id.as_str(), serde_json::to_string(record).map_err(json_error)?, record.liquidity_source_bar_id.as_str(), timestamp_ms(record.liquidity_source_close_time)],
-        ).map_err(sql_error)?;
+        insert_fill
+            .execute(params![
+                record.fill_id.as_str(),
+                run_id.as_str(),
+                model_id.as_str(),
+                u64_to_i64(record.context.event_seq)?,
+                record.order_id.as_str(),
+                record.episode_id.as_str(),
+                u64_to_i64(record.accounting_mark_seq)?,
+                canonical_decimal(record.price.get()),
+                canonical_decimal(record.qty.get()),
+                canonical_decimal(record.notional.get()),
+                canonical_decimal(record.fee.get()),
+                record.source_bar_id.as_str(),
+                serde_json::to_string(record).map_err(json_error)?,
+                record.liquidity_source_bar_id.as_str(),
+                timestamp_ms(record.liquidity_source_close_time)
+            ])
+            .map_err(sql_error)?;
     }
     Ok(())
 }
@@ -842,11 +997,32 @@ fn insert_marks(
     model_id: &ModelId,
     records: &[AccountMark],
 ) -> Result<(), LabError> {
-    for record in records {
-        transaction.execute(
+    if records.is_empty() {
+        return Ok(());
+    }
+    let mut insert_mark = transaction
+        .prepare(
             "INSERT INTO account_marks(run_id,model_id,event_seq,kind,cash_total_decimal,cash_free_decimal,cash_reserved_decimal,qty_decimal,price_basis_decimal,cumulative_fees_decimal,equity_decimal,source_bar_id,record_json) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
-            params![run_id.as_str(), model_id.as_str(), u64_to_i64(record.context.event_seq)?, enum_text(&record.kind)?, canonical_decimal(record.state.cash_total.get()), canonical_decimal(record.state.cash_free.get()), canonical_decimal(record.state.cash_reserved.get()), canonical_decimal(record.state.qty.get()), canonical_decimal(record.state.price_basis.get()), canonical_decimal(record.state.cumulative_fees.get()), canonical_decimal(record.equity.get()), record.source_bar_id.as_str(), serde_json::to_string(record).map_err(json_error)?],
-        ).map_err(sql_error)?;
+        )
+        .map_err(sql_error)?;
+    for record in records {
+        insert_mark
+            .execute(params![
+                run_id.as_str(),
+                model_id.as_str(),
+                u64_to_i64(record.context.event_seq)?,
+                enum_text(&record.kind)?,
+                canonical_decimal(record.state.cash_total.get()),
+                canonical_decimal(record.state.cash_free.get()),
+                canonical_decimal(record.state.cash_reserved.get()),
+                canonical_decimal(record.state.qty.get()),
+                canonical_decimal(record.state.price_basis.get()),
+                canonical_decimal(record.state.cumulative_fees.get()),
+                canonical_decimal(record.equity.get()),
+                record.source_bar_id.as_str(),
+                serde_json::to_string(record).map_err(json_error)?
+            ])
+            .map_err(sql_error)?;
     }
     Ok(())
 }
@@ -1121,29 +1297,74 @@ fn insert_episodes(
     run_id: &RunId,
     ledger: &ModelLedger,
 ) -> Result<(), LabError> {
+    if ledger.episodes.is_empty() {
+        return Ok(());
+    }
+    let mut insert_identity = transaction
+        .prepare(
+            "INSERT OR IGNORE INTO episode_identities(run_id,model_id,episode_id) VALUES (?1,?2,?3)",
+        )
+        .map_err(sql_error)?;
+    let mut insert_episode = transaction
+        .prepare(
+            "INSERT INTO episodes(run_id,model_id,episode_id,status,opened_at_ms,closed_at_ms,net_realized_decimal,fees_decimal,record_json) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        )
+        .map_err(sql_error)?;
+    let mut insert_episode_fill = transaction
+        .prepare(
+            "INSERT INTO episode_fills(run_id,model_id,episode_id,fill_id,position) VALUES (?1,?2,?3,?4,?5)",
+        )
+        .map_err(sql_error)?;
+    let mut insert_episode_order = transaction
+        .prepare(
+            "INSERT INTO episode_orders(run_id,model_id,episode_id,order_id,position) VALUES (?1,?2,?3,?4,?5)",
+        )
+        .map_err(sql_error)?;
     for episode in &ledger.episodes {
         if &episode.run_id != run_id || episode.model_id != ledger.model_id {
             return Err(LabError::Conflict("episode run/model mismatch".into()));
         }
-        transaction.execute(
-            "INSERT OR IGNORE INTO episode_identities(run_id,model_id,episode_id) VALUES (?1,?2,?3)",
-            params![run_id.as_str(), ledger.model_id.as_str(), episode.episode_id.as_str()],
-        ).map_err(sql_error)?;
-        transaction.execute(
-            "INSERT INTO episodes(run_id,model_id,episode_id,status,opened_at_ms,closed_at_ms,net_realized_decimal,fees_decimal,record_json) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-            params![run_id.as_str(), ledger.model_id.as_str(), episode.episode_id.as_str(), enum_text(&episode.status)?, timestamp_ms(episode.opened_at), episode.closed_at.map(timestamp_ms), canonical_decimal(episode.net_realized.get()), canonical_decimal(episode.fees.get()), serde_json::to_string(episode).map_err(json_error)?],
-        ).map_err(sql_error)?;
+        insert_identity
+            .execute(params![
+                run_id.as_str(),
+                ledger.model_id.as_str(),
+                episode.episode_id.as_str()
+            ])
+            .map_err(sql_error)?;
+        insert_episode
+            .execute(params![
+                run_id.as_str(),
+                ledger.model_id.as_str(),
+                episode.episode_id.as_str(),
+                enum_text(&episode.status)?,
+                timestamp_ms(episode.opened_at),
+                episode.closed_at.map(timestamp_ms),
+                canonical_decimal(episode.net_realized.get()),
+                canonical_decimal(episode.fees.get()),
+                serde_json::to_string(episode).map_err(json_error)?
+            ])
+            .map_err(sql_error)?;
         for (position, fill) in episode.fill_ids.iter().enumerate() {
-            transaction.execute(
-                "INSERT INTO episode_fills(run_id,model_id,episode_id,fill_id,position) VALUES (?1,?2,?3,?4,?5)",
-                params![run_id.as_str(), ledger.model_id.as_str(), episode.episode_id.as_str(), fill.as_str(), usize_to_i64(position)?],
-            ).map_err(sql_error)?;
+            insert_episode_fill
+                .execute(params![
+                    run_id.as_str(),
+                    ledger.model_id.as_str(),
+                    episode.episode_id.as_str(),
+                    fill.as_str(),
+                    usize_to_i64(position)?
+                ])
+                .map_err(sql_error)?;
         }
         for (position, order) in episode.order_ids.iter().enumerate() {
-            transaction.execute(
-                "INSERT INTO episode_orders(run_id,model_id,episode_id,order_id,position) VALUES (?1,?2,?3,?4,?5)",
-                params![run_id.as_str(), ledger.model_id.as_str(), episode.episode_id.as_str(), order.as_str(), usize_to_i64(position)?],
-            ).map_err(sql_error)?;
+            insert_episode_order
+                .execute(params![
+                    run_id.as_str(),
+                    ledger.model_id.as_str(),
+                    episode.episode_id.as_str(),
+                    order.as_str(),
+                    usize_to_i64(position)?
+                ])
+                .map_err(sql_error)?;
         }
     }
     Ok(())
@@ -1151,7 +1372,7 @@ fn insert_episodes(
 
 fn load_json_records<T: serde::de::DeserializeOwned>(
     connection: &rusqlite::Connection,
-    sql: &str,
+    sql: &'static str,
     run_id: &RunId,
     model_id: &ModelId,
 ) -> Result<Vec<T>, LabError> {
@@ -1519,11 +1740,16 @@ fn resolve_query_model(store: &Store, query: &ResultQuery) -> Result<ModelId, La
             .map(|()| selected)
             .ok_or_else(|| LabError::InvalidConfig("unknown result model".into()));
     }
-    let id = store.connection.query_row(
-        "SELECT model_id FROM run_models WHERE run_id=?1 AND status IS NOT NULL ORDER BY model_id LIMIT 1",
-        [query.run_id.as_str()],
-        |row| row.get::<_, String>(0),
-    ).optional().map_err(sql_error)?.ok_or_else(|| LabError::InvalidConfig("run has no terminal result model".into()))?;
+    let id = store
+        .connection
+        .query_row(
+            "SELECT model_id FROM run_models WHERE run_id=?1 AND status IS NOT NULL ORDER BY model_id LIMIT 1",
+            [query.run_id.as_str()],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(sql_error)?
+        .ok_or_else(|| LabError::InvalidConfig("run has no terminal result model".into()))?;
     ModelId::new(id)
 }
 
@@ -1573,14 +1799,14 @@ fn query_json_page<T: serde::de::DeserializeOwned>(
             )
             .map_err(sql_error)?
     };
-    let select_sql = format!(
-        "SELECT s.record_json FROM {source} WHERE s.run_id=?1 AND s.model_id=?2{filter} ORDER BY {order} LIMIT ?5 OFFSET ?6"
-    );
     let limit = i64::from(query.limit);
     let offset_sql = u64_to_i64(offset)?;
-    let mut statement = store.connection.prepare(&select_sql).map_err(sql_error)?;
     let mut records = Vec::new();
     if let Some(range) = query.range {
+        let select_sql = format!(
+            "SELECT s.record_json FROM {source} WHERE s.run_id=?1 AND s.model_id=?2{filter} ORDER BY {order} LIMIT ?5 OFFSET ?6"
+        );
+        let mut statement = store.connection.prepare(&select_sql).map_err(sql_error)?;
         let rows = statement
             .query_map(
                 params![
@@ -1598,11 +1824,9 @@ fn query_json_page<T: serde::de::DeserializeOwned>(
             records.push(serde_json::from_str(&row.map_err(sql_error)?).map_err(json_error)?);
         }
     } else {
-        // Numbered placeholders ?5/?6 require bound slots even without a time filter.
         let select_sql = format!(
             "SELECT s.record_json FROM {source} WHERE s.run_id=?1 AND s.model_id=?2 ORDER BY {order} LIMIT ?3 OFFSET ?4"
         );
-        drop(statement);
         let mut statement = store.connection.prepare(&select_sql).map_err(sql_error)?;
         let rows = statement
             .query_map(

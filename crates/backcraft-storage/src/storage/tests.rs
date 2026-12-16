@@ -1,3 +1,5 @@
+use super::collection::SlimCollectionPage;
+use super::raw_object::read_directories;
 use super::test_support::materialize_storage_fixture_inputs;
 use super::*;
 #[path = "legacy_benchmark_tests.rs"]
@@ -9,19 +11,25 @@ mod run_summary_warning;
 #[path = "stale_plan_verdict_tests.rs"]
 mod stale_plan_verdict;
 use backcraft_contracts::{
-    AdmissionStatus, AssetQuantity, AttemptState, BasisPoints, CandleInterval, CandleRecord,
-    CostPolicy, DatasetManifest, DatasetStatus, DeleteBlockerClass, DeleteEntryKind, DeletePreview,
-    DeleteResource, EvidenceUnavailablePolicy, ExecutionPolicy, ExperimentSpec, HardDeleteRequest,
-    JobOutput, JobPayload, JobProgress, JobStatus, JobSubmission, MarketRuleSnapshot,
-    ModelAdmission, ModelId, PitPolicy, PlanId, PlanRequest, PolicyDefinition, PolicyProgram,
-    PolicyRevision, PolicyWrite, PriceKrw, ProgressCountUnit, QualityIssue, QualityKind,
-    QualitySeverity, QuoteAmount, ReportClock, ResolvedPlan, RuleProvenance, RuleSnapshotId,
-    RunHeader, RunId, RunRequest, StrategyKind, StrategySpec, TerminalPolicy, TickBand, UtcRange,
+    AdmissionStatus, AssetQuantity, AttemptState, BasisPoints, CandleInterval, CandleObservation,
+    CandleRecord, CollectRequest, CollectionPage, ContentHash, CostPolicy, DatasetId,
+    DatasetManifest, DatasetSnapshot, DatasetStatus, DeleteBlockerClass, DeleteEntryKind,
+    DeletePreview, DeleteResource, EvidenceUnavailablePolicy, ExecutionPolicy, ExperimentSpec,
+    HardDeleteRequest, JobOutput, JobPayload, JobProgress, JobStatus, JobSubmission, LabError,
+    MarketDataOrigin, MarketId, MarketRuleSnapshot, ModelAdmission, ModelId, PitPolicy, PlanId,
+    PlanRequest, PolicyDefinition, PolicyProgram, PolicyRevision, PolicyWrite, PriceKrw,
+    ProgressCountUnit, QualityIssue, QualityKind, QualitySeverity, QuoteAmount, RawObjectRef,
+    ReportClock, RequestId, ResolvedPlan, RuleProvenance, RuleSnapshotId, RunHeader, RunId,
+    RunRequest, StrategyKind, StrategySpec, TerminalPolicy, TickBand, UtcRange, UtcTimestamp,
     ValidationReport, ValidationStatus, Weight, builtin_policy_definitions,
     experiment_config_digest,
 };
+use rusqlite::params;
 use rust_decimal::Decimal;
+use std::fs;
+use std::path::PathBuf;
 use std::str::FromStr;
+use std::sync::atomic::Ordering;
 
 struct TempRoot(PathBuf);
 

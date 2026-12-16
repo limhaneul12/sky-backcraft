@@ -10,8 +10,8 @@
 //! carries `skip_cursor`, the cursor of the record after it, so a reader can
 //! continue past it.
 
-use super::{public_error_text, text_result};
 use crate::contracts::{LabError, ModelId};
+use crate::mcp::tool_result::{public_error_text, text_result};
 use rmcp::{
     ErrorData as McpError,
     model::{CallToolResult, ContentBlock},

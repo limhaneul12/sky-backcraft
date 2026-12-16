@@ -2,7 +2,7 @@
 //! blocked codes stay masked.
 
 use super::*;
-use crate::contracts::{AttemptId, FailureRecord, JobProgress, UtcTimestamp};
+use crate::contracts::{AttemptId, ContentHash, FailureRecord, JobId, JobProgress, UtcTimestamp};
 
 fn blocked(code: &str, message: &str) -> JobAttempt {
     JobAttempt {
@@ -51,7 +51,10 @@ fn blocked_input_reason_is_public_and_other_blocked_codes_stay_masked() {
 /// so every writer must build it from fixed text or public request and
 /// dataset facts. A new writer fails this test until it is reviewed here.
 const BLOCKED_INPUT_SITES: &[(&str, &str)] = &[
-    ("backcraft-interface/src/mcp.rs", "the sanitizer itself"),
+    (
+        "backcraft-interface/src/mcp/public_job.rs",
+        "the sanitizer itself",
+    ),
     (
         "backcraft-runtime/src/jobs.rs",
         "terminal_state: fixed text",

@@ -1,4 +1,15 @@
+use super::grants::{
+    AccessToken, AuthorizationCode, Client, MAX_CLIENTS, MAX_PENDING_APPROVALS,
+    MAX_PENDING_APPROVALS_PER_CLIENT, REFRESH_TOKEN_TTL, TOKEN_TTL,
+};
+use super::live_order_gate::consent_live_order_request_id;
+use super::secrets::{random_token, token_sha256_hex};
+use super::wire::{parse_form, percent_encode};
 use super::*;
+use axum::extract::{RawForm, State};
+use axum::http::StatusCode;
+use backcraft_upbit::upbit::live_order_control::{LiveOrderControlAction, LiveOrderControlRequest};
+use std::time::{Duration, Instant};
 
 const PUBLIC_URL: &str = "https://skybackcraft.store";
 const REDIRECT_URI: &str = "http://127.0.0.1/callback";
@@ -2250,6 +2261,233 @@ async fn oauth_list_and_immediate_revoke_purges_memory_and_sqlite_grants() -> Te
 
     drop(state);
     owner.shutdown()?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn revoke_during_code_exchange_persist_leaves_no_usable_grant() -> TestResult {
+    use backcraft_storage::storage::owner::DatabaseOwner;
+    use futures_util::FutureExt;
+
+    let root = OAuthTempRoot::new()?;
+    let owner = DatabaseOwner::open(root.0.clone())?;
+    let database = owner.handle();
+    let state = enabled_state()?
+        .with_persistent_clients(database.clone())
+        .await?;
+    add_test_client(&state, "revoke-race-client");
+    let code = approve_authorization(
+        &state,
+        "revoke-race-client",
+        "revoke-race",
+        OAuthPermissions::TradingRead,
+    )
+    .await?;
+
+    // Park the storage owner so the exchange's durable persist queues behind it
+    // and the revoke's priority delete preempts that persist on release.
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let blocker = tokio::spawn({
+        let database = database.clone();
+        async move {
+            database
+                .call("oauth_revoke_race_blocker", move |_store| {
+                    let _ignored = started_tx.send(());
+                    release_rx
+                        .recv_timeout(Duration::from_secs(5))
+                        .map_err(|error| crate::contracts::LabError::Internal(error.to_string()))
+                })
+                .await
+        }
+    });
+    started_rx.await?;
+
+    let mut exchange = Box::pin(token(
+        State(state.clone()),
+        RawForm(axum::body::Bytes::from(authorization_code_form(
+            &code,
+            "revoke-race-client",
+        ))),
+    ));
+    assert!((&mut exchange).now_or_never().is_none());
+    let mut revoke = Box::pin(state.revoke_oauth_grants(Some("revoke-race-client")));
+    assert!((&mut revoke).now_or_never().is_none());
+    release_tx.send(())?;
+    blocker.await??;
+    let issued = exchange.await;
+    revoke.await?;
+
+    assert_eq!(issued.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        response_string(&response_json(issued).await?, "error")?,
+        "invalid_grant"
+    );
+    assert_eq!(
+        state
+            .list_oauth_client_grants()
+            .await?
+            .total_persisted_refresh_grants,
+        0
+    );
+    drop(state);
+    owner.shutdown()?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn revoke_during_restart_refresh_rotation_leaves_no_usable_token() -> TestResult {
+    use backcraft_storage::storage::owner::DatabaseOwner;
+    use futures_util::FutureExt;
+
+    let root = OAuthTempRoot::new()?;
+    let owner = DatabaseOwner::open(root.0.clone())?;
+    let database = owner.handle();
+    let state = enabled_state()?
+        .with_persistent_clients(database.clone())
+        .await?;
+    add_test_client(&state, "refresh-race-client");
+    let code = approve_authorization(
+        &state,
+        "refresh-race-client",
+        "refresh-race",
+        OAuthPermissions::TradingRead,
+    )
+    .await?;
+    let issued = token(
+        State(state.clone()),
+        RawForm(axum::body::Bytes::from(authorization_code_form(
+            &code,
+            "refresh-race-client",
+        ))),
+    )
+    .await;
+    assert_eq!(issued.status(), StatusCode::OK);
+    let body = response_json(issued).await?;
+    let old_refresh = response_string(&body, "refresh_token")?.to_owned();
+    // Only the durable grant remains, as after a process restart.
+    state
+        .inner
+        .grants
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .refresh_tokens
+        .remove(&token_sha256_hex(&old_refresh));
+
+    let refresh_task = tokio::spawn({
+        let state = state.clone();
+        async move {
+            token(
+                State(state),
+                RawForm(axum::body::Bytes::from(refresh_form(
+                    &old_refresh,
+                    "refresh-race-client",
+                    None,
+                ))),
+            )
+            .await
+        }
+    });
+    tokio::task::yield_now().await;
+    // The FIFO barrier runs only after the queued durable rotation committed;
+    // blocking here keeps the refresh task from finalizing before the revoke.
+    let (barrier_tx, barrier_rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let mut barrier = Box::pin(database.call("oauth_refresh_race_barrier", move |_store| {
+        let _ignored = barrier_tx.send(());
+        Ok(())
+    }));
+    assert!((&mut barrier).now_or_never().is_none());
+    barrier_rx.recv_timeout(Duration::from_secs(5))?;
+    state
+        .revoke_oauth_grants(Some("refresh-race-client"))
+        .await?;
+    barrier.await?;
+
+    let rotated = refresh_task.await?;
+    assert_eq!(rotated.status(), StatusCode::OK);
+    let body = response_json(rotated).await?;
+    let access = response_string(&body, "access_token")?;
+    let next_refresh = response_string(&body, "refresh_token")?;
+    assert!(
+        state
+            .permissions_for_headers(&bearer_headers(access)?)
+            .is_none()
+    );
+    let refreshed = token(
+        State(state.clone()),
+        RawForm(axum::body::Bytes::from(refresh_form(
+            next_refresh,
+            "refresh-race-client",
+            None,
+        ))),
+    )
+    .await;
+    assert_eq!(refreshed.status(), StatusCode::BAD_REQUEST);
+    drop(state);
+    owner.shutdown()?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn managed_consent_persist_failure_leaves_live_gate_off() -> TestResult {
+    use backcraft_storage::storage::owner::DatabaseOwner;
+    use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
+
+    let control_root = OAuthTempRoot::new()?;
+    let control_owner = DatabaseOwner::open_with_live_order_control(control_root.0.clone(), true)?;
+    let (exchange, exchange_controllers) =
+        backcraft_upbit::upbit::UpbitExchangeService::new_mock_with_policy_and_send_gate(
+            LiveExecutionPolicy::OperatorEnabled,
+        );
+    let gate = exchange.live_order_send_gate().ok_or("no send gate")?;
+    let control = LiveOrderControlService::for_tests(
+        control_owner.handle(),
+        exchange.live_execution_policy(),
+        exchange_controllers.send(),
+        exchange.exchange_read_mode(),
+    );
+    // A separate OAuth store lets the refresh-grant persist fail while the
+    // live-order control service stays available.
+    let grant_root = control_root.0.join("separate-oauth-grant-store");
+    std::fs::create_dir_all(&grant_root)?;
+    let grant_owner = DatabaseOwner::open(grant_root)?;
+    let state = full_trading_state()?
+        .with_persistent_clients(grant_owner.handle())
+        .await?;
+    state
+        .bind_managed_live_order_control(control)
+        .map_err(test_error)?;
+    add_test_client(&state, "persist-failure-client");
+    let code = approve_authorization(
+        &state,
+        "persist-failure-client",
+        "persist-failure",
+        OAuthPermissions::TradingControl,
+    )
+    .await?;
+    grant_owner.shutdown()?;
+
+    let denied = token(
+        State(state.clone()),
+        RawForm(axum::body::Bytes::from(authorization_code_form(
+            &code,
+            "persist-failure-client",
+        ))),
+    )
+    .await;
+    assert_eq!(denied.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(!gate.is_enabled());
+    {
+        let grants = state
+            .inner
+            .grants
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(grants.tokens.is_empty());
+        assert!(grants.refresh_tokens.is_empty());
+    }
+    drop(state);
+    control_owner.shutdown()?;
     Ok(())
 }
 

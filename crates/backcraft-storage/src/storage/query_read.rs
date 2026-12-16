@@ -446,10 +446,14 @@ impl Store {
             .ok_or_else(|| {
                 LabError::AccountingInvariant("summary return arithmetic failed".into())
             })?;
-        let (closed,open):(i64,i64) = self.connection.query_row(
-            "SELECT COUNT(CASE WHEN status='CLOSED' THEN 1 END),COUNT(CASE WHEN status='OPEN' THEN 1 END) FROM episodes WHERE run_id=?1 AND model_id=?2",
-            params![run_id.as_str(),model.model_id.as_str()], |row| Ok((row.get(0)?,row.get(1)?)),
-        ).map_err(sql_error)?;
+        let (closed, open): (i64, i64) = self
+            .connection
+            .query_row(
+                "SELECT COUNT(CASE WHEN status='CLOSED' THEN 1 END),COUNT(CASE WHEN status='OPEN' THEN 1 END) FROM episodes WHERE run_id=?1 AND model_id=?2",
+                params![run_id.as_str(), model.model_id.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(sql_error)?;
         let closed = nonnegative_u64(closed, "closed positions")?;
         let open = nonnegative_u64(open, "open positions")?;
         if closed.checked_add(open) != Some(model.episode_count) {
@@ -511,11 +515,16 @@ impl Store {
         if episode.status == backcraft_contracts::EpisodeStatus::Open {
             return backcraft_reporting::reporting::episode_exit_details(episode, None);
         }
-        let materialized: Option<String> = self.connection.query_row(
-            "SELECT exit_details_json FROM episodes WHERE run_id=?1 AND model_id=?2 AND episode_id=?3",
-            params![episode.run_id.as_str(), episode.model_id.as_str(), episode.episode_id.as_str()],
-            |row| row.get(0),
-        ).optional().map_err(sql_error)?.flatten();
+        let materialized: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT exit_details_json FROM episodes WHERE run_id=?1 AND model_id=?2 AND episode_id=?3",
+                params![episode.run_id.as_str(), episode.model_id.as_str(), episode.episode_id.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql_error)?
+            .flatten();
         if let Some(json) = materialized {
             return serde_json::from_str(&json).map_err(Into::into);
         }
@@ -523,12 +532,18 @@ impl Store {
             .fill_ids
             .last()
             .ok_or_else(|| LabError::DataCorrupt("closed episode has no final fill".into()))?;
-        let fill: FillRecord = self.read_linked_record("fills", "fill_id", id.as_str(), episode)?;
-        let order: backcraft_contracts::OrderRecord =
-            self.read_linked_record("orders", "order_id", fill.order_id.as_str(), episode)?;
+        let fill: FillRecord = self.read_linked_record(
+            "SELECT record_json FROM fills WHERE run_id=?1 AND model_id=?2 AND fill_id=?3",
+            id.as_str(),
+            episode,
+        )?;
+        let order: backcraft_contracts::OrderRecord = self.read_linked_record(
+            "SELECT record_json FROM orders WHERE run_id=?1 AND model_id=?2 AND order_id=?3",
+            fill.order_id.as_str(),
+            episode,
+        )?;
         let signal: backcraft_contracts::SignalRecord = self.read_linked_record(
-            "signals",
-            "signal_id",
+            "SELECT record_json FROM signals WHERE run_id=?1 AND model_id=?2 AND signal_id=?3",
             order.parent_signal_id.as_str(),
             episode,
         )?;
@@ -540,16 +555,20 @@ impl Store {
 
     fn read_linked_record<T: DeserializeOwned>(
         &self,
-        table: &str,
-        id_column: &str,
+        sql: &'static str,
         id: &str,
         episode: &backcraft_contracts::EpisodeRecord,
     ) -> Result<T, LabError> {
-        // Identifiers are private fixed literals above, never request-controlled SQL.
-        let json: String = self.connection.query_row(
-            &format!("SELECT record_json FROM {table} WHERE run_id=?1 AND model_id=?2 AND {id_column}=?3"),
-            params![episode.run_id.as_str(),episode.model_id.as_str(),id], |row| row.get(0),
-        ).optional().map_err(sql_error)?.ok_or_else(|| LabError::DataCorrupt("episode closing link missing".into()))?;
+        let json: String = self
+            .connection
+            .query_row(
+                sql,
+                params![episode.run_id.as_str(), episode.model_id.as_str(), id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql_error)?
+            .ok_or_else(|| LabError::DataCorrupt("episode closing link missing".into()))?;
         serde_json::from_str(&json).map_err(Into::into)
     }
 }

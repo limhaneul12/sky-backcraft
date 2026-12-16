@@ -905,8 +905,8 @@ async fn seed_causal_buy_at(
     checkpoint.held_decision_bars = 1;
     let checkpoint_json = serde_json::to_string(&checkpoint)?;
     let evaluation_json =
-        super::super::evaluation_to_value(&evaluation, Some(position.actual_weight));
-    let action = super::super::action_for_target(
+        super::super::decision::evaluation_to_value(&evaluation, Some(position.actual_weight));
+    let action = super::super::decision::action_for_target(
         evaluation.constrained_target_weight,
         Weight::new(Decimal::ZERO)?,
     );

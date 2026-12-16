@@ -1,8 +1,11 @@
 //! Durable public OAuth client metadata. Authorization grants remain process-local.
+//! Persisted refresh grants and their owner administration (startup control-scope
+//! downgrade, per-client summaries, revocation) live here too.
 
 use super::{Store, json_error, sql_error};
 use backcraft_contracts::LabError;
 use rusqlite::{OptionalExtension, params};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone)]
 pub struct NewOAuthRefreshGrantRecord {
@@ -41,6 +44,14 @@ pub struct StoredOAuthClientRecord {
     pub redirect_uris: Vec<String>,
     pub client_name: String,
     pub registered_at_utc: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredOAuthRefreshGrantSummary {
+    pub client_id: String,
+    pub grant_count: usize,
+    pub scopes: Vec<String>,
+    pub latest_expires_at_epoch_secs: i64,
 }
 
 impl Store {
@@ -367,6 +378,161 @@ impl Store {
             .map_err(sql_error)?;
         transaction.commit().map_err(sql_error)?;
         Ok(Some(stored))
+    }
+
+    /// Downgrade persisted `trading:control` refresh grants to `"mcp trading:read"`
+    /// on process startup so trading control always requires fresh owner PKCE consent.
+    ///
+    /// # Errors
+    /// Reports SQLite errors.
+    pub fn downgrade_oauth_control_grants_on_startup(
+        &mut self,
+        issuer: &str,
+        now_epoch_secs: i64,
+    ) -> Result<usize, LabError> {
+        self.ensure_oauth_refresh_grants_table()?;
+        let transaction = self.connection.transaction().map_err(sql_error)?;
+        transaction
+            .execute(
+                "DELETE FROM oauth_refresh_grants WHERE issuer=?1 AND expires_at_epoch_secs <= ?2",
+                params![issuer, now_epoch_secs],
+            )
+            .map_err(sql_error)?;
+        let downgraded = transaction
+            .execute(
+                "UPDATE oauth_refresh_grants \
+                 SET scope = 'mcp trading:read' \
+                 WHERE issuer=?1 AND (' ' || scope || ' ') LIKE '% trading:control %'",
+                params![issuer],
+            )
+            .map_err(sql_error)?;
+        transaction.commit().map_err(sql_error)?;
+        Ok(downgraded)
+    }
+
+    /// Summarize unexpired persisted OAuth refresh grants grouped by `client_id`.
+    ///
+    /// # Errors
+    /// Reports SQLite errors.
+    pub fn list_oauth_refresh_grant_summaries(
+        &mut self,
+        issuer: &str,
+        now_epoch_secs: i64,
+    ) -> Result<Vec<StoredOAuthRefreshGrantSummary>, LabError> {
+        self.ensure_oauth_refresh_grants_table()?;
+        self.connection
+            .execute(
+                "DELETE FROM oauth_refresh_grants WHERE issuer=?1 AND expires_at_epoch_secs <= ?2",
+                params![issuer, now_epoch_secs],
+            )
+            .map_err(sql_error)?;
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT client_id, scope, expires_at_epoch_secs \
+                 FROM oauth_refresh_grants \
+                 WHERE issuer=?1 AND expires_at_epoch_secs > ?2 \
+                 ORDER BY client_id ASC, expires_at_epoch_secs DESC",
+            )
+            .map_err(sql_error)?;
+        let rows = statement
+            .query_map(params![issuer, now_epoch_secs], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(sql_error)?;
+        let mut grouped: BTreeMap<String, (usize, BTreeSet<String>, i64)> = BTreeMap::new();
+        for row in rows {
+            let (client_id, scope, expires_at_epoch_secs) = row.map_err(sql_error)?;
+            let entry = grouped
+                .entry(client_id)
+                .or_insert_with(|| (0, BTreeSet::new(), expires_at_epoch_secs));
+            entry.0 = entry.0.saturating_add(1);
+            entry.1.insert(scope);
+            entry.2 = entry.2.max(expires_at_epoch_secs);
+        }
+        Ok(grouped
+            .into_iter()
+            .map(
+                |(client_id, (grant_count, scopes, latest_expires_at_epoch_secs))| {
+                    StoredOAuthRefreshGrantSummary {
+                        client_id,
+                        grant_count,
+                        scopes: scopes.into_iter().collect(),
+                        latest_expires_at_epoch_secs,
+                    }
+                },
+            )
+            .collect())
+    }
+
+    /// Immediately delete persisted refresh grants for one client or for the entire issuer.
+    ///
+    /// # Errors
+    /// Reports SQLite errors.
+    pub fn revoke_oauth_refresh_grants(
+        &mut self,
+        issuer: &str,
+        client_id: Option<&str>,
+    ) -> Result<usize, LabError> {
+        self.ensure_oauth_refresh_grants_table()?;
+        let removed = match client_id {
+            Some(client_id) => self
+                .connection
+                .execute(
+                    "DELETE FROM oauth_refresh_grants WHERE issuer=?1 AND client_id=?2",
+                    params![issuer, client_id],
+                )
+                .map_err(sql_error)?,
+            None => self
+                .connection
+                .execute(
+                    "DELETE FROM oauth_refresh_grants WHERE issuer=?1",
+                    params![issuer],
+                )
+                .map_err(sql_error)?,
+        };
+        Ok(removed)
+    }
+
+    /// Delete explicit unpinned DCR public client registrations and their refresh grants.
+    ///
+    /// # Errors
+    /// Reports SQLite failures.
+    pub fn delete_oauth_public_clients(
+        &mut self,
+        issuer: &str,
+        client_ids: &[String],
+    ) -> Result<usize, LabError> {
+        if client_ids.is_empty() {
+            return Ok(0);
+        }
+        self.ensure_oauth_refresh_grants_table()?;
+        let transaction = self.connection.transaction().map_err(sql_error)?;
+        let mut removed = 0_usize;
+        {
+            let mut delete_client = transaction
+                .prepare("DELETE FROM oauth_public_clients WHERE issuer=?1 AND client_id=?2")
+                .map_err(sql_error)?;
+            let mut delete_grant = transaction
+                .prepare("DELETE FROM oauth_refresh_grants WHERE issuer=?1 AND client_id=?2")
+                .map_err(sql_error)?;
+            for client_id in client_ids {
+                removed = removed.saturating_add(
+                    delete_client
+                        .execute(params![issuer, client_id])
+                        .map_err(sql_error)?,
+                );
+                delete_grant
+                    .execute(params![issuer, client_id])
+                    .map_err(sql_error)?;
+            }
+        }
+        transaction.commit().map_err(sql_error)?;
+        Ok(removed)
     }
 }
 

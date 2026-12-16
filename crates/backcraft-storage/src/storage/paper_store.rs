@@ -1,8 +1,8 @@
 //! SQLite persistence and single-transaction state transitions for persistent paper sessions.
 
 use super::{
-    Store, enum_text, insert_observation, insert_raw, json_error, sql_error, timestamp_ms,
-    u64_to_i64, usize_to_i64,
+    Store, TEMP_SEQUENCE, enum_text, insert_observation, insert_raw, json_error, sql_error,
+    timestamp_ms, u64_to_i64, usize_to_i64,
 };
 use backcraft_contracts::{
     CandleInterval, CandleObservation, ContentHash, ENGINE_VERSION, LabError, MarketId,
@@ -25,6 +25,7 @@ use backcraft_paper::paper::{
 };
 use rusqlite::{OptionalExtension, Transaction, params, params_from_iter};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::Ordering;
 
 const MAX_SESSION_LIST_LIMIT: u32 = 50;
 const MAX_EVENT_LIST_LIMIT: u32 = 100;
@@ -711,6 +712,49 @@ impl Store {
         now: UtcTimestamp,
     ) -> Result<PaperSessionCommandResponse, LabError> {
         self.paper_write_with_recovery_context(write, None, &[], now)
+    }
+
+    /// Stop every non-`STOPPED` paper session in a single Store owner turn.
+    ///
+    /// # Errors
+    /// Reports invalid persisted IDs/sequences or SQLite errors.
+    pub fn stop_all_active_paper_sessions(&mut self, now: UtcTimestamp) -> Result<usize, LabError> {
+        let active: Vec<(String, i64)> = {
+            let mut stmt = self
+                .connection
+                .prepare(
+                    "SELECT session_id, sequence FROM paper_sessions \
+                     WHERE state != 'STOPPED' ORDER BY created_at_utc DESC, session_id ASC",
+                )
+                .map_err(sql_error)?;
+            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(sql_error)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(sql_error)?
+        };
+
+        let mut stopped_count = 0_usize;
+        let nanos = now
+            .0
+            .timestamp_nanos_opt()
+            .unwrap_or_else(|| timestamp_ms(now));
+        for (raw_session_id, raw_sequence) in active {
+            let session_id = PaperSessionId::new(raw_session_id)?;
+            let expected_sequence = u64::try_from(raw_sequence)
+                .map_err(|_| LabError::DataCorrupt("negative paper session sequence".into()))?;
+            let seq = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let request_id = RequestId::new(format!("desktop-paper-stop-all-{nanos}-{seq}"))?;
+            let _ = self.paper_write(
+                &PaperSessionWrite::Stop {
+                    request_id,
+                    session_id,
+                    expected_sequence,
+                },
+                now,
+            )?;
+            stopped_count = stopped_count.saturating_add(1);
+        }
+        Ok(stopped_count)
     }
 
     /// Commit an explicit feed-gap Resume with batches fetched from the public paper feed.

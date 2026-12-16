@@ -1,4 +1,6 @@
-use super::{AutomationAccountPosition, plan_order, response_from_readback};
+use super::admission::plan_order;
+use super::commands::response_from_readback;
+use super::decision::feed_causal_sources;
 use crate::contracts::venue::{
     VenueAccountBalance, VenueClientError, VenueOrderChance, VenueOrderDetail,
 };
@@ -13,8 +15,8 @@ use crate::contracts::{
 use crate::jobs::mock_venue::PersistentMockVenue;
 use crate::jobs::{Inner, JobService};
 use backcraft_engine::automation::{
-    AutomationOrderAdmission, AutomationOrderDispatch, VenueAdapter, VenueFuture,
-    VerifiedMarketRules,
+    AutomationAccountPosition, AutomationOrderAdmission, AutomationOrderDispatch, VenueAdapter,
+    VenueFuture, VerifiedMarketRules,
 };
 use backcraft_market::market_data::UpbitClient;
 use backcraft_storage::storage::owner::DatabaseOwner;
@@ -195,20 +197,20 @@ fn initialized_cross_source_must_reach_each_decisions_completed_boundary()
         BTreeMap::from([((market.clone(), CandleInterval::H1), Vec::new())]),
     ] {
         assert!(matches!(
-            super::feed_causal_sources(&mut checkpoint, &missing, at("2025-01-02T02:01:00Z")),
+            feed_causal_sources(&mut checkpoint, &missing, at("2025-01-02T02:01:00Z")),
             Err(crate::contracts::LabError::BlockedEvidence(_))
         ));
         assert_eq!(serde_json::to_value(&checkpoint)?, prefix);
     }
-    super::feed_causal_sources(
+    feed_causal_sources(
         &mut checkpoint,
         &BTreeMap::new(),
         at("2025-01-02T01:10:00Z"),
     )?;
     let with_future = BTreeMap::from([((market.clone(), CandleInterval::H1), vec![next])]);
-    super::feed_causal_sources(&mut checkpoint, &with_future, at("2025-01-02T01:10:00Z"))?;
+    feed_causal_sources(&mut checkpoint, &with_future, at("2025-01-02T01:10:00Z"))?;
     assert_eq!(serde_json::to_value(&checkpoint)?, prefix);
-    super::feed_causal_sources(&mut checkpoint, &with_future, at("2025-01-02T02:01:00Z"))?;
+    feed_causal_sources(&mut checkpoint, &with_future, at("2025-01-02T02:01:00Z"))?;
     assert_eq!(
         checkpoint.evaluator.cross_last_close()["h1-close"],
         at("2025-01-02T02:00:00Z")
@@ -3551,4 +3553,18 @@ fn a_rejected_readback_keeps_a_reason_code_only_for_an_acknowledgement()
         Some(RefusalReasonCode::LiveTradingDisabled)
     );
     Ok(())
+}
+
+/// The store bounds every rejection reason at 2,048 bytes, so a long
+/// multi-byte provider message must still fit once bounded.
+#[test]
+fn bounded_reason_fits_the_store_byte_bound_for_multibyte_text() {
+    let reason = "주문".repeat(600);
+    let bounded = super::bounded_reason(&reason);
+    assert!(
+        bounded.len() <= 2_048,
+        "bounded reason is {} bytes",
+        bounded.len()
+    );
+    assert!(!bounded.is_empty() && reason.starts_with(&bounded));
 }

@@ -628,7 +628,7 @@ fn backup_tree_copy_skips_in_flight_temp_files() {
     std::fs::write(prefix.join("ab01.json.gz"), b"chunk").expect("write chunk");
     std::fs::write(prefix.join(".tmp-chunk-9-9"), b"partial").expect("write temp");
     let target = destination.0.join("ledgers");
-    crate::storage::copy_tree(&source.0, &target).expect("copy tree");
+    crate::storage::fs_guard::copy_tree(&source.0, &target).expect("copy tree");
     assert_eq!(
         std::fs::read(target.join("ab").join("ab01.json.gz")).expect("copied chunk"),
         b"chunk"

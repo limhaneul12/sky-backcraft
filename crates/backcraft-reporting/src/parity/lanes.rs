@@ -341,7 +341,7 @@ impl LivePortfolioState {
 }
 
 /// Run the exact Live Automation decision & order-admission replay mirroring
-/// `crates/backcraft-runtime/src/jobs/automation_service.rs`:
+/// `crates/backcraft-runtime/src/jobs/automation_service/` (decision.rs, admission.rs, cycle.rs):
 /// - `AutomationCheckpoint` (`PolicyEvaluator` + `ReentryCooldown` + `catch_up_low`),
 /// - finalized-bar hard stop-loss (`evaluate_protection_breached`) arming cooldown
 ///   without consuming it on the stop bar itself (exact 1-bar conservative offset),
@@ -423,7 +423,7 @@ pub(super) fn run_live_replay_lane(
 
         // If an earlier order is still unresolved on the venue, live automation
         // returns before evaluating a new trade and catches up indicators conservatively
-        // (automation_service.rs:2204-2209 + 2745-2794).
+        // (automation_service/cycle.rs and decision.rs).
         if in_flight.is_some() {
             let actual_weight = live_actual_weight(&portfolio, decision_bar.candle.close)?;
             let cash_pos = PositionView::cash()?;
@@ -558,7 +558,7 @@ pub(super) fn run_live_replay_lane(
             continue;
         }
 
-        // Mirrors automation_service.rs plan_order + fit_buy_to_unreserved_cash + min_total check.
+        // Mirrors automation_service/admission.rs plan_order + fit_buy_to_unreserved_cash + min_total check.
         if !scenario.market_rules.tradable_at(decision_time) {
             snapshots.push(rejected_live_snapshot(
                 bar_index,

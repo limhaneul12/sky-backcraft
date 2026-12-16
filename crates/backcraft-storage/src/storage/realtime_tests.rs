@@ -8,6 +8,7 @@ use backcraft_contracts::{
     RawWebSocketTransport, RequestId, RulesProgram, TickBand, UtcTimestamp, Weight,
 };
 use rust_decimal::Decimal;
+use std::collections::BTreeSet;
 
 fn realtime_fixture_time(value: &str) -> UtcTimestamp {
     UtcTimestamp::parse_rfc3339(value).expect("fixture timestamp")

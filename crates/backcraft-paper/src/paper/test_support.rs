@@ -384,7 +384,7 @@ pub fn source_ref_indicator(
 }
 
 /// KRW-XRP M15 decisions gated by KRW-BTC H1 SMA(2) > 150, the fixture of
-/// `policy_engine::tests::cross_market_backtest_enforces_strict_causality_pit_invariance_and_fail_closed_admission`.
+/// `research::cross_market_tests::cross_market_backtest_enforces_strict_causality_pit_invariance_and_fail_closed_admission`.
 pub fn btc_regime_filter_revision() -> FrozenPolicyRevision {
     let mut revision = rules_revision_with_indicators(
         "xrp-btc-filter",

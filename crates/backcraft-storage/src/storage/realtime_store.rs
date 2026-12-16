@@ -21,9 +21,25 @@ const MAX_PRIVATE_PAYLOAD_NODES: usize = 50_000;
 // The subscription union and recovery boundary must agree. A paused LIVE
 // session still consumes HOLD bars in the states allowed by
 // records_candles_while_fenced. Historical paused MOCK rows stay inactive.
-const AUTOMATION_FEED_CONSUMER: &str = "(state IN ('RUNNING','NEEDS_RECONCILIATION') \
+macro_rules! automation_feed_consumer_sql {
+    () => {
+        "(state IN ('RUNNING','NEEDS_RECONCILIATION') \
     OR (mode='LIVE' AND state='PAUSED' AND (recovery_reason IS NULL \
-        OR recovery_reason='PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK')))";
+        OR recovery_reason='PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK')))"
+    };
+}
+
+const ACTIVE_AUTOMATION_REQUIREMENTS_SQL: &str = concat!(
+    "SELECT market,decision_interval,frozen_policy_json FROM automation_sessions WHERE ",
+    automation_feed_consumer_sql!(),
+    " ORDER BY session_id LIMIT ?1"
+);
+
+const HAS_ACTIVE_AUTOMATION_SUBSCRIPTION_SQL: &str = concat!(
+    "SELECT decision_interval,frozen_policy_json FROM automation_sessions WHERE ",
+    automation_feed_consumer_sql!(),
+    " AND market=?1 ORDER BY session_id LIMIT ?2"
+);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActiveFeedConsumerBoundary {
@@ -86,10 +102,7 @@ impl Store {
         }
         let mut statement = self
             .connection
-            .prepare(&format!(
-                "SELECT market,decision_interval,frozen_policy_json FROM automation_sessions \
-                 WHERE {AUTOMATION_FEED_CONSUMER} ORDER BY session_id LIMIT ?1"
-            ))
+            .prepare(ACTIVE_AUTOMATION_REQUIREMENTS_SQL)
             .map_err(sql_error)?;
         let rows = statement
             .query_map([MAX_ACTIVE_SESSION_SCAN + 1], |row| {
@@ -132,6 +145,7 @@ impl Store {
         let mut strict_loaded_ids = BTreeSet::new();
         let mut has_consumer = false;
         let mut candidates = Vec::new();
+        let mut anchor_stmt: Option<rusqlite::Statement<'_>> = None;
         for (sql_session_id, session_checkpoints) in self.active_paper_checkpoints_for_feed()? {
             if let Some(running_session_id) = running_session_ids
                 .iter()
@@ -147,7 +161,9 @@ impl Store {
                     && checkpoint.plan.spec.decision_interval == interval
                 {
                     has_consumer = true;
-                    if let Some(anchor) = self.anchor_for_cursor(
+                    if let Some(anchor) = anchor_for_cursor(
+                        &self.connection,
+                        &mut anchor_stmt,
                         &checkpoint.market,
                         interval,
                         checkpoint.last_finalized_candle_at,
@@ -165,7 +181,9 @@ impl Store {
                     }
                     has_consumer = true;
                     if let Some(cursor) = stream.cursor
-                        && let Some(anchor) = self.anchor_for_cursor(
+                        && let Some(anchor) = anchor_for_cursor(
+                            &self.connection,
+                            &mut anchor_stmt,
                             market,
                             interval,
                             cursor.last_bar_close_utc,
@@ -177,6 +195,7 @@ impl Store {
                 }
             }
         }
+        drop(anchor_stmt);
         if !has_consumer {
             has_consumer = self
                 .active_running_paper_polls_for_ids(&running_session_ids, &strict_loaded_ids)
@@ -214,10 +233,7 @@ impl Store {
     ) -> Result<bool, LabError> {
         let mut statement = self
             .connection
-            .prepare(&format!(
-                "SELECT decision_interval,frozen_policy_json FROM automation_sessions \
-                 WHERE {AUTOMATION_FEED_CONSUMER} AND market=?1 ORDER BY session_id LIMIT ?2"
-            ))
+            .prepare(HAS_ACTIVE_AUTOMATION_SUBSCRIPTION_SQL)
             .map_err(sql_error)?;
         let rows = statement
             .query_map(params![market.code(), MAX_ACTIVE_SESSION_SCAN + 1], |row| {
@@ -329,6 +345,7 @@ impl Store {
             })
             .map_err(sql_error)?;
         let mut checkpoints = Vec::new();
+        let mut checkpoint_stmt: Option<rusqlite::Statement<'_>> = None;
         for (index, row) in rows.enumerate() {
             if i64::try_from(index).unwrap_or(i64::MAX) >= MAX_ACTIVE_SESSION_SCAN {
                 return Err(LabError::ResourceLimit(
@@ -347,8 +364,11 @@ impl Store {
             if !is_running && !is_gap_observer {
                 continue;
             }
-            let session_checkpoints = match load_realtime_paper_checkpoints(&self.connection, &view)
-            {
+            let session_checkpoints = match load_realtime_paper_checkpoints(
+                &self.connection,
+                &mut checkpoint_stmt,
+                &view,
+            ) {
                 Ok(session_checkpoints) => session_checkpoints,
                 // Another engine wrote it: it observes nothing, and paper
                 // reconciliation holds it with the refusal.
@@ -358,71 +378,6 @@ impl Store {
             checkpoints.push((sql_session_id, session_checkpoints));
         }
         Ok(checkpoints)
-    }
-
-    fn anchor_for_cursor(
-        &self,
-        market: &MarketId,
-        interval: CandleInterval,
-        last_close: Option<UtcTimestamp>,
-        last_digest: Option<&ContentHash>,
-    ) -> Result<Option<ProviderAbsenceAnchor>, LabError> {
-        match (last_close, last_digest) {
-            (None, None) => Ok(None),
-            (Some(close), Some(digest)) => {
-                let open = close.0 - interval.duration();
-                let mut statement = self
-                    .connection
-                    .prepare(
-                        "SELECT id,observation_json FROM candle_observations \
-                         WHERE market=?1 AND interval=?2 AND close_time_ms=?3 AND content_digest=?4 AND completed=1 \
-                         ORDER BY id LIMIT 2",
-                    )
-                    .map_err(sql_error)?;
-                let rows = statement
-                    .query_map(
-                        params![
-                            market.code(),
-                            enum_text(&interval)?,
-                            timestamp_ms(close),
-                            digest.as_str()
-                        ],
-                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-                    )
-                    .map_err(sql_error)?;
-                let rows = rows.collect::<Result<Vec<_>, _>>().map_err(sql_error)?;
-                let [(id, json)] = rows.as_slice() else {
-                    return Err(LabError::DataCorrupt(
-                        "active paper cursor has no unique matching completed candle observation"
-                            .into(),
-                    ));
-                };
-                let observation: backcraft_contracts::CandleObservation =
-                    serde_json::from_str(json).map_err(json_error)?;
-                let observation_id = ObservationId::new(id.clone())?;
-                if observation.id != observation_id
-                    || observation.candle.market != market.code()
-                    || observation.candle.interval != interval
-                    || observation.candle.open_time_utc.0 != open
-                    || observation.candle.close_time_utc != close
-                    || observation.content_digest != *digest
-                    || observation_digest(&observation.candle)? != *digest
-                    || !observation.candle.completed
-                {
-                    return Err(LabError::DataCorrupt(
-                        "active paper cursor disagrees with its accepted candle observation".into(),
-                    ));
-                }
-                Ok(Some(ProviderAbsenceAnchor {
-                    observation_id,
-                    open_time_utc: observation.candle.open_time_utc,
-                    content_digest: observation.content_digest,
-                }))
-            }
-            _ => Err(LabError::DataCorrupt(
-                "active paper cursor has a partial timestamp/digest identity".into(),
-            )),
-        }
     }
 
     /// Persist provider facts before readiness acknowledgement or reconciliation.
@@ -649,10 +604,15 @@ impl Store {
                 "invalid private stream readback identity".into(),
             ));
         }
-        let sequence = self.connection.query_row(
-            "SELECT sequence FROM private_stream_observations WHERE account_identity=?1 AND event_key=?2",
-            params![account_identity, event_key], |row| row.get::<_, i64>(0),
-        ).optional().map_err(sql_error)?;
+        let sequence = self
+            .connection
+            .query_row(
+                "SELECT sequence FROM private_stream_observations WHERE account_identity=?1 AND event_key=?2",
+                params![account_identity, event_key],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()
+            .map_err(sql_error)?;
         let Some(sequence) = sequence else {
             return Ok(None);
         };
@@ -669,8 +629,80 @@ impl Store {
     }
 }
 
-fn load_realtime_paper_checkpoints(
-    connection: &rusqlite::Connection,
+fn anchor_for_cursor<'conn>(
+    connection: &'conn rusqlite::Connection,
+    anchor_stmt: &mut Option<rusqlite::Statement<'conn>>,
+    market: &MarketId,
+    interval: CandleInterval,
+    last_close: Option<UtcTimestamp>,
+    last_digest: Option<&ContentHash>,
+) -> Result<Option<ProviderAbsenceAnchor>, LabError> {
+    match (last_close, last_digest) {
+        (None, None) => Ok(None),
+        (Some(close), Some(digest)) => {
+            let open = close.0 - interval.duration();
+            let statement = if let Some(stmt) = anchor_stmt.as_mut() {
+                stmt
+            } else {
+                anchor_stmt.insert(
+                    connection
+                        .prepare(
+                            "SELECT id,observation_json FROM candle_observations \
+                             WHERE market=?1 AND interval=?2 AND close_time_ms=?3 AND content_digest=?4 AND completed=1 \
+                             ORDER BY id LIMIT 2",
+                        )
+                        .map_err(sql_error)?,
+                )
+            };
+            let rows = statement
+                .query_map(
+                    params![
+                        market.code(),
+                        enum_text(&interval)?,
+                        timestamp_ms(close),
+                        digest.as_str()
+                    ],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .map_err(sql_error)?;
+            let rows = rows.collect::<Result<Vec<_>, _>>().map_err(sql_error)?;
+            let [(id, json)] = rows.as_slice() else {
+                return Err(LabError::DataCorrupt(
+                    "active paper cursor has no unique matching completed candle observation"
+                        .into(),
+                ));
+            };
+            let observation: backcraft_contracts::CandleObservation =
+                serde_json::from_str(json).map_err(json_error)?;
+            let observation_id = ObservationId::new(id.clone())?;
+            if observation.id != observation_id
+                || observation.candle.market != market.code()
+                || observation.candle.interval != interval
+                || observation.candle.open_time_utc.0 != open
+                || observation.candle.close_time_utc != close
+                || observation.content_digest != *digest
+                || observation_digest(&observation.candle)? != *digest
+                || !observation.candle.completed
+            {
+                return Err(LabError::DataCorrupt(
+                    "active paper cursor disagrees with its accepted candle observation".into(),
+                ));
+            }
+            Ok(Some(ProviderAbsenceAnchor {
+                observation_id,
+                open_time_utc: observation.candle.open_time_utc,
+                content_digest: observation.content_digest,
+            }))
+        }
+        _ => Err(LabError::DataCorrupt(
+            "active paper cursor has a partial timestamp/digest identity".into(),
+        )),
+    }
+}
+
+fn load_realtime_paper_checkpoints<'conn>(
+    connection: &'conn rusqlite::Connection,
+    checkpoint_stmt: &mut Option<rusqlite::Statement<'conn>>,
     view: &PaperSessionView,
 ) -> Result<Vec<PaperMarketCheckpoint>, LabError> {
     if view.markets.is_empty()
@@ -680,12 +712,18 @@ fn load_realtime_paper_checkpoints(
             "active paper view has an invalid market count".into(),
         ));
     }
-    let mut statement = connection
-        .prepare(
-            "SELECT schema_version,engine_version,checkpoint_digest,checkpoint_json \
-             FROM paper_market_checkpoints WHERE session_id=?1 ORDER BY market_order LIMIT ?2",
+    let statement = if let Some(stmt) = checkpoint_stmt.as_mut() {
+        stmt
+    } else {
+        checkpoint_stmt.insert(
+            connection
+                .prepare(
+                    "SELECT schema_version,engine_version,checkpoint_digest,checkpoint_json \
+                     FROM paper_market_checkpoints WHERE session_id=?1 ORDER BY market_order LIMIT ?2",
+                )
+                .map_err(sql_error)?,
         )
-        .map_err(sql_error)?;
+    };
     let rows = statement
         .query_map(
             params![

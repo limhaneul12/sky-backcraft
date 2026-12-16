@@ -1,0 +1,135 @@
+//! Argument parsing and the mapping of lab outcomes onto MCP tool results and
+//! protocol errors, shared by every tool group.
+
+use crate::contracts::{LabError, McpDiagnosticError};
+use rmcp::{
+    ErrorData as McpError,
+    model::{CallToolResult, ContentBlock, JsonObject, MetaObject},
+};
+use serde::{Serialize, de::DeserializeOwned};
+
+pub(super) fn parse_arguments<T: DeserializeOwned>(arguments: JsonObject) -> Result<T, McpError> {
+    serde_json::from_value(serde_json::Value::Object(arguments))
+        .map_err(|error| McpError::invalid_params(error.to_string(), None))
+}
+
+/// Protocol `invalid_params` error. Its data is the actionable hint; a request
+/// limit keeps its report fields at the top level and adds the same hint as
+/// `hint`, as the tool-error path does.
+pub(super) fn invalid_params(error: &LabError) -> McpError {
+    let details = match error {
+        LabError::RequestLimit(report) => serde_json::to_value(report).ok().map(|mut value| {
+            if let (Some(object), Ok(hint)) = (
+                value.as_object_mut(),
+                serde_json::to_value(error.actionable_hint()),
+            ) {
+                object.insert("hint".to_owned(), hint);
+            }
+            value
+        }),
+        _ => serde_json::to_value(error.actionable_hint()).ok(),
+    };
+    McpError::invalid_params(error.to_string(), details)
+}
+
+pub(super) fn public_error_text(error: &LabError) -> String {
+    match error {
+        LabError::Internal(_) => "INTERNAL: operation failed".to_owned(),
+        LabError::DataCorrupt(_) => "DATA_CORRUPT: stored data failed integrity checks".to_owned(),
+        LabError::NetworkUnavailable(_) => {
+            "NETWORK_UNAVAILABLE: Upbit public data request failed".to_owned()
+        }
+        LabError::OutcomeUnknown(_) => {
+            "OUTCOME_UNKNOWN: admitted storage outcome requires durable ID read-back".to_owned()
+        }
+        _ => error.to_string().chars().take(1_024).collect(),
+    }
+}
+
+pub(super) fn tool_error(error: &LabError) -> Result<CallToolResult, McpError> {
+    if let LabError::RequestLimit(report) = error {
+        let text = serde_json::to_string(&serde_json::json!({
+            "code": "RESOURCE_LIMIT",
+            "details": report,
+            "hint": error.actionable_hint(),
+        }))
+        .map_err(|_| McpError::internal_error("serialize limit report", None))?;
+        return Ok(CallToolResult::error(vec![ContentBlock::text(text)]));
+    }
+    if matches!(error, LabError::Internal(_)) {
+        tracing::warn!(
+            target: "backcraft::mcp",
+            internal_error = %error,
+            "redacting internal error at MCP boundary"
+        );
+        Err(McpError::internal_error(public_error_text(error), None))
+    } else {
+        let mut res = CallToolResult::error(vec![ContentBlock::text(public_error_text(error))]);
+        res.structured_content = serde_json::to_value(error.actionable_hint()).ok();
+        Ok(res)
+    }
+}
+
+/// Tool error whose text is the pretty diagnostic, also carried as `_meta.diagnostic`.
+pub(super) fn diagnostic_tool_error(
+    diagnostic: &McpDiagnosticError,
+    fallback_text: impl FnOnce() -> String,
+) -> CallToolResult {
+    let json_text = serde_json::to_string_pretty(diagnostic).unwrap_or_else(|_| fallback_text());
+    let mut meta = MetaObject::new();
+    meta.0.insert(
+        "diagnostic".to_owned(),
+        serde_json::to_value(diagnostic).unwrap_or_default(),
+    );
+    CallToolResult::error(vec![ContentBlock::text(json_text)]).with_meta(Some(meta))
+}
+
+pub(super) fn typed_tool_error(value: &impl Serialize) -> Result<CallToolResult, McpError> {
+    let text = serde_json::to_string_pretty(value)
+        .map_err(|_| McpError::internal_error("serialize typed tool error", None))?;
+    Ok(CallToolResult::error(vec![ContentBlock::text(text)]))
+}
+
+pub(super) fn upbit_invalid_params(msg: impl std::fmt::Display) -> McpError {
+    McpError::invalid_params(msg.to_string(), None)
+}
+
+pub(super) fn text_result(value: &impl Serialize) -> Result<CallToolResult, McpError> {
+    let text = serde_json::to_string_pretty(value)
+        .map_err(|_| McpError::internal_error("serialize tool result", None))?;
+    Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+}
+
+pub(super) fn result_or_error<T: Serialize>(
+    result: Result<T, LabError>,
+) -> Result<CallToolResult, McpError> {
+    match result {
+        Ok(value) => text_result(&value),
+        Err(error) => tool_error(&error),
+    }
+}
+
+pub(super) fn validate_history_limit(limit: u32) -> Result<(), LabError> {
+    if (1..=100).contains(&limit) {
+        Ok(())
+    } else {
+        Err(LabError::InvalidConfig(
+            "history limit must be in 1..=100".into(),
+        ))
+    }
+}
+
+/// Flatten a tool result into its text content blocks.
+#[must_use]
+pub fn result_text(result: CallToolResult) -> String {
+    let mut text = String::new();
+    for block in result.content {
+        if let ContentBlock::Text(content) = block {
+            text.push_str(&content.text);
+        }
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests;
