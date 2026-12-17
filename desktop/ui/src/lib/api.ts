@@ -1,5 +1,7 @@
 import type {
+  AutomationAccountReadRefresh,
   AutomationAccountDayBaselineStatus,
+  AutomationPerformanceReport,
   AutomationPositionRelease,
   AutomationSessionMode,
   AutomationSessionView,
@@ -18,6 +20,7 @@ import type {
   PolicyOverviewPage,
   PolicyRevision,
   PolicyRevisionRef,
+  PortfolioOverview,
   RealtimeStatus,
   RunChartBundle,
   RunHistoryEntry,
@@ -54,6 +57,9 @@ export type {
   UpbitKrwMarketEntryDto,
 } from './api/microstructure';
 export { McpToolError, parseMcpResponseBody, unwrapMcpToolResult };
+
+/** The desktop-only owner route that takes one fresh venue account read for a session. */
+export const ACCOUNT_READ_ROUTE = '/desktop/ui/account-read-refresh';
 
 export class McpDesktopClient {
   private readonly baseUrl: string;
@@ -310,6 +316,13 @@ export class McpDesktopClient {
     });
   }
 
+  portfolioOverview(signal?: AbortSignal): Promise<PortfolioOverview> {
+    return this.desktopHttp<PortfolioOverview>('/desktop/ui/portfolio-overview', {
+      method: 'GET',
+      signal,
+    });
+  }
+
   fetchLiveOpsBundle(
     params: {
       selected_session_id?: string | null;
@@ -398,6 +411,11 @@ export class McpDesktopClient {
       body,
       signal,
     });
+  }
+
+  /** Desktop-only owner route: takes ONE fresh venue account read for a session. Orders nothing. */
+  readAccount(body: { session_id: string }, signal?: AbortSignal): Promise<AutomationAccountReadRefresh> {
+    return this.desktopHttp<AutomationAccountReadRefresh>(ACCOUNT_READ_ROUTE, { method: 'POST', body, signal });
   }
 
   /** Desktop-only operator command: releases a STOPPED LIVE session's position claim; nothing is sold. */
@@ -554,6 +572,14 @@ export class McpDesktopClient {
     return this.callTool<AutomationAccountDayBaselineStatus>(
       'automation_session_query',
       { action: 'baseline', session_id, day_utc: day_utc ?? null },
+      { signal },
+    );
+  }
+
+  automationSessionPerformance(session_id: string, signal?: AbortSignal) {
+    return this.callTool<AutomationPerformanceReport>(
+      'automation_session_query',
+      { action: 'performance', session_id },
       { signal },
     );
   }

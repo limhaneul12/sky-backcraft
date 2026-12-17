@@ -2,6 +2,7 @@ import type { AutomationFillView, AutomationOperationalDashboard, AutomationOrde
 import type { AutomationAccountDayBaselineStatus, AutomationSessionView } from './automation-session';
 import type { DecimalString } from './common';
 import type { LiveOrderControlResponse, TradingControlStatus } from './control';
+import type { LiveStatusProjection } from './live-status';
 import type { DecisionAnalysisDecisionDetail, DecisionAnalysisDecisionRow, DecisionAnalysisOverviewResponse, PolicyConditionOutcome, PolicyConditionReason, PolicyConditionTraceRow } from './decision';
 import type { PolicyConditionRole, PolicyRevision } from './policy';
 
@@ -134,4 +135,6 @@ export interface LiveOpsBundleResponse {
   decision_totals: DecisionAnalysisOverviewResponse['totals'] | null;
   decisions: DecisionAnalysisDecisionRow[];
   selected_decision: SelectedDecisionBundleDto | null;
+  /** The server's one status answer; the desktop renders it and derives no status of its own. */
+  live_status: LiveStatusProjection;
 }

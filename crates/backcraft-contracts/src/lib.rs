@@ -65,6 +65,10 @@ pub mod capital_allocation;
 pub use capital_allocation::*;
 pub mod automation_review;
 pub use automation_review::*;
+pub mod live_status;
+pub use live_status::*;
+pub mod portfolio_overview;
+pub use portfolio_overview::*;
 pub mod regime;
 pub use regime::*;
 pub mod maintenance;
@@ -522,6 +526,61 @@ fn parse_decimal_exact(text: &str) -> Result<Decimal, rust_decimal::Error> {
     }
 }
 
+/// Decimal text read from a JSON string or an integer/decimal literal. Output stays a
+/// string; the literal form exists because MCP clients coerce `"45000"` to a number.
+/// With `arbitrary_precision` a literal keeps its digits, so no `f64` is involved.
+struct DecimalText(String);
+
+impl<'de> serde::Deserialize<'de> for DecimalText {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct TextVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for TextVisitor {
+            type Value = DecimalText;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a decimal string or a decimal number literal")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<DecimalText, E> {
+                Ok(DecimalText(value.to_owned()))
+            }
+
+            fn visit_string<E: serde::de::Error>(self, value: String) -> Result<DecimalText, E> {
+                Ok(DecimalText(value))
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<DecimalText, E> {
+                Ok(DecimalText(value.to_string()))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<DecimalText, E> {
+                Ok(DecimalText(value.to_string()))
+            }
+
+            // A fraction that survives `f64` (`0.5`) arrives here; its shortest round-trip
+            // text is the literal that was sent.
+            fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<DecimalText, E> {
+                serde_json::Number::from_f64(value)
+                    .map(|number| DecimalText(number.to_string()))
+                    .ok_or_else(|| E::custom("decimal must be finite"))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<DecimalText, A::Error> {
+                let number = <serde_json::Number as serde::Deserialize>::deserialize(
+                    serde::de::value::MapAccessDeserializer::new(map),
+                )?;
+                Ok(DecimalText(number.to_string()))
+            }
+        }
+
+        deserializer.deserialize_any(TextVisitor)
+    }
+}
+
 /// Defines a unit newtype over `Decimal` that serializes as an exact decimal
 /// string and validates through its constructor on deserialization.
 macro_rules! decimal_unit {
@@ -569,7 +628,7 @@ macro_rules! decimal_unit {
 
         impl<'de> serde::Deserialize<'de> for $name {
             fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                let text = String::deserialize(deserializer)?;
+                let DecimalText(text) = DecimalText::deserialize(deserializer)?;
                 let value = parse_decimal_exact(&text).map_err(serde::de::Error::custom)?;
                 Self::new(value).map_err(serde::de::Error::custom)
             }
@@ -678,6 +737,19 @@ pub struct CandleRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MCP clients send `45000` for a string-typed amount: the literal keeps its exact digits
+    /// and still passes through the unit contract.
+    #[test]
+    fn decimal_units_read_number_literals_exactly() {
+        // `from_value` is the MCP path: an internally tagged enum buffers the literal.
+        let parse =
+            |text: &str| serde_json::from_value::<QuoteAmount>(serde_json::from_str(text).unwrap());
+        assert_eq!(parse("0.10000000").unwrap().get().to_string(), "0.10000000");
+        assert_eq!(parse("0.5").unwrap().get().to_string(), "0.5");
+        assert_eq!(parse("45000").unwrap().get().to_string(), "45000");
+        assert!(parse("-1").is_err());
+    }
 
     /// F02 acceptance: out-of-contract inputs are rejected, never coerced.
     #[test]

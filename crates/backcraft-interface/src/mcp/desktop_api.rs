@@ -189,6 +189,7 @@ fn build_router(state: DesktopApiState) -> Router {
             post(market_microstructure),
         )
         .route("/desktop/ui/market-catalog", post(market_catalog))
+        .route("/desktop/ui/portfolio-overview", get(portfolio_overview))
         .route("/desktop/ui/datasets-catalog", get(datasets_catalog))
         .route("/desktop/ui/storage-prune", post(storage_prune))
         .route("/desktop/ui/resource-delete", post(resource_delete))
@@ -200,6 +201,10 @@ fn build_router(state: DesktopApiState) -> Router {
         .route(
             "/desktop/ui/position-release",
             post(desktop_operator::position_release),
+        )
+        .route(
+            "/desktop/ui/account-read-refresh",
+            post(desktop_operator::account_read_refresh),
         )
         .with_state(state)
 }
@@ -359,6 +364,19 @@ async fn market_catalog(State(state): State<DesktopApiState>, body: Bytes) -> Re
     };
     match jobs.query_market_catalog(&query).await {
         Ok(snapshot) => json_response(StatusCode::OK, &snapshot),
+        Err(error) => lab_error_response(&error),
+    }
+}
+
+/// `GET /desktop/ui/portfolio-overview`: the same builder as the `portfolio_overview` tool.
+async fn portfolio_overview(State(state): State<DesktopApiState>) -> Response {
+    let Some(jobs) = &state.jobs else {
+        return lab_error_response(&LabError::BlockedEvidence(
+            "PORTFOLIO_OVERVIEW_UNAVAILABLE: service has no active job runtime".into(),
+        ));
+    };
+    match jobs.portfolio_overview().await {
+        Ok(overview) => json_response(StatusCode::OK, &overview),
         Err(error) => lab_error_response(&error),
     }
 }

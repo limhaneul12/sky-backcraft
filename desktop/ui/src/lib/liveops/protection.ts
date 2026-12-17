@@ -81,7 +81,7 @@ export function protectionView(
   if (stale || !Number.isFinite(nowMs) || nowMs - time > CONTROL_STALE_MS || time - nowMs > 5_000) {
     return {
       ...observation,
-      detail: '마지막 관측값입니다. 새로고침해 현재 상태를 확인하세요.' + (detail ? ` 당시 사유 · ${detail}` : ''),
+      detail: '마지막 관측값입니다. 새로고침해 현재 상태를 확인하십시오.' + (detail ? ` 당시 사유 · ${detail}` : ''),
     };
   }
   if (status === 'NO_POSITION' && sign === 'zero' && blockers.length === 0) {

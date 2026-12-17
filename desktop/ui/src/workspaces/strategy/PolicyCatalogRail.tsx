@@ -157,7 +157,7 @@ export const PolicyCatalogRail = memo(function PolicyCatalogRail({
         ) : filteredPolicies.length === 0 ? (
           <div className="p-3 text-center text-[var(--muted-foreground)] leading-relaxed">
             {policies.length === 0
-              ? '등록된 전략이 없습니다. AI 에이전트(MCP)에게 전략을 등록하도록 요청하세요.'
+              ? '등록된 전략이 없습니다. AI 에이전트(MCP)에게 전략을 등록하도록 요청하십시오.'
               : '검색 조건에 맞는 전략이 없습니다.'}
           </div>
         ) : (

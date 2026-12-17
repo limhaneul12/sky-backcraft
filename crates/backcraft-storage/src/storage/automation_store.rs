@@ -49,6 +49,7 @@ mod mock_venue;
 mod order_cancel;
 mod order_view;
 mod protection;
+mod protective_exit;
 mod reconciliation;
 
 use account_position::{account_market_episode, account_market_strategy_quantity};
@@ -95,6 +96,8 @@ use mock_venue::{
 use mock_venue::{read_mock_account, write_mock_account};
 pub(super) use order_view::{load_fills, load_orders};
 use order_view::{load_order_view, load_session_orders};
+use protective_exit::AdmissionClass;
+pub use protective_exit::{AutomationProtectiveExitFacts, PROTECTIVE_EXIT_MARKER};
 
 const MAX_AUTOMATION_SESSIONS: u32 = 20;
 const MAX_AUTOMATION_PAGE: u32 = 100;
@@ -112,6 +115,7 @@ struct AutomationAdmissionSessionRow {
 }
 
 struct AutomationAdmissionContext {
+    class: AdmissionClass,
     account_identity: String,
     mode: AutomationSessionMode,
     state: AutomationSessionState,
@@ -484,6 +488,9 @@ impl Store {
         live_execution_policy: LiveExecutionPolicy,
     ) -> Result<AutomationSessionCommandResponse, LabError> {
         risk.validate_for_mode(mode)?;
+        if mode == AutomationSessionMode::Live {
+            ensure_live_exit_guarantee(risk)?;
+        }
         let frozen_policy = frozen_policy.ok_or_else(|| {
             LabError::InvalidConfig("automation start requires the exact frozen policy".into())
         })?;
@@ -539,21 +546,20 @@ impl Store {
             request_digest.as_str()
         ));
         let transaction = self.connection.transaction().map_err(sql_error)?;
-        let conflicting_profile = transaction
+        let conflicting_profile: Option<String> = transaction
             .query_row(
-                "SELECT 1 FROM automation_sessions WHERE account_identity=?1 \
-                 AND state IN ('RUNNING','PAUSED','NEEDS_RECONCILIATION') AND risk_json!=?2 LIMIT 1",
+                "SELECT session_id FROM automation_sessions WHERE account_identity=?1 \
+                 AND state IN ('RUNNING','PAUSED','NEEDS_RECONCILIATION') AND risk_json!=?2 \
+                 ORDER BY session_id LIMIT 1",
                 params![account_identity, risk_json],
-                |_| Ok(()),
+                |row| row.get(0),
             )
             .optional()
-            .map_err(sql_error)?
-            .is_some();
-        if conflicting_profile {
-            return Err(LabError::Conflict(
-                "all active sessions on one automation account must share one frozen risk policy"
-                    .into(),
-            ));
+            .map_err(sql_error)?;
+        if let Some(blocking) = conflicting_profile {
+            return Err(LabError::Conflict(format!(
+                "all active sessions on one automation account must share one frozen risk policy; active session {blocking} has a different one (stop it to start this one)"
+            )));
         }
 
         let conflicting_market = transaction
@@ -609,10 +615,18 @@ impl Store {
         } else if !live_execution_policy.is_enabled() {
             Some("LIVE_TRADING_DISABLED")
         } else if !live_approval_active {
-            Some("LIVE_GRANT_INACTIVE")
+            // Refused before any row: a denied start leaves no session that
+            // could later run, and the request is finalized REJECTED by the
+            // caller, so it is never replayed.
+            return Err(LabError::BlockedEvidence(
+                "LIVE_GRANT_INACTIVE: the trading-control grant is not active (stopped, order admission blocked or emergency latched); no session was created".into(),
+            ));
         } else {
             None
         };
+        if mode == AutomationSessionMode::Live {
+            ensure_market_not_held_by_stopped_session(&transaction, account_identity, market)?;
+        }
         let (state, outcome, reason) = if let Some(reason) = live_denial_reason {
             (
                 AutomationSessionState::BlockedApproval,
@@ -1600,6 +1614,7 @@ impl Store {
         session_id: &backcraft_contracts::AutomationSessionId,
         after_sequence: Option<u64>,
         limit: u32,
+        tail: bool,
     ) -> Result<AutomationEventPage, LabError> {
         if !(1..=MAX_AUTOMATION_PAGE).contains(&limit) {
             return Err(LabError::InvalidConfig(format!(
@@ -1614,23 +1629,26 @@ impl Store {
         let after = to_sql_u64(after_sequence.unwrap_or(0))?;
         let mut statement = self
             .connection
-            .prepare(
+            .prepare(if tail {
+                // The last `limit` events, still oldest first; never a further page.
+                "SELECT sequence,kind,at_utc,detail_json FROM (SELECT * FROM \
+                 automation_session_events WHERE session_id=?1 AND sequence>?2 \
+                 ORDER BY sequence DESC LIMIT ?3) ORDER BY sequence ASC"
+            } else {
                 "SELECT sequence,kind,at_utc,detail_json FROM automation_session_events \
-                 WHERE session_id=?1 AND sequence>?2 ORDER BY sequence ASC LIMIT ?3",
-            )
+                 WHERE session_id=?1 AND sequence>?2 ORDER BY sequence ASC LIMIT ?3"
+            })
             .map_err(sql_error)?;
+        let fetch = i64::from(limit) + i64::from(!tail);
         let rows = statement
-            .query_map(
-                params![session_id.as_str(), after, i64::from(limit) + 1],
-                |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, String>(3)?,
-                    ))
-                },
-            )
+            .query_map(params![session_id.as_str(), after, fetch], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })
             .map_err(sql_error)?;
         let rows = rows.collect::<Result<Vec<_>, _>>().map_err(sql_error)?;
         drop(statement);
@@ -1739,8 +1757,11 @@ impl Store {
                 "invalid automation due-session limit".into(),
             ));
         }
+        // A PAUSED session (also one paused under the account-flow fence) is
+        // due for its hard stop only: it records no other trade decision.
         let due_predicate = "s.state IN ('RUNNING','NEEDS_RECONCILIATION') \
-            OR (s.state='PAUSED' AND s.recovery_reason IS NULL) \
+            OR (s.state='PAUSED' AND (s.recovery_reason IS NULL \
+                OR s.recovery_reason='LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION')) \
             OR (s.state IN ('PAUSED','STOPPED') AND s.recovery_reason IN ( \
                 'ORDER_READBACK_REQUIRED','PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK')) \
             OR EXISTS (SELECT 1 FROM automation_orders o WHERE o.session_id=s.session_id \
@@ -1881,9 +1902,13 @@ impl Store {
                 session_id,
                 after_sequence,
                 limit,
-            } => {
-                serde_json::to_value(self.automation_events(&session_id, after_sequence, limit)?)?
-            }
+                tail,
+            } => serde_json::to_value(self.automation_events(
+                &session_id,
+                after_sequence,
+                limit,
+                tail,
+            )?)?,
             AutomationSessionQuery::Ledger {
                 session_id,
                 after_sequence,
@@ -2244,7 +2269,7 @@ impl Store {
             .execute(
                 "UPDATE automation_sessions SET checkpoint_json=?1,last_finalized_candle_at_utc=?2, \
                  last_feed_received_at_utc=?3,updated_at_utc=?3 WHERE session_id=?4 \
-                 AND (state='RUNNING' OR (state='PAUSED' AND (recovery_reason IS NULL OR recovery_reason='PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK')) OR (state='NEEDS_RECONCILIATION' AND recovery_reason IN ('PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK','LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION','ORDER_READBACK_REQUIRED')))",
+                 AND (state='RUNNING' OR (state='PAUSED' AND (recovery_reason IS NULL OR recovery_reason IN ('PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK','LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION'))) OR (state='NEEDS_RECONCILIATION' AND recovery_reason IN ('PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK','LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION','ORDER_READBACK_REQUIRED')))",
                 params![
                     checkpoint_json,
                     observation.candle.close_time_utc.to_rfc3339(),
@@ -2381,8 +2406,16 @@ impl Store {
             ));
         }
         // A paused or fenced session only keeps its candle cursor current: it
-        // never records a trade intent.
-        if (session.0 == "PAUSED"
+        // never records a trade intent, except a hard-stop sell under the
+        // account-flow fence or an unreasoned pause (see `protective_exit`).
+        if protective_exit::is_protective_evaluation(evaluation_json) {
+            if action != "SELL" {
+                return Err(LabError::Conflict(
+                    "a protective stop decision is a SELL only".into(),
+                ));
+            }
+            protective_exit::ensure_protective_scope(&transaction, session_id)?;
+        } else if (session.0 == "PAUSED"
             || matches!(
                 session.5.as_deref(),
                 Some(ACCOUNT_FLOW_RECONCILIATION_REASON | "ORDER_READBACK_REQUIRED")
@@ -2493,7 +2526,7 @@ impl Store {
                 .execute(
                     "UPDATE automation_sessions SET checkpoint_json=?1,last_finalized_candle_at_utc=?2, \
                      last_feed_received_at_utc=?3,updated_at_utc=?3 WHERE session_id=?4 \
-                     AND (state='RUNNING' OR (state='PAUSED' AND (recovery_reason IS NULL OR recovery_reason='PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK')) OR (state='NEEDS_RECONCILIATION' AND recovery_reason IN ('PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK','LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION','ORDER_READBACK_REQUIRED')))",
+                     AND (state='RUNNING' OR (state='PAUSED' AND (recovery_reason IS NULL OR recovery_reason IN ('PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK','LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION'))) OR (state='NEEDS_RECONCILIATION' AND recovery_reason IN ('PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK','LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION','ORDER_READBACK_REQUIRED')))",
                     params![
                         checkpoint_json,
                         observation.candle.close_time_utc.to_rfc3339(),
@@ -2740,12 +2773,49 @@ impl Store {
     /// # Errors
     /// Propagates SQLite and decoding failures, and rejects a request that conflicts with or is not
     /// admitted by the durable state.
-    #[allow(clippy::needless_pass_by_value)] // The owner command transfers a complete admission snapshot and immutable process policy into this synchronous transaction.
     pub fn automation_admit_order_with_policy(
         &mut self,
         admission: AutomationOrderAdmission,
         now: UtcTimestamp,
         live_execution_policy: LiveExecutionPolicy,
+    ) -> Result<AutomationOrderView, LabError> {
+        self.admit_order_in_class(
+            admission,
+            now,
+            live_execution_policy,
+            AdmissionClass::Strategy,
+        )
+    }
+
+    /// Admit a hard-stop sell under the account-flow fence or while PAUSED
+    /// with no recovery reason: the `protective_exit` class, held to every
+    /// shared check except the RUNNING state and the full-account ledger
+    /// match.
+    ///
+    /// # Errors
+    /// As [`Self::automation_admit_order_with_policy`], and `CONFLICT` for a
+    /// session or order outside the class.
+    pub fn automation_admit_protective_exit_with_policy(
+        &mut self,
+        admission: AutomationOrderAdmission,
+        now: UtcTimestamp,
+        live_execution_policy: LiveExecutionPolicy,
+    ) -> Result<AutomationOrderView, LabError> {
+        self.admit_order_in_class(
+            admission,
+            now,
+            live_execution_policy,
+            AdmissionClass::ProtectiveExitUnderFence,
+        )
+    }
+
+    #[allow(clippy::needless_pass_by_value)] // The owner command transfers a complete admission snapshot and immutable process policy into this synchronous transaction.
+    fn admit_order_in_class(
+        &mut self,
+        admission: AutomationOrderAdmission,
+        now: UtcTimestamp,
+        live_execution_policy: LiveExecutionPolicy,
+        class: AdmissionClass,
     ) -> Result<AutomationOrderView, LabError> {
         admission.request.validate()?;
         let transaction = self
@@ -2782,11 +2852,24 @@ impl Store {
                 .ok_or_else(|| LabError::DataCorrupt("automation order readback missing".into()));
         }
 
-        let context = automation_admission_context(session_row)?;
+        let context = automation_admission_context(session_row, class)?;
         if context.mode == AutomationSessionMode::Live {
             ensure_live_order_control_enabled(&transaction)?;
         }
+        if class == AdmissionClass::ProtectiveExitUnderFence {
+            protective_exit::ensure_admissible(
+                &transaction,
+                &admission,
+                &context.account_identity,
+                &context.market,
+            )?;
+        }
         let side = validate_admission_market_rules(&admission, &context, now)?;
+        if context.mode == AutomationSessionMode::Live
+            && side == backcraft_contracts::AutomationSide::Bid
+        {
+            ensure_live_entry_has_exit_guarantee(&context.risk)?;
+        }
         let expected_asset_currency = validate_admission_order_amounts(&admission, &context, side)?;
         let terms = AutomationAdmissionTerms {
             request_digest,
@@ -3206,11 +3289,17 @@ impl Store {
         if mode == AutomationSessionMode::Live {
             ensure_live_order_control_enabled(&transaction)?;
         }
-        if row.6 != "RUNNING" {
-            return Err(LabError::Conflict(
-                "automation session is not running".into(),
-            ));
-        }
+        // Off RUNNING only a protective exit still in its scope is claimed.
+        let class = if row.6 == "RUNNING" {
+            AdmissionClass::Strategy
+        } else {
+            protective_exit::ensure_claimable_under_fence(
+                &transaction,
+                identifier,
+                &backcraft_contracts::AutomationSessionId::new(row.0.clone())?,
+            )?;
+            AdmissionClass::ProtectiveExitUnderFence
+        };
         if mode == AutomationSessionMode::Live && !live_execution_policy.is_enabled() {
             return Err(LabError::BlockedEvidence("LIVE_TRADING_DISABLED".into()));
         }
@@ -3320,6 +3409,25 @@ impl Store {
                 transaction.commit().map_err(sql_error)?;
                 return Err(LabError::BlockedEvidence(detail));
             }
+            // A LIVE entry reserved before the exit guarantee was required is
+            // released, never sent: its session is exit-only.
+            if mode == AutomationSessionMode::Live
+                && let Err(refusal) = ensure_live_entry_has_exit_guarantee(&risk)
+            {
+                if !reject_reserved_order_in_transaction(
+                    &transaction,
+                    &session_id,
+                    identifier,
+                    "LIVE_ENTRY_EXIT_GUARANTEE_MISSING",
+                    now,
+                )? {
+                    return Err(LabError::Conflict(
+                        "reserved entry changed before its exit guarantee rejection".into(),
+                    ));
+                }
+                transaction.commit().map_err(sql_error)?;
+                return Err(refusal);
+            }
         }
         let requested_notional = parse_decimal(&row.10)?;
         let reserved_fee = parse_decimal(&row.11)?;
@@ -3410,7 +3518,28 @@ impl Store {
         }
         let balances: Vec<UpbitAccountBalance> =
             serde_json::from_str(&account.2).map_err(json_error)?;
-        validate_account_balance_ledger(&transaction, &row.1, account_at, &balances)?;
+        match class {
+            AdmissionClass::Strategy => {
+                validate_account_balance_ledger(&transaction, &row.1, account_at, &balances)?;
+            }
+            AdmissionClass::ProtectiveExitUnderFence => {
+                protective_exit::ensure_base_reconciles(
+                    &transaction,
+                    &row.1,
+                    &request.market,
+                    account_at,
+                    &balances,
+                )?;
+                protective_exit::ensure_protective_order(
+                    &transaction,
+                    &row.1,
+                    &request.market,
+                    &backcraft_contracts::AutomationSessionId::new(row.0.clone())?,
+                    request.side,
+                    &request.order,
+                )?;
+            }
+        }
         // Admission bound the immutable request market to the session market.
         let risk_reducing = exit_risk::is_risk_reducing_order(
             &transaction,
@@ -3419,6 +3548,11 @@ impl Store {
             &request,
             &balances,
         )?;
+        if class == AdmissionClass::ProtectiveExitUnderFence && !risk_reducing {
+            return Err(LabError::BlockedEvidence(
+                "a protective exit no longer only moves the position toward flat".into(),
+            ));
+        }
         if !risk_reducing && requested_notional > risk.max_order_notional_krw.get() {
             return Err(LabError::UnverifiedMarketRules(
                 "reserved order notional exceeds the session per-order cap (max_order_notional_krw)"
@@ -3451,7 +3585,8 @@ impl Store {
             if !projection.risk.live_grant_active
                 || (projection.effective_loss.admission_blocked
                     && !(risk_reducing
-                        && exit_risk::loss_block_waived_for_reducing_order(
+                        && protective_exit::loss_block_waived(
+                            class,
                             &projection.effective_loss.block_reasons,
                         )))
             {
@@ -3502,7 +3637,8 @@ impl Store {
         // is not refused by the loss or daily notional caps (see `exit_risk`).
         let loss_and_notional_waived = risk_reducing
             && (!live_risk.effective_loss.admission_blocked
-                || exit_risk::loss_block_waived_for_reducing_order(
+                || protective_exit::loss_block_waived(
+                    class,
                     &live_risk.effective_loss.block_reasons,
                 ));
         if live_risk.balance.freshness != AutomationFreshness::Fresh
@@ -3771,13 +3907,110 @@ fn load_automation_admission_session(
         .ok_or_else(|| LabError::InvalidConfig("unknown automation session".into()))
 }
 
+/// A LIVE session does not start on a market where a STOPPED, FAULTED or
+/// `BLOCKED_APPROVAL` LIVE session of the account still holds coins: their
+/// fills share one account-market episode, so the new session's stop would
+/// judge a blended cost basis while it may sell only its own coins, and the
+/// held coins would still have no stop. A release (or a sale on Upbit that
+/// is then released) clears it; a holder with nothing left never blocks.
+fn ensure_market_not_held_by_stopped_session(
+    transaction: &Transaction<'_>,
+    account_identity: &str,
+    market: &MarketId,
+) -> Result<(), LabError> {
+    let holders = transaction
+        .prepare(
+            "SELECT session_id FROM automation_sessions WHERE account_identity=?1 AND market=?2 \
+             AND mode='LIVE' AND state IN ('STOPPED','FAULTED','BLOCKED_APPROVAL') \
+             ORDER BY session_id",
+        )
+        .map_err(sql_error)?
+        .query_map(params![account_identity, market.code()], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(sql_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(sql_error)?;
+    for holder in holders {
+        let held = account_flow::session_releasable_quantity(
+            transaction,
+            account_identity,
+            market,
+            &holder,
+        )?;
+        if held > Decimal::ZERO {
+            return Err(LabError::Conflict(format!(
+                "LIVE_MARKET_HELD_BY_STOPPED_SESSION: session {holder} still holds {} {} on {}; release the stopped session's position record (desktop, 보유 기록 해제) or sell the coins on Upbit first",
+                held.normalize(),
+                market.base.code(),
+                market.code()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// A LIVE session starts only with a hard stop and the entry orderbook guard,
+/// so every entry it makes has a stop and enters on a fresh, tight book.
+/// Owner-approved values for authoring a policy (never filled in silently):
+/// book age 5 s, spread 30 bps, slippage 30 bps.
+fn ensure_live_exit_guarantee(risk: &AutomationRiskPolicy) -> Result<(), LabError> {
+    match missing_exit_guarantee(risk) {
+        None => Ok(()),
+        Some(detail) => Err(LabError::InvalidConfig(format!(
+            "LIVE_EXIT_GUARANTEE_MISSING: a LIVE session {detail}"
+        ))),
+    }
+}
+
+/// A LIVE session started before the exit guarantee was required is
+/// exit-only: every BUY is refused, while its strategy exits and the
+/// protective stop are still admitted. Checked at each BUY admission, so a
+/// session admitted earlier never loses its way out.
+fn ensure_live_entry_has_exit_guarantee(risk: &AutomationRiskPolicy) -> Result<(), LabError> {
+    match missing_exit_guarantee(risk) {
+        None => Ok(()),
+        Some(detail) => Err(LabError::BlockedEvidence(format!(
+            "LIVE_ENTRY_EXIT_GUARANTEE_MISSING: this LIVE session is exit-only; an entry {detail}"
+        ))),
+    }
+}
+
+/// `requires risk <missing fields>; approved values: ...`, or `None` when the
+/// frozen risk has the hard stop and every entry book guard.
+fn missing_exit_guarantee(risk: &AutomationRiskPolicy) -> Option<String> {
+    let missing: Vec<&str> = [
+        ("hard_stop_loss_bps", risk.hard_stop_loss_bps.is_none()),
+        (
+            "max_orderbook_age_seconds",
+            risk.max_orderbook_age_seconds.is_none(),
+        ),
+        ("max_spread_bps", risk.max_spread_bps.is_none()),
+        (
+            "max_estimated_slippage_bps",
+            risk.max_estimated_slippage_bps.is_none(),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(field, absent)| absent.then_some(field))
+    .collect();
+    (!missing.is_empty()).then(|| {
+        format!(
+            "requires risk {}; approved values: hard_stop_loss_bps as the strategy's stop, max_orderbook_age_seconds 5, max_spread_bps 30, max_estimated_slippage_bps 30",
+            missing.join(", ")
+        )
+    })
+}
+
 fn automation_admission_context(
     row: AutomationAdmissionSessionRow,
+    class: AdmissionClass,
 ) -> Result<AutomationAdmissionContext, LabError> {
     let risk: AutomationRiskPolicy = serde_json::from_str(&row.risk_json).map_err(json_error)?;
     let mode = parse_mode(&row.mode)?;
     risk.validate_for_mode(mode)?;
     Ok(AutomationAdmissionContext {
+        class,
         account_identity: row.account_identity,
         mode,
         state: parse_state(&row.state)?,
@@ -3805,7 +4038,16 @@ fn validate_admission_market_rules(
             "venue identifier is not derived from the durable strategy intent".into(),
         ));
     }
-    if context.state != AutomationSessionState::Running {
+    // The protective class's exact scope (state and recovery reason) is
+    // checked by `protective_exit`.
+    let admitted = match context.class {
+        AdmissionClass::Strategy => context.state == AutomationSessionState::Running,
+        AdmissionClass::ProtectiveExitUnderFence => matches!(
+            context.state,
+            AutomationSessionState::NeedsReconciliation | AutomationSessionState::Paused
+        ),
+    };
+    if !admitted {
         return Err(LabError::Conflict(
             "automation session is not running; no order was admitted".into(),
         ));
@@ -4066,12 +4308,21 @@ fn load_account_reservation_facts(
     }
     let balances: Vec<UpbitAccountBalance> =
         serde_json::from_str(&snapshot.2).map_err(json_error)?;
-    validate_account_balance_ledger(
-        transaction,
-        &context.account_identity,
-        observed_at,
-        &balances,
-    )?;
+    match context.class {
+        AdmissionClass::Strategy => validate_account_balance_ledger(
+            transaction,
+            &context.account_identity,
+            observed_at,
+            &balances,
+        )?,
+        AdmissionClass::ProtectiveExitUnderFence => protective_exit::ensure_base_reconciles(
+            transaction,
+            &context.account_identity,
+            &context.market,
+            observed_at,
+            &balances,
+        )?,
+    }
     let quote_free = balances
         .iter()
         .find(|row| row.currency == "KRW")
@@ -4111,6 +4362,11 @@ fn load_account_reservation_facts(
         &admission.request,
         &balances,
     )?;
+    if context.class == AdmissionClass::ProtectiveExitUnderFence && !risk_reducing {
+        return Err(LabError::Conflict(
+            "a protective exit must only move the position toward flat".into(),
+        ));
+    }
     Ok(AutomationAccountReservationFacts {
         reserved_bid_exposure,
         risk_reducing,
@@ -4143,7 +4399,8 @@ fn load_admission_risk_projection(
         || (projection.effective_loss.admission_blocked
             && !is_legacy_mock_daily_loss_block(context.mode, &projection)
             && !(reservations.risk_reducing
-                && exit_risk::loss_block_waived_for_reducing_order(
+                && protective_exit::loss_block_waived(
+                    context.class,
                     &projection.effective_loss.block_reasons,
                 )))
     {
@@ -4389,20 +4646,24 @@ fn persist_order_reservation(
             "strategy intent changed during order reservation".into(),
         ));
     }
+    let mut detail = serde_json::json!({
+        "intent_id": admission.intent_id,
+        "client_identifier": admission.request.client_identifier,
+        "notional_krw": admission.requested_notional,
+        "fee_reserve_krw": admission.fee_reserve,
+        "rules_observed_at_utc": admission.rules.observed_at_utc,
+        "rules_digest": ContentHash::of_value(&admission.rules)?,
+    });
+    if context.class == AdmissionClass::ProtectiveExitUnderFence {
+        detail["admission_class"] = serde_json::json!("PROTECTIVE_EXIT_UNDER_FENCE");
+    }
     insert_event(
         transaction,
         &admission.session_id,
         next_event_sequence(transaction, &admission.session_id)?,
         AutomationEventKind::OrderAdmitted,
         now,
-        serde_json::json!({
-            "intent_id": admission.intent_id,
-            "client_identifier": admission.request.client_identifier,
-            "notional_krw": admission.requested_notional,
-            "fee_reserve_krw": admission.fee_reserve,
-            "rules_observed_at_utc": admission.rules.observed_at_utc,
-            "rules_digest": ContentHash::of_value(&admission.rules)?,
-        }),
+        detail,
     )?;
     Ok(())
 }
@@ -4752,8 +5013,11 @@ fn load_view_with_policy(
                 .ok()
                 .map(|bar| bar.candle.close);
                 let mut protection = episode.protection(risk.hard_stop_loss_bps, mark)?;
-                // No stop is evaluated unless the session is running.
-                protection.protection_active &= state == AutomationSessionState::Running;
+                // Active while the stop is judged: RUNNING, or held with the
+                // protective exit still in scope (`protective_exit`). Entry
+                // eligibility is read from the session state, never from this.
+                protection.protection_active &= state == AutomationSessionState::Running
+                    || protective_exit::in_protective_scope(mode, &row.2, row.13.as_deref());
                 Some(protection)
             }
             Err(LabError::Conflict(_)) => None,
@@ -4813,15 +5077,20 @@ fn load_view_with_policy(
 const ACCOUNT_FLOW_RECONCILIATION_REASON: &str = "LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION";
 
 /// Fenced states that still save finalized candles, never trading on them: a
-/// user pause (so the session can be resumed), restart readback replay, an unexplained account flow (so the
-/// acknowledgement finds a fresh mark for the coins it values), and an order
-/// readback (which clears only against a fresh mark).
+/// user pause (so the session can be resumed and its hard stop can arm, also
+/// when paused under the account-flow fence), restart readback replay, an
+/// unexplained account flow (so the acknowledgement finds a fresh mark for
+/// the coins it values), and an order readback (which clears only against a
+/// fresh mark).
 fn records_candles_while_fenced(state: &str, recovery_reason: Option<&str>) -> bool {
     state == "RUNNING"
         || (state == "PAUSED"
             && matches!(
                 recovery_reason,
-                None | Some("PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK")
+                None | Some(
+                    "PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK"
+                        | ACCOUNT_FLOW_RECONCILIATION_REASON
+                )
             ))
         || (state == "NEEDS_RECONCILIATION"
             && matches!(
@@ -4957,6 +5226,10 @@ mod decision_preparation;
 mod exit_risk;
 #[cfg(test)]
 mod exit_risk_tests;
+#[cfg(test)]
+mod live_entry_guarantee_tests;
+#[cfg(test)]
+mod protective_exit_tests;
 #[cfg(test)]
 mod terminal_state_tests;
 

@@ -93,7 +93,7 @@ fn protection_uses_own_quantity_even_after_window_and_without_review() {
 #[test]
 fn protection_configuration_does_not_imply_available_execution() {
     let mut live = session();
-    live.state = AutomationSessionState::Paused;
+    live.state = AutomationSessionState::Stopped;
     live.protection.as_mut().unwrap().protection_active = false;
     let paused = check(&live);
     assert!(paused.hard_stop_configured);
@@ -198,4 +198,120 @@ fn protection_rejects_mismatched_balance_and_missing_or_closed_market() {
     assert_eq!(wire["status"], "BLOCKED");
     assert_eq!(wire["strategy_quantity"], "1");
     assert!(wire.get("account_identity").is_none());
+}
+
+/// Owner decision 2026-12-16: the hard stop keeps running while the session
+/// is paused or held by the account-flow fence, so those shapes read ready
+/// when the stop can sell, while a base-coin shortfall and an order-readback
+/// hold still block it.
+#[test]
+fn a_held_session_whose_stop_still_runs_reads_protected() {
+    let flow = |base_delta: &str| {
+        serde_json::from_value(json!({
+            "acknowledged_flow_krw":"0", "acknowledged_deposits_krw":"0",
+            "acknowledged_withdrawals_krw":"0", "acknowledgement_count":0,
+            "adjusted_reference_equity_krw":null,
+            "unexplained":{"snapshot_sequence":2, "observed_at_utc":now(),
+                "differing_currencies":["BTC"], "delta_krw":"0",
+                "asset_deltas":[{"currency":"BTC", "delta":base_delta}],
+                "acknowledgeable":true}
+        }))
+        .expect("flow fixture")
+    };
+    let held = |state, reason: Option<&str>| {
+        let mut live = session();
+        live.state = state;
+        live.recovery_reason = reason.map(str::to_owned);
+        let account = live.account_risk.as_mut().unwrap();
+        account.capabilities.can_submit_orders = false;
+        account.admission_block_reasons = vec!["SESSION_NOT_RUNNING".into()];
+        if let Some(reason) = reason {
+            account
+                .admission_block_reasons
+                .push(format!("RECOVERY:{reason}"));
+        }
+        live
+    };
+    let fence = "LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION";
+
+    let paused = held(AutomationSessionState::Paused, None);
+    assert_eq!(check(&paused).blockers, []);
+    assert_eq!(check(&paused).status, Status::Ready);
+
+    for state in [
+        AutomationSessionState::Paused,
+        AutomationSessionState::NeedsReconciliation,
+    ] {
+        let mut fenced = held(state, Some(fence));
+        let account = fenced.account_risk.as_mut().unwrap();
+        account.effective_loss.admission_blocked = true;
+        account.effective_loss.block_reasons = vec!["LIVE_ACCOUNT_FLOW_UNRECONCILED".into()];
+        account
+            .admission_block_reasons
+            .push("LIVE_ACCOUNT_FLOW_UNRECONCILED".into());
+        account.external_account_flow = Some(flow("1"));
+        let surplus = project(
+            &fenced,
+            &controls(),
+            now(),
+            PriceKrw::new(Decimal::from(10000)).ok(),
+            Some(&rules()),
+            true,
+        )
+        .unwrap();
+        assert_eq!(surplus.status, Status::Ready, "{state:?}");
+        fenced.account_risk.as_mut().unwrap().external_account_flow = Some(flow("-1"));
+        let shortfall = project(
+            &fenced,
+            &controls(),
+            now(),
+            PriceKrw::new(Decimal::from(10000)).ok(),
+            Some(&rules()),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            shortfall.blockers,
+            [Blocker::ReconciliationRequired],
+            "{state:?}"
+        );
+    }
+
+    let readback = held(
+        AutomationSessionState::Paused,
+        Some("ORDER_READBACK_REQUIRED"),
+    );
+    let blocked = check(&readback);
+    assert!(blocked.blockers.contains(&Blocker::SessionNotRunning));
+    assert!(blocked.blockers.contains(&Blocker::ReconciliationRequired));
+}
+
+/// An entry-only admission reason refuses a buy, never the stop's sell: a protected held
+/// position reads ready, and a real stop blocker beside it still blocks.
+#[test]
+fn an_entry_only_reason_does_not_make_a_protected_stop_unknown() {
+    for code in [
+        "CAPITAL_ALLOCATION_NOT_VALID_FOR_NEW_RISK",
+        "STRATEGY_LOSS_LIMIT_REACHED",
+        "CAPITAL_ALLOCATION_REQUIRED",
+        "LIVE_ENTRY_EXIT_GUARANTEE_MISSING",
+    ] {
+        let mut live = session();
+        let account = live.account_risk.as_mut().unwrap();
+        // As storage reports it: the reason clears `can_submit_orders`.
+        account.capabilities.can_submit_orders = false;
+        account.admission_block_reasons = vec![code.into()];
+        let result = check(&live);
+        assert_eq!(
+            result.status,
+            Status::Ready,
+            "{code}: {:?}",
+            result.blockers
+        );
+
+        live.account_risk.as_mut().unwrap().risk.emergency_latched = true;
+        let result = check(&live);
+        assert_eq!(result.status, Status::Blocked, "{code}");
+        assert_eq!(result.blockers, [Blocker::EmergencyStop], "{code}");
+    }
 }

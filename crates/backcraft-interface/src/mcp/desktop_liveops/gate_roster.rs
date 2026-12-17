@@ -786,7 +786,7 @@ const fn label_of_session_state(state: AutomationSessionState) -> &'static str {
         AutomationSessionState::Paused => "일시정지",
         AutomationSessionState::Stopped => "종료됨",
         AutomationSessionState::NeedsReconciliation => "대조 필요",
-        AutomationSessionState::BlockedApproval => "승인 대기",
+        AutomationSessionState::BlockedApproval => "시작되지 않음",
         AutomationSessionState::Faulted => "장애",
     }
 }
@@ -822,9 +822,8 @@ fn label_of_raw_block_code(code: &str) -> &'static str {
         "MARKET_CONDITION_UNMET" => "시장 진입 조건 미충족",
         "ENTRY_EVIDENCE_UNAVAILABLE" => "진입 판단 근거 미확보",
         "NO_RECORDED_ENTRY_REQUEST" => "최근 매수 요청 없음",
-        "RECONCILIATION_REQUIRED" | "UNRESOLVED_VENUE_ORDER_READBACK_REQUIRED" => {
-            "미확정 주문 대조 필요"
-        }
+        "RECONCILIATION_REQUIRED" => "주문·계좌 대조 필요",
+        "UNRESOLVED_VENUE_ORDER_READBACK_REQUIRED" => "미확정 주문 대조 필요",
         "DAILY_NOTIONAL_LIMIT_REACHED" => "일일 주문 한도 도달",
         "ASSET_EXPOSURE_LIMIT_REACHED" => "자산 노출 한도 도달",
         "LOSS_LIMIT_REACHED" => "일일 손실 한도 도달",
@@ -832,6 +831,10 @@ fn label_of_raw_block_code(code: &str) -> &'static str {
         "OPEN_ORDER_LIMIT_REACHED" => "미체결 건수 한도 도달",
         "INTERVAL_ORDER_LIMIT_REACHED" => "봉당 주문 횟수 한도 도달",
         "ASSET_EXPOSURE_UNKNOWN" => "자산 노출 산출 불가",
+        "CAPITAL_ALLOCATION_REQUIRED" => "자본 배정 없음",
+        "LIVE_ENTRY_EXIT_GUARANTEE_MISSING" => "청산 보장 설정 없음",
+        "CAPITAL_ALLOCATION_NOT_VALID_FOR_NEW_RISK" => "자본 배정 무효",
+        "STRATEGY_LOSS_LIMIT_REACHED" => "전략 손실 한도 도달",
         "DATA_NOT_READY" => "시세 미준비",
         "PRIVATE_ACCOUNT_RECOVERY_REQUIRED" => "계좌 상태 복구 필요",
         "EFFECT_AUTHORIZATION_BLOCKED" => "실행 권한 차단",
@@ -849,7 +852,7 @@ fn label_of_block_reason(reason: &GateRawReasonDto) -> String {
             EntryBlockCategory::MarketConditionUnmet => "시장 진입 조건 미충족".to_owned(),
             EntryBlockCategory::EntryEvidenceUnavailable => "진입 판단 근거 미확보".to_owned(),
             EntryBlockCategory::NoRecordedEntryRequest => "최근 매수 요청 없음".to_owned(),
-            EntryBlockCategory::ReconciliationRequired => "미확정 주문 대조 필요".to_owned(),
+            EntryBlockCategory::ReconciliationRequired => "주문·계좌 대조 필요".to_owned(),
             EntryBlockCategory::PolicyEntryLimitExhausted { used, limit } => {
                 format!("진입 한도 소진 ({used}/{limit})")
             }

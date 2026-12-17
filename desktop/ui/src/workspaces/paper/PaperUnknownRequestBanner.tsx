@@ -24,7 +24,7 @@ export function PaperUnknownRequestBanner({
         <div className="space-y-0.5">
           <div className="font-semibold">직전 세션 제어 요청의 서버 반영 여부를 확인하지 못했습니다</div>
           <div className="num text-caption">
-            요청 ID: {request.request_id} — 다시 조작하기 전에 서버 상태를 동기화하세요.
+            요청 ID: {request.request_id} — 다시 조작하기 전에 서버 상태를 동기화하십시오.
           </div>
         </div>
         <div className="flex items-center gap-2">

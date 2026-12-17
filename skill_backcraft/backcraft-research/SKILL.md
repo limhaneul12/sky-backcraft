@@ -13,7 +13,7 @@ Do only the requested stages. If only a plan is requested, do not continue to cr
 
 - First verify live exposed tool names on the connected MCP, then call `lab_status` to check `scope.private_api`, `cli_only_tools`, and limits.
   Tools in `lab_status.cli_only_tools` follow "Tools run through the CLI" below.
-  Research work requires only `scope="mcp"` (`UNAVAILABLE_ON_THIS_EXPOSURE`) or read-only `scope="mcp trading:read"` (`SCOPED_OAUTH_TRADING_READ`); never escalate to `trading:control` or perform a full-trading OAuth re-approval merely for research or inspection convenience (full-trading consent turns the shared managed live-order send switch ON).
+  Research work needs no trading permission, but on the production trading server any owner-approved connection holds full control and its consent opens the shared managed live-order send switch; do not mutate trading state for research or inspection.
   Do not invent temporary tunnel addresses or past run/dataset/policy IDs.
 - Confirm the current server's schema/actions and build identity. Do not carry a past CI VERIFIED over to the current server. Do not run an action the server does not offer just because a document mentions it.
 - research suite accepts only the **v3 template** (`schema_version: "3.0"`, `strategies: []`,
@@ -124,7 +124,7 @@ The tuples wire format is `{"kind":"tuples","tuples":[{"entry_length":{"integer"
 
 ## 5. Safety rules
 
-- Do not request real orders, account access or private APIs, and never perform full-trading OAuth re-approval for research/inspection.
+- Do not request real orders, account access or private APIs, and do not mutate trading state for research/inspection.
 - External Evidence registration through MCP is retired and not offered; do not try to call it.
 - To validate a research strategy against the live market, use CLI/Desktop `paper_session_write` and `paper_review_query` (Upbit WebSocket realtime + automatic REST backfill on disconnect/restart). **Never start `MOCK` mode in `automation_session_write`** (`automation_session_write` is for real-account `LIVE` only; `MOCK` creation is retired).
 - If a server is running on the same data root, use only `backcraft call`/`tools`/`tool-schema`, which send requests to that server.

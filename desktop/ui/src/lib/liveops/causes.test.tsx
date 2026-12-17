@@ -86,7 +86,7 @@ describe('deriveCauseLadder', () => {
     const ladder = deriveCauseLadder(['SESSION_NOT_RUNNING', 'SOMETHING_NEW_FROM_RUST', 'LIVE_ACCOUNT_FLOW_UNRECONCILED', 'LIVE_TRADING_DISABLED']);
     const keys = [ladder?.root, ...(ladder?.rest ?? [])].map((cause) => cause?.key);
     expect(keys).toEqual(['live_policy_off', 'unknown:SOMETHING_NEW_FROM_RUST', 'account_flow', 'not_running']);
-    expect(ladder?.rest[0]?.action).toBe('알 수 없는 차단 사유 · 서버 로그를 확인하세요');
+    expect(ladder?.rest[0]?.action).toBe('알 수 없는 차단 사유 · 서버 로그를 확인하십시오');
   });
 
   it('keeps recovery codes with different next steps in separate rows', () => {
@@ -208,7 +208,7 @@ describe('ReadinessGate cause ladder', () => {
     render(<ReadinessGate model={model} />);
     const list = screen.getByRole('list', { name: '차단 사유' });
     expect(within(list).getByText('SOMETHING_NEW_FROM_RUST', { selector: 'code' })).toBeInTheDocument();
-    expect(within(list).getByText('알 수 없는 차단 사유 · 서버 로그를 확인하세요')).toBeInTheDocument();
+    expect(within(list).getByText('알 수 없는 차단 사유 · 서버 로그를 확인하십시오')).toBeInTheDocument();
     // Five causes: three by position plus the unknown one, so only one is collapsed.
     expect(screen.getByRole('button', { name: '외 1건' })).toBeInTheDocument();
   });
@@ -243,6 +243,15 @@ describe('ReadinessGate cause ladder', () => {
     render(<ReadinessGate model={model} accountFlow={flow()} balanceMasked={false} />);
     // Within the first three causes, so the facts are shown without a click.
     expect(screen.getByTestId('account-flow-facts')).toBeInTheDocument();
+  });
+
+  it('reads an allowed entry as blocked when a buy refusal the gate does not carry applies', () => {
+    const model = adaptGateModel(gateDto({ glyph: 'ok', can_enter: true, text: '신규 진입 가능', raw_reasons: [] }));
+    render(<ReadinessGate model={model} buyRefusals={['CAPITAL_ALLOCATION_REQUIRED']} />);
+    const ladder = screen.getByTestId('cause-ladder');
+    expect(ladder).toHaveTextContent('신규 진입 차단');
+    expect(ladder).toHaveTextContent('자본 배정 없음');
+    expect(ladder).toHaveTextContent('청산과 강제 손절은 계속 승인됩니다');
   });
 
   it('prints the backend sentence unchanged when no raw codes arrive', () => {

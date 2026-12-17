@@ -50,6 +50,12 @@ export interface SessionHeaderProps {
   /** Called only after the confirmation step. */
   onStop: () => void;
   onInspect?: () => void;
+  /**
+   * The confirmation step may be driven from outside (the status band's 재개 button opens this
+   * same dialog, so the live-send warning is shown once and in one place). Uncontrolled when absent.
+   */
+  pending?: 'resume' | 'stop' | null;
+  onPendingChange?: (pending: 'resume' | 'stop' | null) => void;
 }
 
 const BUTTON =
@@ -66,8 +72,12 @@ export function SessionHeader({
   onResume,
   onStop,
   onInspect,
+  pending: controlledPending,
+  onPendingChange,
 }: SessionHeaderProps) {
-  const [pending, setPending] = useState<'resume' | 'stop' | null>(null);
+  const [ownPending, setOwnPending] = useState<'resume' | 'stop' | null>(null);
+  const pending = controlledPending !== undefined ? controlledPending : ownPending;
+  const setPending = onPendingChange ?? setOwnPending;
   const cancelRef = useRef<HTMLButtonElement>(null);
   const liveSending = status.modeGlyph === 'live';
   // A switch that is unknown, being re-read or disputed is not "off": a resumed session may send.

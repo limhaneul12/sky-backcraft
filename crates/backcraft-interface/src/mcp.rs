@@ -56,6 +56,9 @@ const TRADING_READ_TOOL_NAMES: &[&str] = &[
     "upbit_orders_closed",
     "automation_session_query",
 ];
+/// Trading-read projections that the CLI lane lists for discovery; each call still
+/// checks the trading-read grant, so the CLI exposure is refused like any public one.
+const CLI_LISTED_TRADING_READ_TOOL_NAMES: &[&str] = &["live_status", "portfolio_overview"];
 const TRADING_CONTROL_TOOL_NAMES: &[&str] = &[
     "automation_adoption_write",
     "automation_capital_write",
@@ -65,6 +68,7 @@ const TRADING_CONTROL_TOOL_NAMES: &[&str] = &[
 ];
 /// Explicit allow-list for the loopback CLI endpoint. It never names a private
 /// Upbit account, order or control tool; adding a tool here is a deliberate edit.
+/// The trading-read projections it lists refuse the CLI exposure at call time.
 const CLI_TOOL_NAMES: &[&str] = &[
     "artifact_query",
     "collect_data",
@@ -76,6 +80,7 @@ const CLI_TOOL_NAMES: &[&str] = &[
     "history_query",
     "job_control",
     "lab_status",
+    "live_status",
     "market_catalog_query",
     "market_microstructure_query",
     "paper_review_query",
@@ -87,6 +92,7 @@ const CLI_TOOL_NAMES: &[&str] = &[
     "policy_query",
     "policy_write",
     "portfolio_backtest",
+    "portfolio_overview",
     "preflight_backtest",
     "probe_upbit",
     "realtime_status",
@@ -132,6 +138,7 @@ const DESKTOP_TOOL_NAMES: &[&str] = &[
     "job_control",
     "lab_status",
     "live_order_control",
+    "live_status",
     "market_catalog_query",
     "market_microstructure_query",
     "paper_review_query",
@@ -143,6 +150,7 @@ const DESKTOP_TOOL_NAMES: &[&str] = &[
     "policy_query",
     "policy_write",
     "portfolio_backtest",
+    "portfolio_overview",
     "preflight_backtest",
     "probe_upbit",
     "realtime_private_restart",
@@ -276,7 +284,10 @@ impl LabMcpService {
     pub fn with_remote_trading_oauth(mut self, resource_metadata_url: String) -> Self {
         self.remote_trading_enabled = true;
         self.oauth_resource_metadata_url = Some(resource_metadata_url);
-        for name in TRADING_READ_TOOL_NAMES {
+        for name in TRADING_READ_TOOL_NAMES
+            .iter()
+            .chain(CLI_LISTED_TRADING_READ_TOOL_NAMES)
+        {
             if let Some(route) = self.tool_router.map.get_mut(*name) {
                 declare_oauth_tool_scopes(route, &["mcp", "trading:read"]);
             }

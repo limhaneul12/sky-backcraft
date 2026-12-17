@@ -61,10 +61,10 @@ export function paperErrorCode(err: unknown): string | null {
 export function resumeRefusalMessage(errorCode: string | null): string | null {
   if (errorCode === null) return null;
   if (TRANSIENT_RESUME_PREFLIGHT_CODES.has(errorCode)) {
-    return '누락 시세 확인에 실패해 재개가 적용되지 않았습니다. 최신 세션 상태를 확인한 뒤 다시 시도하세요.';
+    return '누락 시세 확인에 실패해 재개가 적용되지 않았습니다. 최신 세션 상태를 확인한 뒤 다시 시도하십시오.';
   }
   if (DEFINITIVE_RESUME_REFUSAL_CODES.has(errorCode)) {
-    return '서버가 재개 요청을 거절했습니다. 최신 세션 상태와 복구 사유를 확인하세요.';
+    return '서버가 재개 요청을 거절했습니다. 최신 세션 상태와 복구 사유를 확인하십시오.';
   }
   return null;
 }

@@ -1,4 +1,4 @@
-import { memo, useState } from 'react';
+import { memo } from 'react';
 import type { McpDesktopClient } from '@/lib/api';
 import type {
   AutomationCapabilities,
@@ -10,12 +10,13 @@ import type {
   RealtimeStatus,
 } from '@/lib/contracts';
 import type { AckOffer } from '@/lib/liveops/accountFlowAck';
+import type { AccountReadState } from './useAccountRead';
+import { buyRefusals } from '@/lib/liveops/causes';
 import type { ControlFreshnessView } from '@/lib/liveops/controlFreshness';
-import { deriveReleaseOffer } from '@/lib/liveops/operatorCommands';
 import type { PositionManagement } from '@/lib/liveops/positionManagement';
 import type { ProtectionView } from '@/lib/liveops/protection';
 import type { GateModel } from '@/lib/liveops/readiness';
-import type { SessionStatusViewModel } from '@/lib/liveops/roster';
+import type { SendBadge } from '@/lib/liveops/sendState';
 import type { ConditionRowModel } from '@/lib/liveops/trace';
 import type { ControlAction } from '@/lib/liveops/tradingControl';
 import type { EvidenceRecord } from '@/state/workbench';
@@ -27,12 +28,13 @@ import type { BlotterTabId } from './BlotterTabs';
 import { DecisionDetail, type DecisionFlow } from './DecisionDetail';
 import { PositionManagementBanner } from './PositionManagementBanner';
 import { PositionProtectionCard } from './PositionProtectionCard';
-import { PositionReleaseEntry } from './PositionRelease';
 import { ReadinessGate } from './ReadinessGate';
-import { SessionHeader } from './SessionHeader';
+import { LiveDetailsDisclosure } from './LiveDetailsDisclosure';
+import { SendEvidenceLine } from './LiveWorkspaceHeader';
 import { TradingControlBlock, type TradingControlRead } from './TradingControlBlock';
 import { LiveBlotterTabsSection } from './LiveBlotterTabsSection';
 import {
+  ackTargetOf,
   activeWindowFields,
   deriveShortfallSessions,
   type AckTarget,
@@ -48,13 +50,16 @@ interface LiveSessionSupervisionPaneProps {
   bundleErrorObj: unknown;
   bundleDataUpdatedAt: number;
   onRetryBundle: () => void;
+  /** The fresh account read the acknowledgement's stale button takes, and its last result. */
+  accountRead: AccountReadState;
+  onReadAccount: () => void;
   activeSession: AutomationSessionView;
-  activeStrategyName: string | null;
-  activeStatusView: SessionStatusViewModel;
-  allowedLifecycle: { pause: boolean; resume: boolean; stop: boolean };
   busy: boolean;
-  onLifecycle: (action: 'pause' | 'resume' | 'stop') => void;
-  onInspectSession: () => void;
+  sendBadge: SendBadge;
+  sendEvidence: { text: string; inferred: boolean } | null;
+  detailsOpen: boolean;
+  onDetailsOpenChange: (open: boolean) => void;
+  detailCodes: readonly string[];
   controlFreshness: ControlFreshnessView;
   positionManagement: PositionManagement | null;
   protection: ProtectionView | null;
@@ -80,10 +85,8 @@ interface LiveSessionSupervisionPaneProps {
   realtimeStatus: RealtimeStatus | null;
   onCancelOwnedOrder: (clientIdentifier: string) => void;
   onInspectOwnedOrder: (order: AutomationOrderView) => void;
-  onInvalidateLiveState: () => void;
   onInspectEvidence: (record: EvidenceRecord, open?: boolean) => void;
   onClearWorkspaceError: () => void;
-  pushToast: (message: string, tone?: 'info' | 'ok' | 'warn' | 'err') => void;
 }
 
 export const LiveSessionSupervisionPane = memo(function LiveSessionSupervisionPane({
@@ -96,13 +99,15 @@ export const LiveSessionSupervisionPane = memo(function LiveSessionSupervisionPa
   bundleErrorObj,
   bundleDataUpdatedAt,
   onRetryBundle,
+  accountRead,
+  onReadAccount,
   activeSession,
-  activeStrategyName,
-  activeStatusView,
-  allowedLifecycle,
   busy,
-  onLifecycle,
-  onInspectSession,
+  sendBadge,
+  sendEvidence,
+  detailsOpen,
+  onDetailsOpenChange,
+  detailCodes,
   controlFreshness,
   positionManagement,
   protection,
@@ -128,29 +133,9 @@ export const LiveSessionSupervisionPane = memo(function LiveSessionSupervisionPa
   realtimeStatus,
   onCancelOwnedOrder,
   onInspectOwnedOrder,
-  onInvalidateLiveState,
   onInspectEvidence,
   onClearWorkspaceError,
-  pushToast,
 }: LiveSessionSupervisionPaneProps) {
-  // The dialog is opened with a snapshot of the projection it was opened from and never re-reads it.
-  const [releaseOpen, setReleaseOpen] = useState<{
-    sessionId: string;
-    market: string;
-    quantity: string;
-  } | null>(null);
-
-  const offeredRelease = deriveReleaseOffer(activeSession);
-  const releaseOffer =
-    releaseOpen ??
-    (offeredRelease
-      ? {
-          sessionId: activeSession.session_id,
-          market: activeSession.market,
-          quantity: offeredRelease.quantity,
-        }
-      : null);
-
   const decisionLoading = bundleLoading || (bundleFetching && !decisionDetail);
   const shortfallSessions = deriveShortfallSessions(bundle.roster, activeSession, accountFlow);
   const accountFlowAction = (
@@ -159,35 +144,18 @@ export const LiveSessionSupervisionPane = memo(function LiveSessionSupervisionPa
       refreshing={bundleFetching}
       shortfallSessions={shortfallSessions}
       onSelectSession={onSelectSession}
-      onRefresh={onRetryBundle}
+      accountRead={accountRead}
+      onRefresh={onReadAccount}
       onOpen={() => {
-        if (ackOffer.kind !== 'ready' || !accountFlow) return;
-        onOpenAckDialog({
-          sessionId: activeSession.session_id,
-          expectedSequence: activeSession.sequence,
-          flow: accountFlow,
-          delta: ackOffer.delta,
-          direction: ackOffer.direction,
-          assetDeltas: ackOffer.assetDeltas,
-        });
+        const target = ackTargetOf(activeSession, accountFlow, ackOffer);
+        if (target) onOpenAckDialog(target);
       }}
     />
   );
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto scroll-thin flex flex-col">
-      <SessionHeader
-        market={activeSession.market}
-        interval={activeSession.decision_interval}
-        strategyName={activeStrategyName}
-        status={activeStatusView}
-        allowed={allowedLifecycle}
-        busy={busy}
-        onPause={() => onLifecycle('pause')}
-        onResume={() => onLifecycle('resume')}
-        onStop={() => onLifecycle('stop')}
-        onInspect={onInspectSession}
-      />
+    <LiveDetailsDisclosure open={detailsOpen} onOpenChange={onDetailsOpenChange} detailCodes={detailCodes}>
+      <SendEvidenceLine sendBadge={sendBadge} evidence={sendEvidence} />
 
       {/* The run model is not in the live session projection yet (backend request B5). */}
       <div className="shrink-0 px-3 py-1 border-b border-[var(--border)] bg-[var(--card)]">
@@ -239,34 +207,13 @@ export const LiveSessionSupervisionPane = memo(function LiveSessionSupervisionPa
         />
       ) : null}
 
-      {releaseOffer ? (
-        <PositionReleaseEntry
-          client={client}
-          sessionId={releaseOffer.sessionId}
-          market={releaseOffer.market}
-          quantity={releaseOffer.quantity}
-          masked={balanceMasked}
-          open={releaseOpen !== null}
-          onOpenChange={(next) => setReleaseOpen(next ? releaseOffer : null)}
-          onReleased={(release) => {
-            onInvalidateLiveState();
-            onInspectEvidence({
-              kind: '보유 기록 해제',
-              title: `${release.market} 보유 기록 해제 · 판매하지 않음`,
-              immutableIds: [
-                { label: 'request_id', value: release.request_id },
-                { label: 'session_id', value: release.session_id },
-              ],
-              rawJson: release,
-            });
-            pushToast(
-              release.replayed
-                ? '이미 해제된 요청입니다 (서버가 중복을 걸러냈습니다).'
-                : `${release.market} 보유 기록을 해제했습니다. 앱은 아무것도 팔지 않았습니다.`,
-              'ok',
-            );
-          }}
-        />
+      {activeSession.mode === 'LIVE' && positionManagement?.position === 'held' ? (
+        <p
+          data-testid="local-stop-note"
+          className="shrink-0 px-3 py-1.5 text-caption text-[var(--muted-foreground)] border-b border-[var(--border)]"
+        >
+          앱이 닫혀 있거나 Mac이 잠자기 상태이면 손절이 작동하지 않습니다 · 업비트는 거래소 쪽 손절 주문을 지원하지 않습니다
+        </p>
       ) : null}
 
       <ReadinessGate
@@ -278,6 +225,9 @@ export const LiveSessionSupervisionPane = memo(function LiveSessionSupervisionPa
         accountFlow={accountFlow}
         balanceMasked={balanceMasked}
         accountFlowAction={accountFlowAction}
+        unresolvedOrderCount={activeSession?.unresolved_order_count}
+        recoveryReason={activeSession?.recovery_reason}
+        buyRefusals={buyRefusals(activeSession)}
       />
 
       <TradingControlBlock read={controlRead} onOpen={onOpenControlDialog} />
@@ -336,6 +286,6 @@ export const LiveSessionSupervisionPane = memo(function LiveSessionSupervisionPa
         onInspectEvidence={onInspectEvidence}
         onClearWorkspaceError={onClearWorkspaceError}
       />
-    </div>
+    </LiveDetailsDisclosure>
   );
 });

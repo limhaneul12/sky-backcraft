@@ -7,18 +7,16 @@ Upbit 원화 현물(매수·현금 보유) 전용 Rust 리서치·실시간 모�
 `sky-backcraft`는 **AI 에이전트 실행**과 **사람의 관측·안전 통제**를 엄격히 분리합니다.
 
 - **AI 에이전트 (MCP / `backcraft` CLI)**: Upbit 공개 캔들 수집, 전략(`Policy`) 작성·개정, 과거 백테스트·공유자본·워크포워드 연구, 실시간 모의투자 및 승인된 `LIVE` 자동매매 제어·복기를 수행합니다.
-  - OAuth 권한 분리: `scope="mcp"`는 연구 전용(`UNAVAILABLE_ON_THIS_EXPOSURE`), `scope="mcp trading:read"`는 읽기 전용 복기·감사(`SCOPED_OAUTH_TRADING_READ`, 승격 및 실주문 전송 ON 차단), `scope="mcp trading:read trading:control"`만 운영자 제어(`SCOPED_OAUTH_TRADING_READ_AND_CONTROL`)를 요청합니다.
+  - OAuth 권한: 운영 서버는 운영자 승인 코드를 확인하면 요청한 scope(`mcp`, `mcp trading:read`, 전체)와 관계없이 운영자 제어(`SCOPED_OAUTH_TRADING_READ_AND_CONTROL`)를 부여하고 실주문 전송을 켭니다. 서버를 다시 시작하면 갱신 토큰이 읽기 전용으로 낮아져 운영자 승인을 한 번 다시 해야 합니다.
   - 중복 `MOCK` 자동매매 생성과 MCP `evidence_register`는 은퇴했으며, 기존 저장 이력만 호환 조회합니다.
-- **데스크톱 관측·안전 스위치보드 (Tauri v2 + React 19)**: 읽기 우선 관측과 안전 차단 전용 4개 탭(`전략 · 백테스트`, `모의투자`, `실투자`, `서버 · 시스템`)을 제공합니다.
+- **데스크톱 관측·안전 스위치보드 (Tauri v2 + React 19)**: 읽기 우선 관측과 안전 차단 전용 6개 작업 공간(`홈`, `전략 · 백테스트`, `모의투자`, `실투자`, `서버 · 시스템`, `웹소켓`)을 제공합니다.
   - 전역 `LIVE SEND`는 프로세스 시작마다 기본 **OFF**이며, `E-STOP` 해제·출금 외부 자금 승인·채택 정책 완화(`ENFORCE_LIVE_APPROVAL` → `OBSERVE_LEGACY`)·종료 세션 보유 청구 해제·Keychain API 키 관리는 데스크톱 전용입니다.
 
 | 접점 / 권한 | 허용 범위 | 차단 경계 |
 |---|---|---|
 | 로컬 CLI (`backcraft call`) | 서버 소유자 경유 연구·모의·유지보수 및 `CLI_ONLY_TOOL_NAMES` 12종(`daily_debrief_receipt` 포함) | 비공개 실거래 제어 쓰기 비노출, SQLite 직접 오픈 금지 |
-| OAuth `scope="mcp"` | 공개 데이터 수집·백테스트·결과 조회(`UNAVAILABLE_ON_THIS_EXPOSURE`) | 비공개 계좌·거래 API 전부 거부, `LIVE SEND` 무변경 |
-| OAuth `scope="mcp trading:read"` | 실거래 복기·결산·승인·자본 읽기 전용(`SCOPED_OAUTH_TRADING_READ`) | 거래 제어 쓰기 5종 전부 거부, PKCE·갱신 시 승격 및 `LIVE SEND` ON 차단 |
-| OAuth `scope="mcp trading:read trading:control"` | 운영자 승인 실거래 세션·승인·자본 제어(`SCOPED_OAUTH_TRADING_READ_AND_CONTROL`) | 데스크톱 전용 안전 해제·출금 승인·정책 완화·원시 주문 불가 |
-| 데스크톱 앱 (`--desktop-port`) | 4개 탭 관측, `LIVE SEND`·`E-STOP`, 정책 완화, 출금 승인, Keychain API 키 관리 | 수동 전략 작성·배치 실행·2단계 삭제 폼 미제공 |
+| OAuth(운영 서버, 모든 유효 scope) | 운영자 승인 실거래 세션·승인·자본 제어(`SCOPED_OAUTH_TRADING_READ_AND_CONTROL`) | 데스크톱 전용 안전 해제·출금 승인·정책 완화·원시 주문 불가 |
+| 데스크톱 앱 (`--desktop-port`) | 6개 작업 공간 관측, `LIVE SEND`·`E-STOP`, 정책 완화, 출금 승인, Keychain API 키 관리 | 수동 전략 작성·배치 실행·2단계 삭제 폼 미제공 |
 
 ## 핵심 아키텍처
 
@@ -31,6 +29,8 @@ Upbit 원화 현물(매수·현금 보유) 전용 Rust 리서치·실시간 모�
 3. **승인·자본 배정 기반 실거래 (`automation_session_write`, `LIVE` 전용)**:
    - 채택 승인 원장(`08` `automation_adoption_write`): 결과 전 합격 기준(`criteria_frozen_at_utc <= evaluation_completed_at_utc`)과 단일 필드 변조 차단을 검증하며, 운영 중 승인 만료 시 신규 매수만 차단하고 정상 청산은 허용합니다.
    - 자본 배정 원장(`05` `automation_capital_write`): 계좌 공통 상한과 승인 연동 전략 자본을 단일 트랜잭션에서 현금·수수료 동시 예약하고 5버킷(`UserHeld`·외부 입출금·미확정 주문·보류 자금·전략 가용 현금)으로 분리합니다.
+   - 진입·손절 보장: `LIVE` 시작에는 `hard_stop_loss_bps`와 호가 가드(`max_orderbook_age_seconds`·`max_spread_bps`·`max_estimated_slippage_bps`)가 모두 필요합니다. 이 항목이 없는 기존 세션과 유효한 자본 배정이 없는 세션은 매수하지 않고 자신의 코인 매도와 손절만 합니다(`LIVE_ENTRY_EXIT_GUARANTEE_MISSING`, `CAPITAL_ALLOCATION_REQUIRED`). 배정된 세션의 주문 규모는 계좌 자산과 배정액 중 작은 값을 기준으로 합니다. 새 세션은 중지된 세션의 코인을 이어받지 않으며, 그 코인이 남아 있으면 같은 마켓의 `LIVE` 시작이 `LIVE_MARKET_HELD_BY_STOPPED_SESSION`으로 거부됩니다. 강제 손절은 `RUNNING`뿐 아니라 일시정지(복구 사유 없음)와 외부 입출금 대조 대기(`LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION`) 중에도 세션 자신의 코인만 시장가로 매도합니다. 순수 원화 입금은 서버가 자동 인정합니다(`SYSTEM_AUTO_KRW_INFLOW`).
+   - 상태·포트폴리오 조회: `live_status`(서버가 계산한 상태·원인·다음 단계)와 `portfolio_overview`(실투자·모의투자를 합산하지 않는 손익·거래 통계)는 `trading:read` OAuth MCP 또는 데스크톱 전용이며, 로컬 CLI `backcraft call`은 설계상 거부합니다.
    - 보호·결산·복기: `dashboard.protection_availability`(보유 포지션 보호 공백 가시화), `receipt_sequence` 체결 정렬·수수료 비례 배분, 장기 세션 `period_review`, `trade_episodes`(인과 MFE/MAE 미확인 규약), KST 4축 `daily_settlement` 및 서버 소유자 경유 `daily_debrief_receipt`를 제공합니다.
 
 ### 단일 소유자 저장소 (`DatabaseOwner`)

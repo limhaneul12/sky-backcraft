@@ -61,6 +61,26 @@ async fn nine_recovered_subscriptions_fit_the_public_event_budget() {
             );
         }
     }
+    // Full telemetry history is part of the same snapshot; with it the payload
+    // exceeds the former 8 KiB cap and closed every stream in a reconnect loop.
+    let history_at = serde_json::json!("2026-10-19T08:45:20Z");
+    status.market.throughput_history = (0..30)
+        .map(|_| {
+            serde_json::from_value(serde_json::json!({
+                "at_utc": history_at, "events_per_min": 702, "disconnected": false
+            }))
+            .expect("typed throughput sample")
+        })
+        .collect();
+    status.market.recent_reconnects = (0..8)
+        .map(|_| {
+            serde_json::from_value(serde_json::json!({
+                "disconnected_at_utc": history_at, "reconnected_at_utc": history_at,
+                "duration_ms": 154_241, "reason": "heartbeat_timeout"
+            }))
+            .expect("typed reconnect sample")
+        })
+        .collect();
     let (_sender, receiver) = watch::channel(status);
     let state = Subscriber {
         latest: receiver,
@@ -74,6 +94,10 @@ async fn nine_recovered_subscriptions_fit_the_public_event_budget() {
     let (_, state) = next_event(state).await.expect("initial recovered snapshot");
     assert!(!state.closed, "recovery evidence must not close the stream");
     let payload = state.last_payload.expect("snapshot fits the event budget");
+    assert!(
+        payload.len() > 8 * 1024,
+        "fixture must exceed the former cap"
+    );
     assert!(payload.len() <= MAX_EVENT_BYTES);
     let decoded: RealtimeStatus =
         serde_json::from_str(&payload).expect("same typed status contract");

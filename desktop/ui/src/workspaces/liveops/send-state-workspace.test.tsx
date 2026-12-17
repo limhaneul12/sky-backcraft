@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, expect, it } from 'vitest';
 import { act } from '@testing-library/react';
@@ -7,6 +7,7 @@ import type { AutomationSessionView } from '@/lib/contracts';
 import { heldSession } from '@/lib/liveops/positionManagement.fixture';
 import { WorkbenchProvider } from '@/state/workbench';
 import { LiveOpsWorkspace } from '../LiveOpsWorkspace';
+import { liveStatus } from '@/lib/liveops/liveStatus.fixture';
 
 /**
  * The header badge of the LIVE workspace, with the transport as the client really speaks it. The
@@ -93,6 +94,7 @@ function bundleOf(server: Server) {
     decision_totals: null,
     decisions: [],
     selected_decision: null,
+    live_status: liveStatus(),
   };
 }
 
@@ -142,6 +144,11 @@ const detail = () => screen.getByTestId('send-badge-detail');
 const nothingSaysOff = () => {
   const text = document.body.textContent ?? '';
   expect(text).not.toContain('전송 OFF');
+};
+/** The evidence line names the control read by its identifier, so it sits under "자세히". */
+const openDetails = async () => {
+  expect(screen.queryByTestId('send-evidence')).toBeNull();
+  fireEvent.click(await screen.findByTestId('live-details-toggle'));
 };
 const settled = (kind: string) => waitFor(() => expect(badge()).toHaveAttribute('data-kind', kind));
 
@@ -222,6 +229,7 @@ describe('the LIVE workspace send badge', () => {
   it('says the roster completeness is unknown, and the answer unknown, for an older server', async () => {
     mount({ shell: undefined, bundleOrder: null, older: true });
     expect(await screen.findByTestId('roster-completeness-unknown')).toBeInTheDocument();
+    await openDetails();
     await waitFor(() => expect(screen.getByTestId('send-evidence')).toHaveTextContent('이전 버전의 서버'));
     expect(detail()).toHaveTextContent('이 화면 서버가 알려 주지 않음');
   });
@@ -235,6 +243,7 @@ describe('the LIVE workspace send badge', () => {
   it('names a value taken from the session readiness as inferred, beside a roster that follows the badge', async () => {
     mount({ shell: undefined, bundleOrder: { enabled: true }, readiness: true, rows: { word: 'ON' } });
     await settled('on');
+    await openDetails();
     expect(screen.getByTestId('send-evidence')).toHaveAttribute('data-inferred', 'true');
     expect(screen.getByTestId('send-evidence')).toHaveTextContent('제어 조회가 아닙니다');
   });
@@ -296,6 +305,7 @@ describe('rows and the header follow the resolved send state, never the server w
     // A row never reads "전송 ON" beside the latch: orders do not flow.
     expect(document.body.textContent).not.toContain('LIVE · 전송 ON');
     expect(screen.getAllByText('LIVE · 긴급 정지로 전송 차단').length).toBeGreaterThanOrEqual(2);
+    await openDetails();
     expect(screen.getByTestId('send-evidence')).toHaveTextContent('전송 스위치는 켜짐 (긴급 정지로 주문은 나가지 않음) · LIVE_ORDER_CONTROL');
   });
 });

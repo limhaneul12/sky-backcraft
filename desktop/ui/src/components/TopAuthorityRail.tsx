@@ -68,8 +68,7 @@ export function TopAuthorityRail() {
     toggleBalanceMasked,
     inspectorOpen,
     setInspectorOpen,
-    wsDrawerOpen,
-    setWsDrawerOpen,
+    setWorkspace,
     setCommandPaletteOpen,
     setLiveSendModalOpen,
     setEstopModalOpen,
@@ -161,12 +160,11 @@ export function TopAuthorityRail() {
           <span className="hidden sm:inline">{balanceMasked ? '금액 숨김' : '금액 표시'}</span>
         </button>
 
-        {/* Realtime freshness; opens the health monitor */}
+        {/* Realtime freshness; opens the websocket workspace */}
         <button
           type="button"
-          onClick={() => setWsDrawerOpen((prev) => !prev)}
-          aria-expanded={wsDrawerOpen}
-          title="실시간 수신 모니터 열기/접기"
+          onClick={() => setWorkspace('websocket')}
+          title="웹소켓 워크스페이스로 이동"
           className="h-7 px-2 rounded border border-[var(--border-strong)] bg-[var(--card)] hover:border-[var(--primary)] text-caption flex items-center gap-1.5 whitespace-nowrap"
         >
           <StatusGlyph kind={stream.glyph} label={stream.label} />

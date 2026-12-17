@@ -15,6 +15,9 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 const PRIVATE_RESTART_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
+/// Every accepted restart signs a new upgrade and REST baseline; a repeated
+/// operator request must not hammer the provider.
+const PRIVATE_RESTART_COOLDOWN: Duration = Duration::from_secs(15);
 
 pub(super) struct OwnedRealtimeRuntime {
     pub(super) market_owner: Option<PublicMarketFeedRuntime>,
@@ -147,6 +150,24 @@ pub(super) fn private_task_error(
     }
 }
 
+/// Reject a restart inside the cooldown of the last accepted one, before the
+/// running generation is fenced.
+fn private_restart_cooldown(
+    last_accepted: Option<tokio::time::Instant>,
+    now: tokio::time::Instant,
+) -> Result<(), LabError> {
+    let Some(remaining) = last_accepted
+        .and_then(|accepted| (accepted + PRIVATE_RESTART_COOLDOWN).checked_duration_since(now))
+        .filter(|remaining| !remaining.is_zero())
+    else {
+        return Ok(());
+    };
+    Err(LabError::RateLimited(format!(
+        "private account WebSocket restart cooldown; retry_after_ms:{}; no restart was started",
+        remaining.as_nanos().div_ceil(1_000_000)
+    )))
+}
+
 async fn accept_private_restart(
     service: &JobService,
     producer: Option<&PrivateRealtimeProducer>,
@@ -256,6 +277,7 @@ pub(super) async fn run_owned_runtime(
     let mut private_stop = private_stop;
     let mut private_task = private_task;
     let mut private_restart_requests = Some(private_restart_requests);
+    let mut last_private_restart = None;
     let mut private_result = None;
     let mut monitor = tokio::time::interval(std::time::Duration::from_millis(250));
     monitor.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -305,14 +327,21 @@ pub(super) async fn run_owned_runtime(
             }, if private_restart_requests.is_some() => {
                 match request {
                     Some(request) => {
-                        let result = accept_private_restart(
-                            &supervisor,
-                            private_producer.as_ref(),
-                            &mut private_task,
-                            &mut private_stop,
-                        ).await;
+                        let result = match private_restart_cooldown(
+                            last_private_restart,
+                            tokio::time::Instant::now(),
+                        ) {
+                            Ok(()) => accept_private_restart(
+                                &supervisor,
+                                private_producer.as_ref(),
+                                &mut private_task,
+                                &mut private_stop,
+                            ).await,
+                            Err(error) => Err(error),
+                        };
                         if result.is_ok() {
                             private_result = None;
+                            last_private_restart = Some(tokio::time::Instant::now());
                         }
                         publish_status_if_changed(&supervisor);
                         let _ignored = request.acknowledgement.send(result);
@@ -509,6 +538,7 @@ fn private_status(client: &UpbitPrivateClient) -> RealtimeFeedStatus {
         throughput_history: health.throughput_history,
         readiness_blockers: Vec::new(),
         subscription_readiness: Vec::new(),
+        retry: health.retry,
     }
 }
 
@@ -563,6 +593,22 @@ fn private_status_only_reports_an_active_authentication_failure()
     Ok(())
 }
 
+#[cfg(test)]
+#[test]
+fn private_restart_cooldown_rejects_inside_the_window_and_admits_after() {
+    let accepted = tokio::time::Instant::now();
+    assert!(private_restart_cooldown(None, accepted).is_ok());
+    let early = private_restart_cooldown(
+        Some(accepted),
+        accepted + PRIVATE_RESTART_COOLDOWN - Duration::from_millis(1_500),
+    );
+    assert!(
+        matches!(&early, Err(LabError::RateLimited(message)) if message.contains("retry_after_ms:1500")),
+        "{early:?}"
+    );
+    assert!(private_restart_cooldown(Some(accepted), accepted + PRIVATE_RESTART_COOLDOWN).is_ok());
+}
+
 fn same_feed_health(left: &RealtimeFeedStatus, right: &RealtimeFeedStatus) -> bool {
     left.state == right.state
         && left.failure_code == right.failure_code
@@ -578,6 +624,7 @@ fn same_feed_health(left: &RealtimeFeedStatus, right: &RealtimeFeedStatus) -> bo
         && left.total_downtime_ms == right.total_downtime_ms
         && left.recent_reconnects == right.recent_reconnects
         && left.readiness_blockers == right.readiness_blockers
+        && left.retry == right.retry
         && left.subscription_readiness.len() == right.subscription_readiness.len()
         && left
             .subscription_readiness

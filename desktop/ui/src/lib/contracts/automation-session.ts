@@ -225,6 +225,13 @@ export interface AutomationUnexplainedAccountFlow {
 }
 
 /** Totals are in KRW: cash at par, coins at their acknowledgement mark. */
+/** A KRW-only deposit the server acknowledged on its own (`SYSTEM_AUTO_KRW_INFLOW`). */
+export interface AutomationAutoAcknowledgedDeposit {
+  amount_krw: DecimalString;
+  /** When the venue read that showed the deposit was observed. */
+  observed_at_utc: UtcTimestamp;
+}
+
 export interface AutomationExternalAccountFlowProjection {
   acknowledged_flow_krw: DecimalString;
   acknowledged_deposits_krw: DecimalString;
@@ -232,6 +239,8 @@ export interface AutomationExternalAccountFlowProjection {
   acknowledgement_count: number;
   adjusted_reference_equity_krw: DecimalString | null;
   unexplained?: AutomationUnexplainedAccountFlow | null;
+  /** Latest server-side auto acknowledgement; absent when none. */
+  last_auto_acknowledgement?: AutomationAutoAcknowledgedDeposit;
 }
 
 /** One LIVE session settled by an external account-flow acknowledgement. */
@@ -271,6 +280,8 @@ export interface AutomationAccountRiskProjection {
   legacy_mock_baseline?: AutomationLegacyMockBaselineView | null;
   day_baseline?: AutomationAccountDayBaselineView | null;
   admission_block_reasons: string[];
+  /** Present only with an explicit durable allocation record; absent means unallocated, not zero. */
+  capital_allocation?: Record<string, unknown> | null;
 }
 
 export interface PositionProtectionState {

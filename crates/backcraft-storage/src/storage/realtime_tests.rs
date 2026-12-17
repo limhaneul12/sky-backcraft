@@ -932,6 +932,8 @@ fn automation_observer_start(
     policy: &FrozenPolicyRevision,
     mode: AutomationSessionMode,
 ) -> AutomationSessionWrite {
+    // A LIVE start requires a hard stop and the entry book guard.
+    let live = mode == AutomationSessionMode::Live;
     AutomationSessionWrite::Start {
         request_id: RequestId::new("feed-mtf-automation-start").expect("automation request"),
         policy_ref: policy.reference.clone(),
@@ -946,15 +948,15 @@ fn automation_observer_start(
                 .expect("exposure limit"),
             max_daily_loss_krw: QuoteAmount::new(Decimal::from(100_000)).expect("loss limit"),
             activation_loss_limit_krw: None,
-            hard_stop_loss_bps: None,
+            hard_stop_loss_bps: live.then_some(500),
             reentry_cooldown_bars: None,
             max_open_orders: 1,
             max_orders_per_interval: 1,
             max_balance_age_seconds: 3_600,
             max_feed_age_seconds: 3_600,
-            max_spread_bps: None,
-            max_estimated_slippage_bps: None,
-            max_orderbook_age_seconds: None,
+            max_spread_bps: live.then_some(30),
+            max_estimated_slippage_bps: live.then_some(30),
+            max_orderbook_age_seconds: live.then_some(5),
             block_warning_market_entries: false,
         },
         active_from: None,

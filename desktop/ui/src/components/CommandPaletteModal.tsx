@@ -21,7 +21,6 @@ export function CommandPaletteModal() {
     setFocusedPolicyId,
     setFocusedRunId,
     setInspectorOpen,
-    setWsDrawerOpen,
     toggleBalanceMasked,
     toggleTheme,
     setLiveSendModalOpen,
@@ -85,13 +84,6 @@ export function CommandPaletteModal() {
     });
 
     items.push(
-      {
-        id: 'act-ws-drawer',
-        group: '도구',
-        label: 'WebSocket 실시간 헬스 모니터 열기/접기',
-        hint: 'SSE Telemetry',
-        run: () => setWsDrawerOpen((prev) => !prev),
-      },
       {
         id: 'act-inspector',
         group: '도구',
@@ -180,7 +172,6 @@ export function CommandPaletteModal() {
     setInspectorOpen,
     setLiveSendModalOpen,
     setWorkspace,
-    setWsDrawerOpen,
     toggleBalanceMasked,
     toggleTheme,
   ]);

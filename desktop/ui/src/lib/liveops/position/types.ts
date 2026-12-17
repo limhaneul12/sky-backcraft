@@ -80,6 +80,11 @@ export interface PositionManagement {
   canResume: boolean | null;
   /** `live_order_control_available`: a shared send gate exists, so a disabled code means it is off. */
   orderControlAvailable?: boolean | null;
+  /**
+   * The server still sends this session's hard stop although the session is not RUNNING (a port of
+   * `protective_stop_active` in `live_status_builder/management.rs`; fail closed).
+   */
+  protectiveStop: boolean;
 }
 
 export interface ManagementInputs {

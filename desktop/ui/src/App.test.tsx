@@ -230,10 +230,10 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
       />,
     );
 
-    // Open WebSocket Health Monitor Drawer via footer button -> immediately displays backend 3-bucket history
+    // Footer chip opens the 웹소켓 workspace -> immediately displays backend 3-bucket history
     fireEvent.click(screen.getByTitle('연결 상태 보기'));
     const drawer = screen.getByRole('region', { name: '전역 WebSocket 실시간 헬스 모니터' });
-    expect(within(drawer).getByText('연결 상태')).toBeInTheDocument();
+    expect(within(drawer).getByRole('heading', { name: '웹소켓' })).toBeInTheDocument();
     // Each feed draws its own lane from its own history: 3 market buckets, 1 account bucket.
     expect(within(drawer).getByText('분당 이벤트 유입')).toBeInTheDocument();
     expect(drawer.querySelectorAll('[title*="건/분"]')).toHaveLength(4);
@@ -1122,6 +1122,7 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
       />,
     );
 
+    fireEvent.click(await screen.findByTestId('live-details-toggle'));
     // 1. Readiness Gate: 6 cells + entry quota '2 / 3회' + global switch hold '신규 진입 보류 · 사유 1건 — 실주문 전송 꺼짐'
     await waitFor(
       () => expect(screen.getByText('2 / 3회')).toBeInTheDocument(),
@@ -1495,12 +1496,13 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
           initialClient: client,
           initialTransportMode: 'TAURI_CONNECTED',
           initialRealtimeStatus: realtimeStatus,
+          initialWorkspace: 'strategy',
           disableAutoBootstrap: true,
         }}
       />,
     );
 
-    // 1. Tab 1 (default): 전략 · 백테스트
+    // 1. 전략 · 백테스트 (홈이 기본 화면이라 명시적으로 연다)
     await waitFor(() => expect(screen.getAllByText('BTC 모멘텀 돌파').length).toBeGreaterThan(0));
 
     // 2. Tab 2: 모의투자 — pure observer backed by 1-trip /desktop/ui/paper-overview

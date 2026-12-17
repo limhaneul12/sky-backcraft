@@ -72,7 +72,7 @@ export const LiveAccountReconcilePanel = memo(function LiveAccountReconcilePanel
     onClearWorkspaceError?.();
     try {
       const res = await client.upbitOrderReconcile({ uuid });
-      setReconcileNotice('주문 대조를 완료했습니다. 원문 결과는 근거 패널에서 확인하세요.');
+      setReconcileNotice('주문 대조를 완료했습니다. 원문 결과는 근거 패널에서 확인하십시오.');
       onInspectEvidence(
         {
           kind: '거래소 주문 대조',
@@ -83,7 +83,7 @@ export const LiveAccountReconcilePanel = memo(function LiveAccountReconcilePanel
         true,
       );
     } catch (err) {
-      setReconcileNotice('주문 대조에 실패했습니다. 주문 식별자와 연결 상태를 확인하세요.');
+      setReconcileNotice('주문 대조에 실패했습니다. 주문 식별자와 연결 상태를 확인하십시오.');
       onInspectEvidence({
         kind: '주문 대조 실패',
         title: '업비트 주문 대조 오류',

@@ -19,7 +19,9 @@ use tokio_util::sync::CancellationToken;
 
 /// Eight UI/MCP observers share a budget; strategy count does not multiply it.
 pub const MAX_REALTIME_EVENT_CLIENTS: usize = 8;
-const MAX_EVENT_BYTES: usize = 8 * 1024;
+// Worst case is nine recovered subscriptions plus full throughput and reconnect
+// history on both feeds (about 16 KiB); a snapshot past this closes the stream.
+const MAX_EVENT_BYTES: usize = 32 * 1024;
 const SLOW_CONSUMER_TIMEOUT: Duration = Duration::from_secs(5);
 const AUTH_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 // Keep intermediaries active well before ordinary minute-scale idle deadlines.

@@ -188,6 +188,15 @@ pub struct AutomationReviewPositionRelease {
     pub reason: String,
 }
 
+/// An episode summary written before `profit_factor` existed: unknown, never zero.
+fn profit_factor_not_reported() -> AutomationReviewMetric {
+    AutomationReviewMetric {
+        value: None,
+        unit: "RATIO".into(),
+        unavailable_reason: Some("PROFIT_FACTOR_NOT_REPORTED".into()),
+    }
+}
+
 /// Nullable numeric metric with a mandatory explanation when unavailable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -344,11 +353,21 @@ pub struct AutomationStrategyEpisodeSummary {
     pub closed_paid_fees_krw: Option<QuoteAmount>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_net_realized_pnl_krw: Option<SignedAmount>,
+    /// Sum of winning closed episodes' net results; folded across sessions by the overview.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub winning_net_total_krw: Option<QuoteAmount>,
+    /// Absolute sum of losing closed episodes' net results.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub losing_net_abs_total_krw: Option<QuoteAmount>,
     pub period_return_ratio: AutomationReviewMetric,
     pub max_drawdown_ratio: AutomationReviewMetric,
     pub win_rate_ratio: AutomationReviewMetric,
     pub payoff_ratio: AutomationReviewMetric,
     pub expectancy_krw: AutomationReviewMetric,
+    /// `winning_net_total / losing_net_abs_total`; null with a reason when nothing lost.
+    /// A payload from before this field reads as null with `PROFIT_FACTOR_NOT_REPORTED`.
+    #[serde(default = "profit_factor_not_reported")]
+    pub profit_factor: AutomationReviewMetric,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub return_denominator_krw: Option<QuoteAmount>,
     pub return_denominator_basis: String,
@@ -793,6 +812,34 @@ mod period_review_contract_tests {
         assert!(report.episode_summary.is_none());
         let roundtrip = serde_json::to_value(&report)?;
         assert!(roundtrip.get("episode_summary").is_none());
+        Ok(())
+    }
+    #[test]
+    fn episode_summary_without_profit_factor_reads_as_unreported() -> Result<(), serde_json::Error>
+    {
+        let metric = serde_json::json!({ "value": null, "unit": "RATIO", "unavailable_reason": "NO_CLOSED_EPISODES" });
+        let summary: AutomationStrategyEpisodeSummary =
+            serde_json::from_value(serde_json::json!({
+                "total_episode_count": 0,
+                "closed_episode_count": 0,
+                "winning_episode_count": 0,
+                "losing_episode_count": 0,
+                "breakeven_episode_count": 0,
+                "open_episode_count": 0,
+                "excluded_external_release_count": 0,
+                "period_return_ratio": metric,
+                "max_drawdown_ratio": metric,
+                "win_rate_ratio": metric,
+                "payoff_ratio": metric,
+                "expectancy_krw": metric,
+                "return_denominator_basis": "ADJUSTED_REFERENCE_EQUITY",
+                "capital_flow_adjustment_method": "NONE",
+            }))?;
+        assert_eq!(summary.profit_factor.value, None);
+        assert_eq!(
+            summary.profit_factor.unavailable_reason.as_deref(),
+            Some("PROFIT_FACTOR_NOT_REPORTED")
+        );
         Ok(())
     }
 }

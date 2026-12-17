@@ -165,9 +165,9 @@ fn shared_live_risk() -> AutomationRiskPolicy {
         max_orders_per_interval: 5,
         max_balance_age_seconds: 600,
         max_feed_age_seconds: 3_600,
-        max_spread_bps: None,
-        max_estimated_slippage_bps: None,
-        max_orderbook_age_seconds: None,
+        max_spread_bps: Some(30),
+        max_estimated_slippage_bps: Some(30),
+        max_orderbook_age_seconds: Some(5),
         block_warning_market_entries: false,
     }
 }
@@ -309,6 +309,59 @@ fn start_live_session(
         LiveExecutionPolicy::OperatorEnabled,
     )?;
     Ok(response.session.session_id)
+}
+
+/// Run `history` for a LIVE session with no allocation bound, as its orders were
+/// made before a LIVE BUY needed one (`CAPITAL_ALLOCATION_REQUIRED`): under a bare
+/// ACTIVE allocation row (its approval not seeded, so foreign keys are off for the
+/// insert) that is dropped again, so the session ends with the order and no allocation.
+pub(super) fn before_allocation_was_required<T>(
+    store: &mut Store,
+    account_identity: &str,
+    session: &AutomationSessionId,
+    at: UtcTimestamp,
+    history: impl FnOnce(&mut Store) -> Result<T, LabError>,
+) -> Result<T, LabError> {
+    let day = chrono::Duration::days(1);
+    let digest = ContentHash::of_bytes(b"legacy-allocation").to_string();
+    let allocation_id = format!("legacy-allocation-{}", session.as_str());
+    store
+        .connection
+        .execute_batch("PRAGMA foreign_keys=OFF;")
+        .map_err(sql_error)?;
+    let inserted = store.connection.execute(
+        "INSERT INTO automation_strategy_capital_allocations(allocation_id,account_identity,\
+             mode,policy_id,revision_id,definition_digest,session_id,approval_id,\
+             approval_digest,allocated_amount_krw,strategy_held_funds_krw,\
+             max_order_notional_krw,max_asset_exposure_krw,max_loss_krw,hard_stop_loss_bps,\
+             valid_from_utc,valid_until_utc,version,state,created_at_utc,updated_at_utc,\
+             last_request_id,note) \
+         VALUES (?1,?2,'LIVE','legacy-policy','legacy-revision',?3,?4,'legacy-approval',?3,\
+             '100000000','0','100000000','100000000','100000000',NULL,?5,?6,1,'ACTIVE',?5,?5,\
+             'legacy-allocation-request',NULL)",
+        params![
+            allocation_id,
+            account_identity,
+            digest,
+            session.as_str(),
+            UtcTimestamp(at.0 - day).to_rfc3339(),
+            UtcTimestamp(at.0 + day).to_rfc3339(),
+        ],
+    );
+    store
+        .connection
+        .execute_batch("PRAGMA foreign_keys=ON;")
+        .map_err(sql_error)?;
+    inserted.map_err(sql_error)?;
+    let result = history(store);
+    store
+        .connection
+        .execute(
+            "DELETE FROM automation_strategy_capital_allocations WHERE allocation_id=?1",
+            [allocation_id.as_str()],
+        )
+        .map_err(sql_error)?;
+    result
 }
 
 fn live_rules(market: &str, now: UtcTimestamp) -> VerifiedMarketRules {
@@ -1953,17 +2006,19 @@ fn five_way_segregation_buckets_and_zero_historical_backfill_for_legacy_sessions
     )?;
     let legacy_order_id = legacy_adm.request.client_identifier.clone();
     let legacy_rules = legacy_adm.rules.clone();
-    store.automation_admit_order_with_policy(
-        legacy_adm,
-        t0,
-        LiveExecutionPolicy::OperatorEnabled,
-    )?;
-    store.automation_claim_order_for_send_with_policy(
-        &legacy_order_id,
-        &legacy_rules,
-        t1,
-        LiveExecutionPolicy::OperatorEnabled,
-    )?;
+    before_allocation_was_required(&mut store, &account, &legacy_session, t0, |store| {
+        store.automation_admit_order_with_policy(
+            legacy_adm,
+            t0,
+            LiveExecutionPolicy::OperatorEnabled,
+        )?;
+        store.automation_claim_order_for_send_with_policy(
+            &legacy_order_id,
+            &legacy_rules,
+            t1,
+            LiveExecutionPolicy::OperatorEnabled,
+        )
+    })?;
     store.automation_reconcile_order(
         &UpbitOrderDetail {
             uuid: "venue-legacy-1".into(),
@@ -2634,5 +2689,353 @@ fn bind_update_full_recall_and_mid_run_expiry_release_reserved_bid_before_send()
     let retired = full_recall.allocation.expect("retired allocation");
     assert_eq!(retired.allocated_amount_krw, krw(0));
     assert_eq!(retired.state, AutomationCapitalAllocationState::Recalled);
+    Ok(())
+}
+
+/// One venue fill of `volume` BTC at `price_krw` for `identifier`, read back done.
+fn filled_detail(
+    identifier: &AutomationOrderIdentifier,
+    side: &str,
+    ord_type: &str,
+    volume: i64,
+    price_krw: i64,
+    at: UtcTimestamp,
+) -> UpbitOrderDetail {
+    let funds = volume * price_krw;
+    let fee = Decimal::from(funds) * Decimal::new(5, 4);
+    UpbitOrderDetail {
+        uuid: format!("venue-{}", identifier.as_str()),
+        identifier: Some(identifier.as_str().to_owned()),
+        side: side.into(),
+        ord_type: ord_type.into(),
+        price: (ord_type == "limit").then(|| Decimal::from(price_krw)),
+        state: "done".into(),
+        market: "KRW-BTC".into(),
+        created_at: at.to_rfc3339(),
+        volume: Some(Decimal::from(volume)),
+        remaining_volume: Some(Decimal::ZERO),
+        // A sell's fee comes out of its proceeds: Upbit reserves none.
+        reserved_fee: Some(if side == "ask" { Decimal::ZERO } else { fee }),
+        remaining_fee: Some(Decimal::ZERO),
+        paid_fee: Some(fee),
+        locked: Some(Decimal::ZERO),
+        executed_volume: Some(Decimal::from(volume)),
+        trades_count: Some(1),
+        trades: vec![serde_json::json!({
+            "market": "KRW-BTC",
+            "uuid": format!("trade-{}", identifier.as_str()),
+            "price": price_krw.to_string(),
+            "volume": volume.to_string(),
+            "funds": funds.to_string(),
+            "trend": "up",
+            "created_at": at.to_rfc3339(),
+            "side": side,
+        })],
+    }
+}
+
+/// The only kind of LIVE session that can buy now, end to end through the
+/// production writes (approval, account cap, allocation, Start, bind): a BUY
+/// within the allocation is admitted, claimed and filled; once the allocation
+/// has expired a BUY is refused while a strategy SELL is still admitted and
+/// claimed; paused, the hard stop sells the rest. No row is seeded by SQL; the
+/// helpers used (`enable_live_controls`, `create_policy`, `register_approval`,
+/// `start_live_session`, `record_*_intent_and_make_admission`, `live_rules`,
+/// `bal`, `completed_market_observation`) only call production functions or
+/// build their inputs.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn an_approved_allocated_session_buys_then_keeps_its_exits_and_stop_after_its_allocation_expires()
+-> Result<(), LabError> {
+    let root = TempRoot::new("e2e-allocated-stop");
+    let mut store = Store::open(&root.0)?;
+    let live = LiveExecutionPolicy::OperatorEnabled;
+    let t0 = ts("2026-12-01T10:00:00Z");
+    let account = live_account("e2e-allocated-stop");
+    enable_live_controls(&mut store, t0)?;
+    let risk = shared_live_risk();
+    let policy = create_policy(&mut store, "e2e-pol", "e2e-btc", t0)?;
+    let approval_id = register_approval(
+        &mut store,
+        "e2e-app",
+        "approval-e2e-btc",
+        &account,
+        "KRW-BTC",
+        &policy,
+        krw(500_000),
+        risk.clone(),
+        ts("2026-12-01T00:00:00Z"),
+        ts("2027-01-01T00:00:00Z"),
+        t0,
+    )?;
+    store.automation_capital_write(
+        &AutomationCapitalWrite::SetAccountCap {
+            request_id: RequestId::new("e2e-cap")?,
+            account_identity: account.clone(),
+            mode: AutomationSessionMode::Live,
+            expected_version: 0,
+            max_account_capital_krw: krw(1_000_000),
+            max_account_order_notional_krw: krw(500_000),
+            max_account_daily_notional_krw: krw(2_000_000),
+            max_account_asset_exposure_krw: krw(1_000_000),
+            max_account_daily_loss_krw: krw(100_000),
+            account_held_funds_krw: krw(0),
+            operator_note: None,
+        },
+        t0,
+    )?;
+    let allocation_id = AutomationCapitalAllocationId::new("alloc-e2e-btc")?;
+    store.automation_capital_write(
+        &AutomationCapitalWrite::AllocateCapital {
+            request_id: RequestId::new("e2e-alloc")?,
+            allocation_id: allocation_id.clone(),
+            account_identity: account.clone(),
+            mode: AutomationSessionMode::Live,
+            policy_ref: policy.reference.clone(),
+            session_id: None,
+            approval_id: approval_id.clone(),
+            allocated_amount_krw: krw(300_000),
+            strategy_held_funds_krw: krw(0),
+            risk_limits: AutomationStrategyRiskLimits {
+                max_order_notional_krw: krw(250_000),
+                max_asset_exposure_krw: krw(300_000),
+                max_loss_krw: krw(40_000),
+                hard_stop_loss_bps: Some(300),
+            },
+            valid_from_utc: ts("2026-12-01T00:00:00Z"),
+            valid_until_utc: ts("2026-12-01T12:00:00Z"),
+            note: None,
+        },
+        t0,
+    )?;
+    let session_id = start_live_session(
+        &mut store,
+        "e2e-start",
+        &account,
+        "KRW-BTC",
+        &policy,
+        risk,
+        Some(approval_id),
+        t0,
+    )?;
+    store.automation_capital_write(
+        &AutomationCapitalWrite::BindAllocationSession {
+            request_id: RequestId::new("e2e-bind")?,
+            allocation_id,
+            expected_version: 1,
+            session_id: session_id.clone(),
+        },
+        t0,
+    )?;
+    let snapshot = |store: &mut Store, at: &str, balances: &[UpbitAccountBalance]| {
+        store.automation_record_account_snapshot_with_policy(
+            &account,
+            AutomationSessionMode::Live,
+            ts(at),
+            ts(at),
+            balances,
+            live,
+        )
+    };
+
+    // 1. Within the allocation: BUY 2 BTC at 100,000, admitted, claimed, filled.
+    snapshot(
+        &mut store,
+        "2026-12-01T10:00:00Z",
+        &[bal("KRW", "1000000", "0")],
+    )?;
+    let entry = record_buy_intent_and_make_admission(
+        &mut store,
+        &session_id,
+        "KRW-BTC",
+        "2026-12-01T09:00:00Z",
+        "2026-12-01T10:00:00Z",
+        100_000,
+        "e2e-entry",
+        AutomationOrderKind::Limit {
+            volume: qty_dec("2"),
+            price: price(100_000),
+        },
+        krw(200_000),
+        t0,
+    )?;
+    let entry_id = entry.request.client_identifier.clone();
+    store.automation_admit_order_with_policy(entry, t0, live)?;
+    let sent = store.automation_claim_order_for_send_with_policy(
+        &entry_id,
+        &live_rules("KRW-BTC", ts("2026-12-01T10:00:01Z")),
+        ts("2026-12-01T10:00:01Z"),
+        live,
+    )?;
+    assert_eq!(sent.request.side, AutomationSide::Bid);
+    store.automation_reconcile_order(
+        &filled_detail(
+            &entry_id,
+            "bid",
+            "limit",
+            2,
+            100_000,
+            ts("2026-12-01T10:00:02Z"),
+        ),
+        ts("2026-12-01T10:00:02Z"),
+    )?;
+    assert!(store.automation_record_candle(
+        &session_id,
+        &completed_market_observation(
+            "KRW-BTC",
+            "2026-12-01T10:00:00Z",
+            "2026-12-01T11:00:00Z",
+            Decimal::from(100_000),
+        )?,
+        "{}",
+        ts("2026-12-01T11:00:01Z"),
+    )?);
+
+    // 2. The allocation expired at 12:00: a BUY is refused ...
+    snapshot(
+        &mut store,
+        "2026-12-01T12:00:02Z",
+        &[bal("KRW", "799900", "0"), bal("BTC", "2", "0")],
+    )?;
+    let refused_entry = record_buy_intent_and_make_admission(
+        &mut store,
+        &session_id,
+        "KRW-BTC",
+        "2026-12-01T11:00:00Z",
+        "2026-12-01T12:00:00Z",
+        100_000,
+        "e2e-expired-entry",
+        AutomationOrderKind::MarketBuy {
+            budget: krw(50_000),
+        },
+        krw(50_000),
+        ts("2026-12-01T12:00:03Z"),
+    )?;
+    let refused_intent = refused_entry.intent_id.clone();
+    let refused =
+        store.automation_admit_order_with_policy(refused_entry, ts("2026-12-01T12:00:04Z"), live);
+    assert!(
+        matches!(&refused, Err(LabError::BlockedEvidence(message))
+            if message.starts_with("CAPITAL_ALLOCATION_NOT_ACTIVE_OR_EXPIRED")),
+        "{refused:?}"
+    );
+    store.automation_reject_intent(
+        &refused_intent,
+        "CAPITAL_ALLOCATION_NOT_ACTIVE_OR_EXPIRED",
+        ts("2026-12-01T12:00:04Z"),
+    )?;
+
+    // ... while a strategy SELL of 1 BTC is admitted, claimed and filled.
+    snapshot(
+        &mut store,
+        "2026-12-01T13:00:02Z",
+        &[bal("KRW", "799900", "0"), bal("BTC", "2", "0")],
+    )?;
+    let exit = record_sell_intent_and_make_admission(
+        &mut store,
+        &session_id,
+        "KRW-BTC",
+        "2026-12-01T12:00:00Z",
+        "2026-12-01T13:00:00Z",
+        100_000,
+        "e2e-strategy-exit",
+        qty_dec("1"),
+        ts("2026-12-01T13:00:03Z"),
+    )?;
+    let exit_id = exit.request.client_identifier.clone();
+    store.automation_admit_order_with_policy(exit, ts("2026-12-01T13:00:04Z"), live)?;
+    let sent = store.automation_claim_order_for_send_with_policy(
+        &exit_id,
+        &live_rules("KRW-BTC", ts("2026-12-01T13:00:05Z")),
+        ts("2026-12-01T13:00:05Z"),
+        live,
+    )?;
+    assert_eq!(sent.request.side, AutomationSide::Ask);
+    store.automation_reconcile_order(
+        &filled_detail(
+            &exit_id,
+            "ask",
+            "market",
+            1,
+            100_000,
+            ts("2026-12-01T13:00:06Z"),
+        ),
+        ts("2026-12-01T13:00:06Z"),
+    )?;
+
+    // 3. Paused, the hard stop (3%) sells the remaining 1 BTC at 90,000.
+    let sequence = store
+        .automation_get_session_with_policy(&session_id, ts("2026-12-01T13:00:07Z"), live)?
+        .sequence;
+    store.automation_write_with_policy(
+        &AutomationSessionWrite::Pause {
+            request_id: RequestId::new("e2e-pause")?,
+            session_id: session_id.clone(),
+            expected_sequence: sequence,
+        },
+        None,
+        None,
+        ts("2026-12-01T13:00:07Z"),
+        live,
+    )?;
+    snapshot(
+        &mut store,
+        "2026-12-01T14:00:02Z",
+        &[bal("KRW", "899850", "0"), bal("BTC", "1", "0")],
+    )?;
+    let stop_bar = completed_market_observation(
+        "KRW-BTC",
+        "2026-12-01T13:00:00Z",
+        "2026-12-01T14:00:00Z",
+        Decimal::from(90_000),
+    )?;
+    let stop_intent = AutomationIntentId::from_seed("e2e-stop");
+    let stop_evaluation = serde_json::json!({
+        "decision_time_utc": stop_bar.candle.close_time_utc.to_rfc3339(),
+        super::protective_exit::PROTECTIVE_EXIT_MARKER: {"hard_stop_loss_bps": 300},
+    });
+    assert!(store.automation_record_decision(
+        &session_id,
+        &stop_bar,
+        r#"{"cursor":3}"#,
+        &stop_intent,
+        "SELL",
+        &stop_evaluation,
+        ts("2026-12-01T14:00:03Z"),
+    )?);
+    let rules = live_rules("KRW-BTC", ts("2026-12-01T14:00:04Z"));
+    let notional = Decimal::from(90_000);
+    let stop = store.automation_admit_protective_exit_with_policy(
+        AutomationOrderAdmission {
+            session_id: session_id.clone(),
+            intent_id: stop_intent.clone(),
+            request: AutomationOrderRequest {
+                client_identifier: AutomationOrderIdentifier::from_intent(&stop_intent),
+                market: MarketId::parse_upbit("KRW-BTC")?,
+                side: AutomationSide::Ask,
+                order: AutomationOrderKind::MarketSell {
+                    volume: qty_dec("1"),
+                },
+            },
+            decision_mark: price(90_000),
+            decision_time: stop_bar.candle.close_time_utc,
+            requested_notional: QuoteAmount::new(notional)?,
+            quote_reserve: krw(0),
+            asset_currency: "BTC".into(),
+            asset_reserve: qty_dec("1"),
+            fee_reserve: QuoteAmount::new(notional * rules.ask_fee)?,
+            rules,
+            evaluation_json: stop_evaluation,
+        },
+        ts("2026-12-01T14:00:04Z"),
+        live,
+    )?;
+    let sent = store.automation_claim_order_for_send_with_policy(
+        &stop.client_identifier,
+        &live_rules("KRW-BTC", ts("2026-12-01T14:00:05Z")),
+        ts("2026-12-01T14:00:05Z"),
+        live,
+    )?;
+    assert_eq!(sent.request.side, AutomationSide::Ask);
     Ok(())
 }

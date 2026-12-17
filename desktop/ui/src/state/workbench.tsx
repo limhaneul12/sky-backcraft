@@ -64,8 +64,6 @@ export interface WorkbenchContextValue {
   toggleRail: () => void;
   inspectorOpen: boolean;
   setInspectorOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  wsDrawerOpen: boolean;
-  setWsDrawerOpen: React.Dispatch<React.SetStateAction<boolean>>;
 
   // Modals
   commandPaletteOpen: boolean;
@@ -131,7 +129,7 @@ export function WorkbenchProvider({
   children,
   initialClient = null,
   initialTransportMode,
-  initialWorkspace = 'strategy',
+  initialWorkspace = 'home',
   initialRealtimeStatus = null,
   disableAutoBootstrap = false,
   bootstrapLoader,
@@ -159,7 +157,6 @@ export function WorkbenchProvider({
   const [railMode, setRailMode] = useState<RailMode>(() => readStoredRailMode() ?? 'expanded');
 
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(false);
-  const [wsDrawerOpen, setWsDrawerOpen] = useState<boolean>(false);
 
   const [commandPaletteOpen, setCommandPaletteOpen] = useState<boolean>(false);
   const [liveSendModalOpen, setLiveSendModalOpen] = useState<boolean>(false);
@@ -372,7 +369,7 @@ export function WorkbenchProvider({
     (baseUrl: string, token: string) => {
       const normalized = normalizeBaseUrl(baseUrl);
       if (!normalized) {
-        pushToast('유효한 로컬 Desktop URL을 입력하세요.', 'err');
+        pushToast('유효한 로컬 Desktop URL을 입력하십시오.', 'err');
         return;
       }
       const trimmedToken = token.trim();
@@ -531,8 +528,6 @@ export function WorkbenchProvider({
       toggleRail,
       inspectorOpen,
       setInspectorOpen,
-      wsDrawerOpen,
-      setWsDrawerOpen,
       commandPaletteOpen,
       setCommandPaletteOpen,
       liveSendModalOpen,
@@ -575,7 +570,6 @@ export function WorkbenchProvider({
       railMode,
       toggleRail,
       inspectorOpen,
-      wsDrawerOpen,
       commandPaletteOpen,
       liveSendModalOpen,
       estopModalOpen,

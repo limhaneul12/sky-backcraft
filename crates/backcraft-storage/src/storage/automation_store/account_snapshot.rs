@@ -3,11 +3,11 @@
 use super::{
     ACCOUNT_FLOW_RECONCILIATION_REASON, AutomaticMockDayBaseline, Store,
     account_day_baseline_exists, account_day_baseline_if_trustworthy, account_day_exists,
-    account_has_any_day_baseline, activation_reference_exists, capture_live_activation_reference,
-    compare_account_balance_ledger, complete_pending_live_activation_valuation, from_sql_u64,
-    insert_automatic_mock_day_baseline, insert_event, json_error, mode_name, next_event_sequence,
-    reject_reserved_orders_for_session, sql_error, to_sql_u64, validate_account_balance_ledger,
-    validate_account_identity,
+    account_flow, account_has_any_day_baseline, activation_reference_exists,
+    capture_live_activation_reference, compare_account_balance_ledger,
+    complete_pending_live_activation_valuation, from_sql_u64, insert_automatic_mock_day_baseline,
+    insert_event, json_error, mode_name, next_event_sequence, reject_reserved_orders_for_session,
+    sql_error, to_sql_u64, validate_account_balance_ledger, validate_account_identity,
 };
 use backcraft_contracts::{
     AutomationEventKind, AutomationSessionMode, ContentHash, LabError, UtcTimestamp,
@@ -50,6 +50,11 @@ pub struct AccountReadRequest<'a> {
 pub enum AccountReadOutcome {
     /// Recorded and settled against the ledger.
     Recorded,
+    /// Recorded, but it differs from the ledger while no LIVE session on the
+    /// account is `RUNNING`, `PAUSED` or `NEEDS_RECONCILIATION`: nothing to fence,
+    /// so no session changed. The divergence stays in the account-flow
+    /// projection of the latest read, and every later read compares again.
+    DivergedWithoutActiveSession,
     /// Not comparable with the ledger yet: nothing was recorded and no session
     /// changed. `diverges` says whether it differed from the ledger anyway;
     /// `own_orders_in_flight` whether an own order readback may make the next
@@ -179,6 +184,37 @@ pub(super) enum AccountSnapshotSettlement {
     /// The read diverged from the ledger; the account fence is durable in the
     /// transaction and the caller must commit it before reporting the block.
     FlowFenced(String),
+    /// The read diverged from the ledger, but no LIVE session on the account
+    /// is `RUNNING`, `PAUSED` or `NEEDS_RECONCILIATION`: nothing was fenced.
+    /// A session started later is refused by the ledger check at admission
+    /// and at the send claim, and fenced by its first divergent read.
+    DivergedWithoutActiveSession(String),
+}
+
+/// Fence the account for a divergent read, unless no LIVE session on it is
+/// `RUNNING`, `PAUSED` or `NEEDS_RECONCILIATION`: then there is nothing to
+/// fence or keep fenced.
+fn fence_divergent_read(
+    transaction: &Transaction<'_>,
+    account_identity: &str,
+    now: UtcTimestamp,
+    reason: String,
+) -> Result<AccountSnapshotSettlement, LabError> {
+    let held: bool = transaction
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM automation_sessions WHERE account_identity=?1 \
+             AND mode='LIVE' AND state IN ('RUNNING','PAUSED','NEEDS_RECONCILIATION'))",
+            [account_identity],
+            |row| row.get(0),
+        )
+        .map_err(sql_error)?;
+    if !held {
+        return Ok(AccountSnapshotSettlement::DivergedWithoutActiveSession(
+            reason,
+        ));
+    }
+    persist_account_flow_reconciliation(transaction, account_identity, now, &reason)?;
+    Ok(AccountSnapshotSettlement::FlowFenced(reason))
 }
 
 /// Validate and append one account read. Settlement happens separately so an
@@ -276,11 +312,16 @@ pub(super) fn insert_account_snapshot(
 
 /// Trusted day-baseline creation, activation capture, and the account ledger
 /// check for a just-inserted read, in the caller's transaction.
+///
+/// `auto_ack`: the read is provably comparable with the ledger,
+/// so a LIVE divergence that is only a KRW inflow is acknowledged by the
+/// server instead of fencing (see `account_flow::auto_acknowledge_krw_inflow`).
 pub(super) fn settle_account_snapshot(
     transaction: &Transaction<'_>,
     read: &AccountSnapshotRead<'_>,
     recorded: &RecordedAccountSnapshot,
     live_execution_policy: LiveExecutionPolicy,
+    auto_ack: bool,
 ) -> Result<AccountSnapshotSettlement, LabError> {
     let AccountSnapshotRead {
         account_identity,
@@ -364,13 +405,15 @@ pub(super) fn settle_account_snapshot(
             Err(LabError::Conflict(reason))
                 if mode == AutomationSessionMode::Live && live_execution_policy.is_enabled() =>
             {
-                persist_account_flow_reconciliation(
-                    transaction,
-                    account_identity,
-                    received_at,
-                    &reason,
-                )?;
-                return Ok(AccountSnapshotSettlement::FlowFenced(reason));
+                if !(auto_ack && auto_acknowledge_krw_inflow(transaction, read, recorded.sequence)?)
+                {
+                    return fence_divergent_read(
+                        transaction,
+                        account_identity,
+                        received_at,
+                        reason,
+                    );
+                }
             }
             Err(error) => return Err(error),
         }
@@ -381,11 +424,42 @@ pub(super) fn settle_account_snapshot(
     Ok(AccountSnapshotSettlement::Settled)
 }
 
-// Fences RUNNING and PAUSED LIVE sessions only. A session already in
-// NEEDS_RECONCILIATION keeps its own reason (for example restart readback):
-// replacing it would let the acknowledgement's clear step release that hold
-// as PAUSED and lose the pending readback. Leaving it is safe because orders
-// stay blocked while the flow is unexplained: the ledger check runs at
+/// The server's acknowledgement of a divergent LIVE read that is only a KRW
+/// inflow, checked to explain the read exactly; `false` when not eligible.
+fn auto_acknowledge_krw_inflow(
+    transaction: &Transaction<'_>,
+    read: &AccountSnapshotRead<'_>,
+    snapshot_sequence: u64,
+) -> Result<bool, LabError> {
+    if !account_flow::auto_acknowledge_krw_inflow(transaction, read, snapshot_sequence)? {
+        return Ok(false);
+    }
+    // If the acknowledgement does not explain the read exactly, the whole
+    // read rolls back: never half-acknowledged.
+    validate_account_balance_ledger(
+        transaction,
+        read.account_identity,
+        read.observed_at,
+        read.balances,
+    )
+    .map_err(|error| {
+        LabError::Internal(format!(
+            "automatically acknowledged KRW inflow did not reconcile: {error}"
+        ))
+    })?;
+    // Sessions an earlier read fenced settle to PAUSED, as on any later
+    // matching read; nothing resumes.
+    clear_account_flow_reconciliation(transaction, read.account_identity, read.received_at)?;
+    Ok(true)
+}
+
+// Fences RUNNING and plain PAUSED LIVE sessions only. A session already in
+// NEEDS_RECONCILIATION, or PAUSED with a recovery reason, keeps its own reason
+// (for example order or restart readback): replacing it would let the
+// acknowledgement's clear step release that hold as PAUSED and lose the
+// pending readback. One PAUSED with the flow reason is already fenced, and
+// re-fencing would undo the operator's pause. Leaving them is safe because
+// orders stay blocked while the flow is unexplained: the ledger check runs at
 // admission and again at the send claim, and every later divergent read
 // fences again.
 fn persist_account_flow_reconciliation(
@@ -398,7 +472,8 @@ fn persist_account_flow_reconciliation(
         let mut statement = transaction
             .prepare(
                 "SELECT session_id,state,sequence FROM automation_sessions \
-                 WHERE account_identity=?1 AND mode='LIVE' AND state IN ('RUNNING','PAUSED') \
+                 WHERE account_identity=?1 AND mode='LIVE' \
+                   AND (state='RUNNING' OR (state='PAUSED' AND recovery_reason IS NULL)) \
                  ORDER BY session_id",
             )
             .map_err(sql_error)?;
@@ -463,6 +538,9 @@ fn persist_account_flow_reconciliation(
     Ok(())
 }
 
+/// Release every LIVE session held only for the account flow, fenced or
+/// explicitly paused under the fence, to PAUSED without a reason; nothing
+/// resumes, and any other recovery reason stays.
 fn clear_account_flow_reconciliation(
     transaction: &Transaction<'_>,
     account_identity: &str,
@@ -471,21 +549,28 @@ fn clear_account_flow_reconciliation(
     let sessions = {
         let mut statement = transaction
             .prepare(
-                "SELECT session_id,sequence FROM automation_sessions \
-                 WHERE account_identity=?1 AND mode='LIVE' AND state='NEEDS_RECONCILIATION' \
+                "SELECT session_id,state,sequence FROM automation_sessions \
+                 WHERE account_identity=?1 AND mode='LIVE' \
+                   AND state IN ('NEEDS_RECONCILIATION','PAUSED') \
                    AND recovery_reason=?2 ORDER BY session_id",
             )
             .map_err(sql_error)?;
         statement
             .query_map(
                 params![account_identity, ACCOUNT_FLOW_RECONCILIATION_REASON],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
             )
             .map_err(sql_error)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(sql_error)?
     };
-    for (raw_id, raw_sequence) in sessions {
+    for (raw_id, state, raw_sequence) in sessions {
         let session_id = backcraft_contracts::AutomationSessionId::new(raw_id)?;
         let sequence = from_sql_u64(raw_sequence)?;
         let next_sequence = sequence.checked_add(1).ok_or_else(|| {
@@ -496,7 +581,7 @@ fn clear_account_flow_reconciliation(
         let changed = transaction
             .execute(
                 "UPDATE automation_sessions SET state='PAUSED',recovery_reason=NULL,sequence=?1, \
-                     updated_at_utc=?2 WHERE session_id=?3 AND state='NEEDS_RECONCILIATION' \
+                     updated_at_utc=?2 WHERE session_id=?3 AND state=?6 \
                      AND recovery_reason=?4 AND sequence=?5",
                 params![
                     to_sql_u64(next_sequence)?,
@@ -504,6 +589,7 @@ fn clear_account_flow_reconciliation(
                     session_id.as_str(),
                     ACCOUNT_FLOW_RECONCILIATION_REASON,
                     to_sql_u64(sequence)?,
+                    state,
                 ],
             )
             .map_err(sql_error)?;
@@ -512,11 +598,18 @@ fn clear_account_flow_reconciliation(
                 "automation session changed while clearing account flow fence".into(),
             ));
         }
+        // A session already PAUSED is not paused again: its release is an
+        // account bookkeeping event, as an acknowledgement's is.
+        let kind = if state == "PAUSED" {
+            AutomationEventKind::BaselineRecorded
+        } else {
+            AutomationEventKind::Paused
+        };
         insert_event(
             transaction,
             &session_id,
             next_event_sequence(transaction, &session_id)?,
-            AutomationEventKind::Paused,
+            kind,
             now,
             serde_json::json!({
                 "reason": "ACCOUNT_FLOW_RECONCILED_EXPLICIT_RESUME_REQUIRED",
@@ -559,7 +652,9 @@ impl Store {
     ///
     /// The read's request start is unknown here, so it is taken as
     /// `observed_at`. A read that is not comparable with the ledger yet is
-    /// refused as `BLOCKED_EVIDENCE` and leaves nothing recorded.
+    /// refused as `BLOCKED_EVIDENCE` and leaves nothing recorded. With the
+    /// request start unknown, comparability is not proven, so a KRW inflow is
+    /// never acknowledged automatically here: it fences.
     pub fn automation_record_account_snapshot_with_policy(
         &mut self,
         account_identity: &str,
@@ -578,8 +673,10 @@ impl Store {
             balances,
             own_orders_read_back: false,
         };
-        match self.automation_record_account_read_with_policy(&read, live_execution_policy)? {
-            AccountReadOutcome::Recorded => Ok(()),
+        match self.record_account_read(&read, live_execution_policy, false)? {
+            AccountReadOutcome::Recorded | AccountReadOutcome::DivergedWithoutActiveSession => {
+                Ok(())
+            }
             AccountReadOutcome::NotComparable { .. } => Err(LabError::BlockedEvidence(
                 "LIVE_ACCOUNT_READ_NOT_COMPARABLE: own order effects are in flight or newer \
                  than the read"
@@ -609,15 +706,35 @@ impl Store {
     /// difference while own orders are in flight is judged only on a read
     /// taken after their readback (`own_orders_read_back`).
     ///
+    /// A comparable LIVE read that differs only by a KRW inflow, under every
+    /// precondition of an operator acknowledgement, is acknowledged
+    /// automatically in the same transaction (`SYSTEM_AUTO_KRW_INFLOW`):
+    /// recorded, the loss reference moved by the inflow, no session state
+    /// changed. Every other difference fences, unless the account has no LIVE
+    /// session `RUNNING`, `PAUSED` or `NEEDS_RECONCILIATION`: then there is nothing
+    /// to fence and the read is recorded as
+    /// [`AccountReadOutcome::DivergedWithoutActiveSession`].
+    ///
     /// # Errors
     /// As [`Self::automation_record_account_snapshot_with_policy`]; a
-    /// compared read that diverges is
+    /// compared read that diverges with a session to fence is
     /// `BLOCKED_EVIDENCE: LIVE_ACCOUNT_FLOW_UNRECONCILED` after the fence is
     /// committed.
     pub fn automation_record_account_read_with_policy(
         &mut self,
         request: &AccountReadRequest<'_>,
         live_execution_policy: LiveExecutionPolicy,
+    ) -> Result<AccountReadOutcome, LabError> {
+        self.record_account_read(request, live_execution_policy, true)
+    }
+
+    /// `auto_ack`: the caller knows when the read was requested, so a read
+    /// found comparable may be acknowledged automatically as a KRW inflow.
+    fn record_account_read(
+        &mut self,
+        request: &AccountReadRequest<'_>,
+        live_execution_policy: LiveExecutionPolicy,
+        auto_ack: bool,
     ) -> Result<AccountReadOutcome, LabError> {
         let read = AccountSnapshotRead {
             account_identity: request.account_identity,
@@ -632,9 +749,9 @@ impl Store {
                 "account read request started after its observation".into(),
             ));
         }
-        if let Some(cause) =
-            account_read_not_comparable(&transaction, request, live_execution_policy)?
-        {
+        let not_comparable =
+            account_read_not_comparable(&transaction, request, live_execution_policy)?;
+        if let Some(cause) = not_comparable {
             let diverges = compare_account_balance_ledger(
                 &transaction,
                 request.account_identity,
@@ -659,10 +776,44 @@ impl Store {
             }
         }
         let recorded = insert_account_snapshot(&transaction, &read)?;
-        match settle_account_snapshot(&transaction, &read, &recorded, live_execution_policy)? {
+        // Only a provably comparable read may be acknowledged automatically:
+        // one judged only because it is overdue fences, which is recoverable;
+        // an append-only acknowledgement is not.
+        match settle_account_snapshot(
+            &transaction,
+            &read,
+            &recorded,
+            live_execution_policy,
+            auto_ack && not_comparable.is_none(),
+        )? {
             AccountSnapshotSettlement::Settled => {
                 transaction.commit().map_err(sql_error)?;
                 Ok(AccountReadOutcome::Recorded)
+            }
+            AccountSnapshotSettlement::DivergedWithoutActiveSession(reason) => {
+                // shortcut: logs once per distinct balances read, not per distinct ledger
+                // divergence; with no session no own fill moves the ledger, so they coincide.
+                let previous_digest: Option<String> = transaction
+                    .query_row(
+                        "SELECT balances_digest FROM automation_account_snapshots \
+                         WHERE account_identity=?1 AND snapshot_sequence<?2 \
+                         ORDER BY snapshot_sequence DESC LIMIT 1",
+                        params![request.account_identity, to_sql_u64(recorded.sequence)?],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(sql_error)?;
+                transaction.commit().map_err(sql_error)?;
+                if previous_digest.as_deref() != Some(recorded.balances_digest.as_str()) {
+                    tracing::info!(
+                        target: crate::storage::log_target::STORAGE,
+                        event = "live_account_divergence_without_active_session",
+                        snapshot_sequence = recorded.sequence,
+                        reason = %reason,
+                        disposition = "RECORDED_NOTHING_TO_FENCE"
+                    );
+                }
+                Ok(AccountReadOutcome::DivergedWithoutActiveSession)
             }
             AccountSnapshotSettlement::FlowFenced(reason) => {
                 // Keep the observed snapshot and the account-scoped session

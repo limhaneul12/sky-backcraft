@@ -106,10 +106,15 @@ impl JobService {
                     .find(|reason| record.view.recovery_reason.as_deref() == Some(*reason))
                     .filter(|_| record.view.state == AutomationSessionState::NeedsReconciliation)
             };
-            let is_current_eligible = fence.is_none()
-                && is_last_available
-                && age_seconds(UtcTimestamp::now(), observation.candle.close_time_utc)?
-                    <= i64::from(record.view.risk.max_feed_age_seconds);
+            let bar_fresh = age_seconds(UtcTimestamp::now(), observation.candle.close_time_utc)?
+                <= i64::from(record.view.risk.max_feed_age_seconds);
+            let fresh_last = is_last_available && bar_fresh;
+            let is_current_eligible = fence.is_none() && fresh_last;
+            // In the protective scope (account-flow fence, LIVE pause) the
+            // newest fresh bar still gets its hard stop judged (see
+            // `protective_stop_under_fence`).
+            let protective_scope = super::in_protective_scope(&record.view);
+            let protective_bar = fresh_last && protective_scope;
             let boundary_gap = match record.view.last_finalized_candle_at {
                 Some(cursor) => observation.candle.open_time_utc != cursor,
                 None => {
@@ -220,15 +225,69 @@ impl JobService {
                                 LabError::ResourceLimit("held decision bar count overflow".into())
                             })?;
                     }
-                    // A pause is the owner's own: on resume only the price
-                    // then counts, not a dip that recovered meanwhile.
-                    if !paused {
+                    // In the protective scope only a bar within the feed age
+                    // of now may count toward the stop. A pause outside it
+                    // (MOCK, restart readback) keeps no stop: on resume only
+                    // the price then counts, not a dip that recovered.
+                    let note_low = if protective_scope {
+                        bar_fresh
+                    } else {
+                        !paused && (fence != Some(ACCOUNT_FLOW_FENCE_REASON) || bar_fresh)
+                    };
+                    if note_low {
                         checkpoint.note_catch_up_low(observation.candle.low);
+                    }
+                }
+                let protective = if protective_bar && !pre_start {
+                    Some(
+                        self.protective_stop_under_fence(
+                            record,
+                            &observation,
+                            &checkpoint,
+                            decision_guard.as_ref(),
+                        )
+                        .await?,
+                    )
+                } else {
+                    None
+                };
+                // Stale-low rule under the fence: a judged bar consumes the
+                // saved lows (breach or not), and a refused bar drops them, so
+                // a dip seen while the stop could not act never fires later.
+                // Only an unresolved own order keeps them for the next bar.
+                if let Some(stop) = &protective {
+                    let retryable = matches!(stop, ProtectiveStop::Hold(detail)
+                        if detail["reason"] == "OWN_ORDER_UNRESOLVED");
+                    if !retryable {
+                        checkpoint.catch_up_low = None;
                     }
                 }
                 if pre_start {
                     self.persist_warmup_candle(record, &observation, &checkpoint, restart_replay)
                         .await?;
+                } else if let Some(ProtectiveStop::Exit(mut evaluation_json)) = protective {
+                    checkpoint.reentry_cooldown =
+                        backcraft_engine::engine::protection::ReentryCooldown::after_hard_stop(
+                            record.view.risk.reentry_cooldown_bars,
+                        );
+                    evaluation_json["policy_evaluation"] = serde_json::json!(
+                        evaluation
+                            .as_ref()
+                            .map(|evaluation| evaluation_to_value(evaluation, None))
+                    );
+                    let intent_id = decision_intent_id(&record.view.session_id, &observation);
+                    self.record_decision(
+                        &record.view.session_id,
+                        &observation,
+                        &checkpoint,
+                        &intent_id,
+                        "SELL",
+                        &evaluation_json,
+                        UtcTimestamp::now(),
+                        restart_replay,
+                        decision_guard.clone(),
+                    )
+                    .await?;
                 } else {
                     let reason = if let Some(fence) = fence {
                         fence
@@ -245,6 +304,10 @@ impl JobService {
                         &checkpoint,
                         evaluation.as_ref(),
                         reason,
+                        match protective {
+                            Some(ProtectiveStop::Hold(detail)) => Some(detail),
+                            _ => None,
+                        },
                     )
                     .await?;
                 }
@@ -447,14 +510,19 @@ impl JobService {
         checkpoint: &AutomationCheckpoint,
         evaluation: Option<&StrategyEvaluation>,
         reason: &str,
+        protective_stop: Option<Value>,
     ) -> Result<(), LabError> {
         let intent_id = decision_intent_id(&record.view.session_id, observation);
         let policy_evaluation = evaluation.map(|evaluation| evaluation_to_value(evaluation, None));
-        let evaluation_json = serde_json::json!({
+        let mut evaluation_json = serde_json::json!({
             "recovery_disposition": reason,
             "decision_time_utc": observation.candle.close_time_utc,
             "policy_evaluation": policy_evaluation,
         });
+        // Not under the protective marker: a HOLD is not an exit decision.
+        if let Some(detail) = protective_stop {
+            evaluation_json["protective_stop_under_fence"] = detail;
+        }
         self.record_decision(
             &record.view.session_id,
             observation,
@@ -468,6 +536,151 @@ impl JobService {
         )
         .await?;
         Ok(())
+    }
+
+    /// Owner decision 2026-12-16: keep the account-flow fence, keep the hard
+    /// stop running under it and under a LIVE pause. On the newest fresh bar
+    /// of a session in the protective scope only the hard stop is judged,
+    /// against the session's own position from the ledger and the latest
+    /// recorded account read, plus one ordinary read only when that read
+    /// cannot serve (`protective_stop_facts`). The fence or pause is left as
+    /// it is. Any
+    /// precondition that is not known to hold leaves the bar a HOLD that says
+    /// why.
+    async fn protective_stop_under_fence(
+        &self,
+        record: &AutomationRuntimeRecord,
+        observation: &CandleObservation,
+        checkpoint: &AutomationCheckpoint,
+        decision_guard: Option<&(
+            backcraft_upbit::upbit::live_order_control::LiveOrderSendGate,
+            u64,
+        )>,
+    ) -> Result<ProtectiveStop, LabError> {
+        let not_evaluated = |reason: &str| {
+            ProtectiveStop::Hold(serde_json::json!({"evaluated": false, "reason": reason}))
+        };
+        if !decision_guard.is_some_and(|(gate, _)| gate.is_enabled()) {
+            return Ok(not_evaluated("LIVE_ORDER_SENDING_OFF_OR_UNAVAILABLE"));
+        }
+        if !crate::jobs::realtime_runtime::live_private_readiness_is_open(self, record.view.mode) {
+            return Ok(not_evaluated("PRIVATE_ACCOUNT_RECOVERY_REQUIRED"));
+        }
+        if !record.view.account_risk.as_ref().is_some_and(|projection| {
+            !projection.risk.emergency_latched && projection.risk.live_grant_active
+        }) {
+            return Ok(not_evaluated("EMERGENCY_LATCH_OR_LIVE_GRANT_INACTIVE"));
+        }
+        if !matches!(record.view.risk.hard_stop_loss_bps, Some(1..=10_000)) {
+            return Ok(not_evaluated("HARD_STOP_NOT_CONFIGURED"));
+        }
+        if record.view.unresolved_order_count != 0 {
+            return Ok(not_evaluated("OWN_ORDER_UNRESOLVED"));
+        }
+        let close = observation.candle.close;
+        let facts = self.protective_stop_facts(record, close).await;
+        let facts = match facts {
+            Ok(facts) => facts,
+            Err(error @ LabError::Cancelled(_)) => return Err(error),
+            // A read-only fact failure must not stall the fenced cursor the
+            // acknowledgement needs: the bar stays a HOLD that says why.
+            Err(error) => {
+                return Ok(not_evaluated(&super::bounded_reason(&error.to_string())));
+            }
+        };
+        if facts.session_quantity.get().is_zero() {
+            return Ok(not_evaluated("SESSION_HOLDS_NO_POSITION"));
+        }
+        if !facts.protection.protection_active {
+            return Ok(not_evaluated("HARD_STOP_NOT_ARMED"));
+        }
+        // As `advance_position_checkpoint`: a bar that closed before the
+        // position opened is not judged against it.
+        if facts
+            .episode_opened_at
+            .is_none_or(|opened| opened > observation.candle.close_time_utc)
+        {
+            return Ok(not_evaluated("POSITION_OPENED_AFTER_THE_BAR"));
+        }
+        // The catch-up lows saved under the fence count, as on the first
+        // fresh bar after any catch-up.
+        let worst_low = checkpoint
+            .catch_up_low
+            .map_or(observation.candle.low, |low| {
+                low.min(observation.candle.low)
+            });
+        let breached = backcraft_engine::automation::protection::evaluate_protection_breached(
+            &facts.protection,
+            worst_low,
+            close,
+        );
+        // The fence label the bar's HOLD would carry: the pause, else the flow.
+        let disposition = if record.view.state == AutomationSessionState::Paused {
+            "SESSION_PAUSED"
+        } else {
+            ACCOUNT_FLOW_FENCE_REASON
+        };
+        let detail = serde_json::json!({
+            "evaluated": true,
+            "breached": breached,
+            "fence_reason": disposition,
+            "stop_loss_trigger_price": facts.protection.stop_loss_trigger_price,
+            "worst_low": worst_low,
+            "close": close,
+            "session_quantity": facts.session_quantity,
+            "sellable_quantity": facts.sellable_quantity,
+            "account_observed_at_utc": facts.account_observed_at,
+        });
+        if !breached {
+            return Ok(ProtectiveStop::Hold(detail));
+        }
+        let mut evaluation = serde_json::json!({
+            "decision_time_utc": observation.candle.close_time_utc,
+            "constrained_target_weight": Weight::new(Decimal::ZERO)?,
+            "recovery_disposition": disposition,
+        });
+        evaluation[backcraft_storage::storage::PROTECTIVE_EXIT_MARKER] = detail;
+        record_protection_breach_in_evaluation_json(
+            &mut evaluation,
+            &facts.protection,
+            &observation.candle,
+        );
+        if let Some(low) = checkpoint.catch_up_low {
+            evaluation["hard_stop_loss_breached"]["catch_up_low"] = serde_json::json!(low);
+        }
+        Ok(ProtectiveStop::Exit(evaluation))
+    }
+
+    /// The protective facts for judging the stop. Under the flow fence no
+    /// periodic read is taken, so the latest read can lag the ledger: an own
+    /// fill traded after it (`BLOCKED_EVIDENCE`) or a read short by an own
+    /// fill (`CONFLICT`). Either takes exactly one ordinary account read, the
+    /// one admission takes, and the facts are read once more. What still
+    /// fails then, a true coin shortfall included, fails closed as a HOLD.
+    async fn protective_stop_facts(
+        &self,
+        record: &AutomationRuntimeRecord,
+        close: crate::contracts::PriceKrw,
+    ) -> Result<backcraft_storage::storage::AutomationProtectiveExitFacts, LabError> {
+        let facts = self
+            .read_protective_exit_facts(&record.view.session_id, close)
+            .await;
+        if !matches!(
+            facts,
+            Err(LabError::BlockedEvidence(_) | LabError::Conflict(_))
+        ) {
+            return facts;
+        }
+        match self
+            .refresh_account(record.view.mode, &record.account_identity)
+            .await
+        {
+            Err(error @ LabError::Cancelled(_)) => Err(error),
+            _ => {
+                self.read_protective_exit_facts(&record.view.session_id, close)
+                    .await
+            }
+        }
     }
 
     async fn automation_cursor_gap(
@@ -916,6 +1129,14 @@ pub(super) fn evaluation_to_value(
         value["decision_trace"] = serde_json::json!(trace);
     }
     value
+}
+
+/// What a hard stop judged under the account-flow fence decided on one bar.
+enum ProtectiveStop {
+    /// Breached: the evaluation of the protective SELL decision.
+    Exit(Value),
+    /// Saved as the fenced HOLD, with what was judged or why nothing was.
+    Hold(Value),
 }
 
 pub(super) fn apply_protection_breach(

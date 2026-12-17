@@ -22,6 +22,7 @@ import { releasesOf } from '@/lib/liveops/operatorCommands';
 import { MoneyValue } from '@/components/ui/Primitives';
 import { QueryState } from '@/components/ui/QueryState';
 import { StatusGlyph } from '@/components/ui/StatusGlyph';
+import { EpisodeResults, type EpisodeResultsState } from './EpisodeResults';
 
 const REGIME_LABELS: Record<string, string> = {
   TREND_UP: '상승 추세',
@@ -112,7 +113,7 @@ function MockBaselineMissing() {
   const lines: Array<[string, string]> = [
     ['무슨 일', '보유 자산의 UTC 00:00 기준 캔들이 없어 오늘 모의 손실 기준이 만들어지지 않았습니다'],
     ['현재 조치', '신규 진입 보류 · 보유 자산과 기존 주문·체결은 그대로'],
-    ['할 일', '이 화면에서는 기록할 수 없습니다. 데이터 수집 후 다음 UTC 일자 전환을 기다리거나 데스크톱 MCP 기준선 도구로 기록하세요'],
+    ['할 일', '이 화면에서는 기록할 수 없습니다. 데이터 수집 후 다음 UTC 일자 전환을 기다리거나 데스크톱 MCP 기준선 도구로 기록하십시오'],
   ];
   return (
     <div className="space-y-1">
@@ -222,6 +223,7 @@ export function DailyReviewTab({
   receipt,
   regime,
   review,
+  episodes,
 }: {
   mode: AutomationSessionMode;
   kstDate: string;
@@ -236,6 +238,8 @@ export function DailyReviewTab({
   receipt: AlexandriaDebriefReceipt | null;
   regime?: AutomationOperationalDashboard['market_regime'];
   review?: AutomationOperationalDashboard['review'];
+  /** Closed-trade results of this session; omitted where the caller reads none. */
+  episodes?: EpisodeResultsState;
 }) {
   const regimeLabel = regime?.observation?.label ?? regime?.observation?.regime;
   return (
@@ -294,6 +298,8 @@ export function DailyReviewTab({
           </dl>
         </Column>
       </div>
+
+      {episodes ? <EpisodeResults state={episodes} /> : null}
 
       <div className="px-3 py-2 border-t border-[var(--border)] space-y-1">
         {debrief?.unavailable_reasons.length ? (

@@ -79,18 +79,30 @@ function GateHeadline({
   balanceMasked,
   accountFlowAction,
   orderControlAvailable,
+  unresolvedOrderCount,
+  recoveryReason,
+  buyRefusals = [],
 }: {
   model: GateModel;
   accountFlow: AutomationExternalAccountFlowProjection | null | undefined;
   balanceMasked: boolean;
   orderControlAvailable?: boolean | null;
+  unresolvedOrderCount?: number | null;
+  recoveryReason?: string | null;
+  buyRefusals?: readonly string[];
   accountFlowAction?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const { headline } = model;
   // Overlays (auth expired, control stale) turn the glyph to unknown; a ladder would read as
   // current there, so it is withheld.
-  const ladder = headline.glyph === 'unknown' || headline.canEnter ? null : deriveCauseLadder(headline.rawReasons, { orderControlAvailable });
+  // Buy refusals storage applies at admission are not in the readiness projection; the server band
+  // adds them, so the ladder does too, and an entry the gate allows still reads as blocked.
+  const refused = headline.glyph !== 'unknown' && headline.canEnter && buyRefusals.length > 0;
+  const ladder =
+    headline.glyph === 'unknown' || (headline.canEnter && !refused)
+      ? null
+      : deriveCauseLadder([...headline.rawReasons, ...buyRefusals], { orderControlAvailable, unresolvedOrderCount, recoveryReason });
   if (!ladder) {
     return (
       <p
@@ -115,7 +127,7 @@ function GateHeadline({
         <p className="min-w-0 text-body font-semibold" title={headline.text}>
           <StatusGlyph
             kind={headline.glyph}
-            label={verdictOf(headline.text)}
+            label={refused ? '신규 진입 차단' : verdictOf(headline.text)}
             className="items-start [&>span:last-child]:whitespace-normal"
           />
         </p>
@@ -157,10 +169,18 @@ export function ReadinessGate({
   balanceMasked = true,
   accountFlowAction,
   orderControlAvailable,
+  unresolvedOrderCount,
+  recoveryReason,
+  buyRefusals,
 }: {
   model: GateModel;
   accountFlow?: AutomationExternalAccountFlowProjection | null;
   balanceMasked?: boolean;
+  /** The session's own counts, so a generic reconciliation code is not shown with zero open orders. */
+  unresolvedOrderCount?: number | null;
+  recoveryReason?: string | null;
+  /** Codes from `buyRefusals(session)`: entry-only refusals the gate does not carry. */
+  buyRefusals?: readonly string[];
   /** `live_order_control_available`: with a send gate, LIVE_TRADING_DISABLED means the gate is off. */
   orderControlAvailable?: boolean | null;
   /** The "acknowledge deposit/withdrawal" entry, shown in the account-flow row. */
@@ -174,6 +194,9 @@ export function ReadinessGate({
         balanceMasked={balanceMasked}
         accountFlowAction={accountFlowAction}
         orderControlAvailable={orderControlAvailable}
+        unresolvedOrderCount={unresolvedOrderCount}
+        recoveryReason={recoveryReason}
+        buyRefusals={buyRefusals}
       />
       <dl className="min-h-[68px] grid grid-cols-6 divide-x divide-[var(--border)]">
         {model.cells.map((cell) => {

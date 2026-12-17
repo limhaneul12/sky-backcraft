@@ -10,6 +10,7 @@ import type {
   ManagementReason,
   ManagementReasonCode,
   ManagementStatus,
+  PositionHolding,
   PositionManagement,
   ReasonSeverity,
   StopLossState,
@@ -18,9 +19,13 @@ import type {
 /**
  * "Is the open position being managed right now, and if not, why."
  *
- * Stop-loss is evaluated only while the session is RUNNING, on each finalized
- * bar; there is no resting stop order at the exchange. Every input here is a
- * Rust projection already on the wire.
+ * Strategy decisions run only while the session is RUNNING, on each finalized
+ * bar; there is no resting stop order at the exchange. The server's hard stop
+ * also runs for a PAUSED session with no recovery reason and under the
+ * account-flow fence, but not while an order or restart read-back is pending
+ * (`hardStopRuns`); a not-RUNNING session still reads `unmanaged` here because
+ * it makes no strategy decisions. Every input here is a Rust projection
+ * already on the wire.
  *
  * Governing rule: a false "managed" or a false "flat" is the dangerous
  * failure. Anything unknown, unrecognised or not fresh degrades to `at-risk`
@@ -109,10 +114,68 @@ const KNOWN_STATE_REASON: Record<string, ManagementReasonCode> = {
   FAULTED: 'SESSION_FAULTED',
 };
 
+const ACCOUNT_FLOW_FENCE = 'LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION';
+
+/**
+ * The protective stop's own loss waiver (`protective_exit::loss_block_waived`): every loss-value
+ * code, the stale current mark and the pending marks included, and the flow divergence. Any other
+ * loss code turns the stop off.
+ */
+function protectiveLossWaived(codes: readonly string[]): boolean {
+  return codes.length > 0 && codes.every((code) => code === 'LIVE_ACCOUNT_FLOW_UNRECONCILED' || isLossValueCode(code));
+}
+
+/**
+ * Whether the server still sends this session's hard stop although it is not RUNNING
+ * (`protective_exit.rs`; the Rust twin is `protective_stop_active`): a LIVE session PAUSED with no
+ * recovery reason, or PAUSED or NEEDS_RECONCILIATION under the account-flow fence, holding coin with
+ * an armed stop, and nothing else that refuses the stop's sell (another reason, a loss block the
+ * stop does not waive, a base-coin shortfall). Fail closed: anything unrecognised reads as no stop.
+ */
+function protectiveStopActive(input: {
+  session: AutomationSessionView;
+  recoveryReason: string | null;
+  reasons: readonly ManagementReason[];
+  lossCodes: readonly string[];
+  lossBlockedWithoutReason: boolean;
+  position: PositionHolding;
+  stopLoss: StopLossState;
+}): boolean {
+  const { session, recoveryReason } = input;
+  const inScope =
+    session.mode === 'LIVE' &&
+    ((session.state === 'PAUSED' && (recoveryReason === null || recoveryReason === ACCOUNT_FLOW_FENCE)) ||
+      (session.state === 'NEEDS_RECONCILIATION' && recoveryReason === ACCOUNT_FLOW_FENCE));
+  const lossOk = input.lossCodes.length === 0 ? !input.lossBlockedWithoutReason : protectiveLossWaived(input.lossCodes);
+  // It sells exactly the session's own coins and refuses when the venue holds fewer.
+  const base = session.market.split('-')[1] ?? '';
+  const unexplained = session.account_risk?.external_account_flow?.unexplained ?? null;
+  const shortfall =
+    unexplained !== null &&
+    ((unexplained.asset_deltas ?? []).some((asset) => asset.currency === base && asset.delta.trim().startsWith('-')) ||
+      (unexplained.blocked_reasons ?? []).includes('NON_KRW_POSITION_SHORTFALL'));
+  return (
+    inScope &&
+    input.position === 'held' &&
+    input.stopLoss === 'armed' &&
+    lossOk &&
+    !shortfall &&
+    input.reasons.every(
+      (reason) =>
+        reason.code === 'SESSION_PAUSED' ||
+        reason.code === 'SESSION_RECOVERY' ||
+        (reason.code === 'EXIT_ORDERS_BLOCKED' && lossOk),
+    )
+  );
+}
+
 function stopLossState(session: AutomationSessionView): StopLossState {
   const protection = session.protection;
   if (!protection) return 'unknown';
+  // The server reports `protection_active` only while RUNNING; outside it a trigger price shows
+  // the stop is armed, and `protectiveStop` says whether it is still sent.
   if (protection.protection_active === true) return 'armed';
+  if (session.state !== 'RUNNING' && protection.stop_loss_trigger_price != null) return 'armed';
   const hardStopLossBps = session.risk?.hard_stop_loss_bps;
   const configured = isFiniteNumber(hardStopLossBps) && hardStopLossBps > 0;
   return configured ? 'inactive' : 'none';
@@ -169,7 +232,8 @@ export function derivePositionManagement(input: ManagementInputs): PositionManag
   const recoveryCode = admissionCodes.find((code) => code.startsWith('RECOVERY:'));
   const recoveryReason =
     session.recovery_reason ?? (recoveryCode ? recoveryCode.slice('RECOVERY:'.length) : null);
-  if (recoveryReason !== null) reasons.add('SESSION_RECOVERY', 'unmanaged');
+  // A start that never happened (BLOCKED_APPROVAL) already carries its reason in its own sentence.
+  if (recoveryReason !== null && session.state !== 'BLOCKED_APPROVAL') reasons.add('SESSION_RECOVERY', 'unmanaged');
 
   if (input.emergencyLatched || risk?.risk.emergency_latched) reasons.add('EMERGENCY_LATCHED', 'unmanaged');
   // The process-level execution policy (fixed at server start) is not the runtime send switch:
@@ -226,6 +290,12 @@ export function derivePositionManagement(input: ManagementInputs): PositionManag
         continue;
       case 'INTERVAL_ORDER_LIMIT_REACHED':
         reasons.add('INTERVAL_ORDER_LIMIT', 'at-risk');
+        continue;
+      // These only block new risk: exits and the hard stop stay admitted (`validate_shared_order_risk`).
+      case 'CAPITAL_ALLOCATION_NOT_VALID_FOR_NEW_RISK':
+      case 'CAPITAL_ALLOCATION_REQUIRED':
+      case 'LIVE_ENTRY_EXIT_GUARANTEE_MISSING':
+      case 'STRATEGY_LOSS_LIMIT_REACHED':
         continue;
       case 'ASSET_EXPOSURE_UNKNOWN':
         // The exposure cap is waived for exits; this only blocks new risk.
@@ -294,6 +364,15 @@ export function derivePositionManagement(input: ManagementInputs): PositionManag
 
   const stopLoss = stopLossState(session);
   if (stopLoss === 'inactive') reasons.add('STOP_LOSS_NOT_ARMED', 'at-risk');
+  const protectiveStop = protectiveStopActive({
+    session,
+    recoveryReason,
+    reasons: reasons.items,
+    lossCodes,
+    lossBlockedWithoutReason,
+    position,
+    stopLoss,
+  });
   if (session.unresolved_order_count > 0) {
     notes.push({ code: 'SESSION_OPEN_ORDERS', detail: String(session.unresolved_order_count) });
   }
@@ -344,6 +423,7 @@ export function derivePositionManagement(input: ManagementInputs): PositionManag
     sessionState: String(session.state),
     canResume: risk ? risk.capabilities.can_resume : null,
     orderControlAvailable: input.orderControlAvailable ?? null,
+    protectiveStop,
   };
 }
 

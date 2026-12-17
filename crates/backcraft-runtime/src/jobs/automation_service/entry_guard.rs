@@ -3,7 +3,8 @@
 use super::admission::PlannedOrder;
 use super::bounded_reason;
 use crate::contracts::{
-    AutomationIntentId, AutomationOrderKind, AutomationSide, LabError, QuoteAmount, UtcTimestamp,
+    AssetQuantity, AutomationIntentId, AutomationOrderKind, AutomationSide, LabError, QuoteAmount,
+    UtcTimestamp,
 };
 use crate::jobs::JobService;
 use backcraft_engine::automation::AutomationRuntimeRecord;
@@ -37,25 +38,21 @@ impl JobService {
         Ok(false)
     }
 
+    /// `held`: the session's base quantity before this order; a guarded
+    /// entry must also leave a sellable exit of `held` plus what it buys.
     pub(super) async fn enforce_live_orderbook_liquidity_guard(
         &self,
         record: &AutomationRuntimeRecord,
         intent_id: &AutomationIntentId,
         plan: &PlannedOrder,
+        held: AssetQuantity,
     ) -> Result<bool, LabError> {
-        match self.check_live_orderbook_liquidity(record, plan).await {
+        match self
+            .check_live_orderbook_liquidity(record, plan, held)
+            .await
+        {
             Ok(Some(telemetry)) => {
-                let orderbook_liquidity = telemetry.as_json();
-                tracing::info!(
-                    target: crate::log_target::AUTOMATION_SERVICE,
-                    event = "automation_live_orderbook_liquidity",
-                    session_id = %record.view.session_id,
-                    intent_id = %intent_id,
-                    market = %record.view.market,
-                    side = ?plan.side,
-                    %orderbook_liquidity,
-                    "observed orderbook liquidity for LIVE automation admission"
-                );
+                log_orderbook_liquidity(record, intent_id, plan.side, &telemetry);
                 Ok(true)
             }
             Ok(None) => Ok(true),
@@ -67,10 +64,30 @@ impl JobService {
         }
     }
 
+    /// The expected execution of a protective sell from the cached book, if
+    /// any, logged only: nothing here blocks, delays or fetches.
+    pub(super) fn log_non_blocking_exit_liquidity(
+        &self,
+        record: &AutomationRuntimeRecord,
+        intent_id: &AutomationIntentId,
+        plan: &PlannedOrder,
+    ) {
+        let Ok(target) = orderbook_execution_target_for_plan(plan) else {
+            return;
+        };
+        let cached = self.peek_realtime_orderbook(&record.view.market);
+        if let Some(telemetry) =
+            compute_non_blocking_orderbook_telemetry(&record.view.market, cached.as_ref(), target)
+        {
+            log_orderbook_liquidity(record, intent_id, plan.side, &telemetry);
+        }
+    }
+
     pub(super) async fn check_live_orderbook_liquidity(
         &self,
         record: &AutomationRuntimeRecord,
         plan: &PlannedOrder,
+        held: AssetQuantity,
     ) -> Result<Option<OrderbookLiquidityTelemetry>, String> {
         let target = orderbook_execution_target_for_plan(plan).map_err(|err| err.to_string())?;
         let guard = record.view.risk.orderbook_liquidity_guard();
@@ -83,13 +100,32 @@ impl JobService {
                 )
                 .await
                 .map_err(|err| format!("ORDERBOOK_UNAVAILABLE: {err}"))?;
+            let evaluated_at = UtcTimestamp::now();
             let telemetry = evaluate_live_buy_orderbook_guard(
                 &record.view.market,
                 resolved.as_ref(),
                 target,
                 &guard,
-                UtcTimestamp::now(),
+                evaluated_at,
             )?;
+            // Sized for exit (owner decision 2026-12-16): the hard stop sells
+            // into the bids with no guard, so the entry is refused when the
+            // whole position after it could not leave within the same bounds.
+            let exit_volume = held
+                .get()
+                .checked_add(telemetry.estimate.filled_base_volume.get())
+                .ok_or_else(|| "EXIT_ESTIMATE_VOLUME_OVERFLOW".to_owned())
+                .and_then(|volume| AssetQuantity::new(volume).map_err(|err| err.to_string()))?;
+            evaluate_live_buy_orderbook_guard(
+                &record.view.market,
+                resolved.as_ref(),
+                crate::contracts::OrderbookExecutionTarget::SellBaseVolume {
+                    volume: exit_volume,
+                },
+                &guard,
+                evaluated_at,
+            )
+            .map_err(|reason| format!("EXIT_ESTIMATE_{reason}"))?;
             return Ok(Some(telemetry));
         }
 
@@ -103,6 +139,25 @@ impl JobService {
             target,
         ))
     }
+}
+
+fn log_orderbook_liquidity(
+    record: &AutomationRuntimeRecord,
+    intent_id: &AutomationIntentId,
+    side: AutomationSide,
+    telemetry: &OrderbookLiquidityTelemetry,
+) {
+    let orderbook_liquidity = telemetry.as_json();
+    tracing::info!(
+        target: crate::log_target::AUTOMATION_SERVICE,
+        event = "automation_live_orderbook_liquidity",
+        session_id = %record.view.session_id,
+        intent_id = %intent_id,
+        market = %record.view.market,
+        side = ?side,
+        %orderbook_liquidity,
+        "observed orderbook liquidity for LIVE automation admission"
+    );
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

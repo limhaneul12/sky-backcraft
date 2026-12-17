@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use rust_decimal::Decimal;
 
 pub(super) struct AccountMarketEpisodeFacts {
-    opened_at: Option<UtcTimestamp>,
+    pub(super) opened_at: Option<UtcTimestamp>,
     average_entry_price_krw: Option<backcraft_contracts::PriceKrw>,
     strategy_reference_price_krw: Option<backcraft_contracts::PriceKrw>,
     pub(super) price_basis_krw: Decimal,

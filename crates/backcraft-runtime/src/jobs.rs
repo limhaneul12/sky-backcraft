@@ -8,11 +8,13 @@ mod market_microstructure;
 #[cfg(any(test, feature = "test-support"))]
 mod mock_venue;
 mod operations_dashboard;
+mod portfolio_overview;
 mod realtime_runtime;
 mod research_control;
 mod review_control;
 mod shadow;
 
+pub use automation_service::AccountReadReceipt;
 pub use build_identity::install_build_identity;
 
 const AUTOMATION_REVIEW_WORK_CAPACITY: usize = 2;
@@ -104,6 +106,8 @@ struct Inner {
     >,
     market_catalog_cache: Mutex<Option<market_microstructure::CachedMarketCatalog>>,
     market_catalog_refresh_gate: tokio::sync::Mutex<()>,
+    /// When each account identity last took an owner-requested venue read.
+    account_read_claims: Mutex<std::collections::BTreeMap<String, std::time::Instant>>,
     instrument_rule_cache: Mutex<
         std::collections::BTreeMap<
             crate::contracts::MarketId,
@@ -354,6 +358,7 @@ impl JobRuntime {
                 live_market_rules: Mutex::new(std::collections::BTreeMap::new()),
                 market_catalog_cache: Mutex::new(None),
                 market_catalog_refresh_gate: tokio::sync::Mutex::new(()),
+                account_read_claims: Mutex::new(std::collections::BTreeMap::new()),
                 instrument_rule_cache: Mutex::new(std::collections::BTreeMap::new()),
                 #[cfg(any(test, feature = "test-support"))]
                 automation_mock_venue_override: None,
@@ -533,6 +538,8 @@ impl JobService {
     /// generation. `realtime_status` reports when its REST baseline is ready.
     /// # Errors
     /// Rejects MOCK feeds, shutdown runtimes, and concurrent restart requests.
+    /// The owner rejects a restart within 15 seconds of the last accepted one
+    /// with `RateLimited` carrying `retry_after_ms`.
     pub async fn restart_private_realtime(&self) -> Result<(), LabError> {
         if !self.inner.automation_live_venue.is_live() {
             return Err(LabError::BlockedEvidence(

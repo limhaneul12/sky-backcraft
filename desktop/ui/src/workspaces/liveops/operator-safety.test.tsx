@@ -10,9 +10,10 @@ import { deriveReleaseOffer } from '@/lib/liveops/operatorCommands';
 import { WorkbenchProvider, type WorkbenchContextValue } from '@/state/workbench';
 import { AccountFlowAckDialog } from './AccountFlowAcknowledge';
 import { DailyReviewTab } from './DailyReviewTab';
-import { PositionReleaseEntry } from './PositionRelease';
+import { PositionReleaseDialog } from './PositionRelease';
 import { LiveOpsWorkspace } from '../LiveOpsWorkspace';
 import { heldSession } from '@/lib/liveops/positionManagement.fixture';
+import { liveStatus, nextAction } from '@/lib/liveops/liveStatus.fixture';
 
 /**
  * Guards for the three operator actions that move or release real positions: the clear sends the
@@ -255,16 +256,22 @@ describe('position release', () => {
     function Harness() {
       const [open, setOpen] = useState(false);
       return (
-        <PositionReleaseEntry
-          client={client}
-          sessionId="sess-9"
-          market="KRW-BTC"
-          quantity={quantity}
-          masked={false}
-          open={open}
-          onOpenChange={setOpen}
-          onReleased={onReleased}
-        />
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            보유 기록 해제…
+          </button>
+          {open ? (
+            <PositionReleaseDialog
+              client={client}
+              sessionId="sess-9"
+              market="KRW-BTC"
+              quantity={quantity}
+              masked={false}
+              onReleased={onReleased}
+              onClose={() => setOpen(false)}
+            />
+          ) : null}
+        </>
       );
     }
     render(<Harness />);
@@ -322,6 +329,15 @@ describe('position release', () => {
       decision_totals: null,
       decisions: [],
       selected_decision: null,
+      live_status:
+        Number(releasable) > 0
+          ? liveStatus({
+              state: 'STOPPED_HOLDING_RECORD',
+              headline_ko: '세션이 종료되었고 보유 기록이 남아 있습니다',
+              cause_ko: '중지된 세션이 아직 보유한 것으로 기록되어 있습니다. 해제는 아무것도 팔지 않습니다',
+              next_action: nextAction({ id: 'RELEASE', label_ko: '보유 기록 해제…', enabled: true, who: 'OWNER_DESKTOP', target_session_id: 'sess-9' }),
+            })
+          : liveStatus({ state: 'STOPPED', headline_ko: '세션이 종료되었습니다', cause_ko: '새 세션은 AI 에이전트가 시작합니다', next_action: nextAction({ who: 'AI' }) }),
     });
     let releasable = '0.00050000';
     const release = vi.fn(async () => ({ request_id: 'r', session_id: 'sess-9', market: 'KRW-BTC', quantity: '0.00050000', note: 'NOTE-FROM-SERVER', replayed: false }));
@@ -347,6 +363,8 @@ describe('position release', () => {
     fireEvent.change(screen.getByLabelText(/사유/), { target: { value: '직접 매도' } });
     fireEvent.click(screen.getByRole('button', { name: '보유 기록 해제' }));
     expect(await screen.findByTestId('release-done')).toHaveTextContent('NOTE-FROM-SERVER');
+    // The quantity is the target session's roster value; the server sentence carries no amount.
+    expect(release).toHaveBeenCalledWith(expect.objectContaining({ session_id: 'sess-9', expected_quantity: '0.00050000' }));
     // The next read: the session holds nothing, so nothing offers the release any more.
     releasable = '0';
     const reads = (client.fetchLiveOpsBundle as ReturnType<typeof vi.fn>).mock.calls.length;
@@ -355,7 +373,7 @@ describe('position release', () => {
     expect(screen.getByTestId('release-done')).toHaveTextContent('NOTE-FROM-SERVER');
     expect(inspectEvidence).toHaveBeenCalledTimes(1);
     fireEvent.click(within(screen.getByTestId('release-done').parentElement!).getByText('닫기', { selector: 'button' }));
-    await waitFor(() => expect(screen.queryByTestId('position-release-entry')).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('button', { name: '보유 기록 해제…' })).toBeNull());
   });
 
   it('shows a refusal in plain words and leaves the screen as it was', async () => {

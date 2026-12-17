@@ -14,6 +14,16 @@ use backcraft_engine::automation::{AutomationAccountPosition, AutomationRuntimeR
 use backcraft_storage::storage::{AccountReadOutcome, AccountReadRequest};
 use backcraft_upbit::upbit::client::UpbitOrderDetail;
 
+/// The least time between two owner-requested venue reads of one account.
+const ACCOUNT_READ_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// What an owner-requested account read leaves behind: the observation time
+/// of the account's latest stored balance snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccountReadReceipt {
+    pub observed_at_utc: UtcTimestamp,
+}
+
 impl JobService {
     /// Idempotent UTC `00:00:00Z` LIVE day baseline rollover watchdog.
     ///
@@ -204,18 +214,16 @@ impl JobService {
         self.inner
             .database
             .call("automation_record_account_read", move |store| {
-                store.automation_record_account_read_with_policy(
-                    &AccountReadRequest {
-                        account_identity: &identity,
-                        mode,
-                        requested_at,
-                        observed_at,
-                        received_at: observed_at,
-                        balances: &balances,
-                        own_orders_read_back,
-                    },
-                    live_execution_policy,
-                )
+                let request = AccountReadRequest {
+                    account_identity: &identity,
+                    mode,
+                    requested_at,
+                    observed_at,
+                    received_at: observed_at,
+                    balances: &balances,
+                    own_orders_read_back,
+                };
+                store.automation_record_account_read_with_policy(&request, live_execution_policy)
             })
             .await
     }
@@ -290,6 +298,83 @@ impl JobService {
         Box::pin(self.record_account_read(mode, &identity, AccountReadSource::Venue)).await
     }
 
+    /// Owner-requested account read for a LIVE session in any state: one
+    /// ordinary venue read through [`Self::refresh_account`], with no cycle,
+    /// order or cancellation. At most one venue read per account identity per
+    /// [`ACCOUNT_READ_REFRESH_INTERVAL`]; a sooner call returns the stored
+    /// observation time without reading the venue.
+    ///
+    /// # Errors
+    /// `InvalidConfig` for an unknown or non-LIVE session, `BlockedEvidence`
+    /// while live execution is disabled, `RateLimited` when a sooner call
+    /// finds no stored read yet, and the read's own failures.
+    pub async fn refresh_account_read(
+        &self,
+        session_id: &AutomationSessionId,
+    ) -> Result<AccountReadReceipt, LabError> {
+        let mut view = self.account_read_view(session_id).await?;
+        if view.mode != AutomationSessionMode::Live {
+            return Err(LabError::InvalidConfig(
+                "an account refresh applies to LIVE sessions only".into(),
+            ));
+        }
+        if !automation_mode_enabled(view.mode, self.live_execution_policy()) {
+            return Err(LabError::BlockedEvidence(
+                AUTOMATION_LIVE_DISABLED_REASON.into(),
+            ));
+        }
+        if self.claim_account_read(&view.account_identity)? {
+            self.refresh_account(view.mode, &view.account_identity)
+                .await?;
+            view = self.account_read_view(session_id).await?;
+        }
+        view.last_balance_observed_at
+            .map(|observed_at_utc| AccountReadReceipt { observed_at_utc })
+            .ok_or_else(|| {
+                LabError::RateLimited(
+                    "no stored account read yet; retry the refresh in a few seconds".into(),
+                )
+            })
+    }
+
+    async fn account_read_view(
+        &self,
+        session_id: &AutomationSessionId,
+    ) -> Result<crate::contracts::AutomationSessionView, LabError> {
+        let id = session_id.clone();
+        let live_execution_policy = self.live_execution_policy();
+        self.inner
+            .database
+            .call("automation_account_read_view", move |store| {
+                store.automation_get_session_with_policy(
+                    &id,
+                    UtcTimestamp::now(),
+                    live_execution_policy,
+                )
+            })
+            .await
+    }
+
+    /// Claims the account's next owner-requested venue read; false while the
+    /// previous claim is younger than the interval. A failed read keeps its
+    /// claim, so repeated requests cannot hammer the venue either.
+    fn claim_account_read(&self, account_identity: &str) -> Result<bool, LabError> {
+        let now = std::time::Instant::now();
+        let mut claims = self
+            .inner
+            .account_read_claims
+            .lock()
+            .map_err(|_| LabError::Internal("account read claim lock poisoned".into()))?;
+        if claims
+            .get(account_identity)
+            .is_some_and(|at| now.saturating_duration_since(*at) < ACCOUNT_READ_REFRESH_INTERVAL)
+        {
+            return Ok(false);
+        }
+        claims.insert(account_identity.to_owned(), now);
+        Ok(true)
+    }
+
     pub(super) async fn read_account_position(
         &self,
         session_id: &crate::contracts::AutomationSessionId,
@@ -300,7 +385,33 @@ impl JobService {
         self.inner
             .database
             .call("automation_account_position", move |store| {
-                store.automation_account_position(&id, mark, now)
+                let position = store.automation_account_position(&id, mark, now)?;
+                let capital = store.automation_session_capital_status(&id, now)?;
+                match capital.capital_allocation {
+                    Some(projection) if capital.mode == AutomationSessionMode::Live => {
+                        size_on_allocation(
+                            position,
+                            projection.allocation.allocated_amount_krw.get(),
+                            mark,
+                        )
+                    }
+                    _ => Ok(position),
+                }
+            })
+            .await
+    }
+
+    /// Position facts for a hard stop under the account-flow fence; reads no account.
+    pub(super) async fn read_protective_exit_facts(
+        &self,
+        session_id: &AutomationSessionId,
+        mark: PriceKrw,
+    ) -> Result<backcraft_storage::storage::AutomationProtectiveExitFacts, LabError> {
+        let id = session_id.clone();
+        self.inner
+            .database
+            .call("automation_protective_exit_facts", move |store| {
+                store.automation_protective_exit_facts(&id, mark, UtcTimestamp::now())
             })
             .await
     }
@@ -365,6 +476,40 @@ pub(super) fn validate_account_position_freshness(
         ));
     }
     Ok(())
+}
+
+/// A LIVE session with a bound allocation is sized on at most its allocated
+/// capital, never on the whole account: a deposit must not change the
+/// strategy's size. The target (`plan_order`) and the held weight the
+/// decision compares it with share this one base, so a deposit neither buys
+/// more nor makes a held position look under- or over-weight. The weight is
+/// capped at one when the position has grown past the allocation.
+pub(super) fn size_on_allocation(
+    mut position: AutomationAccountPosition,
+    allocated_krw: rust_decimal::Decimal,
+    mark: PriceKrw,
+) -> Result<AutomationAccountPosition, LabError> {
+    if allocated_krw >= position.equity_krw.get() {
+        return Ok(position);
+    }
+    let value = position
+        .actual_qty
+        .get()
+        .checked_mul(mark.get())
+        .ok_or_else(|| LabError::AccountingInvariant("position value overflow".into()))?;
+    let weight = if value.is_zero() {
+        rust_decimal::Decimal::ZERO
+    } else if allocated_krw.is_zero() {
+        rust_decimal::Decimal::ONE
+    } else {
+        value
+            .checked_div(allocated_krw)
+            .ok_or_else(|| LabError::AccountingInvariant("position weight overflow".into()))?
+            .min(rust_decimal::Decimal::ONE)
+    };
+    position.equity_krw = crate::contracts::QuoteAmount::new(allocated_krw)?;
+    position.actual_weight = crate::contracts::Weight::new(weight)?;
+    Ok(position)
 }
 
 /// Which client an account read goes through. In production both reach the

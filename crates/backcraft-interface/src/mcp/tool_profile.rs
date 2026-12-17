@@ -62,6 +62,8 @@ fn mcp_tool_is_read_only(tool_name: &str) -> bool {
             | "realtime_status"
             | "preflight_backtest"
             | "automation_session_query"
+            | "live_status"
+            | "portfolio_overview"
             | "dataset_query"
             | "decision_analysis_query"
             | "history_query"
@@ -170,6 +172,8 @@ pub fn tool_minimal_invocation_example(tool_name: &str) -> Option<serde_json::Va
             "count": 2
         })),
         "lab_status"
+        | "live_status"
+        | "portfolio_overview"
         | "realtime_status"
         | "realtime_private_restart"
         | "upbit_account_balances" => Some(serde_json::json!({})),

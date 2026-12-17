@@ -18,7 +18,7 @@ const RECOVERY_REASON_KO: Record<string, string> = {
   ORDER_READBACK_REQUIRED: '주문 상태를 읽지 못해 대조가 필요합니다',
   LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION: '계좌 자금 흐름이 세션 기록과 달라 대조가 필요합니다',
   LIVE_TRADING_DISABLED: '이 서버에서 실주문 실행이 허용되어 있지 않아 세션이 멈췄습니다',
-  LIVE_GRANT_INACTIVE: '세션을 시작할 때 거래 제어가 실행 중이 아니어서 세션이 멈췄습니다',
+  LIVE_GRANT_INACTIVE: '거래 제어가 실행 중이 아니어서 시작되지 않았습니다',
 };
 
 /** The recovery reasons this build explains; every one needs a pinned remedy kind in `remedies.test.ts`. */
@@ -61,7 +61,7 @@ const RESTART_CONDITIONS =
   '거래 제어가 실행 중이고 서버가 실주문 실행을 허용하며, 잔고·시세가 최신이고 미확정 주문이 없고 손실 기준이 검증되어야 합니다';
 
 export function recoveryRemedy(code: string | null, context: RecoveryContext = {}): Remedy {
-  if (code === null) return remedy('none', '복구 사유가 기록되지 않았습니다. 세션 상태를 확인하세요');
+  if (code === null) return remedy('none', '복구 사유가 기록되지 않았습니다. 세션 상태를 확인하십시오');
   const head = recoveryHead(code);
   if (NOT_RESUMABLE_RECOVERY.has(head)) return remedy('operator:new-session', '이 세션은 재개할 수 없습니다');
   switch (head) {
@@ -94,7 +94,7 @@ export function recoveryRemedy(code: string | null, context: RecoveryContext = {
     case 'LIVE_GRANT_INACTIVE':
       return remedy(
         'operator:new-session',
-        '이 세션은 재개할 수 없고 중지만 가능합니다. 새 LIVE 세션은 거래 제어가 실행 중이고 서버가 실주문 실행을 허용하며 긴급 정지가 없을 때만 승인 대기 없이 시작됩니다',
+        '이 세션은 시작되지 않았고 재개할 수 없습니다. 새 LIVE 세션은 거래 제어가 실행 중이고 서버가 실주문 실행을 허용하며 긴급 정지가 없을 때만 시작됩니다',
       );
     case 'AWAITING_PROVIDER_ABSENCE_CONFIRMATION':
       return remedy(
@@ -102,8 +102,32 @@ export function recoveryRemedy(code: string | null, context: RecoveryContext = {
         '거래소의 거래 없는 분 확인을 기다리는 중이며, 허용 시간을 넘기면 세션이 복구 상태로 바뀝니다',
       );
     default:
-      return remedy('none', '이 앱이 해석하지 못하는 복구 사유입니다. 세션 상태와 서버 로그를 확인하세요');
+      return remedy('none', '이 앱이 해석하지 못하는 복구 사유입니다. 세션 상태와 서버 로그를 확인하십시오');
   }
+}
+
+/** Recovery reasons under which the server's hard stop does not run: it waits for the order and account read-back. */
+const HARD_STOP_BLOCKING_RECOVERY: ReadonlySet<string> = new Set([
+  'ORDER_READBACK_REQUIRED',
+  'PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK',
+]);
+
+export type HardStopRuns = 'runs' | 'does-not-run' | 'unknown';
+
+/**
+ * Whether the server's hard stop (a market sell of the session's own coins) runs for a LIVE
+ * session that is not RUNNING. It runs while PAUSED with no recovery reason (an explicit pause)
+ * and under the account-flow fence (PAUSED or NEEDS_RECONCILIATION), and it does not run while an
+ * order or process-restart read-back is pending. Any other state or reason is `unknown`: the
+ * screen says neither, so it never promises a stop the server did not report.
+ */
+export function hardStopRuns(state: string, recoveryReason: string | null | undefined): HardStopRuns {
+  const head = recoveryReason ? recoveryHead(recoveryReason) : null;
+  if (head !== null && HARD_STOP_BLOCKING_RECOVERY.has(head)) return 'does-not-run';
+  if (head === 'LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION') {
+    return state === 'PAUSED' || state === 'NEEDS_RECONCILIATION' ? 'runs' : 'unknown';
+  }
+  return state === 'PAUSED' && head === null ? 'runs' : 'unknown';
 }
 
 /**
@@ -122,7 +146,7 @@ export function unevaluatedHeldRemedy(m: PositionManagement): Remedy | null {
   if (m.sessionState === 'NEEDS_RECONCILIATION') {
     return m.recoveryReason
       ? recoveryRemedy(m.recoveryReason, { state: 'NEEDS_RECONCILIATION', orderControlAvailable: m.orderControlAvailable })
-      : remedy('none', '복구 사유가 기록되지 않았습니다. 세션 상태를 확인하세요');
+      : remedy('none', '복구 사유가 기록되지 않았습니다. 세션 상태를 확인하십시오');
   }
   return null;
 }

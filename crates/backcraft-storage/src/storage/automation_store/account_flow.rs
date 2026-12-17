@@ -2,10 +2,12 @@
 //!
 //! A deposit or withdrawal, or a coin bought, sold or moved outside the app,
 //! makes the account read diverge from the activation reference plus durable
-//! fills and fees, which fences every LIVE session on the account. The
+//! fills and fees, which fences the account's RUNNING and plain PAUSED LIVE
+//! sessions (with none RUNNING, PAUSED or held, the read is only recorded). The
 //! operator can explain exactly that difference. The activation reference row
 //! is never rewritten: the ledger check and the activation loss guard add the
-//! append-only acknowledgements to it.
+//! append-only acknowledgements to it. A pure KRW inflow is acknowledged by the
+//! server on the same path (`auto_acknowledge_krw_inflow`), without a pause.
 //!
 //! Attribution per asset: the ledger expects the activation reference plus
 //! every own fill plus acknowledged flows. The sessions' part of an asset is
@@ -20,27 +22,27 @@
 //! recorded after it, never to a read recorded before it.
 
 use super::{
-    AccountLedgerComparison, AccountSnapshotRead, AccountSnapshotSettlement,
-    AutomationActivationValuationState, AutomationCommandOutcome, AutomationEventKind,
-    AutomationSessionCommandResponse, AutomationSessionMode, AutomationSessionReceipt,
-    AutomationSessionState, AutomationSessionWrite, Connection, ContentHash, Decimal, LabError,
-    LiveExecutionPolicy, RequestId, Store, StoredLiveActivationReference, Transaction,
-    UpbitAccountBalance, UtcTimestamp, account_has_nonterminal_orders,
-    compare_account_balance_ledger, from_sql_u64, insert_account_snapshot, insert_event,
-    insert_request, is_terminal_automation_rejection, latest_account_market_mark_with_time,
-    load_live_activation_reference, load_view_with_policy, next_event_sequence, params,
-    parse_state, reject_reserved_orders_for_session, request_action, request_digest,
-    settle_account_snapshot, sql_error, to_sql_u64,
+    ACCOUNT_FLOW_RECONCILIATION_REASON, AccountLedgerComparison, AccountSnapshotRead,
+    AccountSnapshotSettlement, AutomationActivationValuationState, AutomationCommandOutcome,
+    AutomationEventKind, AutomationSessionCommandResponse, AutomationSessionMode,
+    AutomationSessionReceipt, AutomationSessionState, AutomationSessionWrite, Connection,
+    ContentHash, Decimal, LabError, LiveExecutionPolicy, RequestId, Store,
+    StoredLiveActivationReference, Transaction, UpbitAccountBalance, UtcTimestamp,
+    account_has_nonterminal_orders, compare_account_balance_ledger, from_sql_u64,
+    insert_account_snapshot, insert_event, insert_request, is_terminal_automation_rejection,
+    latest_account_market_mark_with_time, load_live_activation_reference, load_view_with_policy,
+    next_event_sequence, params, parse_state, reject_reserved_orders_for_session, request_action,
+    request_digest, settle_account_snapshot, sql_error, to_sql_u64,
 };
 use backcraft_contracts::{
     ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION, AccountExternalAssetFlow,
     AccountExternalFlowEvidence, AssetQuantity, AutomationAccountAssetDelta,
     AutomationAccountFlowAcknowledgementView, AutomationAccountFlowAffectedSession,
     AutomationAccountFlowSessionPreview, AutomationAcknowledgedAssetFlow,
-    AutomationExternalAccountFlowProjection, AutomationPositionRelease,
-    AutomationPositionReleaseRequest, AutomationRequestReadbackState, AutomationSessionId,
-    AutomationUnexplainedAccountFlow, CandleObservation, MarketId, QuoteAmount, RefusalReasonCode,
-    SignedAmount,
+    AutomationAutoAcknowledgedDeposit, AutomationExternalAccountFlowProjection,
+    AutomationPositionRelease, AutomationPositionReleaseRequest, AutomationRequestReadbackState,
+    AutomationSessionId, AutomationUnexplainedAccountFlow, CandleObservation, MarketId,
+    QuoteAmount, RefusalReasonCode, SignedAmount,
 };
 use rusqlite::OptionalExtension;
 use std::collections::{BTreeMap, BTreeSet};
@@ -586,7 +588,42 @@ pub(super) fn external_account_flow_projection(
         acknowledgement_count: acknowledged.count,
         adjusted_reference_equity_krw,
         unexplained,
+        last_auto_acknowledgement: last_auto_acknowledgement(connection, account_identity)?,
     })
+}
+
+/// The latest automatic KRW inflow acknowledgement on the account, read from
+/// its session event, whose `source` no operator request can set.
+fn last_auto_acknowledgement(
+    connection: &Connection,
+    account_identity: &str,
+) -> Result<Option<AutomationAutoAcknowledgedDeposit>, LabError> {
+    // The account's acknowledgements, newest read first, on the
+    // (account_identity, snapshot_sequence) index; the read's observation
+    // time comes from its snapshot row by primary key.
+    connection
+        .query_row(
+            "SELECT a.amount_krw,s.observed_at_utc \
+             FROM automation_account_flow_acknowledgements a \
+             JOIN automation_account_snapshots s USING(snapshot_sequence) \
+             WHERE a.account_identity=?1 AND substr(a.request_id,1,length(?2))=?2 \
+             ORDER BY a.snapshot_sequence DESC LIMIT 1",
+            params![account_identity, AUTO_REQUEST_ID_PREFIX],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()
+        .map_err(sql_error)?
+        .map(|(amount, observed_at)| {
+            Ok(AutomationAutoAcknowledgedDeposit {
+                amount_krw: QuoteAmount::new(Decimal::from_str_exact(&amount).map_err(
+                    |error| {
+                        LabError::DataCorrupt(format!("invalid auto-acknowledged amount: {error}"))
+                    },
+                )?)?,
+                observed_at_utc: UtcTimestamp::parse_rfc3339(&observed_at)?,
+            })
+        })
+        .transpose()
 }
 
 /// The sessions an acknowledgement would settle, read from the same selection
@@ -648,6 +685,8 @@ impl Store {
     /// fees and earlier acknowledgements, and accepted only when KRW is the
     /// only differing currency and its non-zero difference equals
     /// `expected_delta_krw`. Fenced sessions settle to PAUSED; nothing resumes.
+    /// The acting session is RUNNING, PAUSED or held, or STOPPED while no LIVE
+    /// session on the account is any of those; a STOPPED one stays STOPPED.
     ///
     /// # Errors
     /// Rejections are durable and terminal for the request id; a request id
@@ -664,6 +703,13 @@ impl Store {
         live_execution_policy: LiveExecutionPolicy,
     ) -> Result<AutomationSessionCommandResponse, LabError> {
         let (request_id, _) = request_action(write);
+        // Refused before anything is recorded under the reserved id.
+        if request_id.as_str().starts_with(AUTO_REQUEST_ID_PREFIX) {
+            return Err(LabError::InvalidConfig(format!(
+                "request_id prefix {AUTO_REQUEST_ID_PREFIX} is reserved for the server's \
+                 automatic acknowledgements"
+            )));
+        }
         let initial = self.automation_begin_request(write, None, observed_at)?;
         match initial.state {
             AutomationRequestReadbackState::Applied => {
@@ -802,20 +848,34 @@ fn acknowledge_in_transaction(
         return Err(RefusalReasonCode::EmergencyLatched
             .blocked("clear the emergency latch before acknowledging an account flow"));
     }
-    if !matches!(
-        view.state,
+    let account_identity = view.account_identity.as_str();
+    // A STOPPED session acts only for an account no session could act for
+    // otherwise; it stays STOPPED.
+    let acting_state_allowed = match view.state {
         AutomationSessionState::Running
-            | AutomationSessionState::Paused
-            | AutomationSessionState::NeedsReconciliation
-    ) {
+        | AutomationSessionState::Paused
+        | AutomationSessionState::NeedsReconciliation => true,
+        AutomationSessionState::Stopped => !transaction
+            .query_row(
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM automation_sessions \
+                     {ACKNOWLEDGED_SESSIONS_FILTER})"
+                ),
+                [account_identity],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(sql_error)?,
+        AutomationSessionState::BlockedApproval | AutomationSessionState::Faulted => false,
+    };
+    if !acting_state_allowed {
         return Err(
             RefusalReasonCode::SessionStateNotAcknowledgeable.conflict(format_args!(
-                "cannot acknowledge an account flow from a {:?} automation session",
+                "cannot acknowledge an account flow from a {:?} automation session; a STOPPED \
+                 one acts only while no LIVE session on the account is running, paused or held",
                 view.state
             )),
         );
     }
-    let account_identity = view.account_identity.as_str();
     if account_has_nonterminal_orders(transaction, account_identity)?
         || has_active_reservations(transaction, account_identity)?
     {
@@ -943,70 +1003,6 @@ fn acknowledge_in_transaction(
         marks.push(mark.id);
     }
 
-    let control_sequence: i64 = transaction
-        .query_row(
-            "SELECT sequence FROM trading_control_state WHERE singleton=1",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(sql_error)?;
-    let mut acknowledgement = AutomationAccountFlowAcknowledgementView {
-        request_id: request.request_id.clone(),
-        account_identity: account_identity.to_owned(),
-        session_id: session_id.clone(),
-        currency: ACKNOWLEDGEABLE_CURRENCY.to_owned(),
-        amount_krw: SignedAmount::new(computed)?,
-        snapshot_sequence: recorded.sequence,
-        control_sequence: from_sql_u64(control_sequence)?,
-        acknowledged_at_utc: now,
-        asset_flows,
-        affected_sessions: Vec::new(),
-    };
-    if !computed.is_zero() {
-        transaction
-            .execute(
-                "INSERT INTO automation_account_flow_acknowledgements(\
-                     request_id,account_identity,session_id,currency,amount_krw,\
-                     snapshot_sequence,control_sequence,acknowledged_at_utc\
-                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-                params![
-                    acknowledgement.request_id.as_str(),
-                    account_identity,
-                    session_id.as_str(),
-                    ACKNOWLEDGEABLE_CURRENCY,
-                    computed.to_string(),
-                    to_sql_u64(recorded.sequence)?,
-                    control_sequence,
-                    now.to_rfc3339(),
-                ],
-            )
-            .map_err(sql_error)?;
-    }
-    for (flow, mark_id) in acknowledgement.asset_flows.iter().zip(&marks) {
-        transaction
-            .execute(
-                "INSERT INTO automation_account_asset_flow_acknowledgements(\
-                     request_id,currency,account_identity,session_id,quantity,mark_price_krw,\
-                     mark_observation_id,value_krw,snapshot_sequence,control_sequence,\
-                     acknowledged_at_utc\
-                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
-                params![
-                    acknowledgement.request_id.as_str(),
-                    flow.currency,
-                    account_identity,
-                    session_id.as_str(),
-                    flow.quantity.get().to_string(),
-                    flow.mark_price_krw.get().to_string(),
-                    mark_id.as_str(),
-                    flow.value_krw.get().to_string(),
-                    to_sql_u64(recorded.sequence)?,
-                    control_sequence,
-                    now.to_rfc3339(),
-                ],
-            )
-            .map_err(sql_error)?;
-    }
-
     let next_sequence = view
         .sequence
         .checked_add(1)
@@ -1027,28 +1023,31 @@ fn acknowledge_in_transaction(
         return Err(RefusalReasonCode::SessionChanged
             .conflict("automation session changed during account-flow acknowledgement"));
     }
-    let affected = record_acknowledgement_on_sessions(
+    let (mut acknowledgement, affected) = record_acknowledgement(
         transaction,
-        request,
-        account_identity,
-        computed,
-        &acknowledgement.asset_flows,
-        recorded.sequence,
+        &AcknowledgementFacts {
+            request_id: request.request_id,
+            session_id,
+            account_identity,
+            amount_krw: computed,
+            asset_flows,
+            mark_ids: &marks,
+            snapshot_sequence: recorded.sequence,
+            observed_at: now,
+            source: AcknowledgementSource::Operator,
+        },
         now,
     )?;
     // Settlement moves sessions fenced for the account flow to PAUSED.
-    match settle_account_snapshot(transaction, &read, &recorded, live_execution_policy)? {
+    match settle_account_snapshot(transaction, &read, &recorded, live_execution_policy, false)? {
         AccountSnapshotSettlement::Settled => {}
-        AccountSnapshotSettlement::FlowFenced(reason) => {
+        AccountSnapshotSettlement::FlowFenced(reason)
+        | AccountSnapshotSettlement::DivergedWithoutActiveSession(reason) => {
             return Err(LabError::Internal(format!(
                 "acknowledged account read did not reconcile: {reason}"
             )));
         }
     }
-    // No session trades the explained cash without an explicit resume, even
-    // when no account read had fenced it yet. Sessions in NEEDS_RECONCILIATION
-    // for another reason keep that state and reason.
-    pause_running_live_sessions(transaction, account_identity, request.request_id, now)?;
     acknowledgement.affected_sessions = affected_session_outcomes(transaction, affected, balances)?;
     let refreshed = load_view_with_policy(transaction, session_id, now, live_execution_policy)?
         .ok_or_else(|| {
@@ -1063,9 +1062,14 @@ fn acknowledge_in_transaction(
             sequence: refreshed.sequence,
             observed_at_utc: now,
             reason: Some(
-                "external account flow acknowledged; running and fenced LIVE sessions on the \
-                 account are PAUSED and need an explicit resume"
-                    .into(),
+                if refreshed.state == AutomationSessionState::Stopped {
+                    "external account flow acknowledged through a STOPPED session; no LIVE \
+                     session on the account was active and none changed state"
+                } else {
+                    "external account flow acknowledged; running and fenced LIVE sessions on the \
+                     account are PAUSED and need an explicit resume"
+                }
+                .into(),
             ),
         },
         session: refreshed,
@@ -1086,6 +1090,239 @@ fn acknowledge_in_transaction(
     Ok(response)
 }
 
+/// Who acknowledged an external flow, and so what it does to the sessions.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AcknowledgementSource {
+    /// An explicit operator request: every RUNNING LIVE session on the
+    /// account is PAUSED and needs an explicit resume.
+    Operator,
+    /// The server, for a compared read that differs only by a KRW inflow:
+    /// no session changes state.
+    SystemKrwInflow,
+}
+
+/// The actor recorded on an automatic KRW inflow acknowledgement: the prefix
+/// of its request id and the `source` of its session events.
+pub(super) const SYSTEM_AUTO_KRW_INFLOW: &str = "SYSTEM_AUTO_KRW_INFLOW";
+
+/// The request-id prefix reserved for automatic acknowledgements; an operator
+/// or agent acknowledgement naming it is refused.
+const AUTO_REQUEST_ID_PREFIX: &str = "SYSTEM_AUTO_KRW_INFLOW-";
+
+/// One acknowledgement's durable facts, bound to the account read it explains.
+struct AcknowledgementFacts<'a> {
+    request_id: &'a RequestId,
+    /// The operator's acting session (its sequence already advanced), or for
+    /// an automatic acknowledgement the first LIVE session on the account.
+    session_id: &'a AutomationSessionId,
+    account_identity: &'a str,
+    amount_krw: Decimal,
+    asset_flows: Vec<AutomationAcknowledgedAssetFlow>,
+    mark_ids: &'a [backcraft_contracts::ObservationId],
+    snapshot_sequence: u64,
+    observed_at: UtcTimestamp,
+    source: AcknowledgementSource,
+}
+
+/// The shared acknowledgement core: the append-only acknowledgement rows,
+/// the event and sequence advance on every LIVE session of the account, and,
+/// for an operator acknowledgement only, the pause of its RUNNING sessions.
+/// Settling the read against the ledger is the caller's.
+fn record_acknowledgement(
+    transaction: &Transaction<'_>,
+    facts: &AcknowledgementFacts<'_>,
+    now: UtcTimestamp,
+) -> Result<
+    (
+        AutomationAccountFlowAcknowledgementView,
+        Vec<AcknowledgedSession>,
+    ),
+    LabError,
+> {
+    let account_identity = facts.account_identity;
+    let control_sequence: i64 = transaction
+        .query_row(
+            "SELECT sequence FROM trading_control_state WHERE singleton=1",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(sql_error)?;
+    if !facts.amount_krw.is_zero() {
+        transaction
+            .execute(
+                "INSERT INTO automation_account_flow_acknowledgements(\
+                     request_id,account_identity,session_id,currency,amount_krw,\
+                     snapshot_sequence,control_sequence,acknowledged_at_utc\
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![
+                    facts.request_id.as_str(),
+                    account_identity,
+                    facts.session_id.as_str(),
+                    ACKNOWLEDGEABLE_CURRENCY,
+                    facts.amount_krw.to_string(),
+                    to_sql_u64(facts.snapshot_sequence)?,
+                    control_sequence,
+                    now.to_rfc3339(),
+                ],
+            )
+            .map_err(sql_error)?;
+    }
+    for (flow, mark_id) in facts.asset_flows.iter().zip(facts.mark_ids) {
+        transaction
+            .execute(
+                "INSERT INTO automation_account_asset_flow_acknowledgements(\
+                     request_id,currency,account_identity,session_id,quantity,mark_price_krw,\
+                     mark_observation_id,value_krw,snapshot_sequence,control_sequence,\
+                     acknowledged_at_utc\
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                params![
+                    facts.request_id.as_str(),
+                    flow.currency,
+                    account_identity,
+                    facts.session_id.as_str(),
+                    flow.quantity.get().to_string(),
+                    flow.mark_price_krw.get().to_string(),
+                    mark_id.as_str(),
+                    flow.value_krw.get().to_string(),
+                    to_sql_u64(facts.snapshot_sequence)?,
+                    control_sequence,
+                    now.to_rfc3339(),
+                ],
+            )
+            .map_err(sql_error)?;
+    }
+    let affected = record_acknowledgement_on_sessions(transaction, facts, now)?;
+    if facts.source == AcknowledgementSource::Operator {
+        // No session trades the explained cash without an explicit resume,
+        // even when no account read had fenced it yet. Sessions in
+        // NEEDS_RECONCILIATION keep that state and reason.
+        pause_running_live_sessions(transaction, account_identity, facts.request_id, now)?;
+    }
+    let acknowledgement = AutomationAccountFlowAcknowledgementView {
+        request_id: facts.request_id.clone(),
+        account_identity: account_identity.to_owned(),
+        session_id: facts.session_id.clone(),
+        currency: ACKNOWLEDGEABLE_CURRENCY.to_owned(),
+        amount_krw: SignedAmount::new(facts.amount_krw)?,
+        snapshot_sequence: facts.snapshot_sequence,
+        control_sequence: from_sql_u64(control_sequence)?,
+        acknowledged_at_utc: now,
+        asset_flows: facts.asset_flows.clone(),
+        affected_sessions: Vec::new(),
+    };
+    Ok((acknowledgement, affected))
+}
+
+/// Acknowledge, inside the read's own transaction, a compared LIVE read that
+/// differs from the ledger only by a KRW inflow, under every precondition of
+/// an operator acknowledgement. Reads only until it decides; `false` writes
+/// nothing and leaves the fence to the caller.
+///
+/// Refused (fenced as before): any non-KRW difference, a KRW outflow, any
+/// locked amount (a pending withdrawal or an order placed outside the app),
+/// any open, unresolved or reserved order, the emergency latch, a missing or
+/// unverified activation reference, a RUNNING, PAUSED or held LIVE session on
+/// the account with a recovery reason other than the account flow, or no LIVE
+/// session to record it on.
+pub(super) fn auto_acknowledge_krw_inflow(
+    transaction: &Transaction<'_>,
+    read: &AccountSnapshotRead<'_>,
+    snapshot_sequence: u64,
+) -> Result<bool, LabError> {
+    let account_identity = read.account_identity;
+    if read
+        .balances
+        .iter()
+        .any(|balance| !balance.locked.is_zero())
+    {
+        return Ok(false);
+    }
+    let comparison = compare_account_balance_ledger(
+        transaction,
+        account_identity,
+        read.observed_at,
+        read.balances,
+        None,
+    )?;
+    let inflow = comparison.difference(ACKNOWLEDGEABLE_CURRENCY)?;
+    if comparison.differing_currencies() != [ACKNOWLEDGEABLE_CURRENCY] || inflow <= Decimal::ZERO {
+        return Ok(false);
+    }
+    let reference = load_live_activation_reference(transaction, account_identity)?;
+    if !acknowledgement_block_reasons(
+        transaction,
+        account_identity,
+        reference.as_ref(),
+        &comparison,
+        read.observed_at,
+    )?
+    .is_empty()
+    {
+        return Ok(false);
+    }
+    let sessions = transaction
+        .prepare(&format!(
+            "SELECT session_id,state,recovery_reason FROM automation_sessions \
+             {ACKNOWLEDGED_SESSIONS_FILTER}"
+        ))
+        .map_err(sql_error)?
+        .query_map([account_identity], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })
+        .map_err(sql_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(sql_error)?;
+    // A session held or paused for another reason (for example an order
+    // readback) may stand on a ledger that misses an own effect.
+    if sessions.iter().any(|(_, _, reason)| {
+        reason
+            .as_deref()
+            .is_some_and(|reason| reason != ACCOUNT_FLOW_RECONCILIATION_REASON)
+    }) {
+        return Ok(false);
+    }
+    // The deposit funds no session beyond its allocation: a LIVE session with
+    // no allocation bound never buys (`CAPITAL_ALLOCATION_REQUIRED`), a bound
+    // one's buys are capped by its allocation, and its sizing base follows it.
+    let Some((attributed, _, _)) = sessions.into_iter().next() else {
+        return Ok(false);
+    };
+    let request_id = RequestId::new(format!("{AUTO_REQUEST_ID_PREFIX}{snapshot_sequence}"))?;
+    // Never trade the fence for a SQL error that would block every later read:
+    // an acknowledgement already holding this id or read fences instead.
+    let taken: bool = transaction
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM automation_account_flow_acknowledgements \
+             WHERE request_id=?1 OR snapshot_sequence=?2)",
+            params![request_id.as_str(), to_sql_u64(snapshot_sequence)?],
+            |row| row.get(0),
+        )
+        .map_err(sql_error)?;
+    if taken {
+        return Ok(false);
+    }
+    record_acknowledgement(
+        transaction,
+        &AcknowledgementFacts {
+            request_id: &request_id,
+            session_id: &AutomationSessionId::new(attributed)?,
+            account_identity,
+            amount_krw: inflow,
+            asset_flows: Vec::new(),
+            mark_ids: &[],
+            snapshot_sequence,
+            observed_at: read.observed_at,
+            source: AcknowledgementSource::SystemKrwInflow,
+        },
+        read.received_at,
+    )?;
+    Ok(true)
+}
+
 /// A LIVE session that received the acknowledgement, with its state before
 /// settlement.
 struct AcknowledgedSession {
@@ -1095,33 +1332,38 @@ struct AcknowledgedSession {
 }
 
 /// Records the acknowledgement on every RUNNING, PAUSED or held LIVE session of
-/// the account and advances each sequence, so a command prepared before the
+/// the account, and on the acting session (a STOPPED one when none of those
+/// exists), and advances each sequence, so a command prepared before the
 /// acknowledgement conflicts instead of acting on the settled session.
 fn record_acknowledgement_on_sessions(
     transaction: &Transaction<'_>,
-    request: &AcknowledgementRequest<'_>,
-    account_identity: &str,
-    amount_krw: Decimal,
-    asset_flows: &[AutomationAcknowledgedAssetFlow],
-    snapshot_sequence: u64,
+    facts: &AcknowledgementFacts<'_>,
     now: UtcTimestamp,
 ) -> Result<Vec<AcknowledgedSession>, LabError> {
+    let account_identity = facts.account_identity;
     let rows = {
+        // UNION drops the acting row when the filter already selected it; the
+        // trailing ORDER BY of the filter orders the whole union.
         let mut statement = transaction
             .prepare(&format!(
                 "SELECT session_id,state,sequence,market FROM automation_sessions \
+                 WHERE session_id=?2 UNION \
+                 SELECT session_id,state,sequence,market FROM automation_sessions \
                  {ACKNOWLEDGED_SESSIONS_FILTER}"
             ))
             .map_err(sql_error)?;
         statement
-            .query_map([account_identity], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, String>(3)?,
-                ))
-            })
+            .query_map(
+                params![account_identity, facts.session_id.as_str()],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                },
+            )
             .map_err(sql_error)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(sql_error)?
@@ -1129,8 +1371,8 @@ fn record_acknowledgement_on_sessions(
     let mut sessions = Vec::with_capacity(rows.len());
     for (raw_id, raw_state, raw_sequence, raw_market) in rows {
         let affected_id = AutomationSessionId::new(raw_id)?;
-        // The acting session's sequence already advanced with its own check.
-        if &affected_id != request.session_id {
+        // An operator's acting session already advanced with its own check.
+        if facts.source != AcknowledgementSource::Operator || &affected_id != facts.session_id {
             let sequence = from_sql_u64(raw_sequence)?;
             let next_sequence = sequence.checked_add(1).ok_or_else(|| {
                 LabError::ResourceLimit("automation sequence exhausted by acknowledgement".into())
@@ -1154,14 +1396,18 @@ fn record_acknowledgement_on_sessions(
         }
         let mut detail = serde_json::json!({
             "reason": ACKNOWLEDGED_EVENT_REASON,
-            "request_id": request.request_id.as_str(),
-            "acknowledging_session_id": request.session_id.as_str(),
+            "request_id": facts.request_id.as_str(),
+            "acknowledging_session_id": facts.session_id.as_str(),
             "currency": ACKNOWLEDGEABLE_CURRENCY,
-            "amount_krw": amount_krw.to_string(),
-            "snapshot_sequence": snapshot_sequence,
+            "amount_krw": facts.amount_krw.to_string(),
+            "snapshot_sequence": facts.snapshot_sequence,
         });
-        if !asset_flows.is_empty() {
-            detail["asset_flows"] = serde_json::to_value(asset_flows)?;
+        if !facts.asset_flows.is_empty() {
+            detail["asset_flows"] = serde_json::to_value(&facts.asset_flows)?;
+        }
+        if facts.source == AcknowledgementSource::SystemKrwInflow {
+            detail["source"] = SYSTEM_AUTO_KRW_INFLOW.into();
+            detail["observed_at_utc"] = facts.observed_at.to_rfc3339().into();
         }
         insert_event(
             transaction,

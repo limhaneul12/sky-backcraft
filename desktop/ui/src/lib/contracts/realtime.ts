@@ -56,6 +56,14 @@ export interface RealtimeSubscriptionReadiness {
   provider_recovery_progress?: ProviderRecoveryProgressSummary | null;
 }
 
+/** Present only while the owner waits for its next automatic attempt. There is no attempt cap. */
+export interface RealtimeRetryView {
+  attempt: number;
+  /** Jittered delay before the next attempt. */
+  backoff_ms: number;
+  next_retry_at_utc: UtcTimestamp;
+}
+
 export interface RealtimeFeedStatus {
   state: RealtimeConnectionState;
   /** Current sanitized failure category. Never display unknown codes or infer a cause from history. */
@@ -78,6 +86,7 @@ export interface RealtimeFeedStatus {
   total_downtime_ms?: number;
   recent_reconnects?: RealtimeReconnectSample[];
   throughput_history?: RealtimeThroughputSample[];
+  retry?: RealtimeRetryView;
 }
 
 export interface RealtimeStatus {

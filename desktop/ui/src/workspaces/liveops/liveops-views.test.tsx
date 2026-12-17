@@ -18,12 +18,13 @@ import type {
 } from '@/lib/contracts';
 import { selectMatchingDebriefReceipt } from '@/lib/liveops/debriefReceipt';
 import { adaptResolvedConditions } from '@/lib/liveops/trace';
-import { WorkbenchProvider } from '@/state/workbench';
+import { WorkbenchProvider, useWorkbench } from '@/state/workbench';
 import { LiveOpsWorkspace } from '../LiveOpsWorkspace';
 import { AccountReconcileTab } from './AccountReconcileTab';
 import { BlotterTabs, type BlotterTabId } from './BlotterTabs';
 import { DecisionDetail } from './DecisionDetail';
 import { OrdersTab } from './OrdersTab';
+import { liveStatus, nextAction } from '@/lib/liveops/liveStatus.fixture';
 
 function renderInShell(node: React.ReactNode) {
   return render(
@@ -436,6 +437,15 @@ describe('LiveOpsWorkspace — 1-trip /desktop/ui/live-ops-bundle binding & lazy
           decision_totals: null,
           decisions: [],
           selected_decision: null,
+          live_status: liveStatus({
+            state: 'NO_SESSION',
+            session_id: null,
+            market: null,
+            headline_ko: '진행 중인 실투자 세션이 없습니다',
+            cause_ko: '전략은 AI 에이전트가 시작합니다. 이 화면에서는 세션을 만들거나 시작하지 않습니다',
+            next_action: nextAction({ who: 'AI' }),
+            holdings: null,
+          }),
         };
       },
       {
@@ -490,15 +500,21 @@ describe('LiveOpsWorkspace — 1-trip /desktop/ui/live-ops-bundle binding & lazy
 
     expect(screen.getByText('실투자 (Upbit 실계좌 LIVE)')).toBeInTheDocument();
     await waitFor(() =>
-      expect(screen.getByText('활성 실투자(LIVE) 전략 세션이 없습니다')).toBeInTheDocument(),
+      expect(screen.getByTestId('band-title')).toHaveTextContent('진행 중인 실투자 세션이 없습니다'),
     );
+    // The AI agent starts sessions: the band says so and offers no way to start one here.
+    expect(screen.getByTestId('band-cause')).toHaveTextContent('전략은 AI 에이전트가 시작합니다');
+    expect(screen.queryByTestId('band-primary')).toBeNull();
+    expect(screen.getByTestId('band-who')).toHaveTextContent('AI가 합니다');
     expect(bundleCalls).toBe(1);
 
     // No MOCK filter or session creation UI exists
     expect(screen.queryByRole('button', { name: /MOCK/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /새 세션|새 자동화 세션/ })).not.toBeInTheDocument();
 
-    // Upbit real account panel stays strictly lazy until [지금 조회] is clicked
+    // The account panel is under "자세히" (closed), and stays strictly lazy until [지금 조회] is clicked
+    expect(screen.queryByRole('button', { name: '지금 조회' })).toBeNull();
+    fireEvent.click(screen.getByTestId('live-details-toggle'));
     expect(balanceCalls).toBe(0);
     fireEvent.click(screen.getByRole('button', { name: '지금 조회' }));
     await waitFor(() => expect(balanceCalls).toBe(1));
@@ -790,6 +806,7 @@ describe('LiveOpsWorkspace — 1-trip /desktop/ui/live-ops-bundle binding & lazy
             reasons: [],
           },
           decisions: [decisionRow],
+          live_status: liveStatus({ detail_codes: ['TRANSMISSION_BLOCKED'] }),
           selected_decision: {
             row: decisionRow,
             detail: decisionDetailObj,
@@ -870,6 +887,18 @@ describe('LiveOpsWorkspace — 1-trip /desktop/ui/live-ops-bundle binding & lazy
         </WorkbenchProvider>
       </QueryClientProvider>,
     );
+
+    // 0. The default view is the status band: no raw code, no 64-character id, no rule table.
+    const bandCard = await screen.findByTestId('live-status-band');
+    expect(bandCard.textContent).not.toMatch(/[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+/);
+    expect(screen.getByTestId('live-details-toggle')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByLabelText('신규 진입 준비도')).toBeNull();
+    expect(document.body.textContent).not.toContain(session.session_id);
+    expect(document.body.textContent).not.toContain('TRANSMISSION_BLOCKED');
+    fireEvent.click(screen.getByTestId('live-details-toggle'));
+    expect(screen.getByTestId('live-details-toggle')).toHaveAttribute('aria-expanded', 'true');
+    // The server's raw codes appear only here, as a plain list.
+    expect(within(screen.getByTestId('live-detail-codes')).getByText('TRANSMISSION_BLOCKED')).toBeInTheDocument();
 
     // 1. 1-trip bundle request sent with kst_date: null (no client clock override)
     await waitFor(() => expect(screen.getByText('2 / 3회')).toBeInTheDocument());
@@ -1045,6 +1074,7 @@ describe('LiveOpsWorkspace — daily debrief Alexandria receipt verification', (
       decision_totals: null,
       decisions: [],
       selected_decision: null,
+      live_status: liveStatus(),
     }));
 
     render(
@@ -1060,6 +1090,7 @@ describe('LiveOpsWorkspace — daily debrief Alexandria receipt verification', (
       </QueryClientProvider>,
     );
 
+    fireEvent.click(await screen.findByTestId('live-details-toggle'));
     const blotterSection = await screen.findByLabelText('블로터');
     fireEvent.click(within(blotterSection).getByRole('tab', { name: '일일 복기' }));
     return blotterSection;
@@ -1281,5 +1312,53 @@ describe('LiveOpsWorkspace — daily debrief Alexandria receipt verification', (
         makeReceipt(),
       ),
     ).toBeNull();
+  });
+});
+
+describe('LiveOpsWorkspace — account feed restart step', () => {
+  it('navigates to the 웹소켓 workspace, where the restart lives, and sends nothing itself', async () => {
+    const calls: string[] = [];
+    const client = makeMockClient(
+      () => ({
+        server_kst_date: '2026-12-08',
+        server_utc_date: '2026-12-08',
+        live_send_enabled: false,
+        emergency_latched: false,
+        trading_control: null,
+        live_order_control: null,
+        roster: [],
+        active_session: null,
+        active_strategy_name: null,
+        dashboard: null,
+        gate_model: null,
+        orders: [],
+        fills: [],
+        baseline: null,
+        decision_totals: null,
+        decisions: [],
+        selected_decision: null,
+        live_status: liveStatus({
+          state: 'ACCOUNT_FEED_DOWN',
+          headline_ko: '계좌 실시간 연결이 끊겼습니다',
+          cause_ko: '연결이 돌아올 때까지 새 주문은 막힙니다',
+          next_action: nextAction({ id: 'RESTART_ACCOUNT_FEED', label_ko: '계좌 연결 다시 시작 (데스크톱)', enabled: true, who: 'OWNER_DESKTOP' }),
+        }),
+      }),
+      new Proxy({}, { get: (_t, name) => () => (calls.push(String(name)), {}) }),
+    );
+    function Where() {
+      return <span data-testid="where">{useWorkbench().workspace}</span>;
+    }
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <WorkbenchProvider initialClient={client} initialTransportMode="TAURI_CONNECTED" initialWorkspace="live" disableAutoBootstrap>
+          <LiveOpsWorkspace />
+          <Where />
+        </WorkbenchProvider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: '계좌 연결 다시 시작 (데스크톱)' }));
+    expect(screen.getByTestId('where')).toHaveTextContent('websocket');
+    expect(calls.filter((name) => /restart|feed/i.test(name))).toEqual([]);
   });
 });

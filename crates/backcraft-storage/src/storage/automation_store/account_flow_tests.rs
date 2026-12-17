@@ -1,3 +1,4 @@
+use super::capital_allocation_tests::before_allocation_was_required;
 use super::tests::{
     baseline_test_risk_policy, completed_market_observation, insert_test_candle,
     seed_live_automation_session,
@@ -6,9 +7,9 @@ use super::*;
 use backcraft_contracts::{
     ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION, AutomationAccountAssetDelta,
     AutomationAccountFlowAffectedSession, AutomationAccountFlowSessionPreview,
-    AutomationExternalAccountFlowProjection, AutomationPositionReleaseRequest,
-    AutomationRequestReadbackState, AutomationSessionId, AutomationUnexplainedAccountFlow,
-    RefusalReasonCode, SignedAmount,
+    AutomationAutoAcknowledgedDeposit, AutomationExternalAccountFlowProjection,
+    AutomationPositionReleaseRequest, AutomationRequestReadbackState, AutomationSessionId,
+    AutomationUnexplainedAccountFlow, RefusalReasonCode, SignedAmount,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -45,6 +46,18 @@ fn coin(currency: &str, amount: i64) -> UpbitAccountBalance {
         avg_buy_price: Decimal::ZERO,
         avg_buy_price_modified: false,
         unit_currency: "KRW".into(),
+    }
+}
+
+/// `balance` with 1 of it locked, as a pending withdrawal or an order placed
+/// outside the app locks it. A lock bars the server's automatic
+/// acknowledgement, so a deposit read with one fences and waits for the
+/// operator, as every deposit did before.
+fn locked(balance: UpbitAccountBalance) -> UpbitAccountBalance {
+    UpbitAccountBalance {
+        balance: balance.balance - Decimal::ONE,
+        locked: balance.locked + Decimal::ONE,
+        ..balance
     }
 }
 
@@ -92,6 +105,11 @@ impl Fixture {
         )?;
         let mut risk = baseline_test_risk_policy()?;
         risk.activation_loss_limit_krw = Some(QuoteAmount::new(Decimal::from(50_000))?);
+        // A LIVE entry needs a hard stop and the entry book guard.
+        risk.hard_stop_loss_bps = Some(500);
+        risk.max_orderbook_age_seconds = Some(5);
+        risk.max_spread_bps = Some(30);
+        risk.max_estimated_slippage_bps = Some(30);
         let session = seed_live_automation_session(
             &mut store,
             "account-flow-session",
@@ -321,7 +339,8 @@ impl Fixture {
             .state)
     }
 
-    /// Record a BUY decision on the completed 11:00-12:00 candle and admit it.
+    /// Record a BUY decision on the completed 11:00-12:00 candle and admit it,
+    /// as the unallocated session could before a LIVE BUY needed an allocation.
     fn admit_entry(&mut self, seconds: i64, seed: &str) -> Result<AutomationOrderView, LabError> {
         let now = self.at(seconds);
         self.store
@@ -364,38 +383,38 @@ impl Fixture {
                 budget: QuoteAmount::new(Decimal::from(5_000))?,
             },
         };
-        self.store.automation_admit_order_with_policy(
-            AutomationOrderAdmission {
-                session_id: self.session.clone(),
-                intent_id,
-                request,
-                decision_mark: backcraft_contracts::PriceKrw::new(Decimal::from(10))?,
-                decision_time: observation.candle.close_time_utc,
-                requested_notional: QuoteAmount::new(Decimal::from(5_000))?,
-                quote_reserve: QuoteAmount::new(Decimal::new(50_025, 1))?,
-                asset_currency: "BTC".into(),
-                asset_reserve: AssetQuantity::new(Decimal::ZERO)?,
-                fee_reserve: QuoteAmount::new(Decimal::new(25, 1))?,
-                rules: VerifiedMarketRules {
-                    market: "KRW-BTC".into(),
-                    source_mode: AutomationSessionMode::Live,
-                    observed_at_utc: now,
-                    state: "active".into(),
-                    bid_types: vec!["price".into()],
-                    ask_types: vec!["market".into()],
-                    bid_fee: Decimal::new(5, 4),
-                    ask_fee: Decimal::new(5, 4),
-                    bid_min_total: Decimal::from(5_000),
-                    ask_min_total: Decimal::from(5_000),
-                    max_total: Decimal::from(1_000_000),
-                    bid_price_unit: None,
-                    ask_price_unit: None,
-                },
-                evaluation_json: evaluation,
+        let admission = AutomationOrderAdmission {
+            session_id: self.session.clone(),
+            intent_id,
+            request,
+            decision_mark: backcraft_contracts::PriceKrw::new(Decimal::from(10))?,
+            decision_time: observation.candle.close_time_utc,
+            requested_notional: QuoteAmount::new(Decimal::from(5_000))?,
+            quote_reserve: QuoteAmount::new(Decimal::new(50_025, 1))?,
+            asset_currency: "BTC".into(),
+            asset_reserve: AssetQuantity::new(Decimal::ZERO)?,
+            fee_reserve: QuoteAmount::new(Decimal::new(25, 1))?,
+            rules: VerifiedMarketRules {
+                market: "KRW-BTC".into(),
+                source_mode: AutomationSessionMode::Live,
+                observed_at_utc: now,
+                state: "active".into(),
+                bid_types: vec!["price".into()],
+                ask_types: vec!["market".into()],
+                bid_fee: Decimal::new(5, 4),
+                ask_fee: Decimal::new(5, 4),
+                bid_min_total: Decimal::from(5_000),
+                ask_min_total: Decimal::from(5_000),
+                max_total: Decimal::from(1_000_000),
+                bid_price_unit: None,
+                ask_price_unit: None,
             },
-            now,
-            POLICY,
-        )
+            evaluation_json: evaluation,
+        };
+        let (account, session) = (self.account.clone(), self.session.clone());
+        before_allocation_was_required(&mut self.store, &account, &session, now, |store| {
+            store.automation_admit_order_with_policy(admission, now, POLICY)
+        })
     }
 }
 
@@ -1649,7 +1668,7 @@ fn a_read_requested_in_the_second_of_an_own_effect_is_not_comparable() -> Result
         }
     );
     assert_eq!(fixture.view(0)?.state, AutomationSessionState::Running);
-    assert!(fixture.read(1, &[krw(150_000)]).is_err());
+    assert!(fixture.read(1, &[locked(krw(150_000))]).is_err());
     assert_eq!(
         fixture.view(1)?.state,
         AutomationSessionState::NeedsReconciliation
@@ -1677,6 +1696,565 @@ fn a_second_unexplained_flow_fences_again() -> Result<(), LabError> {
         flow.unexplained
             .and_then(|unexplained| unexplained.delta_krw),
         Some(amount("20000")?)
+    );
+    Ok(())
+}
+
+/// The owner's account with only `STOPPED` LIVE sessions: a divergent read has
+/// nothing to fence, so it is recorded and the read succeeds (the private
+/// stream bootstrap completes). A session running later is still refused by
+/// the ledger check at admission and fenced by its first read.
+#[test]
+fn a_divergent_read_without_a_held_session_is_recorded_and_fences_a_later_session()
+-> Result<(), LabError> {
+    let mut fixture = Fixture::new("no-held-session", &[krw(100_000)], None)?;
+    let session = fixture.session.clone();
+    fixture
+        .store
+        .connection
+        .execute(
+            "UPDATE automation_sessions SET state='STOPPED' WHERE session_id=?1",
+            [session.as_str()],
+        )
+        .map_err(sql_error)?;
+    let sequence = fixture.sequence_of(&session)?;
+    let withdrawn = [krw(60_000)];
+    for seconds in [10, 20] {
+        // Compared again on every read, never cached as settled.
+        assert_eq!(
+            fixture.read(seconds, &withdrawn)?,
+            AccountReadOutcome::DivergedWithoutActiveSession
+        );
+    }
+    assert_eq!(fixture.state_of(&session)?, ("STOPPED".to_owned(), None));
+    assert_eq!(fixture.sequence_of(&session)?, sequence);
+    assert_eq!(fixture.events_of(&session, "NEEDS_RECONCILIATION")?, 0);
+    assert_eq!(
+        fixture.count("SELECT COUNT(*) FROM automation_account_snapshots")?,
+        3
+    );
+
+    // Running again before any read: the latest read does not reconcile, so
+    // admission refuses and no order exists.
+    fixture
+        .store
+        .connection
+        .execute(
+            "UPDATE automation_sessions SET state='RUNNING' WHERE session_id=?1",
+            [session.as_str()],
+        )
+        .map_err(sql_error)?;
+    assert!(matches!(
+        plain(fixture.admit_entry(25, "after-unfenced-divergence")),
+        Err(LabError::Conflict(reason)) if reason.contains("unreconciled account divergence")
+    ));
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM automation_orders")?, 0);
+    assert!(matches!(
+        fixture.read(30, &withdrawn),
+        Err(LabError::BlockedEvidence(reason))
+            if reason.starts_with("LIVE_ACCOUNT_FLOW_UNRECONCILED")
+    ));
+    assert_eq!(
+        fixture.view(30)?.state,
+        AutomationSessionState::NeedsReconciliation
+    );
+    assert_eq!(
+        fixture
+            .flow(30)?
+            .unexplained
+            .and_then(|unexplained| unexplained.delta_krw),
+        Some(amount("-40000")?)
+    );
+    Ok(())
+}
+
+/// A session held in `NEEDS_RECONCILIATION` for another reason is not fenced
+/// again, but its account's divergent read still fails as before.
+#[test]
+fn a_divergent_read_with_only_a_held_session_still_blocks() -> Result<(), LabError> {
+    let mut fixture = Fixture::new("only-held-session", &[krw(100_000)], None)?;
+    fixture
+        .store
+        .connection
+        .execute(
+            "UPDATE automation_sessions SET state='STOPPED' WHERE session_id=?1",
+            [fixture.session.as_str()],
+        )
+        .map_err(sql_error)?;
+    let restart_reason = "PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK";
+    let held = fixture.seed_session("only-held", "NEEDS_RECONCILIATION", Some(restart_reason))?;
+    assert!(matches!(
+        fixture.read(10, &[krw(60_000)]),
+        Err(LabError::BlockedEvidence(reason))
+            if reason.starts_with("LIVE_ACCOUNT_FLOW_UNRECONCILED")
+    ));
+    assert_eq!(
+        fixture.state_of(&held)?,
+        (
+            "NEEDS_RECONCILIATION".to_owned(),
+            Some(restart_reason.to_owned())
+        )
+    );
+    Ok(())
+}
+
+const AUTO: &str = account_flow::SYSTEM_AUTO_KRW_INFLOW;
+
+/// The owner deposits while away: a compared read that differs only by a KRW
+/// inflow is acknowledged by the server on the operator's path, without a
+/// pause. (Before, it fenced every LIVE session on the account until someone
+/// acknowledged it, and the acknowledgement left them PAUSED.)
+#[test]
+fn a_pure_krw_inflow_is_acknowledged_automatically_and_no_session_changes_state()
+-> Result<(), LabError> {
+    let mut fixture = Fixture::new("auto-inflow", &[krw(300_000)], None)?;
+    let running = fixture.session.clone();
+    let paused = fixture.seed_session("auto-inflow-paused", "PAUSED", None)?;
+    fixture.allocate(&running)?;
+    fixture.allocate(&paused)?;
+    let before = [
+        fixture.sequence_of(&running)?,
+        fixture.sequence_of(&paused)?,
+    ];
+    assert_eq!(
+        fixture.read(10, &[krw(600_000)])?,
+        AccountReadOutcome::Recorded
+    );
+
+    assert_eq!(fixture.state_of(&running)?, ("RUNNING".to_owned(), None));
+    assert_eq!(fixture.state_of(&paused)?, ("PAUSED".to_owned(), None));
+    // A command prepared before the acknowledgement conflicts.
+    assert_eq!(
+        [
+            fixture.sequence_of(&running)?,
+            fixture.sequence_of(&paused)?
+        ],
+        [before[0] + 1, before[1] + 1]
+    );
+    for session in [&running, &paused] {
+        assert_eq!(fixture.events_of(session, "PAUSED")?, 0);
+        assert_eq!(fixture.events_of(session, "NEEDS_RECONCILIATION")?, 0);
+        let detail: String = fixture
+            .store
+            .connection
+            .query_row(
+                "SELECT detail_json FROM automation_session_events \
+                 WHERE session_id=?1 AND kind='BASELINE_RECORDED'",
+                [session.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(sql_error)?;
+        let detail: serde_json::Value = serde_json::from_str(&detail).map_err(json_error)?;
+        assert_eq!(detail["reason"], "EXTERNAL_ACCOUNT_FLOW_ACKNOWLEDGED");
+        assert_eq!(detail["source"], AUTO);
+        assert_eq!(detail["amount_krw"], "300000");
+        assert_eq!(detail["observed_at_utc"], fixture.at(10).to_rfc3339());
+    }
+    let (request_id, amount_krw, acknowledged_at): (String, String, String) = fixture
+        .store
+        .connection
+        .query_row(
+            "SELECT request_id,amount_krw,acknowledged_at_utc \
+             FROM automation_account_flow_acknowledgements",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .map_err(sql_error)?;
+    assert!(request_id.starts_with(AUTO), "{request_id}");
+    assert_eq!(amount_krw, "300000");
+    assert_eq!(acknowledged_at, fixture.at(10).to_rfc3339());
+
+    // The loss reference moved by exactly the inflow.
+    let flow = fixture.flow(10)?;
+    assert_eq!(flow.acknowledged_flow_krw, amount("300000")?);
+    assert_eq!(flow.adjusted_reference_equity_krw, Some(amount("600000")?));
+    assert_eq!(flow.unexplained, None);
+    assert_eq!(
+        flow.last_auto_acknowledgement,
+        Some(AutomationAutoAcknowledgedDeposit {
+            amount_krw: QuoteAmount::new(Decimal::from(300_000))?,
+            observed_at_utc: fixture.at(10),
+        })
+    );
+    Ok(())
+}
+
+/// Anything but a pure KRW inflow under the operator path's preconditions
+/// fences as before and records no acknowledgement: an inflow while an order
+/// is reserved, an inflow with a coin difference, and an outflow. A session
+/// so fenced settles to PAUSED, never RUNNING, once a later inflow read is
+/// acknowledged automatically.
+#[test]
+fn every_other_difference_fences_and_an_automatic_acknowledgement_never_resumes()
+-> Result<(), LabError> {
+    let fenced = |fixture: &mut Fixture, seconds, balances: &[UpbitAccountBalance]| {
+        let read = fixture.read(seconds, balances);
+        assert!(
+            matches!(&read, Err(LabError::BlockedEvidence(reason))
+                if reason.starts_with("LIVE_ACCOUNT_FLOW_UNRECONCILED")),
+            "{read:?}"
+        );
+        assert_eq!(
+            fixture.state_of(&fixture.session.clone())?,
+            (
+                "NEEDS_RECONCILIATION".to_owned(),
+                Some(FLOW_FENCE.to_owned())
+            )
+        );
+        assert_eq!(
+            fixture.count("SELECT COUNT(*) FROM automation_account_flow_acknowledgements")?,
+            0
+        );
+        Ok::<(), LabError>(())
+    };
+
+    let mut reserved = Fixture::new("auto-reserved", &[krw(100_000)], None)?;
+    let order = reserved.admit_entry(5, "auto-reserved-entry")?;
+    reserved.allocate(&reserved.session.clone())?;
+    fenced(&mut reserved, 10, &[krw(150_000)])?;
+    // The order ends unsent; the next inflow read is acknowledged and the
+    // fenced session waits for an explicit resume.
+    reserved
+        .store
+        .connection
+        .execute_batch(&format!(
+            "UPDATE automation_orders SET state='REJECTED' WHERE client_identifier='{id}';
+             UPDATE automation_risk_reservations SET state='RELEASED',released_at_utc='{at}' \
+               WHERE client_identifier='{id}';",
+            id = order.client_identifier.as_str(),
+            at = reserved.at(15).to_rfc3339(),
+        ))
+        .map_err(sql_error)?;
+    assert_eq!(
+        reserved.read(20, &[krw(150_000)])?,
+        AccountReadOutcome::Recorded
+    );
+    assert_eq!(
+        reserved.state_of(&reserved.session.clone())?,
+        ("PAUSED".to_owned(), None)
+    );
+    assert_eq!(
+        reserved.count("SELECT COUNT(*) FROM automation_account_flow_acknowledgements")?,
+        1
+    );
+
+    let mut coin_moved = Fixture::new("auto-coin", &[coin("BTC", 10), krw(100_000)], Some(10_000))?;
+    coin_moved.allocate(&coin_moved.session.clone())?;
+    fenced(&mut coin_moved, 10, &[coin("BTC", 9), krw(150_000)])?;
+    let mut withdrawn = Fixture::new("auto-outflow", &[krw(100_000)], None)?;
+    withdrawn.allocate(&withdrawn.session.clone())?;
+    fenced(&mut withdrawn, 10, &[krw(70_000)])?;
+    Ok(())
+}
+
+/// The hazard an unacknowledged or unreferenced deposit would open: the loss
+/// guard measures against the reference plus acknowledged flows, so after a
+/// 300,000 KRW automatic acknowledgement on a 300,000 KRW reference, a 25,000
+/// KRW loss still trips a 25,000 KRW limit instead of hiding in the deposit.
+#[test]
+fn a_loss_after_an_automatic_inflow_trips_the_original_absolute_limit() -> Result<(), LabError> {
+    // Reference: 200,000 KRW + 10 BTC at 10,000 = 300,000 KRW.
+    let mut fixture = Fixture::new("auto-loss", &[coin("BTC", 10), krw(200_000)], Some(10_000))?;
+    fixture.allocate(&fixture.session.clone())?;
+    let raw: String = fixture
+        .store
+        .connection
+        .query_row(
+            "SELECT risk_json FROM automation_sessions WHERE session_id=?1",
+            [fixture.session.as_str()],
+            |row| row.get(0),
+        )
+        .map_err(sql_error)?;
+    let mut risk: AutomationRiskPolicy = serde_json::from_str(&raw).map_err(json_error)?;
+    risk.activation_loss_limit_krw = Some(QuoteAmount::new(Decimal::from(25_000))?);
+    fixture
+        .store
+        .connection
+        .execute(
+            "UPDATE automation_sessions SET risk_json=?1 WHERE session_id=?2",
+            params![
+                serde_json::to_string(&risk).map_err(json_error)?,
+                fixture.session.as_str()
+            ],
+        )
+        .map_err(sql_error)?;
+    let deposited = [coin("BTC", 10), krw(500_000)];
+    assert_eq!(fixture.read(10, &deposited)?, AccountReadOutcome::Recorded);
+
+    // BTC falls to 7,500 an hour later: equity 75,000 + 500,000 = 575,000,
+    // above the 300,000 reference but 25,000 below the adjusted 600,000.
+    let observation = completed_market_observation(
+        "KRW-BTC",
+        "2026-10-15T12:00:00Z",
+        "2026-10-15T13:00:00Z",
+        Decimal::from(7_500),
+    )?;
+    let session = fixture.session.clone();
+    insert_test_candle(&mut fixture.store, &session, &observation)?;
+    assert_eq!(
+        fixture.read(3_600, &deposited)?,
+        AccountReadOutcome::Recorded
+    );
+    fixture
+        .store
+        .connection
+        .execute(
+            "UPDATE automation_sessions SET last_feed_received_at_utc=?1 WHERE session_id=?2",
+            params![fixture.at(3_600).to_rfc3339(), session.as_str()],
+        )
+        .map_err(sql_error)?;
+    let risk = fixture.risk(3_600)?;
+    assert_eq!(
+        risk.effective_loss.limit_krw,
+        Some(QuoteAmount::new(Decimal::from(25_000))?)
+    );
+    assert_eq!(
+        risk.effective_loss.used_krw,
+        Some(QuoteAmount::new(Decimal::from(25_000))?)
+    );
+    assert!(
+        risk.effective_loss
+            .block_reasons
+            .iter()
+            .any(|reason| reason == "LIVE_ACTIVATION_LOSS_LIMIT_REACHED"),
+        "{:?}",
+        risk.effective_loss.block_reasons
+    );
+    Ok(())
+}
+
+/// A read judged only because it is overdue is not provably comparable: an
+/// own fill recorded in the second it was requested might be missing from
+/// it, so even a KRW-only inflow on it fences instead of being acknowledged.
+#[test]
+fn an_overdue_read_that_is_not_comparable_never_acknowledges_an_inflow() -> Result<(), LabError> {
+    let mut fixture = Fixture::new("auto-overdue", &[krw(100_000)], None)?;
+    let order = fixture.admit_entry(5, "auto-overdue-entry")?;
+    fixture.allocate(&fixture.session.clone())?;
+    let bound = i64::from(baseline_test_risk_policy()?.max_balance_age_seconds);
+    let filled = fixture.at(bound).to_rfc3339();
+    fixture
+        .store
+        .connection
+        .execute_batch(&format!(
+            "UPDATE automation_orders SET state='FILLED',executed_volume='500',remaining_volume='0',\
+                 paid_fee_krw='0',remaining_fee_krw='0',trades_count=1,updated_at_utc='{filled}' \
+               WHERE client_identifier='{identifier}';
+             UPDATE automation_risk_reservations SET state='RELEASED',released_at_utc='{filled}' \
+               WHERE client_identifier='{identifier}';
+             UPDATE automation_intents SET state='ORDER_RECONCILED' \
+               WHERE intent_id=(SELECT intent_id FROM automation_orders WHERE client_identifier='{identifier}');
+             INSERT INTO automation_fills(trade_uuid,client_identifier,session_id,market,side,price_krw,\
+                 volume,funds_krw,trade_time_utc,source_digest,created_at_utc) \
+               VALUES ('auto-overdue-fill','{identifier}','{session}','KRW-BTC','BID','10','500','5000',\
+                       '{filled}','fixture','{filled}');",
+            identifier = order.client_identifier.as_str(),
+            session = fixture.session.as_str(),
+        ))
+        .map_err(sql_error)?;
+    // Requested in the fill's second, answered past the freshness bound.
+    let read = fixture.read_requested(bound, bound + 1, &[coin("BTC", 500), krw(145_000)], false);
+    assert!(
+        matches!(&read, Err(LabError::BlockedEvidence(reason))
+            if reason.starts_with("LIVE_ACCOUNT_FLOW_UNRECONCILED")),
+        "{read:?}"
+    );
+    assert_eq!(
+        fixture.state_of(&fixture.session.clone())?,
+        (
+            "NEEDS_RECONCILIATION".to_owned(),
+            Some(FLOW_FENCE.to_owned())
+        )
+    );
+    assert_eq!(
+        fixture.count("SELECT COUNT(*) FROM automation_account_flow_acknowledgements")?,
+        0
+    );
+    Ok(())
+}
+
+/// No LIVE session buys on a deposit: an allocated one buys only from its
+/// allocation and an unallocated one never buys (`CAPITAL_ALLOCATION_REQUIRED`).
+/// So a deposit is acknowledged automatically beside an allocated RUNNING
+/// session, an unallocated PAUSED one, and an unallocated RUNNING one, which
+/// keeps running.
+#[test]
+fn an_inflow_is_acknowledged_whatever_allocation_a_session_has() -> Result<(), LabError> {
+    let acknowledgements = "SELECT COUNT(*) FROM automation_account_flow_acknowledgements";
+    let mut fixture = Fixture::new("auto-unallocated-paused", &[krw(300_000)], None)?;
+    let running = fixture.session.clone();
+    fixture.allocate(&running)?;
+    let paused = fixture.seed_session("auto-unallocated-paused-sibling", "PAUSED", None)?;
+    assert_eq!(
+        fixture.read(10, &[krw(600_000)])?,
+        AccountReadOutcome::Recorded
+    );
+    assert_eq!(fixture.state_of(&running)?, ("RUNNING".to_owned(), None));
+    assert_eq!(fixture.state_of(&paused)?, ("PAUSED".to_owned(), None));
+    assert_eq!(fixture.count(acknowledgements)?, 1);
+
+    let mut unallocated = Fixture::new("auto-unallocated-running", &[krw(300_000)], None)?;
+    let session = unallocated.session.clone();
+    assert_eq!(
+        unallocated.read(10, &[krw(600_000)])?,
+        AccountReadOutcome::Recorded
+    );
+    assert_eq!(
+        unallocated.state_of(&session)?,
+        ("RUNNING".to_owned(), None)
+    );
+    assert_eq!(unallocated.count(acknowledgements)?, 1);
+    Ok(())
+}
+
+/// A session paused for an order readback may stand on a ledger that misses
+/// an own effect, as a held one may: a deposit then fences instead of being
+/// acknowledged automatically, and the readback reason stays.
+#[test]
+fn a_paused_session_held_for_a_readback_blocks_the_automatic_acknowledgement()
+-> Result<(), LabError> {
+    let mut fixture = Fixture::new("auto-paused-readback", &[krw(300_000)], None)?;
+    fixture.allocate(&fixture.session.clone())?;
+    let held = fixture.seed_session(
+        "auto-paused-readback-held",
+        "PAUSED",
+        Some("ORDER_READBACK_REQUIRED"),
+    )?;
+    let read = fixture.read(10, &[krw(600_000)]);
+    assert!(
+        matches!(&read, Err(LabError::BlockedEvidence(reason))
+            if reason.starts_with("LIVE_ACCOUNT_FLOW_UNRECONCILED")),
+        "{read:?}"
+    );
+    assert_eq!(
+        fixture.count("SELECT COUNT(*) FROM automation_account_flow_acknowledgements")?,
+        0
+    );
+    assert_eq!(
+        fixture.state_of(&held)?,
+        (
+            "PAUSED".to_owned(),
+            Some("ORDER_READBACK_REQUIRED".to_owned())
+        )
+    );
+    Ok(())
+}
+
+/// With every LIVE session on the account STOPPED a divergence fences nothing,
+/// and before nothing could acknowledge it either. A STOPPED session now acts
+/// for the account: the acknowledgement applies, no session leaves STOPPED,
+/// and the next read reconciles.
+#[test]
+fn a_stopped_session_acknowledges_a_divergence_no_active_session_can() -> Result<(), LabError> {
+    let mut fixture = Fixture::new("stopped-ack", &[krw(100_000)], None)?;
+    let acting = fixture.session.clone();
+    fixture
+        .store
+        .connection
+        .execute(
+            "UPDATE automation_sessions SET state='STOPPED' WHERE session_id=?1",
+            [acting.as_str()],
+        )
+        .map_err(sql_error)?;
+    let other = fixture.seed_session("stopped-ack-other", "STOPPED", None)?;
+    let deposited = [krw(150_000)];
+    assert_eq!(
+        fixture.read(10, &deposited)?,
+        AccountReadOutcome::DivergedWithoutActiveSession
+    );
+    // The stopped session's view shows the difference as acknowledgeable,
+    // with no session it would settle.
+    let unexplained = fixture
+        .flow(10)?
+        .unexplained
+        .ok_or_else(|| LabError::DataCorrupt("deposit must be unexplained".into()))?;
+    assert!(
+        unexplained.acknowledgeable,
+        "{:?}",
+        unexplained.blocked_reasons
+    );
+    assert_eq!(unexplained.affected_sessions, Some(Vec::new()));
+
+    let applied = fixture.acknowledge("ack-stopped-only", 20, "50000", &deposited)?;
+    assert_eq!(applied.session.state, AutomationSessionState::Stopped);
+    let acknowledgement = applied
+        .account_flow_acknowledgement
+        .ok_or_else(|| LabError::DataCorrupt("acknowledgement receipt missing".into()))?;
+    assert_eq!(acknowledgement.session_id, acting);
+    assert_eq!(
+        acknowledgement.affected_sessions,
+        vec![AutomationAccountFlowAffectedSession {
+            session_id: acting.clone(),
+            previous_state: AutomationSessionState::Stopped,
+            state: AutomationSessionState::Stopped,
+            holds_position: false,
+        }]
+    );
+    for session in [&acting, &other] {
+        assert_eq!(fixture.state_of(session)?, ("STOPPED".to_owned(), None));
+        assert_eq!(fixture.events_of(session, "PAUSED")?, 0);
+    }
+    assert_eq!(fixture.events_of(&acting, "BASELINE_RECORDED")?, 1);
+    assert_eq!(fixture.events_of(&other, "BASELINE_RECORDED")?, 0);
+
+    assert_eq!(fixture.read(30, &deposited)?, AccountReadOutcome::Recorded);
+    let flow = fixture.flow(30)?;
+    assert_eq!(flow.unexplained, None);
+    assert_eq!(flow.acknowledged_flow_krw, amount("50000")?);
+    assert_eq!(flow.adjusted_reference_equity_krw, Some(amount("150000")?));
+    Ok(())
+}
+
+/// The automatic request-id prefix is the server's: an operator or agent
+/// acknowledgement naming it is refused before anything is recorded, and an
+/// automatic acknowledgement whose id or read is already taken fences instead
+/// of failing every later read on a constraint.
+#[test]
+fn the_automatic_request_id_is_reserved_and_a_taken_one_fences() -> Result<(), LabError> {
+    let mut fixture = Fixture::new("auto-reserved-id", &[krw(300_000)], None)?;
+    fixture.allocate(&fixture.session.clone())?;
+    let reserved_id = format!("{AUTO}-2");
+    assert!(matches!(
+        fixture.acknowledge(&reserved_id, 5, "300000", &[krw(600_000)]),
+        Err(LabError::InvalidConfig(reason)) if reason.contains("reserved")
+    ));
+    assert_eq!(
+        fixture.request_state(&reserved_id)?,
+        AutomationRequestReadbackState::NotRecorded
+    );
+    assert_eq!(fixture.count(SNAPSHOTS)?, 1);
+
+    // An acknowledgement already holding the id the next read would take.
+    let next =
+        fixture.count("SELECT MAX(snapshot_sequence)+1 FROM automation_account_snapshots")?;
+    let connection = &fixture.store.connection;
+    connection
+        .execute_batch("PRAGMA foreign_keys=OFF;")
+        .map_err(sql_error)?;
+    let planted = connection.execute(
+        "INSERT INTO automation_account_flow_acknowledgements(request_id,account_identity,\
+             session_id,currency,amount_krw,snapshot_sequence,control_sequence,\
+             acknowledged_at_utc) VALUES (?1,?2,?3,'KRW','1',999,0,?4)",
+        params![
+            format!("{AUTO}-{next}"),
+            fixture.account,
+            fixture.session.as_str(),
+            fixture.start.to_rfc3339()
+        ],
+    );
+    connection
+        .execute_batch("PRAGMA foreign_keys=ON;")
+        .map_err(sql_error)?;
+    planted.map_err(sql_error)?;
+    let read = fixture.read(10, &[krw(600_000)]);
+    assert!(
+        matches!(&read, Err(LabError::BlockedEvidence(reason))
+            if reason.starts_with("LIVE_ACCOUNT_FLOW_UNRECONCILED")),
+        "{read:?}"
+    );
+    assert_eq!(
+        fixture.count("SELECT COUNT(*) FROM automation_account_flow_acknowledgements")?,
+        1
     );
     Ok(())
 }
@@ -1717,6 +2295,43 @@ fn account_flow_acknowledgement_table_is_strict_append_only_and_requestable() ->
 }
 
 impl Fixture {
+    /// An ACTIVE capital allocation for `session`, valid around the fixture
+    /// time. Only its presence is under test, so its approval row is not
+    /// seeded and foreign keys are off for the insert.
+    fn allocate(&mut self, session: &AutomationSessionId) -> Result<(), LabError> {
+        let digest = ContentHash::of_bytes(b"account-flow-allocation").to_string();
+        let day = chrono::Duration::days(1);
+        let connection = &self.store.connection;
+        connection
+            .execute_batch("PRAGMA foreign_keys=OFF;")
+            .map_err(sql_error)?;
+        let inserted = connection.execute(
+            "INSERT INTO automation_strategy_capital_allocations(allocation_id,account_identity,\
+                 mode,policy_id,revision_id,definition_digest,session_id,approval_id,\
+                 approval_digest,allocated_amount_krw,strategy_held_funds_krw,\
+                 max_order_notional_krw,max_asset_exposure_krw,max_loss_krw,hard_stop_loss_bps,\
+                 valid_from_utc,valid_until_utc,version,state,created_at_utc,updated_at_utc,\
+                 last_request_id,note) \
+             VALUES (?1,?2,'LIVE','flow-policy','flow-revision',?3,?4,'flow-approval',?3,\
+                 '1000000','0','1000000','1000000','50000',NULL,?5,?6,1,'ACTIVE',?7,?7,\
+                 'flow-allocation-request',NULL)",
+            params![
+                format!("allocation-{}", session.as_str()),
+                self.account,
+                digest,
+                session.as_str(),
+                UtcTimestamp(self.start.0 - day).to_rfc3339(),
+                UtcTimestamp(self.start.0 + day).to_rfc3339(),
+                self.start.to_rfc3339(),
+            ],
+        );
+        connection
+            .execute_batch("PRAGMA foreign_keys=ON;")
+            .map_err(sql_error)?;
+        inserted.map_err(sql_error)?;
+        Ok(())
+    }
+
     /// Another LIVE session on the same account, moved to `state`.
     fn seed_session(
         &mut self,
@@ -1766,6 +2381,34 @@ impl Fixture {
         from_sql_u64(sequence)
     }
 
+    /// An explicit command on the fixture session at `seconds`.
+    fn command(
+        &mut self,
+        seconds: i64,
+        request_id: &str,
+        pause: bool,
+    ) -> Result<AutomationSessionCommandResponse, LabError> {
+        let (request_id, session_id) = (RequestId::new(request_id)?, self.session.clone());
+        let expected_sequence = self.view(seconds)?.sequence;
+        let write = if pause {
+            AutomationSessionWrite::Pause {
+                request_id,
+                session_id,
+                expected_sequence,
+            }
+        } else {
+            AutomationSessionWrite::Resume {
+                request_id,
+                session_id,
+                expected_sequence,
+            }
+        };
+        let at = self.at(seconds);
+        self.store.automation_begin_request(&write, None, at)?;
+        self.store
+            .automation_write_with_policy(&write, None, None, at, POLICY)
+    }
+
     fn events_of(&self, session: &AutomationSessionId, kind: &str) -> Result<i64, LabError> {
         self.store
             .connection
@@ -1783,6 +2426,75 @@ fn krw_exact(text: &str) -> Result<UpbitAccountBalance, LabError> {
         balance: amount(text)?.get(),
         ..krw(0)
     })
+}
+
+/// A session paused while fenced keeps the flow reason (and its stop). Each
+/// path that clears the fence, a matching read, an automatic inflow
+/// acknowledgement and an operator acknowledgement, releases it to PAUSED
+/// without a reason, so the existing resume rules apply. A session paused for
+/// an order readback keeps that reason through the fence and the clear.
+#[test]
+fn a_session_paused_under_the_flow_fence_is_released_by_every_clearing_path() -> Result<(), LabError>
+{
+    let fenced_and_paused = |fixture: &mut Fixture, balances: &[UpbitAccountBalance]| {
+        assert!(fixture.read(10, balances).is_err());
+        fixture.command(15, "pause-under-fence", true)?;
+        assert_eq!(
+            fixture.state_of(&fixture.session.clone())?,
+            ("PAUSED".to_owned(), Some(FLOW_FENCE.to_owned()))
+        );
+        Ok::<(), LabError>(())
+    };
+    let readback = (
+        "PAUSED".to_owned(),
+        Some("ORDER_READBACK_REQUIRED".to_owned()),
+    );
+
+    let mut read = Fixture::new("paused-fence-read", &[krw(100_000)], None)?;
+    fenced_and_paused(&mut read, &[krw(60_000)])?;
+    assert_eq!(
+        read.read(20, &[krw(100_000)])?,
+        AccountReadOutcome::Recorded
+    );
+    assert_eq!(
+        read.state_of(&read.session.clone())?,
+        ("PAUSED".to_owned(), None)
+    );
+    let resumed = read.command(30, "resume-after-matching-read", false)?;
+    assert_eq!(resumed.session.state, AutomationSessionState::Running);
+
+    // Fenced by an outflow; the next read is the reference plus a deposit.
+    let mut auto = Fixture::new("paused-fence-auto", &[krw(300_000)], None)?;
+    fenced_and_paused(&mut auto, &[krw(200_000)])?;
+    assert_eq!(
+        auto.read(20, &[krw(600_000)])?,
+        AccountReadOutcome::Recorded
+    );
+    assert_eq!(
+        auto.count("SELECT COUNT(*) FROM automation_account_flow_acknowledgements")?,
+        1
+    );
+    assert_eq!(
+        auto.state_of(&auto.session.clone())?,
+        ("PAUSED".to_owned(), None)
+    );
+
+    let mut operator = Fixture::new("paused-fence-ack", &[krw(100_000)], None)?;
+    let held = operator.seed_session(
+        "paused-fence-readback",
+        "PAUSED",
+        Some("ORDER_READBACK_REQUIRED"),
+    )?;
+    fenced_and_paused(&mut operator, &[krw(60_000)])?;
+    assert_eq!(operator.state_of(&held)?, readback);
+    let applied = operator.acknowledge("ack-paused-fence", 20, "-40000", &[krw(60_000)])?;
+    assert_eq!(applied.session.state, AutomationSessionState::Paused);
+    assert_eq!(
+        operator.state_of(&operator.session.clone())?,
+        ("PAUSED".to_owned(), None)
+    );
+    assert_eq!(operator.state_of(&held)?, readback);
+    Ok(())
 }
 
 #[test]
@@ -2227,15 +2939,15 @@ fn every_acknowledgement_refusal_carries_its_reason_code() -> Result<(), LabErro
         Some(RefusalReasonCode::OpenOrReservedOrders)
     );
     let mut stopped = Fixture::new("codes-stopped", &[krw(100_000)], None)?;
-    let session = stopped.session.clone();
     stopped
         .store
         .connection
         .execute(
             "UPDATE automation_sessions SET state='STOPPED' WHERE session_id=?1",
-            [session.as_str()],
+            [stopped.session.as_str()],
         )
         .map_err(sql_error)?;
+    stopped.seed_session("codes-stopped-beside-running", "RUNNING", None)?;
     assert_eq!(
         refusal_code(stopped.acknowledge("ack-stopped", 10, "50000", &[krw(150_000)])),
         Some(RefusalReasonCode::SessionStateNotAcknowledgeable)

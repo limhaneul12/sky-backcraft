@@ -936,11 +936,14 @@ fn unavailable_summary(reason: &str) -> Result<AutomationStrategyEpisodeSummary,
         closed_gross_realized_pnl_krw: None,
         closed_paid_fees_krw: None,
         closed_net_realized_pnl_krw: None,
+        winning_net_total_krw: None,
+        losing_net_abs_total_krw: None,
         period_return_ratio: metric(None, "RATIO", reason)?,
         max_drawdown_ratio: metric(None, "RATIO", reason)?,
         win_rate_ratio: metric(None, "RATIO", reason)?,
         payoff_ratio: metric(None, "RATIO", reason)?,
         expectancy_krw: metric(None, "KRW", reason)?,
+        profit_factor: metric(None, "RATIO", reason)?,
         return_denominator_krw: None,
         return_denominator_basis: RETURN_DENOMINATOR_BASIS.into(),
         capital_flow_adjustment_method: CAPITAL_FLOW_ADJUSTMENT_METHOD.into(),
@@ -949,18 +952,41 @@ fn unavailable_summary(reason: &str) -> Result<AutomationStrategyEpisodeSummary,
 }
 
 #[derive(Default)]
-struct EpisodeTally {
-    closed_count: u64,
-    winning_count: u64,
-    losing_count: u64,
-    breakeven_count: u64,
+pub(super) struct EpisodeTally {
+    pub(super) closed_count: u64,
+    pub(super) winning_count: u64,
+    pub(super) losing_count: u64,
+    pub(super) breakeven_count: u64,
     open_count: u64,
     excluded_external_release_count: u64,
     closed_gross_total: Decimal,
     closed_fees_total: Decimal,
-    closed_net_total: Decimal,
-    winning_net_total: Decimal,
-    losing_net_abs_total: Decimal,
+    pub(super) closed_net_total: Decimal,
+    pub(super) winning_net_total: Decimal,
+    pub(super) losing_net_abs_total: Decimal,
+}
+
+impl EpisodeTally {
+    /// Classify one closed result by its net sign: `> 0` wins, `< 0` loses, `0` breaks even.
+    pub(super) fn add_closed_net(&mut self, net: Decimal) -> Result<(), LabError> {
+        self.closed_count = self.closed_count.checked_add(1).ok_or_else(overflow)?;
+        self.closed_net_total = add(self.closed_net_total, net)?;
+        match net.cmp(&Decimal::ZERO) {
+            std::cmp::Ordering::Greater => {
+                self.winning_count = self.winning_count.checked_add(1).ok_or_else(overflow)?;
+                self.winning_net_total = add(self.winning_net_total, net)?;
+            }
+            std::cmp::Ordering::Less => {
+                self.losing_count = self.losing_count.checked_add(1).ok_or_else(overflow)?;
+                self.losing_net_abs_total =
+                    add(self.losing_net_abs_total, sub(Decimal::ZERO, net)?)?;
+            }
+            std::cmp::Ordering::Equal => {
+                self.breakeven_count = self.breakeven_count.checked_add(1).ok_or_else(overflow)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 fn tally_episodes(episodes: &[AutomationTradeEpisode]) -> Result<EpisodeTally, LabError> {
@@ -968,7 +994,6 @@ fn tally_episodes(episodes: &[AutomationTradeEpisode]) -> Result<EpisodeTally, L
     for ep in episodes {
         match ep.status {
             AutomationTradeEpisodeStatus::Closed => {
-                tally.closed_count = tally.closed_count.checked_add(1).ok_or_else(overflow)?;
                 let gross = ep
                     .gross_realized_pnl_krw
                     .ok_or_else(|| corrupt("closed episode missing gross_realized_pnl_krw"))?
@@ -983,24 +1008,7 @@ fn tally_episodes(episodes: &[AutomationTradeEpisode]) -> Result<EpisodeTally, L
                     .get();
                 tally.closed_gross_total = add(tally.closed_gross_total, gross)?;
                 tally.closed_fees_total = add(tally.closed_fees_total, fees)?;
-                tally.closed_net_total = add(tally.closed_net_total, net)?;
-                match net.cmp(&Decimal::ZERO) {
-                    std::cmp::Ordering::Greater => {
-                        tally.winning_count =
-                            tally.winning_count.checked_add(1).ok_or_else(overflow)?;
-                        tally.winning_net_total = add(tally.winning_net_total, net)?;
-                    }
-                    std::cmp::Ordering::Less => {
-                        tally.losing_count =
-                            tally.losing_count.checked_add(1).ok_or_else(overflow)?;
-                        tally.losing_net_abs_total =
-                            add(tally.losing_net_abs_total, sub(Decimal::ZERO, net)?)?;
-                    }
-                    std::cmp::Ordering::Equal => {
-                        tally.breakeven_count =
-                            tally.breakeven_count.checked_add(1).ok_or_else(overflow)?;
-                    }
-                }
+                tally.add_closed_net(net)?;
             }
             AutomationTradeEpisodeStatus::Open => {
                 tally.open_count = tally.open_count.checked_add(1).ok_or_else(overflow)?;
@@ -1016,6 +1024,64 @@ fn tally_episodes(episodes: &[AutomationTradeEpisode]) -> Result<EpisodeTally, L
     Ok(tally)
 }
 
+pub(super) fn win_rate(tally: &EpisodeTally) -> Result<AutomationReviewMetric, LabError> {
+    if tally.closed_count == 0 {
+        return metric(None, "RATIO", NO_CLOSED_EPISODES);
+    }
+    let ratio = div(
+        Decimal::from(tally.winning_count),
+        Decimal::from(tally.closed_count),
+    )?;
+    metric(Some(ratio), "RATIO", "")
+}
+
+/// Winning net total over the absolute losing net total; zero wins with losses is a real 0.
+pub(super) fn profit_factor(tally: &EpisodeTally) -> Result<AutomationReviewMetric, LabError> {
+    if tally.closed_count == 0 {
+        return metric(None, "RATIO", NO_CLOSED_EPISODES);
+    }
+    if tally.losing_net_abs_total == Decimal::ZERO {
+        return metric(None, "RATIO", NO_LOSING_EPISODES);
+    }
+    let ratio = div(tally.winning_net_total, tally.losing_net_abs_total)?;
+    metric(Some(ratio), "RATIO", "")
+}
+
+/// Average net win over average absolute net loss.
+pub(super) fn payoff_ratio(tally: &EpisodeTally) -> Result<AutomationReviewMetric, LabError> {
+    if tally.closed_count == 0 {
+        metric(None, "RATIO", NO_CLOSED_EPISODES)
+    } else if tally.winning_count == 0 && tally.losing_count == 0 {
+        metric(None, "RATIO", NO_WINNING_OR_LOSING_EPISODES)
+    } else if tally.winning_count == 0 {
+        metric(None, "RATIO", NO_WINNING_EPISODES)
+    } else if tally.losing_count == 0 {
+        metric(None, "RATIO", NO_LOSING_EPISODES)
+    } else {
+        let avg_win = div(tally.winning_net_total, Decimal::from(tally.winning_count))?;
+        let avg_loss_abs = div(
+            tally.losing_net_abs_total,
+            Decimal::from(tally.losing_count),
+        )?;
+        metric(Some(div(avg_win, avg_loss_abs)?), "RATIO", "")
+    }
+}
+
+/// Net closed total over the closed count.
+pub(super) fn expectancy(tally: &EpisodeTally) -> Result<AutomationReviewMetric, LabError> {
+    if tally.closed_count == 0 {
+        return metric(None, "KRW", NO_CLOSED_EPISODES);
+    }
+    metric(
+        Some(div(
+            tally.closed_net_total,
+            Decimal::from(tally.closed_count),
+        )?),
+        "KRW",
+        "",
+    )
+}
+
 fn build_summary(
     s: &AutomationReviewSnapshot,
     allocated: &BTreeMap<&str, Decimal>,
@@ -1026,48 +1092,11 @@ fn build_summary(
 ) -> Result<AutomationStrategyEpisodeSummary, LabError> {
     let tally = tally_episodes(episodes)?;
 
-    let win_rate_ratio = if tally.closed_count == 0 {
-        metric(None, "RATIO", NO_CLOSED_EPISODES)?
-    } else {
-        metric(
-            Some(div(
-                Decimal::from(tally.winning_count),
-                Decimal::from(tally.closed_count),
-            )?),
-            "RATIO",
-            "",
-        )?
-    };
+    let win_rate_ratio = win_rate(&tally)?;
+    let profit_factor = profit_factor(&tally)?;
 
-    let payoff_ratio = if tally.closed_count == 0 {
-        metric(None, "RATIO", NO_CLOSED_EPISODES)?
-    } else if tally.winning_count == 0 && tally.losing_count == 0 {
-        metric(None, "RATIO", NO_WINNING_OR_LOSING_EPISODES)?
-    } else if tally.winning_count == 0 {
-        metric(None, "RATIO", NO_WINNING_EPISODES)?
-    } else if tally.losing_count == 0 {
-        metric(None, "RATIO", NO_LOSING_EPISODES)?
-    } else {
-        let avg_win = div(tally.winning_net_total, Decimal::from(tally.winning_count))?;
-        let avg_loss_abs = div(
-            tally.losing_net_abs_total,
-            Decimal::from(tally.losing_count),
-        )?;
-        metric(Some(div(avg_win, avg_loss_abs)?), "RATIO", "")?
-    };
-
-    let expectancy_krw = if tally.closed_count == 0 {
-        metric(None, "KRW", NO_CLOSED_EPISODES)?
-    } else {
-        metric(
-            Some(div(
-                tally.closed_net_total,
-                Decimal::from(tally.closed_count),
-            )?),
-            "KRW",
-            "",
-        )?
-    };
+    let payoff_ratio = payoff_ratio(&tally)?;
+    let expectancy_krw = expectancy(&tally)?;
 
     let (period_return_ratio, return_denominator_krw) = if !s.position_releases.is_empty() {
         (metric(None, "RATIO", RELEASED_UNPRICED)?, None)
@@ -1109,11 +1138,14 @@ fn build_summary(
         closed_gross_realized_pnl_krw: Some(SignedAmount::new(tally.closed_gross_total)?),
         closed_paid_fees_krw: Some(QuoteAmount::new(tally.closed_fees_total)?),
         closed_net_realized_pnl_krw: Some(SignedAmount::new(tally.closed_net_total)?),
+        winning_net_total_krw: Some(QuoteAmount::new(tally.winning_net_total)?),
+        losing_net_abs_total_krw: Some(QuoteAmount::new(tally.losing_net_abs_total)?),
         period_return_ratio,
         max_drawdown_ratio,
         win_rate_ratio,
         payoff_ratio,
         expectancy_krw,
+        profit_factor,
         return_denominator_krw,
         return_denominator_basis: RETURN_DENOMINATOR_BASIS.into(),
         capital_flow_adjustment_method: CAPITAL_FLOW_ADJUSTMENT_METHOD.into(),
@@ -1267,4 +1299,41 @@ fn observe_equity(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profit_factor_and_win_rate_fold_net_totals_and_null_without_losses() -> Result<(), LabError>
+    {
+        // One +5,000,000 win against 100 losses totalling -3,000,000.
+        let tally = EpisodeTally {
+            closed_count: 101,
+            winning_count: 1,
+            losing_count: 100,
+            winning_net_total: Decimal::from(5_000_000),
+            losing_net_abs_total: Decimal::from(3_000_000),
+            ..EpisodeTally::default()
+        };
+        let factor = profit_factor(&tally)?.value.ok_or_else(overflow)?.get();
+        assert_eq!(factor.round_dp(4), Decimal::new(16_667, 4));
+        let rate = win_rate(&tally)?.value.ok_or_else(overflow)?.get();
+        assert_eq!(rate.round_dp(4), Decimal::new(99, 4));
+
+        let no_loss = EpisodeTally {
+            closed_count: 1,
+            winning_count: 1,
+            winning_net_total: Decimal::from(10),
+            ..EpisodeTally::default()
+        };
+        let metric = profit_factor(&no_loss)?;
+        assert_eq!(metric.value, None);
+        assert_eq!(
+            metric.unavailable_reason.as_deref(),
+            Some(NO_LOSING_EPISODES)
+        );
+        Ok(())
+    }
 }

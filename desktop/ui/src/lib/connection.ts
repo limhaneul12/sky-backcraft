@@ -18,17 +18,17 @@ function accountAuthHint(state: RealtimeConnectionState | undefined, code?: stri
   if (state !== 'ERROR') return undefined;
   switch (code) {
     case 'AUTHENTICATION_IP':
-      return '업비트가 접속 IP를 허용하지 않았습니다. 업비트 Open API에서 이 Mac의 현재 공인 IP를 허용한 뒤 ‘계좌 연결 재시작’을 누르세요.';
+      return '업비트가 접속 IP를 허용하지 않았습니다. 업비트 Open API에서 이 Mac의 현재 공인 IP를 허용한 뒤 ‘계좌 연결 재시작’을 누르십시오.';
     case 'AUTHENTICATION_SCOPE':
-      return '업비트 API 키의 권한이 부족합니다. 계좌와 주문 조회 권한을 확인한 뒤 ‘계좌 연결 재시작’을 누르세요.';
+      return '업비트 API 키의 권한이 부족합니다. 계좌와 주문 조회 권한을 확인한 뒤 ‘계좌 연결 재시작’을 누르십시오.';
     case 'AUTHENTICATION_KEY':
-      return '업비트가 API 키 또는 서명을 확인하지 못했습니다. Access Key와 Secret Key가 한 쌍인지 확인하고, 교체가 필요하면 서버를 중지한 뒤 ‘서버 · 시스템’에서 변경하세요.';
+      return '업비트가 API 키 또는 서명을 확인하지 못했습니다. Access Key와 Secret Key가 한 쌍인지 확인하고, 교체가 필요하면 서버를 중지한 뒤 ‘서버 · 시스템’에서 변경하십시오.';
     case 'AUTHENTICATION_EXPIRED':
-      return '업비트 API 키가 만료됐습니다. 새 키를 발급한 뒤 서버를 중지하고 ‘서버 · 시스템’에서 교체하세요.';
+      return '업비트 API 키가 만료됐습니다. 새 키를 발급한 뒤 서버를 중지하고 ‘서버 · 시스템’에서 교체하십시오.';
     case 'AUTHENTICATION_TOKEN':
-      return '업비트가 요청 인증을 거부했습니다. ‘계좌 연결 재시작’ 후에도 반복되면 API 키와 앱의 서명 처리를 확인하세요.';
+      return '업비트가 요청 인증을 거부했습니다. ‘계좌 연결 재시작’ 후에도 반복되면 API 키와 앱의 서명 처리를 확인하십시오.';
     case 'AUTHENTICATION':
-      return '업비트 계좌 인증에 실패했습니다. Access Key와 Secret Key가 한 쌍인지, 허용 IP와 조회 권한이 맞는지 확인하세요. 허용 IP를 변경했다면 ‘계좌 연결 재시작’을 누르세요.';
+      return '업비트 계좌 인증에 실패했습니다. Access Key와 Secret Key가 한 쌍인지, 허용 IP와 조회 권한이 맞는지 확인하십시오. 허용 IP를 변경했다면 ‘계좌 연결 재시작’을 누르십시오.';
     default:
       return undefined;
   }

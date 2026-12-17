@@ -739,6 +739,7 @@ pub(super) fn compute_account_cash_pool_in_tx(
 
 /// Single-authority unreserved KRW available for buy sizing (`automation_account_position`
 /// and `fit_buy_to_unreserved_cash`) — identical math to `verify_order_capital_in_tx`.
+/// A LIVE session with no allocation bound sizes zero: it never buys.
 pub(super) fn effective_session_unreserved_quote_in_tx(
     connection: &Connection,
     account_identity: &str,
@@ -761,7 +762,11 @@ pub(super) fn effective_session_unreserved_quote_in_tx(
         .unwrap_or(Decimal::ZERO)
         .max(Decimal::ZERO);
     let Some(allocation) = load_session_allocation_in_tx(connection, session_id)? else {
-        return Ok(account_tradable);
+        return Ok(if mode == AutomationSessionMode::Live {
+            Decimal::ZERO
+        } else {
+            account_tradable
+        });
     };
     if !allocation_is_valid_for_new_risk(&allocation, now) {
         return Ok(Decimal::ZERO);
@@ -830,6 +835,8 @@ pub(super) fn compute_effective_risk_limits(
 
 /// Atomic single-transaction check of account held funds, active reservations,
 /// strategy allocated unreserved cash+fee, validity window, and manual-holding protection.
+/// A LIVE BUY needs a bound allocation (`CAPITAL_ALLOCATION_REQUIRED`); a LIVE SELL, allocated
+/// or not, sells at most the session's own unreserved fills.
 ///
 /// Must run inside `automation_admit_order_with_policy`'s `TransactionBehavior::Immediate`
 /// transaction so concurrent orders serialize cleanly with zero double-reservation.
@@ -847,8 +854,15 @@ pub(super) fn verify_order_cash_and_inventory_in_tx(
         now,
     } = input;
     let session_allocation = load_session_allocation_in_tx(connection, &admission.session_id)?;
+    let live = mode == AutomationSessionMode::Live;
     match side {
         AutomationSide::Bid => {
+            if live && session_allocation.is_none() {
+                return Err(LabError::BlockedEvidence(format!(
+                    "CAPITAL_ALLOCATION_REQUIRED: LIVE session {} has no capital allocation bound; it may only sell its own coins",
+                    admission.session_id
+                )));
+            }
             let pool = compute_account_cash_pool_in_tx(
                 connection,
                 account_identity,
@@ -906,7 +920,8 @@ pub(super) fn verify_order_cash_and_inventory_in_tx(
             }
         }
         AutomationSide::Ask => {
-            if session_allocation.is_some() {
+            // A LIVE session sells only its own fills, allocated or not.
+            if live || session_allocation.is_some() {
                 let acct =
                     compute_session_cash_accounting_in_tx(connection, &admission.session_id)?;
                 let strategy_sellable = acct
@@ -933,8 +948,10 @@ pub(super) fn verify_order_cash_and_inventory_in_tx(
 /// and loss limits for non-risk-reducing orders inside the admission transaction.
 ///
 /// Risk-reducing (`Ask`) orders are intentionally exempt from loss/notional/exposure caps
-/// under existing `exit_risk` safety rules, while never bypassing emergency stop, live-send
-/// OFF, or reconciliation fences.
+/// under existing `exit_risk` safety rules, while never bypassing emergency stop or live-send
+/// OFF. Reconciliation fences still hold, except that under the account-flow fence, or while
+/// PAUSED with no recovery reason, a hard-stop sell of the session's own coins is admitted
+/// (`protective_exit`).
 pub(super) fn validate_capital_risk_limits_in_tx(
     connection: &Connection,
     input: OrderCapitalLimitCheckInput<'_>,
@@ -1031,13 +1048,29 @@ pub(super) fn validate_capital_risk_limits_in_tx(
 
 /// Pre-send claim check for `Bid` orders: if a session's bound capital allocation was
 /// recalled or expired after reservation, release the reserved buy before any venue POST.
+/// A LIVE session with no allocation bound (a buy reserved before that was required) is
+/// released the same way.
 pub(super) fn bound_entry_allocation_block_reason(
     connection: &Connection,
     session_id: &AutomationSessionId,
     now: UtcTimestamp,
 ) -> Result<Option<(&'static str, String)>, LabError> {
     let Some(allocation) = load_session_allocation_in_tx(connection, session_id)? else {
-        return Ok(None);
+        let mode: String = connection
+            .query_row(
+                "SELECT mode FROM automation_sessions WHERE session_id=?1",
+                [session_id.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(sql_error)?;
+        return Ok((parse_mode(&mode)? == AutomationSessionMode::Live).then(|| {
+            (
+                "CAPITAL_ALLOCATION_REQUIRED",
+                format!(
+                    "CAPITAL_ALLOCATION_REQUIRED: LIVE session {session_id} has no capital allocation bound"
+                ),
+            )
+        }));
     };
     if allocation_is_valid_for_new_risk(&allocation, now) {
         return Ok(None);

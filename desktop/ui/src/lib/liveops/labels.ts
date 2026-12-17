@@ -35,7 +35,8 @@ export function labelOfSessionState(state: AutomationSessionState | string): str
     case 'NEEDS_RECONCILIATION':
       return '대조 필요';
     case 'BLOCKED_APPROVAL':
-      return '승인 대기';
+      // Nobody is waiting for an approval: this is a start that did not happen.
+      return '시작되지 않음';
     case 'FAULTED':
       return '장애';
     default:
@@ -203,6 +204,8 @@ export function knownBlockCodeLabel(code: string): string | null {
     case 'NO_RECORDED_ENTRY_REQUEST':
       return '최근 매수 요청 없음';
     case 'RECONCILIATION_REQUIRED':
+      // The server's general category: any recovery reason sets it, so it names no order.
+      return '주문·계좌 대조 필요';
     case 'UNRESOLVED_VENUE_ORDER_READBACK_REQUIRED':
       return '미확정 주문 대조 필요';
     case 'DAILY_NOTIONAL_LIMIT_REACHED':
@@ -211,6 +214,14 @@ export function knownBlockCodeLabel(code: string): string | null {
       return '자산 노출 한도 도달';
     case 'LOSS_LIMIT_REACHED':
       return '일일 손실 한도 도달';
+    case 'STRATEGY_LOSS_LIMIT_REACHED':
+      return '전략 손실 한도 도달';
+    case 'CAPITAL_ALLOCATION_NOT_VALID_FOR_NEW_RISK':
+      return '자본 배정 무효';
+    case 'CAPITAL_ALLOCATION_REQUIRED':
+      return '자본 배정 없음';
+    case 'LIVE_ENTRY_EXIT_GUARANTEE_MISSING':
+      return '청산 보장 설정 없음';
     case 'LOSS_REFERENCE_UNAVAILABLE':
       return '손실 기준선 미확보';
     case 'OPEN_ORDER_LIMIT_REACHED':

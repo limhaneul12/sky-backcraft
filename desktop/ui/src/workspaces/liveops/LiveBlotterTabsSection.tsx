@@ -81,6 +81,15 @@ export const LiveBlotterTabsSection = memo(function LiveBlotterTabsSection({
     retry: false,
   });
 
+  // One read of the session's episode summary, only while the review tab is open; a switch of
+  // session or a close aborts it through the query signal.
+  const performanceQuery = useQuery({
+    queryKey: ['automation-performance', client.getBaseUrl(), activeSession.session_id],
+    queryFn: ({ signal }) => client.automationSessionPerformance(activeSession.session_id, signal),
+    enabled: activeTab === 'review',
+    retry: false,
+  });
+
   const dashboard = bundle.dashboard ?? null;
   const debrief = dashboard?.daily_debrief ?? null;
   const alexReceipt = selectMatchingDebriefReceipt(debrief, dashboard?.latest_alexandria_receipt);
@@ -131,6 +140,14 @@ export const LiveBlotterTabsSection = memo(function LiveBlotterTabsSection({
             receipt={alexReceipt}
             regime={dashboard?.market_regime}
             review={dashboard?.review}
+            episodes={{
+              summary: performanceQuery.data ? (performanceQuery.data.episode_summary ?? null) : undefined,
+              loading: performanceQuery.isLoading,
+              failed: performanceQuery.isError,
+              error: performanceQuery.error,
+              updatedAtMs: performanceQuery.dataUpdatedAt || null,
+              onRetry: () => void performanceQuery.refetch(),
+            }}
           />
         ) : null}
 

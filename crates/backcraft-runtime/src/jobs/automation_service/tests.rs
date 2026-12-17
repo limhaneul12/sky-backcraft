@@ -37,6 +37,74 @@ mod live_mcp_tests;
 #[cfg(test)]
 mod chaos_mock;
 
+/// Bind an ACTIVE allocation (a LIVE BUY needs one) whose limits exceed the
+/// fixture accounts, so sizing stays the account's own. The allocation's
+/// approval is not seeded: foreign keys are off for the insert, as in
+/// storage's own fixtures.
+pub(super) async fn seed_active_allocation(
+    database: &backcraft_storage::storage::owner::DatabaseHandle,
+    session: crate::contracts::AutomationSessionId,
+) -> Result<(), crate::contracts::LabError> {
+    database
+        .call("test_seed_allocation", move |store| {
+            let now = crate::contracts::UtcTimestamp::now();
+            let day = chrono::Duration::days(1);
+            let connection = &store.connection;
+            let internal = |e: rusqlite::Error| crate::contracts::LabError::Internal(e.to_string());
+            connection.execute_batch("PRAGMA foreign_keys=OFF;").map_err(internal)?;
+            let account: String = connection
+                .query_row(
+                    "SELECT account_identity FROM automation_sessions WHERE session_id=?1",
+                    [session.as_str()],
+                    |row| row.get(0),
+                )
+                .map_err(internal)?;
+            let inserted = connection.execute(
+                "INSERT INTO automation_strategy_capital_allocations(allocation_id,account_identity,\
+                     mode,policy_id,revision_id,definition_digest,session_id,approval_id,\
+                     approval_digest,allocated_amount_krw,strategy_held_funds_krw,\
+                     max_order_notional_krw,max_asset_exposure_krw,max_loss_krw,hard_stop_loss_bps,\
+                     valid_from_utc,valid_until_utc,version,state,created_at_utc,updated_at_utc,\
+                     last_request_id,note) \
+                 VALUES (?1,?2,'LIVE','p','r',?3,?4,'a',?3,'100000000','0','100000000',\
+                     '100000000','100000000',NULL,?5,?6,1,'ACTIVE',?5,?5,'allocation-request',NULL)",
+                rusqlite::params![
+                    format!("allocation-{}", session.as_str()),
+                    account,
+                    crate::contracts::ContentHash::of_bytes(b"test-allocation").to_string(),
+                    session.as_str(),
+                    crate::contracts::UtcTimestamp(now.0 - day).to_rfc3339(),
+                    crate::contracts::UtcTimestamp(now.0 + day).to_rfc3339(),
+                ],
+            );
+            connection.execute_batch("PRAGMA foreign_keys=ON;").map_err(internal)?;
+            inserted.map_err(internal)?;
+            Ok(())
+        })
+        .await
+}
+
+/// Drop what [`seed_active_allocation`] bound before the store reopens: its
+/// approval is not seeded, so startup's foreign-key check would refuse it.
+/// The session then reopens as one whose orders predate the allocation rule.
+pub(super) async fn drop_seeded_allocation(
+    database: &backcraft_storage::storage::owner::DatabaseHandle,
+    session: crate::contracts::AutomationSessionId,
+) -> Result<(), crate::contracts::LabError> {
+    database
+        .call("test_drop_allocation", move |store| {
+            store
+                .connection
+                .execute(
+                    "DELETE FROM automation_strategy_capital_allocations WHERE session_id=?1",
+                    [session.as_str()],
+                )
+                .map_err(|e| crate::contracts::LabError::Internal(e.to_string()))?;
+            Ok(())
+        })
+        .await
+}
+
 fn position(quantity: &str, weight: &str, equity: &str) -> AutomationAccountPosition {
     AutomationAccountPosition {
         actual_qty: AssetQuantity::new(Decimal::from_str_exact(quantity).expect("quantity"))
@@ -111,6 +179,101 @@ fn target_weight_sizes_a_hand_computed_sell_from_actual_quantity() {
     assert_eq!(plan.side, crate::contracts::AutomationSide::Ask);
     assert_eq!(plan.asset_reserve.get(), Decimal::ONE);
     assert_eq!(plan.requested_notional.get(), Decimal::from(10_000));
+}
+
+/// A LIVE view that owns `releasable` of the base (`None`: not reported).
+fn live_view(releasable: Option<&str>) -> crate::contracts::AutomationSessionView {
+    let at = crate::contracts::UtcTimestamp::now();
+    let quote = |krw: i64| QuoteAmount::new(Decimal::from(krw)).expect("quote");
+    crate::contracts::AutomationSessionView {
+        session_id: crate::contracts::AutomationSessionId::new("unit-live-session")
+            .expect("session id"),
+        account_identity: "unit-account".into(),
+        mode: AutomationSessionMode::Live,
+        state: crate::contracts::AutomationSessionState::Running,
+        sequence: 1,
+        policy_ref: PolicyRevisionRef {
+            policy_id: PolicyId::new("unit-policy").expect("policy id"),
+            revision_id: PolicyRevisionId::new("unit-revision").expect("revision id"),
+            definition_digest: crate::contracts::ContentHash::of_bytes(b"unit-policy"),
+        },
+        market: crate::contracts::MarketId::parse_upbit("KRW-BTC").expect("market"),
+        decision_interval: CandleInterval::M1,
+        risk: AutomationRiskPolicy {
+            max_order_notional_krw: quote(300_000),
+            max_daily_notional_krw: quote(1_000_000),
+            max_asset_exposure_krw: quote(300_000),
+            max_daily_loss_krw: quote(100_000),
+            activation_loss_limit_krw: Some(quote(100_000)),
+            hard_stop_loss_bps: Some(5_000),
+            reentry_cooldown_bars: None,
+            max_open_orders: 1,
+            max_orders_per_interval: 1,
+            max_balance_age_seconds: 3_600,
+            max_feed_age_seconds: 300,
+            max_spread_bps: Some(30),
+            max_estimated_slippage_bps: Some(30),
+            max_orderbook_age_seconds: Some(5),
+            block_warning_market_entries: false,
+        },
+        created_at_utc: at,
+        updated_at_utc: at,
+        last_finalized_candle_at: None,
+        last_balance_observed_at: None,
+        unresolved_order_count: 0,
+        fill_count: 0,
+        recovery_reason: None,
+        account_risk: None,
+        protection: None,
+        releasable_quantity: releasable.map(|raw| {
+            AssetQuantity::new(Decimal::from_str_exact(raw).expect("quantity")).expect("quantity")
+        }),
+        active_from: None,
+        active_until: None,
+        approval_id: None,
+    }
+}
+
+/// Defense in depth behind the Start refusal: the account weight counts
+/// coins another session holds, so a full exit plans more than the session
+/// owns. The sell is cut to the session's own coins (storage refuses any more
+/// as a whole), none when it owns none, and fails closed without the figure.
+#[test]
+fn a_live_sell_is_cut_to_the_sessions_own_coins() {
+    let mark = PriceKrw::new(Decimal::from(100_000_000)).expect("mark");
+    let full_exit = || {
+        plan_order(
+            Weight::new(Decimal::ZERO).expect("target"),
+            &position("0.0020994", "0.6", "350000"),
+            mark,
+        )
+        .expect("plan")
+        .expect("sell plan")
+    };
+    let fit = super::admission::fit_live_plan_to_session;
+
+    let cut = fit(full_exit(), &live_view(Some("0.0000994")), mark)
+        .expect("fit")
+        .expect("own coins to sell");
+    assert_eq!(cut.side, crate::contracts::AutomationSide::Ask);
+    assert_eq!(cut.asset_reserve.get(), Decimal::new(994, 7));
+    assert_eq!(cut.requested_notional.get(), Decimal::from(9_940));
+    assert!(matches!(
+        cut.order,
+        crate::contracts::AutomationOrderKind::MarketSell { volume } if volume.get() == Decimal::new(994, 7)
+    ));
+
+    // Admission rejects `None` as NO_SESSION_OWNED_SELLABLE_QUANTITY.
+    assert!(
+        fit(full_exit(), &live_view(Some("0")), mark)
+            .expect("fit")
+            .is_none()
+    );
+
+    assert!(matches!(
+        fit(full_exit(), &live_view(None), mark),
+        Err(crate::contracts::LabError::BlockedEvidence(_))
+    ));
 }
 
 #[test]
@@ -725,6 +888,7 @@ fn frozen_policy_fills_through_mock_venue_and_restart_does_not_duplicate_it()
                         session_id: claimed_session,
                         after_sequence: None,
                         limit: 100,
+                        tail: false,
                     },
                     UtcTimestamp::now(),
                 )
@@ -738,6 +902,27 @@ fn frozen_policy_fills_through_mock_venue_and_restart_does_not_duplicate_it()
                 .filter(|event| event["kind"] == "ORDER_SEND_CLAIMED")
                 .count(),
             1
+        );
+        let tail_session = session_id.clone();
+        let tail_events: serde_json::Value = database
+            .call("test_read_event_tail", move |store| {
+                store.automation_query(
+                    AutomationSessionQuery::Events {
+                        session_id: tail_session,
+                        after_sequence: None,
+                        limit: 1,
+                        tail: true,
+                    },
+                    UtcTimestamp::now(),
+                )
+            })
+            .await?;
+        assert_eq!(
+            tail_events["items"],
+            serde_json::json!([claimed_events["items"]
+                .as_array()
+                .and_then(|items| items.last())
+                .ok_or("send claim event page omitted items")?])
         );
 
         drop(service);
@@ -884,6 +1069,7 @@ fn frozen_policy_fills_through_mock_venue_and_restart_does_not_duplicate_it()
                             session_id: event_session,
                             after_sequence: None,
                             limit: 100,
+                            tail: false,
                         },
                         UtcTimestamp::now(),
                     )
@@ -1010,15 +1196,15 @@ fn live_disabled_blocks_private_reads_and_effects_before_adapter_access()
                         max_asset_exposure_krw: QuoteAmount::new(Decimal::from(100_000))?,
                         max_daily_loss_krw: QuoteAmount::new(Decimal::from(100_000))?,
                         activation_loss_limit_krw: None,
-                        hard_stop_loss_bps: None,
+                        hard_stop_loss_bps: Some(5_000),
                         reentry_cooldown_bars: None,
                         max_open_orders: 1,
                         max_orders_per_interval: 1,
                         max_balance_age_seconds: 3_600,
                         max_feed_age_seconds: 3_600,
-                        max_spread_bps: None,
-                        max_estimated_slippage_bps: None,
-                        max_orderbook_age_seconds: None,
+                        max_spread_bps: Some(30),
+                        max_estimated_slippage_bps: Some(30),
+                        max_orderbook_age_seconds: Some(5),
                         block_warning_market_entries: false,
                     },
                     active_from: None,
@@ -1250,6 +1436,7 @@ fn make_service_with_venue_overrides(
             live_market_rules: Mutex::new(std::collections::BTreeMap::new()),
             market_catalog_cache: Mutex::new(None),
             market_catalog_refresh_gate: tokio::sync::Mutex::new(()),
+            account_read_claims: Mutex::new(std::collections::BTreeMap::new()),
             instrument_rule_cache: Mutex::new(std::collections::BTreeMap::new()),
             automation_mock_venue_override,
             automation_live_venue_override,

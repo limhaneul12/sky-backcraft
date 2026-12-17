@@ -295,7 +295,7 @@ export function KrwMarketDirectory({
               })}
               {filteredCatalogItems.length > MAX_VISIBLE_CATALOG_ROWS ? (
                 <div className="px-2.5 py-1.5 text-caption text-[var(--meta)] bg-[var(--content)]">
-                  상위 {MAX_VISIBLE_CATALOG_ROWS}개만 표시 중입니다 (총 {filteredCatalogItems.length}개 일치 — 검색어를 더 입력해 좁히세요).
+                  상위 {MAX_VISIBLE_CATALOG_ROWS}개만 표시 중입니다 (총 {filteredCatalogItems.length}개 일치 — 검색어를 더 입력해 좁히십시오).
                 </div>
               ) : null}
             </div>

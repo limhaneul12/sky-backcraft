@@ -13,6 +13,9 @@ use rust_decimal::{Decimal, RoundingStrategy};
 #[cfg(test)]
 mod tests;
 
+/// Storage's account-flow fence reason (`protective_exit`).
+const ACCOUNT_FLOW_FENCE: &str = "LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Admission {
     Open,
@@ -70,18 +73,29 @@ pub fn project(
         // A pending order may already have filled at the venue.
         return Some(projection);
     }
-    if session.state != AutomationSessionState::Running {
+    let held = stop_runs_while_held(session);
+    if session.state != AutomationSessionState::Running && !held {
         blockers.push(Blocker::SessionNotRunning);
     }
-    if session.state == AutomationSessionState::NeedsReconciliation
-        || session.recovery_reason.is_some()
-        || session.account_risk.as_ref().is_some_and(|account| {
-            account
-                .external_account_flow
-                .as_ref()
-                .is_some_and(|flow| flow.unexplained.is_some())
+    let unexplained = session
+        .account_risk
+        .as_ref()
+        .and_then(|account| account.external_account_flow.as_ref())
+        .and_then(|flow| flow.unexplained.as_ref());
+    let reconciliation_required = if held {
+        // A held stop sells only while the venue holds at least the ledger's
+        // base coins; with no flow evidence under the fence, that is unknown.
+        unexplained.map_or(session.recovery_reason.is_some(), |flow| {
+            flow.asset_deltas.iter().any(|asset| {
+                asset.currency == session.market.base.code() && asset.delta.get() < Decimal::ZERO
+            })
         })
-    {
+    } else {
+        session.state == AutomationSessionState::NeedsReconciliation
+            || session.recovery_reason.is_some()
+            || unexplained.is_some()
+    };
+    if reconciliation_required {
         blockers.push(Blocker::ReconciliationRequired);
     }
     if !projection.hard_stop_configured {
@@ -94,7 +108,7 @@ pub fn project(
         if let Some(reason) = order_blocker(session, quantity, trigger, mark, rules, observed_at) {
             blockers.push(reason);
         }
-    } else if session.state == AutomationSessionState::Running {
+    } else if session.state == AutomationSessionState::Running || held {
         blockers.push(Blocker::TriggerUnavailable);
     }
     check_controls(session, controls, blockers);
@@ -123,6 +137,19 @@ pub fn project(
         Status::Blocked
     };
     Some(projection)
+}
+
+/// The hard stop still runs while the LIVE session is held: paused with no
+/// recovery reason, or under (or paused under) the account-flow fence.
+/// Mirrors storage's `protective_exit` scope; entries stay refused there.
+fn stop_runs_while_held(session: &AutomationSessionView) -> bool {
+    matches!(
+        (session.state, session.recovery_reason.as_deref()),
+        (
+            AutomationSessionState::NeedsReconciliation | AutomationSessionState::Paused,
+            Some(ACCOUNT_FLOW_FENCE)
+        ) | (AutomationSessionState::Paused, None)
+    )
 }
 
 fn check_controls(
@@ -210,10 +237,23 @@ fn check_account(
     // Entry budgets are not exit gates. Storage owns the exact list of loss
     // reasons waived only for a reducing sell with sufficient free balance.
     let loss_only = account.effective_loss.admission_blocked && loss_waiver;
-    let unclassified = account
-        .admission_block_reasons
+    // A held stop is not refused by the hold itself (judged above).
+    let held = stop_runs_while_held(session);
+    let held_reason = |reason: &String| {
+        held && (reason == "SESSION_NOT_RUNNING"
+            || reason.strip_prefix("RECOVERY:") == Some(ACCOUNT_FLOW_FENCE))
+    };
+    // An entry-only reason refuses a buy, never the stop's sell.
+    let entry_only = |reason: &String| super::ENTRY_ONLY_REASONS.contains(&reason.as_str());
+    let not_a_stop_gate = |reason: &String| held_reason(reason) || entry_only(reason);
+    let reasons = &account.admission_block_reasons;
+    let unclassified = reasons
         .iter()
+        .filter(|reason| !not_a_stop_gate(reason))
         .any(|reason| !loss_only || !account.effective_loss.block_reasons.contains(reason));
+    // Storage clears `can_submit_orders` for an entry-only reason too; then it says nothing
+    // about the stop.
+    let entry_only_cleared = reasons.iter().any(entry_only) && reasons.iter().all(not_a_stop_gate);
     if account.effective_loss.admission_blocked
         && !loss_waiver
         && !blockers.contains(&Blocker::AdmissionBlocked)
@@ -223,7 +263,11 @@ fn check_account(
         || (blockers
             .iter()
             .all(|reason| *reason == Blocker::OrderRulesUnknown)
-            && (unclassified || (!account.capabilities.can_submit_orders && !loss_only)))
+            && (unclassified
+                || (!account.capabilities.can_submit_orders
+                    && !loss_only
+                    && !held
+                    && !entry_only_cleared)))
     {
         blockers.push(Blocker::AdmissionUnknown);
     }

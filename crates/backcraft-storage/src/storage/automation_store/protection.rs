@@ -1,6 +1,9 @@
 //! Read-only evidence for the LIVE stop-loss dashboard.
 
-use super::{AutomationSessionMode, AutomationSessionView, LabError, Store, VerifiedMarketRules};
+use super::{
+    AutomationSessionMode, AutomationSessionState, AutomationSessionView, LabError, Store,
+    VerifiedMarketRules,
+};
 use rusqlite::{OptionalExtension, params};
 
 impl Store {
@@ -32,10 +35,19 @@ impl Store {
             .optional()
             .map_err(super::sql_error)?;
         let rules = saved.and_then(|json| serde_json::from_str(&json).ok());
+        // A held session's stop is the protective class, with its waiver.
+        let class = if session.state != AutomationSessionState::Running
+            && super::protective_exit::in_protective_scope(
+                session.mode,
+                super::state_name(session.state),
+                session.recovery_reason.as_deref(),
+            ) {
+            super::AdmissionClass::ProtectiveExitUnderFence
+        } else {
+            super::AdmissionClass::Strategy
+        };
         let loss_waiver = session.account_risk.as_ref().is_some_and(|account| {
-            super::exit_risk::loss_block_waived_for_reducing_order(
-                &account.effective_loss.block_reasons,
-            )
+            super::protective_exit::loss_block_waived(class, &account.effective_loss.block_reasons)
         });
         Ok((rules, loss_waiver))
     }

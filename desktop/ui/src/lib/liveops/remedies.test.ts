@@ -78,6 +78,10 @@ const LADDER: Record<string, RemedyKind> = {
   ASSET_EXPOSURE_UNKNOWN: 'none',
   OPEN_ORDER_LIMIT_REACHED: 'none',
   INTERVAL_ORDER_LIMIT_REACHED: 'none',
+  STRATEGY_LOSS_LIMIT_REACHED: 'none',
+  CAPITAL_ALLOCATION_REQUIRED: 'none',
+  LIVE_ENTRY_EXIT_GUARANTEE_MISSING: 'none',
+  CAPITAL_ALLOCATION_NOT_VALID_FOR_NEW_RISK: 'none',
   SESSION_NOT_RUNNING: 'none',
   EXECUTION_NOT_RUNNING: 'none',
   MARKET_CONDITION_UNMET: 'none',
@@ -240,6 +244,7 @@ const stub = {
   recoveryReason: null,
   sessionState: 'RUNNING',
   canResume: null,
+  protectiveStop: false,
 } as PositionManagement;
 
 const reasonCopy = (row: ReasonRow) =>
@@ -406,7 +411,7 @@ describe('texts are rendered from the remedy and promise only what the backend d
   });
 
   it('keeps imperatives about the market inside a market-affecting kind', () => {
-    const IMPERATIVE = /(재개하세요|시작하세요|켜세요|인정하세요|해제하세요|정리하세요|청산하세요|중지하세요|취소하세요)/;
+    const IMPERATIVE = /(재개하십시오|시작하십시오|켜십시오|인정하십시오|해제하십시오|정리하십시오|청산하십시오|중지하십시오|취소하십시오)/;
     for (const row of printed) {
       if (isMarketAffecting(row.remedy.kind)) continue;
       expect(row.remedy.description ?? '', row.key).not.toMatch(IMPERATIVE);
@@ -415,7 +420,8 @@ describe('texts are rendered from the remedy and promise only what the backend d
 
   it('says where the emergency stop is cleared, and never tells the operator to clear it as a step', () => {
     for (const row of printed) {
-      expect(row.text, row.key).not.toMatch(/해제하세요|해제한 뒤|해제할 수 없습니다|풀리기 전/);
+      // A position record may be released; the emergency stop never is a step.
+      expect(row.text.replaceAll('포지션 기록을 해제한 뒤', ''), row.key).not.toMatch(/해제하십시오|해제한 뒤|해제할 수 없습니다|풀리기 전/);
     }
     const latched = printed.filter((row) => /긴급 정지가 걸려|긴급 정지는/.test(row.text));
     expect(latched.length).toBeGreaterThan(0);
@@ -453,9 +459,9 @@ describe('texts are rendered from the remedy and promise only what the backend d
     for (const row of policy) {
       expect(row.text, row.key).toContain('--live-order-control');
       expect(row.text, row.key).toContain('Trading MCP 노출');
-      expect(row.text, row.key).not.toMatch(/켜세요|켠 뒤|전송을 켜|활성화하세요/);
+      expect(row.text, row.key).not.toMatch(/켜십시오|켠 뒤|전송을 켜|활성화하십시오/);
     }
-    expect(knownBlockCodeLabel('LIVE_TRADING_DISABLED') ?? '').not.toMatch(/켜세요|세요/);
+    expect(knownBlockCodeLabel('LIVE_TRADING_DISABLED') ?? '').not.toMatch(/켜십시오|십시오/);
   });
 
   it('names the two steps of a position shortfall in order, and a missing coin price as a wait for the next candle', () => {
@@ -476,12 +482,15 @@ describe('texts are rendered from the remedy and promise only what the backend d
     }
   });
 
-  it('describes a new session only as taking over the app-recorded position, and only where it can start', () => {
+  it('says a new session does not take over a position, and sends the coins to Upbit or the release first', () => {
     const fresh = printed.filter((row) => row.remedy.kind === 'operator:new-session');
     expect(fresh.length).toBeGreaterThan(0);
     for (const row of fresh) {
-      expect(renderRemedy(row.remedy) ?? '', row.key).toMatch(/이 앱이 체결로 기록한 포지션/);
-      expect(renderRemedy(row.remedy) ?? '', row.key).toMatch(/실행 중·일시정지·대조 필요 세션이 없을 때만/);
+      const text = renderRemedy(row.remedy) ?? '';
+      expect(text, row.key).toContain('이 세션이 산 코인이 남아 있으면 먼저 업비트에서 팔거나 데스크톱에서 포지션 기록을 해제한 뒤 새 세션을 시작하십시오');
+      expect(text, row.key).toContain('새 세션은 기존 포지션을 이어받지 않습니다');
+      expect(text, row.key).toContain('코인을 보유한 종료된 세션도 없을 때만');
+      expect(text, row.key).not.toMatch(/이어받습니다|손절 설정으로/);
     }
     for (const key of ['reason:SESSION_BLOCKED_APPROVAL', 'reason:SESSION_FAULTED', 'ladder:RECOVERY:LIVE_GRANT_INACTIVE']) {
       const row = printed.find((candidate) => candidate.key === key)!;
@@ -510,7 +519,7 @@ describe('texts are rendered from the remedy and promise only what the backend d
     ]) {
       const label = knownBlockCodeLabel(code) ?? '';
       expect(label, code).not.toBe('');
-      expect(label, code).not.toMatch(/세요/);
+      expect(label, code).not.toMatch(/세요|십시오/);
     }
   });
 });

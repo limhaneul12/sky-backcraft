@@ -5,7 +5,7 @@ import { McpDesktopClient } from '@/lib/api';
 import type { PaperOverviewResponse, PaperSessionView } from '@/lib/contracts';
 import { accountFeedView } from '@/lib/connection';
 import { WorkbenchProvider } from '@/state/workbench';
-import { TelemetryFooterAndWsDrawer } from '@/components/TelemetryFooterAndWsDrawer';
+import { TelemetryFooter } from '@/components/TelemetryFooter';
 import { DailyReviewTab } from './liveops/DailyReviewTab';
 import { PaperArenaWorkspace } from './PaperArenaWorkspace';
 import { SystemGuardStorageWorkspace } from './SystemGuardStorageWorkspace';
@@ -158,7 +158,7 @@ describe('failed reads on the system and footer surfaces', () => {
   });
 
   it('the footer says a failed storage or jobs read failed, instead of a dash that looks like no data', async () => {
-    withClient(failingClient(), 'live', <TelemetryFooterAndWsDrawer />);
+    withClient(failingClient(), 'live', <TelemetryFooter />);
     await waitFor(() => expect(screen.getByTestId('footer-storage-read')).toHaveTextContent('DB 조회 실패'));
     expect(screen.getByTestId('footer-jobs-read')).toHaveTextContent('작업 조회 실패');
   });

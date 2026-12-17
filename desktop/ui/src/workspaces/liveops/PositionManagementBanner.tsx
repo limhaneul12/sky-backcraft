@@ -26,10 +26,11 @@ const GLYPH: Record<ManagementStatus, StatusGlyphKind> = {
 };
 
 /**
- * A held position while the session is paused or needs reconciliation: such a session is not
- * evaluated, so nothing watches the stop-loss until it is resumed (confirmed backend fact).
- * This is the most dangerous state the screen can show, so it is said once in the Fault
- * register (error tint, bar and glyph, announced as an alert), with the action.
+ * A held position while the session is paused or needs reconciliation: such a session makes no
+ * strategy decisions. Whether the server's hard stop still runs is the server's rule
+ * (`management.protectiveStop`, a port of `protective_stop_active`), and the line says only what
+ * that rule says: the stop works, or it does not. It stays in the Fault register (error tint, bar
+ * and glyph, announced as an alert).
  */
 const UNEVALUATED_STATE_WORD: Record<string, string> = {
   PAUSED: '일시정지',
@@ -44,7 +45,11 @@ export function unevaluatedHeldCopy(management: PositionManagement): string | nu
   // exchange step printed under it.
   const step = unevaluatedHeldRemedy(management);
   const action = step ? renderRemedyShort(step) : null;
-  return `포지션 보유 중 · ${word} 상태에서는 손절이 작동하지 않습니다${action ? ` · ${action}` : ''}`;
+  const tail = action ? ` · ${action}` : '';
+  // The server's own answer: the stop is said to work only where it is still sent.
+  return management.protectiveStop
+    ? `포지션 보유 중 · ${word} 상태에서도 강제 손절은 작동합니다. 손절 가격에 닿으면 이 세션이 산 수량만 시장가로 팝니다${tail}`
+    : `포지션 보유 중 · ${word} 상태에서는 손절이 작동하지 않습니다${tail}`;
 }
 
 /** Existing warn/danger tones only; the tint follows the theme tokens. */

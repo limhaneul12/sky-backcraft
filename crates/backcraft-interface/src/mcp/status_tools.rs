@@ -16,7 +16,7 @@ use rmcp::{
 #[tool_router(router = status_tool_router, vis = "pub(super)")]
 impl LabMcpService {
     #[tool(
-        description = "Current market connection health and authorized private feed health; no account facts or credentials",
+        description = "Current market connection health and authorized private feed health; no account facts or credentials. The private feed is shown only to a caller that may read private trading data (the desktop, or OAuth with trading:read); every other caller, the CLI lane (`backcraft call`) included, always gets private state UNAVAILABLE with zero counters. That UNAVAILABLE says nothing about the real connection and does not mean disconnected: read the real state from the desktop or an OAuth trading:read session.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -35,7 +35,7 @@ impl LabMcpService {
         text_result(&status)
     }
     #[tool(
-        description = "Restart the native private account WebSocket and its order and asset subscriptions",
+        description = "Restart the native private account WebSocket and its order and asset subscriptions. Transient disconnects already reconnect automatically with jittered backoff (see realtime_status private.retry); use this after an authentication failure has been fixed, or when the lane is stopped. Restarts are limited to one per 15 seconds; an earlier call returns RATE_LIMITED with retry_after_ms and starts nothing. Desktop only: any other exposure gets an error and restarts nothing.",
         annotations(
             title = "Restart Private Account WebSocket",
             read_only_hint = false,

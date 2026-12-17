@@ -18,6 +18,7 @@ use super::state::FrameDisposition;
 use super::subscription::{WsSubscriptionTargets, websocket_subscription_message};
 use super::{CLOSE_TIMEOUT, FeedShared, PublicFeedErrorCategory, PublicMarketFeedConfig};
 use backcraft_market::telemetry::FeedTelemetrySnapshot;
+use backcraft_upbit::upbit::realtime::reconnect_policy::{jittered_reconnect_delay, retry_view};
 
 const WS_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 /// Ticket prefix of every public WebSocket subscription, sent to Upbit.
@@ -83,6 +84,8 @@ pub(super) async fn run_feed(
     let mut connection_epoch = 0_u64;
     let mut consecutive_connect_failures = 0_u64;
     let mut prior_connection = false;
+    // Consecutive failed attempts since the last stable connection.
+    let mut retry_attempt = 0_u32;
     // Retain across subscription changes and all reconnect outcomes.
     let mut last_handshake_attempt = None;
 
@@ -190,8 +193,15 @@ pub(super) async fn run_feed(
                     shared.config.reconnect_max,
                     jitter_seed,
                 );
-                if wait_reconnect(&mut target_changes, &mut targets, wait_delay, &cancellation)
-                    .await?
+                if wait_scheduled_reconnect(
+                    &shared,
+                    &mut retry_attempt,
+                    &mut target_changes,
+                    &mut targets,
+                    wait_delay,
+                    &cancellation,
+                )
+                .await?
                 {
                     return Ok(());
                 }
@@ -250,7 +260,16 @@ pub(super) async fn run_feed(
                 shared.config.reconnect_max,
                 connection_epoch,
             );
-            if wait_reconnect(&mut target_changes, &mut targets, wait_delay, &cancellation).await? {
+            if wait_scheduled_reconnect(
+                &shared,
+                &mut retry_attempt,
+                &mut target_changes,
+                &mut targets,
+                wait_delay,
+                &cancellation,
+            )
+            .await?
+            {
                 set_connection_state(&shared, RealtimeConnectionState::Stopped, 0, false);
                 return Ok(());
             }
@@ -284,9 +303,13 @@ pub(super) async fn run_feed(
                     cache.on_websocket_disconnect();
                     cache.retain_active_markets(&targets.microstructure_markets);
                 }
+                let connected_for = connection_started_at.elapsed();
+                if connected_for >= shared.config.heartbeat_interval {
+                    retry_attempt = 0;
+                }
                 reconnect_delay = reconnect_delay_after_connection(
                     reconnect_delay,
-                    connection_started_at.elapsed(),
+                    connected_for,
                     shared.config.heartbeat_interval,
                     shared.config.reconnect_min,
                 );
@@ -296,6 +319,9 @@ pub(super) async fn run_feed(
                     cache.on_websocket_disconnect();
                 }
                 let connection_duration = connection_started_at.elapsed();
+                if connection_duration >= shared.config.heartbeat_interval {
+                    retry_attempt = 0;
+                }
                 reconnect_delay = reconnect_delay_after_connection(
                     reconnect_delay,
                     connection_duration,
@@ -314,8 +340,15 @@ pub(super) async fn run_feed(
                     shared.config.reconnect_max,
                     connection_epoch,
                 );
-                if wait_reconnect(&mut target_changes, &mut targets, wait_delay, &cancellation)
-                    .await?
+                if wait_scheduled_reconnect(
+                    &shared,
+                    &mut retry_attempt,
+                    &mut target_changes,
+                    &mut targets,
+                    wait_delay,
+                    &cancellation,
+                )
+                .await?
                 {
                     set_connection_state(&shared, RealtimeConnectionState::Stopped, 0, false);
                     return Ok(());
@@ -876,24 +909,29 @@ async fn wait_reconnect<T: Clone>(
     }
 }
 
-fn next_backoff(current: Duration, maximum: Duration) -> Duration {
-    current.saturating_mul(2).min(maximum)
+/// Publish the scheduled attempt for the duration of one reconnect wait.
+async fn wait_scheduled_reconnect(
+    shared: &FeedShared,
+    attempt: &mut u32,
+    subscription_changes: &mut tokio::sync::watch::Receiver<WsSubscriptionTargets>,
+    subscriptions: &mut WsSubscriptionTargets,
+    delay: Duration,
+    cancellation: &CancellationToken,
+) -> Result<bool, LabError> {
+    *attempt = attempt.saturating_add(1);
+    let retry = retry_view(*attempt, delay, UtcTimestamp::now());
+    shared
+        .health
+        .send_modify(|health| health.status.retry = Some(retry));
+    let stopped = wait_reconnect(subscription_changes, subscriptions, delay, cancellation).await;
+    shared
+        .health
+        .send_modify(|health| health.status.retry = None);
+    stopped
 }
 
-/// Deterministic bounded additive jitter (`0..=25%`) derived from `connection_epoch`
-/// so reconnect storms spread out without violating the configured maximum backoff.
-fn jittered_reconnect_delay(base: Duration, maximum: Duration, connection_epoch: u64) -> Duration {
-    let base_ms = base.as_millis();
-    if base_ms / 4 == 0 {
-        return base.min(maximum);
-    }
-    let mixed = connection_epoch
-        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-        .rotate_left(27);
-    let pct = u128::from(mixed % 26);
-    let jitter_ms = base_ms.saturating_mul(pct) / 100;
-    let total_ms = base_ms.saturating_add(jitter_ms);
-    Duration::from_millis(u64::try_from(total_ms).unwrap_or(u64::MAX)).min(maximum)
+fn next_backoff(current: Duration, maximum: Duration) -> Duration {
+    current.saturating_mul(2).min(maximum)
 }
 
 fn apply_telemetry_snapshot(

@@ -491,6 +491,7 @@ impl PublicMarketFeed {
                 throughput_history: Vec::new(),
                 readiness_blockers: Vec::new(),
                 subscription_readiness: Vec::new(),
+                retry: None,
             },
             last_provider_at_utc: None,
             last_pong_at_utc: None,

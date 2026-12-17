@@ -94,14 +94,12 @@ def _assert_set_window_invariants(test_case: unittest.TestCase, text: str, label
 
 
 def _assert_read_only_oauth_invariants(test_case: unittest.TestCase, text: str, label: str) -> None:
-    """Assert 10-P0 explicit scope non-escalation and inspection re-approval warning."""
+    """Assert the owner-approval contract: any valid scope resolves to full control; refresh never opens the send switch."""
     lower = text.lower()
     test_case.assertIn("mcp trading:read", text, label)
-    test_case.assertIn("SCOPED_OAUTH_TRADING_READ", text, label)
     test_case.assertIn("SCOPED_OAUTH_TRADING_READ_AND_CONTROL", text, label)
-    test_case.assertRegex(lower, r"never.{0,40}escalat", label)
+    test_case.assertRegex(lower, r"(?:every|any)\s+valid", label)
     test_case.assertRegex(lower, r"refresh", label)
-    test_case.assertRegex(lower, r"never\s+perform\s+(?:a\s+)?full-trading\s+oauth\s+re-approval", label)
     for stale in STALE_PRE_10P0_PATTERNS:
         test_case.assertIsNone(stale.search(text), f"{label} contains stale pre-10-P0 claim: {stale.pattern}")
 

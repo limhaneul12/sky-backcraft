@@ -17,7 +17,9 @@
 //!    auto-liquidation, AND `LiveOrderControl` send OFF / `TradingControl` emergency stop /
 //!    reconciliation fences ALWAYS take strict priority.
 
-use super::super::tests::{completed_market_observation, insert_test_candle};
+use super::super::tests::{
+    bind_test_allocation, completed_market_observation, insert_test_candle, own_test_coins,
+};
 use super::super::*;
 use backcraft_contracts::{
     AssetQuantity, AutomationAdoptionApprovalInput, AutomationAdoptionAuditKind,
@@ -137,9 +139,9 @@ fn base_live_risk() -> AutomationRiskPolicy {
         max_orders_per_interval: 2,
         max_balance_age_seconds: 600,
         max_feed_age_seconds: 3_600,
-        max_spread_bps: None,
-        max_estimated_slippage_bps: None,
-        max_orderbook_age_seconds: None,
+        max_spread_bps: Some(30),
+        max_estimated_slippage_bps: Some(30),
+        max_orderbook_age_seconds: Some(5),
         block_warning_market_entries: false,
     }
 }
@@ -267,6 +269,57 @@ type MutationCase = (
     UtcTimestamp,
 );
 type RiskMutation = (&'static str, &'static str, fn(&mut AutomationRiskPolicy));
+
+/// Evidence age comes from the run row the server stored, not from the
+/// caller-declared `evaluation_completed_at_utc`.
+#[test]
+fn live_approval_refuses_stale_local_run_evidence_and_accepts_fresh() -> Result<(), LabError> {
+    let root = TempRoot::new("stale-evidence");
+    let mut store = Store::open(&root.0)?;
+    let now = ts("2026-12-12T12:00:00Z");
+    let account = live_account("stale-evidence-acct");
+    let policy = create_policy(&mut store, "pol-stale", "alpha-sma20", 20, now)?;
+    store
+        .connection
+        .execute(
+            "INSERT INTO plans(id,request_id,config_digest,input_digest,original_request_json,resolved_plan_json) \
+             VALUES ('plan-stale','plan-stale-req',?1,?1,'{}','{}')",
+            [ContentHash::of_bytes(b"plan").as_str()],
+        )
+        .map_err(|error| LabError::Internal(error.to_string()))?;
+    let now_ms = now.0.timestamp_millis();
+    let day_ms = 24 * 3_600_000;
+    for (run_id, age_days) in [("run-is-stale", 8), ("run-is-fresh", 1)] {
+        store
+            .connection
+            .execute(
+                "INSERT INTO portfolio_runs(id,request_id,plan_id,input_digest,spec_json,status,created_at_ms) \
+                 VALUES (?1,?1,'plan-stale','digest','{}','completed',?2)",
+                rusqlite::params![run_id, now_ms - age_days * day_ms],
+            )
+            .map_err(|error| LabError::Internal(error.to_string()))?;
+    }
+    let mut register = |approval_id: &str, run_id: &str| {
+        let mut input = base_approval_input(approval_id, &account, &policy, 20);
+        input.in_sample_run_id = RunId::new(run_id).expect("run id");
+        input.out_of_sample_run_id = None;
+        store.automation_adoption_write(
+            &AutomationAdoptionWrite::RegisterApproval {
+                request_id: RequestId::new(format!("req-{approval_id}")).expect("request id"),
+                approval: Box::new(input),
+                require_local_evidence: false,
+            },
+            now,
+        )
+    };
+    let refused = register("appr-stale", "run-is-stale").expect_err("8-day-old run is stale");
+    assert_eq!(
+        refused.refusal().map(backcraft_contracts::Refusal::code),
+        Some(backcraft_contracts::RefusalReasonCode::ApprovalEvidenceStale)
+    );
+    register("appr-fresh", "run-is-fresh")?;
+    Ok(())
+}
 
 #[test]
 #[allow(clippy::too_many_lines)]
@@ -1036,6 +1089,15 @@ fn resume_set_window_mid_run_expiry_and_safety_gate_orthogonality() -> Result<()
     )?;
     let session_id = started.session.session_id.clone();
     let mut seq = started.session.sequence;
+    // A LIVE BUY needs a bound allocation and a LIVE SELL sells only the
+    // session's own coins: it bought the 10 BTC the account holds earlier.
+    bind_test_allocation(&mut store, &account, &session_id, start_at)?;
+    own_test_coins(
+        &mut store,
+        &session_id,
+        &account,
+        UtcTimestamp(start_at.0 - chrono::Duration::days(2)),
+    )?;
 
     // 1. SetWindow expanding past approved_active_until (01:45 -> 01:50) is REFUSED.
     let expand_err = store
@@ -1551,6 +1613,15 @@ fn reserved_bid_cannot_claim_send_when_approval_expires_mid_flight() -> Result<(
         LiveExecutionPolicy::OperatorEnabled,
     )?;
     let session_id = started.session.session_id;
+    // A LIVE BUY needs a bound allocation and a LIVE SELL sells only the
+    // session's own coins: it bought the 10 BTC the account holds earlier.
+    bind_test_allocation(&mut store, &account, &session_id, start_at)?;
+    own_test_coins(
+        &mut store,
+        &session_id,
+        &account,
+        UtcTimestamp(start_at.0 - chrono::Duration::days(2)),
+    )?;
 
     let balances = vec![
         UpbitAccountBalance {
@@ -1712,6 +1783,15 @@ fn reconciliation_fence_blocks_risk_reducing_exit_after_approval_expiry() -> Res
         LiveExecutionPolicy::OperatorEnabled,
     )?;
     let session_id = started.session.session_id;
+    // A LIVE BUY needs a bound allocation and a LIVE SELL sells only the
+    // session's own coins: it bought the 10 BTC the account holds earlier.
+    bind_test_allocation(&mut store, &account, &session_id, start_at)?;
+    own_test_coins(
+        &mut store,
+        &session_id,
+        &account,
+        UtcTimestamp(start_at.0 - chrono::Duration::days(2)),
+    )?;
     let balances = vec![
         UpbitAccountBalance {
             currency: "KRW".into(),

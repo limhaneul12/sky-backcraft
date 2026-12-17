@@ -56,7 +56,13 @@ impl JobService {
                 }
             }
         }
-        if unresolved || record.view.state != AutomationSessionState::Running {
+        // In the protective scope (account-flow fence, LIVE pause) a reserved
+        // protective exit is still sent; the send claim refuses, and so
+        // releases, every other order there.
+        if unresolved
+            || !(record.view.state == AutomationSessionState::Running
+                || super::in_protective_scope(&record.view))
+        {
             return Ok((unresolved, false));
         }
         if let Some(order) = orders

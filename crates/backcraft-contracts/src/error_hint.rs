@@ -88,10 +88,13 @@ pub enum RefusalReasonCode {
     /// Another session on the market already sold coins this session's
     /// fills bought, so the account's books no longer hold that much.
     ReleaseExceedsAccountPosition,
+    /// A LIVE approval's locally stored backtest evidence is older than the
+    /// freshness limit; re-run the evidence and register again.
+    ApprovalEvidenceStale,
 }
 
 impl RefusalReasonCode {
-    const ALL: [Self; 24] = [
+    const ALL: [Self; 25] = [
         Self::ConfirmationRequired,
         Self::UnknownSession,
         Self::NotLiveSession,
@@ -116,6 +119,7 @@ impl RefusalReasonCode {
         Self::NoPositionToRelease,
         Self::PositionReleaseQuantityMismatch,
         Self::ReleaseExceedsAccountPosition,
+        Self::ApprovalEvidenceStale,
     ];
 
     /// The code as it leads a refusal message.
@@ -146,6 +150,7 @@ impl RefusalReasonCode {
             Self::NoPositionToRelease => "NO_POSITION_TO_RELEASE",
             Self::PositionReleaseQuantityMismatch => "POSITION_RELEASE_QUANTITY_MISMATCH",
             Self::ReleaseExceedsAccountPosition => "RELEASE_EXCEEDS_ACCOUNT_POSITION",
+            Self::ApprovalEvidenceStale => "APPROVAL_EVIDENCE_STALE",
         }
     }
 

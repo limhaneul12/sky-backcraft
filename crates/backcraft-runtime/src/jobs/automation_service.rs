@@ -4,6 +4,7 @@
 //! never uses paper-session execution or the simulated engine account.
 
 mod account;
+pub use account::AccountReadReceipt;
 mod admission;
 mod cancel;
 mod commands;
@@ -28,6 +29,21 @@ use backcraft_engine::automation::{
 const AUTOMATION_LIVE_DISABLED_REASON: &str = "LIVE_TRADING_DISABLED";
 const ACCOUNT_FLOW_FENCE_REASON: &str = "LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION";
 const ORDER_READBACK_FENCE_REASON: &str = "ORDER_READBACK_REQUIRED";
+
+/// Storage's protective-exit scope (`protective_exit::protective_scope`): a
+/// LIVE session under the account-flow fence (held or paused under it) or
+/// PAUSED with no recovery reason keeps its hard stop and nothing else.
+fn in_protective_scope(view: &crate::contracts::AutomationSessionView) -> bool {
+    use crate::contracts::AutomationSessionState::{NeedsReconciliation, Paused};
+    view.mode == AutomationSessionMode::Live
+        && matches!(
+            (view.state, view.recovery_reason.as_deref()),
+            (
+                NeedsReconciliation | Paused,
+                Some(ACCOUNT_FLOW_FENCE_REASON)
+            ) | (Paused, None)
+        )
+}
 
 /// The clock that stamps an account read (its request and its observation)
 /// and an order reconciliation. Outside tests it is the wall clock.

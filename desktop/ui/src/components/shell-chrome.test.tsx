@@ -14,7 +14,8 @@ import { EmergencyStopModal } from './EmergencyStopModal';
 import { EvidenceInspector } from './EvidenceInspector';
 import { GlobalAuthorityBanner, LIVE_STRIP_WINDOW_MS, liveStripVisible } from './GlobalAuthorityBanner';
 import { LeftActivityBar } from './LeftActivityBar';
-import { TelemetryFooterAndWsDrawer } from './TelemetryFooterAndWsDrawer';
+import { TelemetryFooter } from './TelemetryFooter';
+import { WebsocketWorkspace } from '@/workspaces/websocket/WebsocketWorkspace';
 import type { RealtimeStatus } from '@/lib/contracts';
 import { TopAuthorityRail } from './TopAuthorityRail';
 
@@ -331,7 +332,7 @@ describe('4-tab observer shell & inspector defaults', () => {
     }
   });
 
-  it('renders 4 clean observer tabs and counts LIVE-only sessions in LeftActivityBar', async () => {
+  it('renders 5 clean observer tabs and counts LIVE-only sessions in LeftActivityBar', async () => {
     const client = {
       getBaseUrl: () => 'http://127.0.0.1:1',
       automationSessionList: () =>
@@ -361,7 +362,11 @@ describe('4-tab observer shell & inspector defaults', () => {
 
     const nav = screen.getByRole('navigation', { name: '워크스페이스 탐색' });
     const navButtons = nav.querySelectorAll('button');
-    expect(navButtons).toHaveLength(4);
+    expect(navButtons).toHaveLength(6);
+    expect(navButtons[0]).toHaveTextContent('홈');
+    expect(navButtons[1]).toHaveTextContent('전략 · 백테스트');
+    expect(navButtons[4]).toHaveTextContent('서버 · 시스템');
+    expect(navButtons[5]).toHaveTextContent('웹소켓');
     expect(screen.getByText('전략 · 백테스트')).toBeInTheDocument();
     expect(screen.getAllByText('모의투자').length).toBeGreaterThan(0);
     expect(screen.getByText('실투자')).toBeInTheDocument();
@@ -374,7 +379,7 @@ describe('4-tab observer shell & inspector defaults', () => {
   });
 });
 
-describe('realtime health drawer', () => {
+describe('웹소켓 workspace realtime health', () => {
   const feed = (
     state: RealtimeStatus['market']['state'],
     history: Array<[number, boolean]>,
@@ -406,9 +411,8 @@ describe('realtime health drawer', () => {
   };
 
   it('explains an idle public market only when there are no subscriptions', () => {
-    renderShell(<TelemetryFooterAndWsDrawer />, {
+    renderShell(<WebsocketWorkspace />, {
       client: null,
-      wsDrawerOpen: true,
       realtimeStatus: status({ ...feed('IDLE', []), subscription_count: 0, connection_count: 0 }, feed('READY', [])),
     });
     expect(screen.getByText(/구독 중인 시세가 없어 정상 대기/)).toHaveTextContent('시세를 요청하면 자동으로 연결됩니다');
@@ -421,9 +425,8 @@ describe('realtime health drawer', () => {
     ['AUTHENTICATION_SCOPE', '권한이 부족'],
     ['AUTHENTICATION_TOKEN', '요청 인증을 거부'],
   ])('explains the reported account error %s and separates refresh from restart', (code, explanation) => {
-    renderShell(<TelemetryFooterAndWsDrawer />, {
+    renderShell(<WebsocketWorkspace />, {
       client: null,
-      wsDrawerOpen: true,
       realtimeStatus: status(feed('READY', []), { ...feed('ERROR', []), failure_code: code }),
     });
     const drawer = screen.getByRole('region', { name: '전역 WebSocket 실시간 헬스 모니터' });
@@ -441,9 +444,8 @@ describe('realtime health drawer', () => {
       storageMaintenanceUsage: never,
     });
     const pushToast = vi.fn();
-    const view = renderShell(<TelemetryFooterAndWsDrawer />, {
+    const view = renderShell(<WebsocketWorkspace />, {
       client,
-      wsDrawerOpen: true,
       realtimeStatus: status(feed('READY', []), { ...feed('ERROR', []), failure_code: 'AUTHENTICATION' }),
       pushToast,
     });
@@ -489,7 +491,7 @@ describe('realtime health drawer', () => {
     await act(async () => { fireEvent.click(button); });
     expect(pushToast).toHaveBeenCalledWith('계좌 연결 재시작이 거절됐습니다.', 'err');
     expect(button).toBeEnabled();
-    expect(read).toHaveBeenCalledTimes(1); // initial drawer read only
+    expect(read).toHaveBeenCalledTimes(1); // initial workspace read only
   });
 
   it('aborts a pending connection check when the desktop client goes away', async () => {
@@ -520,9 +522,12 @@ describe('realtime health drawer', () => {
   });
 
   it('shows private authentication guidance without diagnosing a particular key, IP or permission', () => {
-    renderShell(<TelemetryFooterAndWsDrawer />, {
+    renderShell(
+      <>
+        <WebsocketWorkspace />
+        <TelemetryFooter />
+      </>, {
       client: null,
-      wsDrawerOpen: true,
       realtimeStatus: status(feed('READY', []), { ...feed('ERROR', []), failure_code: 'AUTHENTICATION' }),
     });
     const drawer = screen.getByRole('region', { name: '전역 WebSocket 실시간 헬스 모니터' });
@@ -538,9 +543,8 @@ describe('realtime health drawer', () => {
     { state: 'ERROR', code: 'UNRECOGNIZED_DETAIL' },
     { state: 'ERROR', code: undefined },
   ] as const)('does not infer private authentication failure from other status, history or unknown codes ($state, $code)', ({ state, code }) => {
-    renderShell(<TelemetryFooterAndWsDrawer />, {
+    renderShell(<WebsocketWorkspace />, {
       client: null,
-      wsDrawerOpen: true,
       realtimeStatus: status(
         { ...feed('ERROR', []), failure_code: 'AUTHENTICATION' },
         { ...feed(state, []), failure_code: code },
@@ -552,9 +556,8 @@ describe('realtime health drawer', () => {
   });
 
   it('never paints healthy market throughput as a fault because the account feed is down', () => {
-    renderShell(<TelemetryFooterAndWsDrawer />, {
+    renderShell(<WebsocketWorkspace />, {
       client: null,
-      wsDrawerOpen: true,
       realtimeStatus: status(
         feed('READY', [[900, false], [880, false], [910, false]]),
         feed('RECOVERING', [[0, true], [0, true], [0, true]]),
@@ -569,9 +572,8 @@ describe('realtime health drawer', () => {
   });
 
   it('labels the account feed recovering as a connection, not as old candles', () => {
-    renderShell(<TelemetryFooterAndWsDrawer />, {
+    renderShell(<WebsocketWorkspace />, {
       client: null,
-      wsDrawerOpen: true,
       realtimeStatus: status(feed('READY', [[900, false]]), feed('RECOVERING', [[0, true]])),
     });
     const drawer = screen.getByRole('region', { name: '전역 WebSocket 실시간 헬스 모니터' });
@@ -582,9 +584,8 @@ describe('realtime health drawer', () => {
   });
 
   it('labels the merged fallback as merged when neither feed reports a history', () => {
-    renderShell(<TelemetryFooterAndWsDrawer />, {
+    renderShell(<WebsocketWorkspace />, {
       client: null,
-      wsDrawerOpen: true,
       realtimeStatus: status(feed('READY', []), feed('READY', [])),
       throughputSeries: [{ atUtc: '2026-12-09T15:00:00Z', eventsPerMin: 5, disconnected: true }],
     });

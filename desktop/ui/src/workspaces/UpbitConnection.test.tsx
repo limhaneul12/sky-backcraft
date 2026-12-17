@@ -101,7 +101,7 @@ describe('업비트 API 키 관리', () => {
     const remove = await screen.findByRole('button', { name: 'API 키 삭제' });
     expect(remove).toBeDisabled();
     expect(screen.getByRole('button', { name: 'API 키 교체' })).toBeDisabled();
-    expect(screen.getByText(/서버를 중지하세요/)).toBeInTheDocument();
+    expect(screen.getByText(/서버를 중지하십시오/)).toBeInTheDocument();
     fireEvent.click(remove);
     expect(invoke).not.toHaveBeenCalled();
   });

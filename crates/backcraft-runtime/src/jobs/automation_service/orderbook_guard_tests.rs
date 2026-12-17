@@ -433,6 +433,7 @@ fn build_live_service_with_feed(
             live_market_rules: Mutex::new(std::collections::BTreeMap::new()),
             market_catalog_cache: Mutex::new(None),
             market_catalog_refresh_gate: tokio::sync::Mutex::new(()),
+            account_read_claims: Mutex::new(std::collections::BTreeMap::new()),
             instrument_rule_cache: Mutex::new(std::collections::BTreeMap::new()),
             automation_mock_venue_override: None,
             automation_live_venue_override: Some(live_venue),
@@ -539,6 +540,9 @@ fn rules_policy_with_target(target_weight: f64) -> PolicyDefinition {
     rules_policy_with_threshold(target_weight, 0.0)
 }
 
+/// LIVE Start requires a stop and every guard bound: a bound the case does
+/// not set takes the owner-approved value (30 bps, 30 bps, 5 s), and the
+/// stop is wider than any price path these tests serve.
 fn guard_risk_policy(guard: OrderbookLiquidityGuard) -> TestResult<AutomationRiskPolicy> {
     Ok(AutomationRiskPolicy {
         max_order_notional_krw: QuoteAmount::new(Decimal::from(600_000))?,
@@ -546,15 +550,15 @@ fn guard_risk_policy(guard: OrderbookLiquidityGuard) -> TestResult<AutomationRis
         max_asset_exposure_krw: QuoteAmount::new(Decimal::from(600_000))?,
         max_daily_loss_krw: QuoteAmount::new(Decimal::from(200_000))?,
         activation_loss_limit_krw: Some(QuoteAmount::new(Decimal::from(100_000))?),
-        hard_stop_loss_bps: None,
+        hard_stop_loss_bps: Some(5_000),
         reentry_cooldown_bars: None,
         max_open_orders: 1,
         max_orders_per_interval: 1,
         max_balance_age_seconds: 3_600,
         max_feed_age_seconds: 3_600,
-        max_spread_bps: guard.max_spread_bps,
-        max_estimated_slippage_bps: guard.max_estimated_slippage_bps,
-        max_orderbook_age_seconds: guard.max_orderbook_age_seconds,
+        max_spread_bps: guard.max_spread_bps.or(Some(30)),
+        max_estimated_slippage_bps: guard.max_estimated_slippage_bps.or(Some(30)),
+        max_orderbook_age_seconds: guard.max_orderbook_age_seconds.or(Some(5)),
         block_warning_market_entries: false,
     })
 }
@@ -620,6 +624,7 @@ async fn setup_live_session_for_market(
         .await?
         .session;
     assert_eq!(session.state, AutomationSessionState::Running);
+    super::tests::seed_active_allocation(database, session.session_id.clone()).await?;
 
     service
         .refresh_account(AutomationSessionMode::Live, TEST_ACCOUNT_ID)
@@ -1060,6 +1065,7 @@ async fn run_live_market_buy_case(
             session_id,
             after_sequence: None,
             limit: 50,
+            tail: false,
         })
         .await?;
 
@@ -1186,12 +1192,15 @@ async fn live_buy_intent_rejected_fail_closed_on_spread_slippage_depth_stale_and
     Ok(())
 }
 
+/// A LIVE session can no longer start unguarded (checked at Start only, so a
+/// session started earlier may still run without the guard); the former
+/// offline (inactive-guard) end-to-end case cannot be set up through Start.
 #[tokio::test]
-async fn live_buy_intent_admitted_with_satisfying_orderbook_and_offline_without_guard() -> TestResult
-{
+async fn live_buy_intent_admitted_with_satisfying_orderbook() -> TestResult {
     let fresh_book = hand_computed_book(UtcTimestamp::now())?;
 
-    // 1. Active guard satisfied by seeded orderbook (10 bps <= 15, 4.9975 bps <= 10).
+    // Active guard satisfied by seeded orderbook (10 bps <= 15, 4.9975 bps <= 10);
+    // the exit of the ~4 BTC bought walks 2 bid levels (2.5 bps <= 10).
     let (submits, decision, ledger, _) = Box::pin(run_live_buy_case(
         OrderbookLiquidityGuard {
             max_spread_bps: Some(15),
@@ -1206,14 +1215,39 @@ async fn live_buy_intent_admitted_with_satisfying_orderbook_and_offline_without_
     assert_eq!(ledger["orders"].as_array().map(Vec::len), Some(1));
     assert_eq!(ledger["orders"][0]["side"], "BID");
     assert_eq!(ledger["orders"][0]["state"], "FILLED");
-
-    // 2. Inactive guard makes zero REST calls (offline deterministic behavior preserved).
-    let (offline_submits, offline_decision, offline_ledger, _) =
-        Box::pin(run_live_buy_case(OrderbookLiquidityGuard::default(), None)).await?;
-    assert_eq!(offline_submits, 1);
-    assert_eq!(offline_decision["decision"]["state"], "ORDER_RECONCILED");
-    assert_eq!(offline_ledger["orders"][0]["state"], "FILLED");
     Ok(())
+}
+
+/// Owner decision 2026-12-16: an entry is sized for its exit. A tight, deep
+/// ask side passes the buy check, but the thin bid side could not take the
+/// position back within the same slippage bound, so the entry is refused.
+#[tokio::test]
+async fn live_buy_intent_rejected_when_the_bid_side_could_not_take_the_exit() -> TestResult {
+    let thin_bids = build_snapshot(
+        MarketId::krw_btc(),
+        UtcTimestamp::now(),
+        &[
+            ("100050", "99950", "10", "0.1"),
+            ("100150", "99850", "10", "0.1"),
+            ("100300", "90000", "10", "10"),
+        ],
+    )?;
+    let (submits, decision, ledger, events) = Box::pin(run_live_buy_case(
+        OrderbookLiquidityGuard {
+            max_spread_bps: Some(15),
+            max_estimated_slippage_bps: Some(10),
+            max_orderbook_age_seconds: Some(20),
+        },
+        Some(thin_bids),
+    ))
+    .await?;
+    assert_rejected_intent(
+        submits,
+        &decision,
+        &ledger,
+        &events,
+        "EXIT_ESTIMATE_ORDERBOOK_SLIPPAGE_EXCEEDED:",
+    )
 }
 
 struct BuyEpisodeSpec<'a> {
@@ -1735,88 +1769,6 @@ async fn start_loopback_telemetry_probe() -> TestResult<LoopbackTelemetryProbe> 
     })
 }
 
-async fn verify_unguarded_bid_and_idle_feed_no_watch() -> TestResult {
-    let root = TempRoot::new()?;
-    let owner = DatabaseOwner::open(root.0.clone())?;
-    let database = owner.handle();
-    let probe = start_loopback_telemetry_probe().await?;
-    let upbit = UpbitClient::synthetic_local(&probe.rest_url)?;
-    let (feed, feed_runtime) = crate::realtime::PublicMarketFeed::start(
-        upbit.clone(),
-        database.clone(),
-        crate::realtime::PublicMarketFeedConfig::loopback_fixture(&probe.ws_endpoint)?,
-    )?;
-    let (risk_guard, risk_control) = RiskGuard::new(RiskConfig::default());
-    let control = start_trading_control(database.clone(), Arc::new(risk_control)).await?;
-    let venue = Arc::new(GuardLiveVenue::new(
-        Decimal::from(10_000_000),
-        Decimal::ZERO,
-    ));
-    let venue_adapter: Arc<dyn VenueAdapter> = venue.clone();
-    let service = build_live_service_with_feed(
-        database.clone(),
-        root.0.clone(),
-        venue_adapter,
-        risk_guard,
-        upbit,
-        Some(feed.clone()),
-    )?;
-
-    let (session_id, policy, close_time) = setup_live_session_with_baseline(
-        &database,
-        &service,
-        rules_policy_with_target(0.04004),
-        guard_risk_policy(OrderbookLiquidityGuard::default())?,
-        Decimal::from(10_000_000),
-        Decimal::ZERO,
-    )
-    .await?;
-    let buy_intent = seed_causal_decision_for_market(
-        &database,
-        &policy,
-        &session_id,
-        TEST_MARKET,
-        close_time,
-        "BUY",
-    )
-    .await?;
-
-    service
-        .process_due_automation_sessions(UtcTimestamp(close_time.0 + chrono::Duration::seconds(5)))
-        .await?;
-    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
-
-    let decision = service
-        .automation_session_query(AutomationSessionQuery::Decision {
-            session_id,
-            intent_id: buy_intent,
-        })
-        .await?;
-    assert_eq!(decision["decision"]["state"], "ORDER_RECONCILED");
-    assert_eq!(venue.submit_count(), 1);
-    assert_eq!(probe.ws_connections.load(Ordering::SeqCst), 0);
-    assert!(
-        probe
-            .ws_subscribes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_empty()
-    );
-    assert_eq!(feed.health().status.connection_count, 0);
-    assert_eq!(probe.rest_ob_calls.load(Ordering::SeqCst), 0);
-
-    feed_runtime.shutdown().await?;
-    drop(feed);
-    drop(service);
-    drop(control);
-    drop(database);
-    let _ = probe.stop_tx.send(true);
-    let _ = probe.rest_server.await;
-    let _ = probe.ws_server.await;
-    owner.shutdown()?;
-    Ok(())
-}
-
 async fn load_unguarded_runtime_record() -> TestResult<AutomationRuntimeRecord> {
     let root = TempRoot::new()?;
     let owner = DatabaseOwner::open(root.0.clone())?;
@@ -1839,7 +1791,7 @@ async fn load_unguarded_runtime_record() -> TestResult<AutomationRuntimeRecord> 
     )
     .await?;
     let now = UtcTimestamp::now();
-    let record = database
+    let mut record = database
         .call("load_unguarded_runtime_record_for_ws_check", move |store| {
             store.automation_runtime_record_with_policy(
                 &session_id,
@@ -1848,6 +1800,12 @@ async fn load_unguarded_runtime_record() -> TestResult<AutomationRuntimeRecord> 
             )
         })
         .await?;
+    // A LIVE session can no longer start unguarded (one started earlier may
+    // still run so); the checker's unguarded branch is covered on the
+    // in-memory record.
+    record.view.risk.max_spread_bps = None;
+    record.view.risk.max_estimated_slippage_bps = None;
+    record.view.risk.max_orderbook_age_seconds = None;
     drop(service);
     drop(control);
     drop(database);
@@ -1895,16 +1853,17 @@ async fn assert_connected_feed_direct_non_blocking_checks(
         requested_notional: QuoteAmount::new(Decimal::from(100_000))?,
         asset_reserve: AssetQuantity::new(Decimal::from(1))?,
     };
+    let held = AssetQuantity::new(Decimal::ZERO)?;
     assert!(
         service
-            .check_live_orderbook_liquidity(unguarded_record, &bid_plan)
+            .check_live_orderbook_liquidity(unguarded_record, &bid_plan, held)
             .await
             .map_err(|err| format!("unguarded bid check failed: {err}"))?
             .is_none()
     );
     assert!(
         service
-            .check_live_orderbook_liquidity(guarded_record, &ask_plan)
+            .check_live_orderbook_liquidity(guarded_record, &ask_plan, held)
             .await
             .map_err(|err| format!("protective ask check failed: {err}"))?
             .is_none()
@@ -1924,7 +1883,7 @@ async fn assert_connected_feed_direct_non_blocking_checks(
     // When a cached book is present, protective Ask returns synchronous telemetry without REST.
     service.seed_orderbook_for_test(hand_computed_book(UtcTimestamp::now())?);
     let cached_telemetry = service
-        .check_live_orderbook_liquidity(guarded_record, &ask_plan)
+        .check_live_orderbook_liquidity(guarded_record, &ask_plan, held)
         .await
         .map_err(|err| format!("cached protective ask telemetry failed: {err}"))?;
     assert_eq!(
@@ -2075,7 +2034,6 @@ async fn verify_protective_ask_and_connected_feed_no_watch(
 #[tokio::test]
 async fn unguarded_bid_and_protective_ask_checks_do_not_register_ws_watch_or_call_rest()
 -> TestResult {
-    verify_unguarded_bid_and_idle_feed_no_watch().await?;
     let unguarded_record = load_unguarded_runtime_record().await?;
     verify_protective_ask_and_connected_feed_no_watch(&unguarded_record).await
 }

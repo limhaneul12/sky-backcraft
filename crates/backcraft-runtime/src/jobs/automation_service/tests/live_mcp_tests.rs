@@ -94,6 +94,8 @@ struct SyntheticOrder {
 
 struct SyntheticVenueState {
     quote_free: Decimal,
+    /// KRW the venue holds locked (a pending withdrawal, say).
+    quote_locked: Decimal,
     base_free: Decimal,
     base_average_price: Decimal,
     submit_count: usize,
@@ -102,6 +104,8 @@ struct SyntheticVenueState {
     private_not_ready_count: usize,
     hide_order_readbacks: bool,
     failing_account_reads: usize,
+    /// Account balance reads the venue answered or refused.
+    account_reads: usize,
     /// Every order readback fails this way while set.
     failing_order_readbacks: Option<OrderReadbackFailure>,
     order: Option<SyntheticOrder>,
@@ -117,6 +121,9 @@ struct SyntheticVenueState {
     /// Market state returned by `order_chance` (default `"active"`).
     market_state: &'static str,
     order_chance_calls: usize,
+    /// Every market-sell volume submitted; the venue loses each reply and
+    /// never books the sell.
+    sell_volumes: Vec<Decimal>,
 }
 
 #[derive(Clone, Copy)]
@@ -138,6 +145,7 @@ impl SyntheticVenueState {
     fn new() -> Self {
         Self {
             quote_free: Decimal::from(INITIAL_KRW),
+            quote_locked: Decimal::ZERO,
             base_free: Decimal::ZERO,
             base_average_price: Decimal::ZERO,
             submit_count: 0,
@@ -146,6 +154,7 @@ impl SyntheticVenueState {
             private_not_ready_count: 0,
             hide_order_readbacks: false,
             failing_account_reads: 0,
+            account_reads: 0,
             failing_order_readbacks: None,
             order: None,
             held_account_read: None,
@@ -154,6 +163,7 @@ impl SyntheticVenueState {
             fixed_fill_volume: None,
             market_state: "active",
             order_chance_calls: 0,
+            sell_volumes: Vec::new(),
         }
     }
 }
@@ -197,6 +207,7 @@ impl VenueAdapter for SyntheticLiveVenue {
                     .state
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state.account_reads += 1;
                 if state.failing_account_reads > 0 {
                     state.failing_account_reads -= 1;
                     return Err(VenueClientError::PrivateAccountNotReady);
@@ -260,6 +271,14 @@ impl VenueAdapter for SyntheticLiveVenue {
                 if state.private_not_ready {
                     state.private_not_ready_count += 1;
                     return Err(VenueClientError::PrivateAccountNotReady);
+                }
+                if let crate::contracts::AutomationOrderKind::MarketSell { volume } = &request.order
+                {
+                    state.submit_count += 1;
+                    state.sell_volumes.push(volume.get());
+                    return Err(VenueClientError::Network(
+                        "synthetic venue lost the market-sell reply".into(),
+                    ));
                 }
                 state.fixed_fill_volume
             };
@@ -372,7 +391,7 @@ fn synthetic_balances(state: &SyntheticVenueState) -> Vec<VenueAccountBalance> {
         VenueAccountBalance {
             currency: "KRW".into(),
             balance: state.quote_free,
-            locked: Decimal::ZERO,
+            locked: state.quote_locked,
             avg_buy_price: Decimal::ZERO,
             avg_buy_price_modified: false,
             unit_currency: "KRW".into(),
@@ -729,17 +748,45 @@ fn live_risk() -> TestResult<crate::contracts::AutomationRiskPolicy> {
         max_asset_exposure_krw: QuoteAmount::new(Decimal::from(100_000))?,
         max_daily_loss_krw: QuoteAmount::new(Decimal::from(100_000))?,
         activation_loss_limit_krw: Some(QuoteAmount::new(Decimal::from(LIVE_LOSS_LIMIT_KRW))?),
-        hard_stop_loss_bps: None,
+        // LIVE Start requires a stop and the entry book guard; this stop is
+        // wider than any price path these tests serve.
+        hard_stop_loss_bps: Some(5_000),
         reentry_cooldown_bars: None,
         max_open_orders: 1,
         max_orders_per_interval: 1,
         max_balance_age_seconds: 3_600,
         max_feed_age_seconds: 3_600,
-        max_spread_bps: None,
-        max_estimated_slippage_bps: None,
-        max_orderbook_age_seconds: None,
+        max_spread_bps: Some(30),
+        max_estimated_slippage_bps: Some(30),
+        max_orderbook_age_seconds: Some(5),
         block_warning_market_entries: false,
     })
+}
+
+/// A deep, tight `MARKET` book stamped now: a guarded LIVE entry needs one at
+/// most `max_orderbook_age_seconds` old, so seed it just before the entry.
+fn seed_fresh_book(service: &JobService) -> TestResult {
+    seed_book(service, UtcTimestamp::now(), "1000000")
+}
+
+fn seed_book(service: &JobService, at: UtcTimestamp, bid_size: &str) -> TestResult {
+    let size = |raw: &str| AssetQuantity::new(Decimal::from_str_exact(raw)?);
+    let unit = crate::contracts::OrderbookUnit {
+        ask_price: PriceKrw::new(Decimal::from(100_050))?,
+        bid_price: PriceKrw::new(Decimal::from(99_950))?,
+        ask_size: size("1000000")?,
+        bid_size: size(bid_size)?,
+    };
+    service.seed_orderbook_for_test(crate::contracts::OrderbookSnapshot::build_validated(
+        MarketId::parse_upbit(MARKET)?,
+        at,
+        at,
+        unit.ask_size,
+        unit.bid_size,
+        vec![unit],
+        crate::contracts::MarketDataOrigin::SyntheticTestOnly,
+    )?);
+    Ok(())
 }
 
 fn first_post_start_close(now: UtcTimestamp) -> (UtcTimestamp, UtcTimestamp) {
@@ -816,10 +863,22 @@ async fn start_live_session_request(
     risk: crate::contracts::AutomationRiskPolicy,
     request_id: &str,
 ) -> TestResult<(AutomationSessionId, AutomationSessionWrite)> {
+    let at = (started_at, account_identity);
+    start_live_session_on(database, policy, at, risk, request_id, MARKET).await
+}
+
+async fn start_live_session_on(
+    database: &DatabaseHandle,
+    policy: &FrozenPolicyRevision,
+    (started_at, account_identity): (UtcTimestamp, &str),
+    risk: crate::contracts::AutomationRiskPolicy,
+    request_id: &str,
+    market: &str,
+) -> TestResult<(AutomationSessionId, AutomationSessionWrite)> {
     let start = AutomationSessionWrite::Start {
         request_id: RequestId::new(request_id)?,
         policy_ref: policy.reference.clone(),
-        market: MarketId::parse_upbit(MARKET)?,
+        market: MarketId::parse_upbit(market)?,
         decision_interval: CandleInterval::M1,
         mode: AutomationSessionMode::Live,
         risk,
@@ -850,6 +909,7 @@ async fn start_live_session_request(
         .await?;
     assert_eq!(response.session.mode, AutomationSessionMode::Live);
     assert_eq!(response.session.state, AutomationSessionState::Running);
+    seed_active_allocation(database, response.session.session_id.clone()).await?;
     Ok((response.session.session_id, start))
 }
 
@@ -1194,6 +1254,7 @@ async fn assert_intent_rejected_event(
             session_id: session_id.clone(),
             after_sequence: None,
             limit: 100,
+            tail: false,
         })
         .await?;
     let items = events["items"]
@@ -1273,6 +1334,7 @@ async fn pending_intent_records_private_readiness_deferral_without_re_evaluation
                         session_id: id,
                         after_sequence: None,
                         limit: 100,
+                        tail: false,
                     },
                     UtcTimestamp::now(),
                 )?,
@@ -1383,6 +1445,7 @@ async fn private_account_not_ready_releases_claimed_live_order_without_venue_eff
     let (session_id, policy, _) =
         seed_live_session_with_baseline(&database, &service, close_time).await?;
     seed_causal_live_buy(&database, &policy, &session_id, close_time).await?;
+    seed_fresh_book(&service)?;
 
     service
         .process_due_automation_sessions(UtcTimestamp::now())
@@ -1420,6 +1483,69 @@ async fn private_account_not_ready_releases_claimed_live_order_without_venue_eff
     assert!(state.order.is_none());
     drop(state);
 
+    drop(service);
+    drop(send_control);
+    drop(control);
+    drop(database);
+    owner.shutdown()?;
+    Ok(())
+}
+
+/// A pause keeps the hard stop only: a strategy BUY left PENDING when the
+/// session was paused is rejected, never reserved or sent, so it cannot hold
+/// off the stop.
+#[tokio::test]
+async fn a_paused_session_never_places_a_strategy_order() -> TestResult {
+    let root = TestRoot::new()?;
+    let owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
+    let database = owner.handle();
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
+        backcraft_upbit::upbit::risk::RiskConfig::default(),
+    );
+    let control = start_live_control(database.clone(), Arc::new(risk_guard_control)).await?;
+    let (_, send_gate_control) = LiveOrderSendGate::new_disabled();
+    let send_control = LiveOrderControlService::new(
+        database.clone(),
+        LiveExecutionPolicy::OperatorEnabled,
+        Some(Arc::new(send_gate_control)),
+        ExchangeReadMode::Mock,
+    );
+    set_live_order_sending(&send_control, LiveOrderControlAction::Enable, "paused-buy").await?;
+    let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
+    let service = live_service(
+        database.clone(),
+        root.0.clone(),
+        Arc::clone(&venue_state),
+        risk_guard,
+    )?;
+    let close_time = first_post_start_close(UtcTimestamp::now()).1;
+    let (session_id, policy, _) =
+        seed_live_session_with_baseline(&database, &service, close_time).await?;
+    seed_causal_live_buy(&database, &policy, &session_id, close_time).await?;
+    seed_fresh_book(&service)?;
+    let current = read_session(&service, &session_id).await?;
+    service
+        .automation_session_write(AutomationSessionWrite::Pause {
+            request_id: RequestId::new("paused-buy-pause")?,
+            session_id: session_id.clone(),
+            expected_sequence: current.sequence,
+        })
+        .await?;
+
+    let _ = service
+        .process_due_automation_sessions(UtcTimestamp::now())
+        .await;
+
+    assert_eq!(venue_state_counts(&venue_state), (0, 0));
+    let ledger = read_ledger(&service, &session_id).await?;
+    assert_eq!(ledger["orders"].as_array().map(Vec::len), Some(0));
+    assert_intent_rejected_event(
+        &service,
+        &session_id,
+        &crate::contracts::AutomationIntentId::from_seed("synthetic-live-buy-intent"),
+        "SESSION_PAUSED_BEFORE_ADMISSION",
+    )
+    .await?;
     drop(service);
     drop(send_control);
     drop(control);
@@ -1881,6 +2007,7 @@ async fn private_bootstrap_exact_reads_pending_orders_and_marks_only_bounded_cov
     )
     .await?;
     seed_causal_live_buy(&database, &policy, &session_id, close_time).await?;
+    seed_fresh_book(&service)?;
     service
         .process_due_automation_sessions(UtcTimestamp::now())
         .await?;
@@ -2217,6 +2344,7 @@ async fn run_initial_live_journey(
     );
 
     seed_causal_live_buy(&database, &policy, &session_id, close_time).await?;
+    seed_fresh_book(&service)?;
     let stale_pause = service
         .automation_session_write(AutomationSessionWrite::Pause {
             request_id: RequestId::new("synthetic-live-stale-pause")?,
@@ -2311,6 +2439,7 @@ async fn run_initial_live_journey(
             session_id: session_id.clone(),
             after_sequence: None,
             limit: 100,
+            tail: false,
         })
         .await?;
     let items = events["items"]
@@ -2346,11 +2475,16 @@ fn synthetic_live_service_lifecycle_books_partial_fills_and_uses_activation_loss
         .enable_all()
         .build()?;
     let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
-    let outcome = runtime.block_on(run_initial_live_journey(
-        &owner,
-        root.0.clone(),
-        Arc::clone(&venue_state),
-    ));
+    let outcome = runtime.block_on(async {
+        let outcome = Box::pin(run_initial_live_journey(
+            &owner,
+            root.0.clone(),
+            Arc::clone(&venue_state),
+        ))
+        .await?;
+        drop_seeded_allocation(&owner.handle(), outcome.0.clone()).await?;
+        TestResult::Ok(outcome)
+    });
     drop(runtime);
     owner.shutdown()?;
     let (session_id, anchor, ledger) = outcome?;
@@ -2785,6 +2919,10 @@ async fn disable_then_enable_during_live_decision_account_read_rejects_old_decis
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one operator acknowledgement journey from the fenced read through replay and the next read"
+)]
 async fn acknowledged_external_deposit_reads_the_venue_and_leaves_sessions_paused() -> TestResult {
     let root = TestRoot::new()?;
     let owner = DatabaseOwner::open(root.0.clone())?;
@@ -2811,10 +2949,15 @@ async fn acknowledged_external_deposit_reads_the_venue_and_leaves_sessions_pause
 
     // A synthetic external deposit; no real venue is contacted. It is read
     // after the activation reference's second, so the read is comparable.
-    venue_state
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .quote_free += Decimal::from(250_000);
+    // Part of it is still locked at the venue, which the server never
+    // acknowledges by itself: the operator must.
+    {
+        let mut state = venue_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.quote_free += Decimal::from(249_000);
+        state.quote_locked = Decimal::from(1_000);
+    }
     past_the_recorded_second().await;
     assert!(matches!(
         service
@@ -2887,6 +3030,66 @@ async fn acknowledged_external_deposit_reads_the_venue_and_leaves_sessions_pause
     assert_eq!(
         read_session(&service, &session_id).await?.state,
         AutomationSessionState::Paused
+    );
+
+    drop(service);
+    drop(control);
+    drop(database);
+    owner.shutdown()?;
+    Ok(())
+}
+
+/// With every LIVE session on the account STOPPED, a deposit nobody can
+/// acknowledge must not fail the account read the private stream bootstrap
+/// takes: there is nothing to fence. The divergence stays in the projection.
+#[tokio::test]
+async fn a_divergent_read_with_only_stopped_sessions_succeeds_and_stays_visible() -> TestResult {
+    let root = TestRoot::new()?;
+    let owner = DatabaseOwner::open(root.0.clone())?;
+    let database = owner.handle();
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
+        backcraft_upbit::upbit::risk::RiskConfig::default(),
+    );
+    let risk_guard_control = std::sync::Arc::new(risk_guard_control);
+    let control =
+        start_live_control(database.clone(), std::sync::Arc::clone(&risk_guard_control)).await?;
+    let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
+    let service = live_service(
+        database.clone(),
+        root.0.clone(),
+        Arc::clone(&venue_state),
+        risk_guard,
+    )?;
+    let started_at = UtcTimestamp::now();
+    let policy = create_policy(&database, started_at).await?;
+    let (session_id, _) = start_live_session_fixture(&database, &policy, started_at).await?;
+    service
+        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+        .await?;
+    let stopped = service
+        .automation_session_write(AutomationSessionWrite::Stop {
+            request_id: RequestId::new("stopped-before-deposit")?,
+            session_id: session_id.clone(),
+            expected_sequence: read_session(&service, &session_id).await?.sequence,
+        })
+        .await?;
+    assert_eq!(stopped.session.state, AutomationSessionState::Stopped);
+
+    venue_state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .quote_free += Decimal::from(250_000);
+    past_the_recorded_second().await;
+    service
+        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+        .await?;
+    let view = read_session(&service, &session_id).await?;
+    assert_eq!(view.state, AutomationSessionState::Stopped);
+    assert_eq!(view.sequence, stopped.session.sequence);
+    let projection = serde_json::to_value(&view)?;
+    assert_eq!(
+        projection["account_risk"]["external_account_flow"]["unexplained"]["delta_krw"],
+        "250000"
     );
 
     drop(service);
@@ -3122,6 +3325,7 @@ async fn live_cancellation_is_refused_durably_without_a_venue_call() -> TestResu
     let (session_id, policy, close_time) =
         seed_live_session_with_baseline(&database, &service, close_time).await?;
     seed_causal_live_buy(&database, &policy, &session_id, close_time).await?;
+    seed_fresh_book(&service)?;
     // The submit reply is lost; the next pass reads the order back with its
     // venue uuid and a partial fill, so it is open at the venue.
     service
@@ -3208,6 +3412,7 @@ async fn live_order_in_flight() -> TestResult<LiveOrderInFlight> {
         .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
         .await?;
     seed_causal_live_buy(&database, &policy, &session_id, close_time).await?;
+    seed_fresh_book(&service)?;
     service
         .process_due_automation_sessions(UtcTimestamp::now())
         .await?;
@@ -3363,9 +3568,11 @@ async fn account_read_ahead_of_our_own_fill_readback_keeps_the_session_running()
 }
 
 /// A genuine external deposit while our own order is open is not taken for
-/// our fill: it fences once the order is reconciled and a read is comparable.
+/// our fill: no read is comparable while the order is open. Once the order is
+/// reconciled the next read acknowledges the pure KRW inflow by itself, once,
+/// and the session keeps RUNNING.
 #[tokio::test]
-async fn external_deposit_during_an_open_own_order_fences_after_the_order_is_reconciled()
+async fn external_deposit_during_an_open_own_order_is_acknowledged_once_the_order_is_reconciled()
 -> TestResult {
     let fixture = live_order_in_flight().await?;
     fixture
@@ -3389,14 +3596,39 @@ async fn external_deposit_during_an_open_own_order_fences_after_the_order_is_rec
     let ledger = read_ledger(&fixture.service, &fixture.session_id).await?;
     assert_eq!(ledger["orders"][0]["state"], "FILLED", "{fill:?}");
     past_the_recorded_second().await;
-    let read = fixture
+    fixture
         .service
         .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
-        .await;
-    assert!(is_flow_fence(&read), "{read:?}");
-    let fenced = fixture.session().await?;
-    assert_eq!(fenced.state, AutomationSessionState::NeedsReconciliation);
-    assert_eq!(fenced.recovery_reason.as_deref(), Some(FLOW_FENCE));
+        .await?;
+    let running = fixture.session().await?;
+    assert_eq!(
+        (running.state, running.recovery_reason.as_deref()),
+        (AutomationSessionState::Running, None)
+    );
+    let projection = serde_json::to_value(&running)?;
+    let flow = &projection["account_risk"]["external_account_flow"];
+    let amount = flow["last_auto_acknowledgement"]["amount_krw"]
+        .as_str()
+        .map(Decimal::from_str_exact)
+        .transpose()?;
+    assert_eq!(amount, Some(Decimal::from(250_000)), "{flow}");
+    let automatic: i64 = fixture
+        .service
+        .inner
+        .database
+        .call("test_count_auto_acknowledgements", |store| {
+            store
+                .connection
+                .query_row(
+                    "SELECT COUNT(*) FROM automation_account_flow_acknowledgements \
+                     WHERE request_id LIKE 'SYSTEM_AUTO_KRW_INFLOW-%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|e| crate::contracts::LabError::Internal(e.to_string()))
+        })
+        .await?;
+    assert_eq!(automatic, 1);
     fixture.finish()
 }
 
@@ -3649,6 +3881,7 @@ async fn a_bar_skipped_after_an_own_fill_in_the_same_second_is_redone_and_its_st
             .await?;
     }
     seed_causal_live_buy(&database, &policy, &session_id, entry_close).await?;
+    seed_fresh_book(&service)?;
     let entry_cursor = read_session(&service, &session_id)
         .await?
         .last_finalized_candle_at;
@@ -3912,15 +4145,15 @@ async fn a_new_session_after_a_hand_sale_and_release_recovers_through_an_acknowl
         max_asset_exposure_krw: QuoteAmount::new(Decimal::from(300_000))?,
         max_daily_loss_krw: QuoteAmount::new(Decimal::from(100_000))?,
         activation_loss_limit_krw: Some(QuoteAmount::new(Decimal::from(3_000))?),
-        hard_stop_loss_bps: None,
+        hard_stop_loss_bps: Some(5_000),
         reentry_cooldown_bars: None,
         max_open_orders: 1,
         max_orders_per_interval: 1,
         max_balance_age_seconds: 3_600,
         max_feed_age_seconds: 300,
-        max_spread_bps: None,
-        max_estimated_slippage_bps: None,
-        max_orderbook_age_seconds: None,
+        max_spread_bps: Some(30),
+        max_estimated_slippage_bps: Some(30),
+        max_orderbook_age_seconds: Some(5),
         block_warning_market_entries: false,
     };
 
@@ -3938,6 +4171,7 @@ async fn a_new_session_after_a_hand_sale_and_release_recovers_through_an_acknowl
         .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
         .await?;
     seed_causal_buy_at(&database, &policy, &first, minutes(2), 100_000_000).await?;
+    seed_fresh_book(&service)?;
     let mut passes = Vec::new();
     for _ in 0..4 {
         past_the_recorded_second().await;
@@ -4111,6 +4345,7 @@ async fn a_new_session_after_a_hand_sale_and_release_recovers_through_an_acknowl
     assert_eq!(resumed.session.state, AutomationSessionState::Running);
     serve(&[latest, minutes(1)]);
     past_the_recorded_second().await;
+    seed_fresh_book(&service)?;
     let decided = service
         .process_due_automation_sessions(UtcTimestamp::now())
         .await;
@@ -4136,10 +4371,292 @@ async fn a_new_session_after_a_hand_sale_and_release_recovers_through_an_acknowl
     Ok(())
 }
 
+/// Coins a STOPPED session still holds on its market block a new LIVE Start
+/// there: two sessions holding coins on one market cannot be reached. The
+/// Start is refused with the cause and the way out, and is accepted once the
+/// stopped session's position record is released.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one LIVE journey: a holder buys and stops, a Start is refused, the release lets it in"
+)]
+async fn a_live_start_waits_for_a_stopped_holders_release_on_its_market() -> TestResult {
+    let root = TestRoot::new()?;
+    let owner = DatabaseOwner::open(root.0.clone())?;
+    let database = owner.handle();
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
+        backcraft_upbit::upbit::risk::RiskConfig::default(),
+    );
+    let control = start_live_control(database.clone(), Arc::new(risk_guard_control)).await?;
+    let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
+    {
+        let mut state = venue_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.quote_free = Decimal::from(350_000);
+        state.fixed_fill_volume = Some(Decimal::new(2, 3));
+    }
+    let service = live_service(
+        database.clone(),
+        root.0.clone(),
+        Arc::clone(&venue_state),
+        risk_guard,
+    )?;
+    let close = first_post_start_close(UtcTimestamp(
+        UtcTimestamp::now().0 - chrono::Duration::seconds(5),
+    ))
+    .1;
+    let write = crate::contracts::PolicyWrite::Create {
+        request_id: RequestId::new("stopped-holder-policy")?,
+        definition: live_policy_definition_at(0.6),
+    };
+    let created_at = UtcTimestamp(close.0 - chrono::Duration::minutes(5));
+    let policy = database
+        .call("test_create_stopped_holder_policy", move |store| {
+            store.write_policy(&write, created_at)
+        })
+        .await?
+        .snapshot;
+    let mut risk = live_risk()?;
+    risk.max_order_notional_krw = QuoteAmount::new(Decimal::from(300_000))?;
+    risk.max_asset_exposure_krw = QuoteAmount::new(Decimal::from(300_000))?;
+    let started_at = UtcTimestamp(close.0 - chrono::Duration::seconds(30));
+
+    // The holder buys 0.002 BTC and is stopped holding it.
+    let (holder, _) = start_live_session_request(
+        &database,
+        &policy,
+        started_at,
+        LIVE_ACCOUNT_ID,
+        risk.clone(),
+        "stopped-holder-start",
+    )
+    .await?;
+    service
+        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+        .await?;
+    seed_causal_buy_at(&database, &policy, &holder, close, 100_000_000).await?;
+    let mut passes = Vec::new();
+    for _ in 0..4 {
+        past_the_recorded_second().await;
+        seed_fresh_book(&service)?;
+        passes.push(
+            service
+                .process_due_automation_sessions(UtcTimestamp::now())
+                .await,
+        );
+    }
+    let ledger = read_ledger(&service, &holder).await?;
+    assert_eq!(
+        ledger["orders"][0]["state"], "FILLED",
+        "{ledger} {passes:?}"
+    );
+    let stopped = service
+        .automation_session_write(AutomationSessionWrite::Stop {
+            request_id: RequestId::new("stopped-holder-stop")?,
+            session_id: holder.clone(),
+            expected_sequence: read_session(&service, &holder).await?.sequence,
+        })
+        .await?;
+    assert_eq!(stopped.session.state, AutomationSessionState::Stopped);
+
+    // A new LIVE session on the same market is refused with the cause.
+    let refused = start_live_session_request(
+        &database,
+        &policy,
+        started_at,
+        LIVE_ACCOUNT_ID,
+        risk.clone(),
+        "stopped-holder-refused-start",
+    )
+    .await;
+    let message = refused
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(
+        message.contains(&format!(
+            "LIVE_MARKET_HELD_BY_STOPPED_SESSION: session {holder} still holds 0.002 BTC on KRW-BTC"
+        )),
+        "{message}"
+    );
+
+    // Released, the stopped session holds no record and the Start is accepted.
+    let released = service
+        .release_session_position(
+            crate::contracts::AutomationPositionReleaseRequest {
+                request_id: RequestId::new("stopped-holder-release")?,
+                session_id: holder.clone(),
+                expected_quantity: AssetQuantity::new(Decimal::new(2, 3))?,
+                reason: "kept on the exchange by hand".into(),
+            },
+            crate::control_services::OperatorApprovalIssuer::claim()?.approve(),
+        )
+        .await?;
+    assert_eq!(released.quantity.get(), Decimal::new(2, 3));
+    let (accepted, _) = start_live_session_request(
+        &database,
+        &policy,
+        started_at,
+        LIVE_ACCOUNT_ID,
+        risk,
+        "stopped-holder-accepted-start",
+    )
+    .await?;
+    assert_eq!(
+        read_session(&service, &accepted).await?.state,
+        AutomationSessionState::Running
+    );
+
+    drop(service);
+    drop(control);
+    drop(database);
+    owner.shutdown()?;
+    Ok(())
+}
+
+/// A deposit does not change an allocated strategy's size. The deposit is
+/// acknowledged automatically and the session keeps RUNNING, but its entry is
+/// sized on its 100,000 KRW allocation, not on the inflated account, and the
+/// position it then holds still weighs its target after a further deposit, so
+/// the deposit neither buys more nor trims it.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one LIVE journey: an allocated entry after a deposit, then the held weight after another"
+)]
+async fn a_deposit_does_not_change_an_allocated_sessions_size() -> TestResult {
+    let root = TestRoot::new()?;
+    let owner = DatabaseOwner::open(root.0.clone())?;
+    let database = owner.handle();
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
+        backcraft_upbit::upbit::risk::RiskConfig::default(),
+    );
+    let control = start_live_control(database.clone(), Arc::new(risk_guard_control)).await?;
+    let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
+    venue_state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .quote_free = Decimal::from(350_000);
+    let service = live_service(
+        database.clone(),
+        root.0.clone(),
+        Arc::clone(&venue_state),
+        risk_guard,
+    )?;
+    let close = first_post_start_close(UtcTimestamp(
+        UtcTimestamp::now().0 - chrono::Duration::seconds(5),
+    ))
+    .1;
+    let write = crate::contracts::PolicyWrite::Create {
+        request_id: RequestId::new("allocated-size-policy")?,
+        definition: live_policy_definition_at(0.6),
+    };
+    let created_at = UtcTimestamp(close.0 - chrono::Duration::minutes(5));
+    let policy = database
+        .call("test_create_allocated_size_policy", move |store| {
+            store.write_policy(&write, created_at)
+        })
+        .await?
+        .snapshot;
+    let mut risk = live_risk()?;
+    risk.max_order_notional_krw = QuoteAmount::new(Decimal::from(300_000))?;
+    risk.max_asset_exposure_krw = QuoteAmount::new(Decimal::from(300_000))?;
+    let (session_id, _) = start_live_session_request(
+        &database,
+        &policy,
+        UtcTimestamp(close.0 - chrono::Duration::seconds(30)),
+        LIVE_ACCOUNT_ID,
+        risk,
+        "allocated-size-start",
+    )
+    .await?;
+    let session = session_id.clone();
+    database
+        .call("test_allocate_100000", move |store| {
+            store
+                .connection
+                .execute(
+                    "UPDATE automation_strategy_capital_allocations \
+                     SET allocated_amount_krw='100000' WHERE session_id=?1",
+                    [session.as_str()],
+                )
+                .map_err(|e| crate::contracts::LabError::Internal(e.to_string()))
+        })
+        .await?;
+    service
+        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+        .await?;
+    let deposit = |amount: i64| {
+        venue_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .quote_free += Decimal::from(amount);
+    };
+
+    deposit(10_000_000);
+    past_the_recorded_second().await;
+    service
+        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+        .await?;
+    assert_eq!(
+        read_session(&service, &session_id).await?.state,
+        AutomationSessionState::Running
+    );
+    // Weight 0.6 of the 100,000 allocation, not of 10,350,000.
+    seed_causal_buy_at(&database, &policy, &session_id, close, 100_000_000).await?;
+    let mut passes = Vec::new();
+    for _ in 0..4 {
+        past_the_recorded_second().await;
+        seed_fresh_book(&service)?;
+        passes.push(
+            service
+                .process_due_automation_sessions(UtcTimestamp::now())
+                .await,
+        );
+    }
+    let ledger = read_ledger(&service, &session_id).await?;
+    assert_eq!(
+        ledger["orders"][0]["state"], "FILLED",
+        "{ledger} {passes:?}"
+    );
+    assert_eq!(
+        ledger["orders"][0]["requested_notional_krw"], "60000",
+        "{ledger}"
+    );
+
+    deposit(5_000_000);
+    past_the_recorded_second().await;
+    service
+        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+        .await?;
+    let mark = PriceKrw::new(Decimal::from(100_000_000))?;
+    let position = service
+        .read_account_position(&session_id, mark, UtcTimestamp::now())
+        .await?;
+    let target = Weight::new(Decimal::new(6, 1))?;
+    assert_eq!(position.actual_weight, target);
+    assert_eq!(
+        super::super::decision::action_for_target(target, position.actual_weight),
+        "HOLD"
+    );
+    assert!(super::super::admission::plan_order(target, &position, mark)?.is_none());
+
+    drop(service);
+    drop(control);
+    drop(database);
+    owner.shutdown()?;
+    Ok(())
+}
+
 /// The first real fill (2026-12-10) left its session fenced for an order readback.
 /// The recovery needs a fresh mark, and the fenced session neither reached the bar
 /// batch nor advanced its cursor, so it stayed fenced with the position held.
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one journey from a guarded entry through the readback fence to its clearing"
+)]
 async fn an_order_readback_fence_saves_new_bars_and_clears_once_the_order_is_read() -> TestResult {
     use axum::http::StatusCode;
 
@@ -4211,6 +4728,7 @@ async fn an_order_readback_fence_saves_new_bars_and_clears_once_the_order_is_rea
         .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
         .await?;
     seed_causal_live_buy(&database, &policy, &session_id, close_time).await?;
+    seed_fresh_book(&service)?;
     service
         .process_due_automation_sessions(UtcTimestamp::now())
         .await?;
@@ -4408,6 +4926,7 @@ impl ProtectionLiveFixture {
             .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
             .await?;
         seed_causal_live_buy(&database, &policy, &session_id, close_time).await?;
+        seed_fresh_book(&service)?;
         Ok(Self {
             root,
             owner,
@@ -4671,4 +5190,795 @@ async fn live_protection_dashboard_reports_outage_control_and_window_gates_end_t
             .contains(&Blocker::ReconciliationRequired)
     );
     fx.finish()
+}
+
+/// A LIVE session that holds its filled entry and is fenced for a KRW
+/// withdrawal it cannot explain, or paused (see [`HoldShape`]). The served
+/// candles are swapped between passes: the entry bar first, then later bars
+/// one at a time.
+struct FencedHoldFixture {
+    root: TestRoot,
+    owner: DatabaseOwner,
+    database: DatabaseHandle,
+    control: TradingControlService,
+    live_control: LiveOrderControlService,
+    venue_state: Arc<Mutex<SyntheticVenueState>>,
+    service: JobService,
+    session_id: AutomationSessionId,
+    candles: Arc<Mutex<String>>,
+    policy: FrozenPolicyRevision,
+    entry_close: UtcTimestamp,
+    bought_volume: Decimal,
+    stop_http: tokio::sync::oneshot::Sender<()>,
+    http_server: tokio::task::JoinHandle<std::io::Result<()>>,
+}
+
+/// The protective-scope shape a [`FencedHoldFixture`] holds its entry in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HoldShape {
+    /// `NEEDS_RECONCILIATION` for the account flow.
+    Fenced,
+    /// An explicit Pause: PAUSED with no recovery reason.
+    Paused,
+    /// Fenced, then an explicit Pause: PAUSED with the flow reason.
+    PausedUnderFence,
+}
+
+impl FencedHoldFixture {
+    async fn start() -> TestResult<Self> {
+        Self::start_with(HoldShape::Fenced).await
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one LIVE setup from send gate and candle server through a filled entry to the flow fence"
+    )]
+    async fn start_with(shape: HoldShape) -> TestResult<Self> {
+        use axum::http::StatusCode;
+
+        let root = TestRoot::new()?;
+        let owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
+        let database = owner.handle();
+        let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
+            backcraft_upbit::upbit::risk::RiskConfig::default(),
+        );
+        let control = start_live_control(database.clone(), Arc::new(risk_guard_control)).await?;
+        let (gate, gate_control) = LiveOrderSendGate::new_disabled();
+        let live_control = LiveOrderControlService::new(
+            database.clone(),
+            LiveExecutionPolicy::OperatorEnabled,
+            Some(Arc::new(gate_control)),
+            ExchangeReadMode::Mock,
+        );
+        assert!(
+            set_live_order_sending(
+                &live_control,
+                LiveOrderControlAction::Enable,
+                "fenced-enable"
+            )
+            .await?
+            .live_trading_enabled
+        );
+        // Keep the journey on one UTC day and inside its first fresh bars.
+        let into_day = UtcTimestamp::now().0.timestamp().rem_euclid(86_400);
+        if into_day < 240 {
+            tokio::time::sleep(std::time::Duration::from_secs(
+                u64::try_from(240 - into_day).unwrap_or(240),
+            ))
+            .await;
+        }
+        // Three closed bars: the entry, the fenced stop bar and one after it.
+        let last_close = first_post_start_close(UtcTimestamp(
+            UtcTimestamp::now().0 - chrono::Duration::seconds(5),
+        ))
+        .1;
+        let entry_close = UtcTimestamp(last_close.0 - chrono::Duration::minutes(2));
+        let started_at = UtcTimestamp(entry_close.0 - chrono::Duration::seconds(30));
+        let candles = Arc::new(Mutex::new(
+            serde_json::json!([candle_json(entry_close, 10_000)]).to_string(),
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let served = Arc::clone(&candles);
+        let app = axum::Router::new().fallback(move || {
+            let body = served
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            async move {
+                (
+                    StatusCode::OK,
+                    [("Remaining-Req", "group=candle; min=1800; sec=59")],
+                    body,
+                )
+            }
+        });
+        let (stop_http, stopped_http) = tokio::sync::oneshot::channel();
+        let http_server = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = stopped_http.await;
+                })
+                .await
+        });
+        let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
+        venue_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .venue_order_at = Some(UtcTimestamp(entry_close.0 + chrono::Duration::seconds(30)));
+        let adapter: Arc<dyn VenueAdapter> = Arc::new(SyntheticLiveVenue::new(venue_state.clone()));
+        let mut service = live_service_with_client_adapter_and_gate(
+            database.clone(),
+            root.0.clone(),
+            backcraft_market::market_data::UpbitClient::synthetic_local(&format!(
+                "http://{address}"
+            ))?,
+            adapter,
+            risk_guard,
+            gate.clone(),
+        );
+        Arc::get_mut(&mut service.inner)
+            .expect("unique test service")
+            .automation_live_venue = UpbitPrivateClient::loopback_fixture_with_send_gate(
+            "http://127.0.0.1:1",
+            LiveExecutionPolicy::OperatorEnabled,
+            gate,
+        )?;
+        let policy = create_policy(&database, started_at).await?;
+        let mut risk = live_risk()?;
+        risk.hard_stop_loss_bps = Some(300);
+        risk.max_orders_per_interval = 4;
+        let (session_id, _) = start_live_session_fixture_with_risk(
+            &database,
+            &policy,
+            started_at,
+            LIVE_ACCOUNT_ID,
+            risk,
+        )
+        .await?;
+        {
+            let _baseline_read =
+                crate::jobs::automation_service::pinned_read_and_reconcile_clock::pin(
+                    UtcTimestamp(entry_close.0 + chrono::Duration::seconds(10)),
+                );
+            service
+                .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+                .await?;
+        }
+        seed_causal_live_buy(&database, &policy, &session_id, entry_close).await?;
+        seed_fresh_book(&service)?;
+        // Send the entry and book both of its trades.
+        for _ in 0..4 {
+            past_the_recorded_second().await;
+            let _ = service
+                .process_due_automation_sessions(UtcTimestamp::now())
+                .await;
+        }
+        let ledger = read_ledger(&service, &session_id).await?;
+        assert_eq!(ledger["orders"][0]["state"], "FILLED", "{ledger}");
+        let bought_volume = venue_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .base_free;
+        assert!(bought_volume > Decimal::ZERO);
+
+        if shape != HoldShape::Paused {
+            // An unexplained KRW withdrawal fences the session; its coins match.
+            past_the_recorded_second().await;
+            venue_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .quote_free -= Decimal::from(100_000);
+            let fenced = service
+                .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+                .await;
+            assert!(is_flow_fence(&fenced), "{fenced:?}");
+        }
+        if shape != HoldShape::Fenced {
+            let current = read_session(&service, &session_id).await?;
+            service
+                .automation_session_write(AutomationSessionWrite::Pause {
+                    request_id: RequestId::new("fenced-owner-pause")?,
+                    session_id: session_id.clone(),
+                    expected_sequence: current.sequence,
+                })
+                .await?;
+        }
+        let fx = Self {
+            root,
+            owner,
+            database,
+            control,
+            live_control,
+            venue_state,
+            service,
+            session_id,
+            candles,
+            policy,
+            entry_close,
+            bought_volume,
+            stop_http,
+            http_server,
+        };
+        fx.assert_shape(shape).await?;
+        Ok(fx)
+    }
+
+    /// Serve the entry bar and then `later_lows.len()` bars after it, newest
+    /// first, and run one pass.
+    async fn pass_with_bars(
+        &self,
+        later_lows: &[i64],
+    ) -> TestResult<Result<(), crate::contracts::LabError>> {
+        self.serve_bars(later_lows).await;
+        Ok(self
+            .service
+            .process_due_automation_sessions(UtcTimestamp::now())
+            .await)
+    }
+
+    /// As [`Self::pass_with_bars`], for the held session alone.
+    async fn pass_holder_only(
+        &self,
+        later_lows: &[i64],
+    ) -> TestResult<Result<(), crate::contracts::LabError>> {
+        self.serve_bars(later_lows).await;
+        let mut record = self
+            .service
+            .load_runtime_record(&self.session_id, UtcTimestamp::now())
+            .await?;
+        Ok(self.service.process_automation_record(&mut record).await)
+    }
+
+    async fn serve_bars(&self, later_lows: &[i64]) {
+        let mut bars = vec![candle_json(self.entry_close, 10_000)];
+        for (offset, low) in (1..).zip(later_lows) {
+            bars.push(candle_json(
+                UtcTimestamp(self.entry_close.0 + chrono::Duration::minutes(offset)),
+                *low,
+            ));
+        }
+        bars.reverse();
+        *self
+            .candles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            serde_json::Value::Array(bars).to_string();
+        past_the_recorded_second().await;
+    }
+
+    fn sell_volumes(&self) -> Vec<Decimal> {
+        self.venue_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sell_volumes
+            .clone()
+    }
+
+    fn submit_count(&self) -> usize {
+        self.venue_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .submit_count
+    }
+
+    async fn last_intent(&self) -> TestResult<(String, String, serde_json::Value)> {
+        let session = self.session_id.clone();
+        let intents = self
+            .database
+            .call("test_read_fenced_intents", move |store| {
+                store.automation_test_intent_outcomes(&session)
+            })
+            .await?;
+        let (action, state, evaluation, _) = intents.last().cloned().ok_or("an intent")?;
+        Ok((action, state, evaluation))
+    }
+
+    async fn assert_still_fenced(&self) -> TestResult {
+        self.assert_shape(HoldShape::Fenced).await
+    }
+
+    /// Neither the fence nor the pause is cleared or advanced by the stop.
+    async fn assert_shape(&self, shape: HoldShape) -> TestResult {
+        let session = read_session(&self.service, &self.session_id).await?;
+        let expected = match shape {
+            HoldShape::Fenced => (
+                AutomationSessionState::NeedsReconciliation,
+                Some(FLOW_FENCE),
+            ),
+            HoldShape::Paused => (AutomationSessionState::Paused, None),
+            HoldShape::PausedUnderFence => (AutomationSessionState::Paused, Some(FLOW_FENCE)),
+        };
+        assert_eq!(
+            (session.state, session.recovery_reason.as_deref()),
+            expected
+        );
+        Ok(())
+    }
+
+    async fn finish(self) -> TestResult {
+        let _ = self.stop_http.send(());
+        self.http_server.await??;
+        drop(self.service);
+        drop(self.live_control);
+        drop(self.control);
+        drop(self.database);
+        self.owner.shutdown()?;
+        drop(self.root);
+        Ok(())
+    }
+}
+
+/// Owner decision 2026-12-16: the account-flow fence stays up, and the hard
+/// stop keeps running under it. A breach sells the session's own coins and
+/// nothing else; the fence is neither cleared nor advanced.
+#[tokio::test]
+async fn a_breached_stop_under_the_account_flow_fence_sells_the_sessions_own_coins() -> TestResult {
+    let fx = FencedHoldFixture::start().await?;
+    let submits = fx.submit_count();
+    let outcome = fx.pass_with_bars(&[9_000]).await?;
+    assert_eq!(fx.sell_volumes(), vec![fx.bought_volume], "{outcome:?}");
+    assert_eq!(fx.submit_count(), submits + 1, "only the protective sell");
+    let (action, _, evaluation) = fx.last_intent().await?;
+    assert_eq!(action, "SELL");
+    assert!(
+        evaluation["protective_exit_under_fence"].is_object(),
+        "{evaluation}"
+    );
+    assert!(
+        evaluation["hard_stop_loss_breached"].is_object(),
+        "{evaluation}"
+    );
+    fx.assert_still_fenced().await?;
+    fx.finish().await
+}
+
+/// The emergency latch holds under the fence: a breach sends nothing.
+#[tokio::test]
+async fn a_breached_stop_under_the_fence_sends_nothing_while_the_emergency_latch_holds()
+-> TestResult {
+    let fx = FencedHoldFixture::start().await?;
+    let current = fx
+        .control
+        .execute(TradingControlRequest {
+            action: TradingControlAction::Status,
+            request_id: None,
+            expected_sequence: None,
+            approval_token: None,
+        })
+        .await?;
+    let latched = fx
+        .control
+        .execute(TradingControlRequest {
+            action: TradingControlAction::EmergencyStop,
+            request_id: Some("fenced-emergency".into()),
+            expected_sequence: Some(current.sequence),
+            approval_token: None,
+        })
+        .await?;
+    assert!(latched.emergency_latched);
+    let submits = fx.submit_count();
+    let outcome = fx.pass_with_bars(&[9_000]).await?;
+    assert_eq!(fx.submit_count(), submits, "{outcome:?}");
+    let (action, _, evaluation) = fx.last_intent().await?;
+    assert_eq!(action, "HOLD", "{evaluation}");
+    assert_eq!(
+        evaluation["protective_stop_under_fence"]["reason"],
+        "EMERGENCY_LATCH_OR_LIVE_GRANT_INACTIVE",
+        "{evaluation}"
+    );
+    fx.assert_still_fenced().await?;
+    fx.finish().await
+}
+
+/// Without a breach the fenced bar stays a HOLD: no sell and no buy.
+#[tokio::test]
+async fn an_unbreached_stop_under_the_fence_holds_and_sends_nothing() -> TestResult {
+    let fx = FencedHoldFixture::start().await?;
+    let submits = fx.submit_count();
+    let outcome = fx.pass_with_bars(&[9_800]).await?;
+    assert_eq!(fx.submit_count(), submits, "{outcome:?}");
+    let (action, _, evaluation) = fx.last_intent().await?;
+    assert_eq!(action, "HOLD", "{evaluation}");
+    assert_eq!(
+        evaluation["protective_stop_under_fence"]["breached"], false,
+        "{evaluation}"
+    );
+    fx.assert_still_fenced().await?;
+    fx.finish().await
+}
+
+/// While an own order on the market is unresolved (here the protective sell
+/// whose reply was lost), a further breach sends nothing more.
+#[tokio::test]
+async fn an_unresolved_order_under_the_fence_blocks_another_protective_sell() -> TestResult {
+    let fx = FencedHoldFixture::start().await?;
+    let first = fx.pass_with_bars(&[9_000]).await?;
+    assert_eq!(fx.sell_volumes().len(), 1, "{first:?}");
+    let submits = fx.submit_count();
+    let second = fx.pass_with_bars(&[9_000, 8_500]).await?;
+    assert_eq!(fx.submit_count(), submits, "{second:?}");
+    assert_eq!(fx.sell_volumes().len(), 1);
+    fx.assert_still_fenced().await?;
+    fx.finish().await
+}
+
+/// The fence admits a sell only while the venue's coin total matches what
+/// the fills booked: when the coins themselves moved, which coins are the
+/// session's own is unknown, so the breached stop sells nothing.
+#[tokio::test]
+async fn a_breached_stop_under_the_fence_sells_nothing_once_the_coins_themselves_diverge()
+-> TestResult {
+    let fx = FencedHoldFixture::start().await?;
+    fx.venue_state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .base_free -= fx.bought_volume / Decimal::from(2);
+    let submits = fx.submit_count();
+    let outcome = fx.pass_with_bars(&[9_000]).await?;
+    assert_eq!(fx.submit_count(), submits, "{outcome:?}");
+    let (action, state, evaluation) = fx.last_intent().await?;
+    assert_eq!(
+        (action.as_str(), state.as_str()),
+        ("SELL", "REJECTED"),
+        "{evaluation}"
+    );
+    fx.assert_still_fenced().await?;
+    fx.finish().await
+}
+
+/// Under the fence no periodic read is taken, so a recorded read short of
+/// the session's own bought coins (a venue lagging its own buy fill) would
+/// hold the stop until the operator acts. The stop takes one fresh read:
+/// while the venue is still short the bar holds and sends nothing; once the
+/// venue shows the coins the breach sells exactly the session's quantity.
+#[tokio::test]
+async fn a_fenced_stop_takes_one_fresh_read_past_a_read_short_of_its_own_coins() -> TestResult {
+    let fx = FencedHoldFixture::start().await?;
+    let set_base = |base: Decimal| {
+        fx.venue_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .base_free = base;
+    };
+    set_base(Decimal::ZERO);
+    past_the_recorded_second().await;
+    let short = fx
+        .service
+        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+        .await;
+    assert!(short.is_err(), "{short:?}");
+    fx.assert_still_fenced().await?;
+    let submits = fx.submit_count();
+    let persisting = fx.pass_with_bars(&[9_000]).await?;
+    assert_eq!(fx.submit_count(), submits, "{persisting:?}");
+    let (action, _, evaluation) = fx.last_intent().await?;
+    assert_eq!(action, "HOLD", "{evaluation}");
+    assert!(
+        evaluation["protective_stop_under_fence"]["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("below the ledger")),
+        "{evaluation}"
+    );
+
+    set_base(fx.bought_volume);
+    let outcome = fx.pass_with_bars(&[9_000, 9_000]).await?;
+    assert_eq!(fx.sell_volumes(), vec![fx.bought_volume], "{outcome:?}");
+    assert_eq!(fx.submit_count(), submits + 1, "only the protective sell");
+    fx.assert_still_fenced().await?;
+    fx.finish().await
+}
+
+/// Owner decision 2026-12-16: an explicit Pause keeps the hard stop (the AI
+/// pauses around macro events and no one may be at the app). A breach sells
+/// the session's own coins and the pause stays. The stop never consults the
+/// book: a stale, thin one is only logged.
+#[tokio::test]
+async fn a_paused_session_keeps_its_hard_stop() -> TestResult {
+    let fx = FencedHoldFixture::start_with(HoldShape::Paused).await?;
+    seed_book(
+        &fx.service,
+        UtcTimestamp(UtcTimestamp::now().0 - chrono::Duration::minutes(10)),
+        "0.00000001",
+    )?;
+    let submits = fx.submit_count();
+    let outcome = fx.pass_with_bars(&[9_000]).await?;
+    assert_eq!(fx.sell_volumes(), vec![fx.bought_volume], "{outcome:?}");
+    assert_eq!(fx.submit_count(), submits + 1, "only the protective sell");
+    let (action, state, evaluation) = fx.last_intent().await?;
+    assert_eq!(action, "SELL", "{evaluation}");
+    assert_ne!(state, "REJECTED", "{evaluation}");
+    assert_eq!(
+        evaluation["protective_exit_under_fence"]["fence_reason"], "SESSION_PAUSED",
+        "{evaluation}"
+    );
+    fx.assert_shape(HoldShape::Paused).await?;
+    fx.finish().await
+}
+
+/// An explicit Pause under the account-flow fence keeps the stop as well.
+#[tokio::test]
+async fn a_session_paused_under_the_fence_keeps_its_hard_stop() -> TestResult {
+    let fx = FencedHoldFixture::start_with(HoldShape::PausedUnderFence).await?;
+    let submits = fx.submit_count();
+    let outcome = fx.pass_with_bars(&[9_000]).await?;
+    assert_eq!(fx.sell_volumes(), vec![fx.bought_volume], "{outcome:?}");
+    assert_eq!(fx.submit_count(), submits + 1, "only the protective sell");
+    fx.assert_shape(HoldShape::PausedUnderFence).await?;
+    fx.finish().await
+}
+
+/// The protective scope is storage's exactly: a pause or the flow fence of a
+/// LIVE session. An own order whose venue state is unknown (order readback,
+/// restart readback), STOPPED, FAULTED and MOCK keep no stop.
+#[tokio::test]
+async fn only_a_live_pause_or_the_flow_fence_is_in_the_protective_scope() -> TestResult {
+    use AutomationSessionState::{Faulted, NeedsReconciliation, Paused, Running, Stopped};
+    let fx = FencedHoldFixture::start_with(HoldShape::Paused).await?;
+    let view = read_session(&fx.service, &fx.session_id).await?;
+    let restart = "PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK";
+    for (state, reason, mode, expected) in [
+        (Paused, None, AutomationSessionMode::Live, true),
+        (Paused, Some(FLOW_FENCE), AutomationSessionMode::Live, true),
+        (
+            NeedsReconciliation,
+            Some(FLOW_FENCE),
+            AutomationSessionMode::Live,
+            true,
+        ),
+        (
+            Paused,
+            Some("ORDER_READBACK_REQUIRED"),
+            AutomationSessionMode::Live,
+            false,
+        ),
+        (Paused, Some(restart), AutomationSessionMode::Live, false),
+        (
+            NeedsReconciliation,
+            Some("ORDER_READBACK_REQUIRED"),
+            AutomationSessionMode::Live,
+            false,
+        ),
+        (Stopped, None, AutomationSessionMode::Live, false),
+        (Faulted, None, AutomationSessionMode::Live, false),
+        (Running, None, AutomationSessionMode::Live, false),
+        (Paused, None, AutomationSessionMode::Mock, false),
+    ] {
+        let mut shape = view.clone();
+        shape.state = state;
+        shape.recovery_reason = reason.map(str::to_owned);
+        shape.mode = mode;
+        assert_eq!(
+            super::super::in_protective_scope(&shape),
+            expected,
+            "{state:?} {reason:?} {mode:?}"
+        );
+    }
+    fx.finish().await
+}
+
+/// Strategies keep running through a deposit: the account read a paused
+/// holder's stop takes is the ordinary one, so a pure KRW inflow is
+/// acknowledged under its usual preconditions instead of fencing a sibling
+/// RUNNING session on the account, and the breached stop is still sent.
+#[tokio::test]
+async fn a_deposit_seen_by_a_paused_holders_stop_leaves_a_running_sibling_running() -> TestResult {
+    let fx = FencedHoldFixture::start_with(HoldShape::Paused).await?;
+    // One active session per account market: the sibling trades KRW-ETH.
+    let (sibling, _) = start_live_session_on(
+        &fx.database,
+        &fx.policy,
+        (UtcTimestamp::now(), LIVE_ACCOUNT_ID),
+        read_session(&fx.service, &fx.session_id).await?.risk,
+        "fenced-sibling-start",
+        "KRW-ETH",
+    )
+    .await?;
+    fx.venue_state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .quote_free += Decimal::from(50_000);
+    let outcome = fx.pass_holder_only(&[9_000]).await?;
+    assert_eq!(fx.sell_volumes(), vec![fx.bought_volume], "{outcome:?}");
+    let sibling_view = read_session(&fx.service, &sibling).await?;
+    assert_eq!(
+        (sibling_view.state, sibling_view.recovery_reason.as_deref()),
+        (AutomationSessionState::Running, None),
+        "{outcome:?}"
+    );
+    fx.assert_shape(HoldShape::Paused).await?;
+    let acknowledgements: i64 = fx
+        .database
+        .call("test_count_acknowledgements", |store| {
+            store
+                .connection
+                .query_row(
+                    "SELECT COUNT(*) FROM automation_account_flow_acknowledgements",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|e| crate::contracts::LabError::Internal(e.to_string()))
+        })
+        .await?;
+    assert_eq!(acknowledgements, 1);
+    fx.finish().await
+}
+
+/// A dip seen while the stop could not act (sending OFF) does not fire
+/// later: once sending is back and the price has recovered, nothing sells.
+#[tokio::test]
+async fn a_dip_while_the_fenced_stop_could_not_act_does_not_sell_after_recovery() -> TestResult {
+    let fx = FencedHoldFixture::start().await?;
+    set_live_order_sending(
+        &fx.live_control,
+        LiveOrderControlAction::Disable,
+        "fenced-off",
+    )
+    .await?;
+    let refused = fx.pass_with_bars(&[9_000]).await?;
+    let (_, _, evaluation) = fx.last_intent().await?;
+    assert_eq!(
+        evaluation["protective_stop_under_fence"]["evaluated"], false,
+        "{refused:?} {evaluation}"
+    );
+    set_live_order_sending(
+        &fx.live_control,
+        LiveOrderControlAction::Enable,
+        "fenced-on",
+    )
+    .await?;
+    let submits = fx.submit_count();
+    let recovered = fx.pass_with_bars(&[9_000, 10_000]).await?;
+    assert_eq!(fx.submit_count(), submits, "{recovered:?}");
+    let (action, _, evaluation) = fx.last_intent().await?;
+    assert_eq!(action, "HOLD", "{evaluation}");
+    assert_eq!(
+        evaluation["protective_stop_under_fence"]["breached"], false,
+        "{evaluation}"
+    );
+    fx.assert_still_fenced().await?;
+    fx.finish().await
+}
+
+/// A protective intent left PENDING when the fence clears to PAUSED is not
+/// released as stranded (storage releases only out of the protective scope,
+/// and a pause keeps the stop): the paused pass admits and sends it.
+#[tokio::test]
+async fn a_protective_intent_left_when_the_fence_clears_to_paused_is_still_sent() -> TestResult {
+    let fx = FencedHoldFixture::start().await?;
+    let half = fx.bought_volume / Decimal::from(2);
+    fx.venue_state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .base_free -= half;
+    let refused = fx.pass_with_bars(&[9_000]).await?;
+    let (action, state, _) = fx.last_intent().await?;
+    assert_eq!(
+        (action.as_str(), state.as_str()),
+        ("SELL", "REJECTED"),
+        "{refused:?}"
+    );
+    // Stand in for a pass that ended before the intent was settled.
+    let session = fx.session_id.clone();
+    fx.database
+        .call("test_strand_protective_intent", move |store| {
+            store
+                .connection
+                .execute(
+                    "UPDATE automation_intents SET state='PENDING' WHERE session_id=?1 AND action='SELL'",
+                    [session.as_str()],
+                )
+                .map_err(|e| crate::contracts::LabError::Internal(e.to_string()))
+        })
+        .await?;
+    // Coins and KRW back as booked: the next read reconciles, fence -> PAUSED.
+    {
+        let mut venue = fx
+            .venue_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        venue.base_free += half;
+        venue.quote_free += Decimal::from(100_000);
+    }
+    past_the_recorded_second().await;
+    fx.service
+        .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+        .await?;
+    let paused = read_session(&fx.service, &fx.session_id).await?;
+    assert_eq!(paused.state, AutomationSessionState::Paused);
+    assert_eq!(paused.recovery_reason, None);
+    let pass = fx.pass_with_bars(&[9_000]).await?;
+    assert_eq!(fx.sell_volumes(), vec![fx.bought_volume], "{pass:?}");
+    let (action, state, _) = fx.last_intent().await?;
+    assert_eq!(action, "SELL");
+    assert_ne!(state, "REJECTED");
+    fx.assert_shape(HoldShape::Paused).await?;
+    fx.finish().await
+}
+
+#[tokio::test]
+async fn an_owner_account_refresh_reads_a_stopped_live_session_once_per_interval() -> TestResult {
+    let root = TestRoot::new()?;
+    let owner = DatabaseOwner::open(root.0.clone())?;
+    let database = owner.handle();
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
+        backcraft_upbit::upbit::risk::RiskConfig::default(),
+    );
+    let _control = start_live_control(database.clone(), Arc::new(risk_guard_control)).await?;
+    let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
+    let service = live_service(
+        database.clone(),
+        root.0.clone(),
+        Arc::clone(&venue_state),
+        risk_guard,
+    )?;
+    let now = UtcTimestamp::now();
+    let write = crate::contracts::PolicyWrite::Create {
+        request_id: RequestId::new("owner-refresh-policy")?,
+        definition: live_policy_definition_at(0.6),
+    };
+    let created_at = UtcTimestamp(now.0 - chrono::Duration::minutes(10));
+    let policy = database
+        .call("test_create_owner_refresh_policy", move |store| {
+            store.write_policy(&write, created_at)
+        })
+        .await?
+        .snapshot;
+    let (session, _) = start_live_session_request(
+        &database,
+        &policy,
+        UtcTimestamp(now.0 - chrono::Duration::minutes(5)),
+        LIVE_ACCOUNT_ID,
+        live_risk()?,
+        "owner-refresh-start",
+    )
+    .await?;
+    // The store keeps whole seconds.
+    let old = UtcTimestamp(chrono::SubsecRound::trunc_subsecs(
+        now.0 - chrono::Duration::minutes(1),
+        0,
+    ));
+    {
+        let _old_read = crate::jobs::automation_service::pinned_read_and_reconcile_clock::pin(old);
+        service
+            .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
+            .await?;
+    }
+    let stopped = service
+        .automation_session_write(AutomationSessionWrite::Stop {
+            request_id: RequestId::new("owner-refresh-stop")?,
+            session_id: session.clone(),
+            expected_sequence: read_session(&service, &session).await?.sequence,
+        })
+        .await?;
+    assert_eq!(stopped.session.state, AutomationSessionState::Stopped);
+    assert_eq!(
+        read_session(&service, &session)
+            .await?
+            .last_balance_observed_at,
+        Some(old)
+    );
+    let reads = || {
+        venue_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .account_reads
+    };
+
+    let before = reads();
+    let fresh = service.refresh_account_read(&session).await?;
+    assert!(fresh.observed_at_utc > old, "{fresh:?}");
+    assert_eq!(reads(), before + 1);
+    assert_eq!(
+        read_session(&service, &session)
+            .await?
+            .last_balance_observed_at,
+        Some(fresh.observed_at_utc)
+    );
+
+    // A second request inside the interval returns the stored read untouched.
+    let cached = service.refresh_account_read(&session).await?;
+    assert_eq!(cached, fresh);
+    assert_eq!(reads(), before + 1);
+    Ok(())
 }

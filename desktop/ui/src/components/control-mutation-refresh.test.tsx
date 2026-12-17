@@ -214,6 +214,7 @@ describe('after a failed or unknown-outcome mutation from the LIVE screen', () =
       args.action === 'status' ? Promise.resolve({ ...tradingStatus, observed_at_utc: now() }) : Promise.reject(new Error('connection lost')),
     );
     const { invalidated } = mount(<LiveOpsWorkspace />, clientOf({ tradingControl }), { workspace: 'live' });
+    fireEvent.click(await screen.findByTestId('live-details-toggle'));
     const start = () => within(screen.getByTestId('control-row-start')).getByRole('button');
     await waitFor(() => expect(start()).toHaveProperty('disabled', false));
     fireEvent.click(start());

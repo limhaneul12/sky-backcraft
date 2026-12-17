@@ -410,7 +410,17 @@ impl JobService {
             closed_order_history_complete,
         )
         .await?;
-        if !readiness.mark_ready(generation) || !readiness.record_reconciled(generation) {
+        if readiness.mark_ready(generation) && readiness.record_reconciled(generation) {
+            tracing::info!(
+                target: crate::log_target::COORDINATOR,
+                event = "private_realtime_ready",
+                generation,
+                sequence,
+                gap_reconciliation_required,
+                known_order_readbacks_required,
+                closed_order_history_complete,
+            );
+        } else {
             let _ = invalidate_private_generation(readiness, generation)?;
             *baseline_sequence = None;
         }

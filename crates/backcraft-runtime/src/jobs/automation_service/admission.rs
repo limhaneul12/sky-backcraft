@@ -67,7 +67,31 @@ impl JobService {
             .await?;
             return Ok(true);
         }
-        if record.view.state == AutomationSessionState::NeedsReconciliation {
+        if matches!(
+            record.view.state,
+            AutomationSessionState::NeedsReconciliation | AutomationSessionState::Paused
+        ) {
+            if intent
+                .evaluation_json
+                .get(backcraft_storage::storage::PROTECTIVE_EXIT_MARKER)
+                .is_some()
+            {
+                Box::pin(self.admit_protective_exit(record, &intent)).await?;
+                return Ok(true);
+            }
+            // In the protective scope a strategy intent can never be
+            // admitted, and left PENDING it would hold off the protective
+            // stop now and block Resume later.
+            if super::in_protective_scope(&record.view) {
+                let reason = if record.view.state == AutomationSessionState::Paused {
+                    "SESSION_PAUSED_BEFORE_ADMISSION"
+                } else {
+                    "ACCOUNT_FLOW_FENCE_BEFORE_ADMISSION"
+                };
+                self.reject_intent(&intent.intent_id, reason, UtcTimestamp::now())
+                    .await?;
+                return Ok(false);
+            }
             // A process-restart claim is restored only after the fresh
             // account/position and order readback CAS succeeds.
             return Ok(true);
@@ -279,6 +303,35 @@ impl JobService {
                 )
                 .await;
         }
+        let plan = if mode == AutomationSessionMode::Live {
+            // The view as of the account read just taken.
+            let current = self
+                .load_runtime_record(&record.view.session_id, UtcTimestamp::now())
+                .await?;
+            match fit_live_plan_to_session(plan, &current.view, intent.decision_mark) {
+                Ok(Some(plan)) => plan,
+                Ok(None) => {
+                    return self
+                        .reject_intent(
+                            &intent.intent_id,
+                            "NO_SESSION_OWNED_SELLABLE_QUANTITY",
+                            UtcTimestamp::now(),
+                        )
+                        .await;
+                }
+                Err(error) => {
+                    return self
+                        .reject_intent(
+                            &intent.intent_id,
+                            &bounded_reason(&error.to_string()),
+                            UtcTimestamp::now(),
+                        )
+                        .await;
+                }
+            }
+        } else {
+            plan
+        };
         let venue = self.automation_venue(mode);
         if let Err(error) = verify_venue_mode(venue, mode) {
             return self
@@ -341,6 +394,7 @@ impl JobService {
                 record,
                 &intent.intent_id,
                 &plan,
+                position.actual_qty,
             ))
             .await?
         {
@@ -429,6 +483,182 @@ impl JobService {
                 .await
             }
         }
+    }
+
+    /// Admit the protective SELL a hard stop decided under the account-flow
+    /// fence (`decision::protective_stop_under_fence`) through the storage
+    /// protective-exit class. Every refusal rejects the intent in this pass:
+    /// a PENDING intent would stop the fenced session's candle cursor, which
+    /// the acknowledgement needs. The next fresh bar judges the stop again.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one protective admission keeps send gate, account read, own-coin size, market rules and reservation ordered"
+    )]
+    async fn admit_protective_exit(
+        &self,
+        record: &AutomationRuntimeRecord,
+        intent: &AutomationPendingIntent,
+    ) -> Result<(), LabError> {
+        let mode = record.view.mode;
+        let reject = |reason: String| async move {
+            self.reject_intent(&intent.intent_id, &reason, UtcTimestamp::now())
+                .await
+        };
+        if mode != AutomationSessionMode::Live
+            || !automation_mode_enabled(mode, self.live_execution_policy())
+        {
+            return reject(AUTOMATION_LIVE_DISABLED_REASON.into()).await;
+        }
+        if !crate::jobs::realtime_runtime::live_private_readiness_is_open(self, mode) {
+            return reject("PRIVATE_ACCOUNT_RECOVERY_REQUIRED".into()).await;
+        }
+        // Unlike a strategy admission, a missing gate is not taken as open.
+        let Some(gate) = self
+            .inner
+            .automation_live_venue
+            .live_order_send_gate()
+            .filter(backcraft_upbit::upbit::live_order_control::LiveOrderSendGate::is_enabled)
+        else {
+            return reject("LIVE_ORDER_SENDING_DISABLED".into()).await;
+        };
+        let generation = gate.generation();
+        let evaluation_time = intent
+            .evaluation_json
+            .get("decision_time_utc")
+            .cloned()
+            .map(serde_json::from_value::<UtcTimestamp>);
+        if intent.action != "SELL"
+            || intent.decision_time != intent.observation.candle.close_time_utc
+            || intent.decision_mark != intent.observation.candle.close
+            || !matches!(evaluation_time, Some(Ok(time)) if time == intent.decision_time)
+        {
+            return reject("PENDING_INTENT_SOURCE_MISMATCH".into()).await;
+        }
+        // The ordinary read: a still-divergent read is recorded and fences,
+        // and a pure KRW inflow is acknowledged under its usual
+        // preconditions, so RUNNING strategies keep running through a
+        // deposit. Either clears a fenced session to PAUSED at most, which
+        // keeps the stop; only a session that left the protective scope
+        // sends no exit.
+        match self.refresh_account(mode, &record.account_identity).await {
+            Ok(()) => {}
+            Err(LabError::BlockedEvidence(reason))
+                if reason.starts_with("LIVE_ACCOUNT_FLOW_UNRECONCILED") => {}
+            Err(error @ LabError::Cancelled(_)) if self.inner.stop.is_cancelled() => {
+                return Err(error);
+            }
+            Err(error) => return reject(bounded_reason(&error.to_string())).await,
+        }
+        let current = self
+            .load_runtime_record(&record.view.session_id, UtcTimestamp::now())
+            .await?;
+        if !super::in_protective_scope(&current.view) {
+            return reject("PROTECTIVE_EXIT_FENCE_CLEARED_BY_ACCOUNT_READ".into()).await;
+        }
+        let facts = match self
+            .read_protective_exit_facts(&record.view.session_id, intent.decision_mark)
+            .await
+        {
+            Ok(facts) => facts,
+            Err(error) => return reject(bounded_reason(&error.to_string())).await,
+        };
+        let volume = facts.sellable_quantity;
+        if volume.get() <= Decimal::ZERO {
+            return reject("NO_SESSION_OWNED_SELLABLE_QUANTITY".into()).await;
+        }
+        let venue = self.automation_venue(mode);
+        if let Err(error) = verify_venue_mode(venue, mode) {
+            return reject(bounded_reason(&error.to_string())).await;
+        }
+        let chance = match venue.order_chance(&record.view.market).await {
+            Ok(chance) => chance,
+            Err(error) => return reject(bounded_reason(&error.to_string())).await,
+        };
+        let rules = match self.verify_and_cache_market_rules(
+            &record.account_identity,
+            &record.view.market,
+            &chance,
+            mode,
+        ) {
+            Ok(rules) => rules,
+            Err(error) => return reject(bounded_reason(&error.to_string())).await,
+        };
+        let admission = volume
+            .get()
+            .checked_mul(intent.decision_mark.get())
+            .ok_or_else(|| {
+                LabError::AccountingInvariant("protective exit notional overflow".into())
+            })
+            .and_then(QuoteAmount::new)
+            .and_then(|requested_notional| {
+                let plan = PlannedOrder {
+                    side: AutomationSide::Ask,
+                    order: AutomationOrderKind::MarketSell { volume },
+                    requested_notional,
+                    asset_reserve: volume,
+                };
+                // The stop is never blocked or delayed by the book (owner
+                // decision 2026-12-16): its expected slippage is only logged.
+                self.log_non_blocking_exit_liquidity(record, &intent.intent_id, &plan);
+                make_admission(
+                    record,
+                    &intent.intent_id,
+                    "SELL",
+                    plan,
+                    &rules,
+                    &intent.evaluation_json,
+                    intent.decision_time,
+                    intent.decision_mark,
+                )
+            });
+        let admission = match admission {
+            Ok(admission) => admission,
+            Err(error) => return reject(bounded_reason(&error.to_string())).await,
+        };
+        let identifier = admission.request.client_identifier.clone();
+        let now = UtcTimestamp::now();
+        let live_execution_policy = self.live_execution_policy();
+        let result = self
+            .inner
+            .database
+            .call("automation_admit_protective_exit", move |store| {
+                if !gate.is_enabled() || gate.generation() != generation {
+                    return Err(LabError::BlockedEvidence(
+                        "LIVE_ORDER_SEND_GENERATION_CHANGED".into(),
+                    ));
+                }
+                store.automation_admit_protective_exit_with_policy(
+                    admission,
+                    now,
+                    live_execution_policy,
+                )
+            })
+            .await;
+        tracing::warn!(
+            target: crate::log_target::AUTOMATION_SERVICE,
+            event = "automation_protective_exit_under_account_flow_fence",
+            session_id = %record.view.session_id,
+            client_identifier = %identifier,
+            volume = %volume.get(),
+            admitted = result.is_ok(),
+            "hard stop kept running under the reconciliation fence"
+        );
+        if let Err(error) = result {
+            // Exact readback resolves a lost SQLite reply before any send.
+            match self.read_order_view(&identifier).await? {
+                Some(order) if order.state == AutomationOrderState::Reserved => {}
+                Some(_) => return Ok(()),
+                None if matches!(error, LabError::OutcomeUnknown(_)) => return Err(error),
+                None => return reject(bounded_reason(&error.to_string())).await,
+            }
+        }
+        self.dispatch_reserved_by_identifier(
+            &identifier,
+            mode,
+            &record.view.session_id,
+            Some(chance),
+        )
+        .await
     }
 
     pub(super) async fn record_admission_deferral(
@@ -587,6 +817,88 @@ pub(super) fn plan_order(
         requested_notional,
         asset_reserve,
     }))
+}
+
+/// What storage admits of a LIVE plan, refused here with its real cause. An
+/// entry needs the exit guarantee (`LIVE_ENTRY_EXIT_GUARANTEE_MISSING`) and a
+/// bound allocation valid for new risk (`CAPITAL_ALLOCATION_REQUIRED`);
+/// unallocated, storage sizes the buy to zero, which would otherwise read as
+/// a KRW shortfall. A sell is cut to the session's own coins (its net fills
+/// minus releases, the quantity storage caps every LIVE sell to), so coins
+/// another session on the market holds never make the whole exit refused.
+/// `None` when the session owns nothing to sell.
+pub(super) fn fit_live_plan_to_session(
+    plan: PlannedOrder,
+    view: &crate::contracts::AutomationSessionView,
+    mark: PriceKrw,
+) -> Result<Option<PlannedOrder>, LabError> {
+    match &plan.order {
+        AutomationOrderKind::MarketBuy { .. } => {
+            let risk = &view.risk;
+            let missing: Vec<&str> = [
+                ("hard_stop_loss_bps", risk.hard_stop_loss_bps.is_none()),
+                (
+                    "max_orderbook_age_seconds",
+                    risk.max_orderbook_age_seconds.is_none(),
+                ),
+                ("max_spread_bps", risk.max_spread_bps.is_none()),
+                (
+                    "max_estimated_slippage_bps",
+                    risk.max_estimated_slippage_bps.is_none(),
+                ),
+            ]
+            .into_iter()
+            .filter_map(|(field, absent)| absent.then_some(field))
+            .collect();
+            if !missing.is_empty() {
+                return Err(LabError::Conflict(format!(
+                    "LIVE_ENTRY_EXIT_GUARANTEE_MISSING: this LIVE session is exit-only; an entry requires risk {}",
+                    missing.join(", ")
+                )));
+            }
+            let allocation = view
+                .account_risk
+                .as_ref()
+                .and_then(|risk| risk.capital_allocation.as_deref());
+            match allocation {
+                None => Err(LabError::BlockedEvidence(format!(
+                    "CAPITAL_ALLOCATION_REQUIRED: LIVE session {} has no capital allocation bound; it may only sell its own coins",
+                    view.session_id
+                ))),
+                Some(projection) if !projection.currently_valid_for_new_risk => {
+                    Err(LabError::BlockedEvidence(format!(
+                        "CAPITAL_ALLOCATION_NOT_ACTIVE_OR_EXPIRED: allocation {} is not valid for new risk",
+                        projection.allocation.allocation_id
+                    )))
+                }
+                Some(_) => Ok(Some(plan)),
+            }
+        }
+        AutomationOrderKind::MarketSell { volume } => {
+            let own = view.releasable_quantity.ok_or_else(|| {
+                LabError::BlockedEvidence(
+                    "the LIVE session's own sellable quantity is unavailable".into(),
+                )
+            })?;
+            if volume.get() <= own.get() {
+                return Ok(Some(plan));
+            }
+            if own.get() <= Decimal::ZERO {
+                return Ok(None);
+            }
+            let requested_notional =
+                QuoteAmount::new(own.get().checked_mul(mark.get()).ok_or_else(|| {
+                    LabError::AccountingInvariant("sell notional overflow".into())
+                })?)?;
+            Ok(Some(PlannedOrder {
+                side: AutomationSide::Ask,
+                order: AutomationOrderKind::MarketSell { volume: own },
+                requested_notional,
+                asset_reserve: own,
+            }))
+        }
+        AutomationOrderKind::Limit { .. } => Ok(Some(plan)),
+    }
 }
 
 /// Fit a market buy so notional plus the upfront fee stays within unreserved

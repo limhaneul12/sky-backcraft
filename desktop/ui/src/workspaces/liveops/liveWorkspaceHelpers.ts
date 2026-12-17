@@ -14,7 +14,7 @@ import type {
   UpbitOrderRecord,
 } from '@/lib/contracts';
 import { formatClock, formatUtcDetail, makeRequestId } from '@/lib/decimal';
-import type { AckDirection } from '@/lib/liveops/accountFlowAck';
+import type { AckDirection, AckOffer } from '@/lib/liveops/accountFlowAck';
 import { labelOfOrderSide, labelOfOrderState, labelOfSessionMode } from '@/lib/liveops/labels';
 import {
   LIVE_OPS_BUNDLE_QUERY_PREFIX,
@@ -44,11 +44,59 @@ export const LIFECYCLE_ACTION_KO: Record<'pause' | 'resume' | 'stop', string> = 
 
 export interface AckTarget {
   sessionId: string;
+  /** The state of the session the acknowledgement goes through: a STOPPED one stays stopped. */
+  sessionState: string;
   expectedSequence: number;
   flow: AutomationExternalAccountFlowProjection;
   delta: string;
   direction: AckDirection | null;
   assetDeltas: readonly AutomationAccountAssetDelta[];
+}
+
+/** The acknowledge dialog's snapshot, only from a `ready` offer on the session it was derived for. */
+export function ackTargetOf(
+  session: AutomationSessionView,
+  flow: AutomationExternalAccountFlowProjection | null,
+  offer: AckOffer,
+): AckTarget | null {
+  if (offer.kind !== 'ready' || !flow) return null;
+  return {
+    sessionId: session.session_id,
+    sessionState: session.state,
+    expectedSequence: session.sequence,
+    flow,
+    delta: offer.delta,
+    direction: offer.direction,
+    assetDeltas: offer.assetDeltas,
+  };
+}
+
+/** What the band's acknowledge step does for the session the server named. */
+export type AckBandStep =
+  | { kind: 'open'; target: AckTarget }
+  /** The named session is another LIVE session on the roster: select it first, then open. */
+  | { kind: 'select'; sessionId: string };
+
+/**
+ * The server's ACK next action may name a STOPPED session, and a session other than the one on
+ * screen. The modal is always built from the session it will be sent for, so another session is
+ * selected first; nothing is sent for a session this screen has not read.
+ */
+export function ackBandStep(input: {
+  targetId: string | null;
+  activeSession: AutomationSessionView | null;
+  roster: readonly LiveRosterRowDto[] | undefined;
+  flow: AutomationExternalAccountFlowProjection | null;
+  offer: AckOffer;
+}): AckBandStep | null {
+  const { targetId, activeSession, roster, flow, offer } = input;
+  if (!activeSession) return null;
+  if (targetId === null || targetId === activeSession.session_id) {
+    const target = ackTargetOf(activeSession, flow, offer);
+    return target ? { kind: 'open', target } : null;
+  }
+  const row = roster?.find((one) => one.session.session_id === targetId);
+  return row && row.session.mode === 'LIVE' ? { kind: 'select', sessionId: targetId } : null;
 }
 
 export interface ControlTarget {
@@ -386,7 +434,7 @@ export async function executeSessionLifecycleAction(
     ctx.pushToast(`${activeSession.market} 실투자 세션 ${actionKo} 요청이 반영되었습니다.`, 'ok');
   } catch (err) {
     ctx.setErrorMsg(
-      `세션 ${actionKo} 요청 결과를 확인하지 못했습니다. 영수증을 재조회해 서버 반영 여부를 확인하세요.`,
+      `세션 ${actionKo} 요청 결과를 확인하지 못했습니다. 영수증을 재조회해 서버 반영 여부를 확인하십시오.`,
     );
     ctx.setUnknownRequestId(reqId);
     void invalidateControlReads(ctx.queryClient);
@@ -433,7 +481,7 @@ export async function executeCancelOwnedOrderAction(
     );
     ctx.pushToast('소유 미체결 주문 취소 요청이 반영되었습니다.', 'ok');
   } catch (err) {
-    ctx.setErrorMsg('소유 주문 취소 요청 결과를 확인하지 못했습니다. 영수증을 재조회하세요.');
+    ctx.setErrorMsg('소유 주문 취소 요청 결과를 확인하지 못했습니다. 영수증을 재조회하십시오.');
     ctx.setUnknownRequestId(reqId);
     ctx.inspectEvidence({
       kind: '주문 취소 실패',
@@ -471,7 +519,7 @@ export async function executeReadbackRecoveryAction(
     await ctx.queryClient.invalidateQueries({ queryKey: SESSION_LIST_QUERY_PREFIX });
     ctx.pushToast('서버에서 요청 영수증을 확인했습니다.', 'ok');
   } catch (err) {
-    ctx.setErrorMsg('요청 영수증을 재조회하지 못했습니다. 잠시 후 다시 시도하세요.');
+    ctx.setErrorMsg('요청 영수증을 재조회하지 못했습니다. 잠시 후 다시 시도하십시오.');
     ctx.inspectEvidence({
       kind: '영수증 재조회 실패',
       title: '요청 영수증 조회 오류',

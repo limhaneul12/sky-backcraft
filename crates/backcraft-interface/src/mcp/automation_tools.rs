@@ -1,5 +1,5 @@
-//! Private strategy automation tools: session reads and lifecycle, adoption
-//! approvals, capital allocation, daily debrief receipts, the live order-send
+//! Private strategy automation tools: session reads and lifecycle, the LIVE
+//! status and portfolio overview projections, adoption approvals, capital allocation, daily debrief receipts, the live order-send
 //! gate and durable trading admission.
 
 use super::LabMcpService;
@@ -11,10 +11,11 @@ use super::tool_result::{
 use crate::contracts::{
     AlexandriaDebriefReceipt, AutomationAdoptionEnforcementMode, AutomationAdoptionWrite,
     AutomationCapitalWrite, AutomationSessionMode, AutomationSessionQuery, AutomationSessionWrite,
-    LabError, alexandria_daily_debrief_logical_key, validate_automation_account_identity,
+    LabError, LiveStatusQuery, alexandria_daily_debrief_logical_key,
+    validate_automation_account_identity,
 };
-use backcraft_upbit::upbit::control::TradingControlRequest;
-use backcraft_upbit::upbit::live_order_control::LiveOrderControlRequest;
+use backcraft_upbit::upbit::control::{TradingControlAction, TradingControlRequest};
+use backcraft_upbit::upbit::live_order_control::{LiveOrderControlAction, LiveOrderControlRequest};
 use rmcp::{
     ErrorData as McpError, RoleServer,
     model::{CallToolResult, JsonObject},
@@ -46,6 +47,84 @@ impl LabMcpService {
         let query: AutomationSessionQuery = parse_arguments(arguments)?;
         validate_automation_query(&query).map_err(|error| invalid_params(&error))?;
         result_or_error(self.jobs.automation_session_query(query).await)
+    }
+
+    #[tool(
+        description = "Read the server-computed LIVE status of one session, or of the account's LIVE view when session_id is omitted: state, plain-language headline and cause, strategy window, the one next action with who can take it (AI or owner desktop) and the MCP tool an AI would call, actual account holdings versus strategy-bought quantity, and raw detail codes. The desktop live band reads the same value. Requires private trading-read permission.",
+        input_schema = rmcp::handler::server::common::schema_for_type::<LiveStatusQuery>(),
+        annotations(
+            title = "Live Status",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    pub(super) async fn live_status(
+        &self,
+        arguments: JsonObject,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, McpError> {
+        if let Err(error) = self.require_trading_read(&context) {
+            return self.trading_permission_error(error);
+        }
+        let query: LiveStatusQuery = parse_arguments(arguments)?;
+        let trading_control = match self
+            .trading_control
+            .execute(TradingControlRequest {
+                action: TradingControlAction::Status,
+                request_id: None,
+                expected_sequence: None,
+                approval_token: None,
+            })
+            .await
+        {
+            Ok(status) => status,
+            Err(error) => return tool_error(&error),
+        };
+        let live_order_control = match self
+            .live_order_control
+            .execute(LiveOrderControlRequest {
+                action: LiveOrderControlAction::Status,
+                request_id: None,
+                expected_sequence: None,
+                expected_epoch: None,
+                confirmation: None,
+            })
+            .await
+        {
+            Ok(status) => status,
+            Err(error) => return tool_error(&error),
+        };
+        result_or_error(
+            super::desktop_api::desktop_liveops::live_status_builder::load_live_status(
+                &self.jobs,
+                query.session_id.as_ref(),
+                Some(&trading_control),
+                Some(&live_order_control),
+            )
+            .await,
+        )
+    }
+
+    #[tool(
+        description = "Read the cross-session portfolio overview: per mode (LIVE and PAPER, never summed) session counts by state, realized/unrealized/total P&L in KRW, and closed-trade statistics net of fees (wins, losses, win rate, gross profit and loss, profit factor, payoff ratio, expectancy). Unknown values are null with a reason. Requires private trading-read permission.",
+        annotations(
+            title = "Portfolio Overview",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    pub(super) async fn portfolio_overview(
+        &self,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, McpError> {
+        if let Err(error) = self.require_trading_read(&context) {
+            return self.trading_permission_error(error);
+        }
+        result_or_error(self.jobs.portfolio_overview().await)
     }
 
     #[tool(
@@ -137,7 +216,7 @@ impl LabMcpService {
     }
 
     #[tool(
-        description = "Start a frozen-policy LIVE strategy automation session (MOCK mode is retired; real-time paper trading uses paper_session_write on the desktop or via `backcraft call`; optional approval_id is verified field-by-field before session creation and required when ENFORCE_LIVE_APPROVAL policy is active), record/verify an account daily starting baseline, acknowledge an exact external KRW or coin flow on a LIVE account (acknowledge_account_flow: fresh account read, confirmation ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW, coins named in expected_asset_deltas; outflows such as a withdrawal or a coin sold outside the app only from the desktop app; every running or flow-fenced LIVE session on the account becomes PAUSED and needs an explicit resume, listed in account_flow_acknowledgement.affected_sessions; sessions holding a position are unprotected while paused, so resume them (or close the position) right after acknowledging), or pause, resume, stop, or cancel an owned automation order. Optional active_from/active_until (UTC) on start, or set_window on any non-stopped session (replaces both; omitted = unbounded; starts or resumes nothing), bound when the strategy acts (setting either bound requires risk hard_stop_loss_bps; clearing both does not): a decision candle closing outside [active_from, active_until) holds with reason OUTSIDE_ACTIVE_WINDOW (no entry, no strategy exit) while the hard stop-loss is still judged, and a buy is sent only while now is inside the window; once past active_until a session with no position and no open order is stopped, one holding a position keeps running and is never force-sold",
+        description = "Start a frozen-policy LIVE strategy automation session, record/verify an account daily starting baseline, acknowledge an exact external KRW or coin flow on a LIVE account (acknowledge_account_flow), or pause, resume, stop, set_window on, or cancel an owned automation order. A LIVE start requires risk hard_stop_loss_bps, max_orderbook_age_seconds, max_spread_bps and max_estimated_slippage_bps (recommended 5 s, 30, 30; hard_stop_loss_bps is the strategy's stop); approval_id is verified field-by-field and is required when ENFORCE_LIVE_APPROVAL is active. A LIVE session buys only with a bound capital allocation, and its own hard stop keeps running while it is PAUSED or NEEDS_RECONCILIATION. acknowledge_account_flow needs confirmation ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW and coins named in expected_asset_deltas, pauses every RUNNING LIVE session on the account (resume them afterwards), and over OAuth accepts inflows only (outflows, position release and order cancellation are desktop-only); a pure KRW deposit is normally acknowledged by the server itself. active_from/active_until (UTC) bound when the strategy acts and require hard_stop_loss_bps. Refusal codes such as LIVE_GRANT_INACTIVE, LIVE_MARKET_HELD_BY_STOPPED_SESSION, CAPITAL_ALLOCATION_REQUIRED, LIVE_ENTRY_EXIT_GUARANTEE_MISSING, EXIT_ESTIMATE_* and OUTSIDE_ACTIVE_WINDOW are explained in the backcraft-connect skill",
         input_schema = tagged_schema::<AutomationSessionWrite>(),
         annotations(
             title = "Strategy Automation Write",

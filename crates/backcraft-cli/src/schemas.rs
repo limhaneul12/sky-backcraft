@@ -390,6 +390,24 @@ pub(super) fn run_schemas(args: &[String]) -> Result<(), LabError> {
             ))?,
         ),
         (
+            "live-status-query",
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::LiveStatusQuery
+            ))?,
+        ),
+        (
+            "live-status-projection",
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::LiveStatusProjection
+            ))?,
+        ),
+        (
+            "portfolio-overview",
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::PortfolioOverview
+            ))?,
+        ),
+        (
             "automation-review-snapshot",
             schema_json(&schemars::schema_for!(
                 backcraft_cli::contracts::AutomationReviewSnapshot

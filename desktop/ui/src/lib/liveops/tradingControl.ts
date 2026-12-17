@@ -119,7 +119,7 @@ export function controlAvailability(view: ControlReadView): Record<ControlAction
     pause: blocked,
   });
   if (view.authExpired) {
-    return all(NO('AUTH_EXPIRED', '백엔드 인증이 만료되어 제어가 잠겨 있습니다. 시스템 · 저장소에서 연결을 확인하세요'));
+    return all(NO('AUTH_EXPIRED', '백엔드 인증이 만료되어 제어가 잠겨 있습니다. 시스템 · 저장소에서 연결을 확인하십시오'));
   }
   const status = view.status;
   if (!status) {
@@ -130,7 +130,7 @@ export function controlAvailability(view: ControlReadView): Record<ControlAction
     );
   }
   if (view.health === 'FAILED') {
-    return all(NO('READ_FAILED', '마지막 읽기가 실패했습니다. 오래된 값으로는 제어하지 않습니다 · 새로 불러오세요'));
+    return all(NO('READ_FAILED', '마지막 읽기가 실패했습니다. 오래된 값으로는 제어하지 않습니다 · 새로 불러오십시오'));
   }
   if (view.health === 'STALE') {
     return all(NO('READ_STALE', '읽은 상태가 오래되었습니다. 새로 불러온 뒤에만 제어할 수 있습니다'));
@@ -245,7 +245,7 @@ export function readControlResponse(
         : code !== null && Object.hasOwn(DENIALS, code)
           ? DENIALS[code as ControlDenialCode]
           : null;
-    const step = known ?? remedy('none', '이 앱이 알지 못하는 거절 사유입니다 · 서버 로그를 확인하세요');
+    const step = known ?? remedy('none', '이 앱이 알지 못하는 거절 사유입니다 · 서버 로그를 확인하십시오');
     return {
       kind: 'refused',
       refusal: refusalFrom(code, step, 'none_changed', known?.kind === 'refresh'),
@@ -321,7 +321,7 @@ export function classifyControlFailure(error: unknown): ControlFailure {
     if (/request_id was already used for a different command/i.test(haystack)) {
       return refused(
         'REQUEST_ID_REUSED',
-        remedy('none', '같은 요청 번호가 이미 다른 명령에 쓰였습니다. 창을 닫고 새로 여세요'),
+        remedy('none', '같은 요청 번호가 이미 다른 명령에 쓰였습니다. 창을 닫고 새로 여십시오'),
         true,
       );
     }
@@ -333,7 +333,7 @@ export function classifyControlFailure(error: unknown): ControlFailure {
   if (/request_id was already used for a different command/i.test(haystack)) {
     return refused(
       'REQUEST_ID_REUSED',
-      remedy('none', '같은 요청 번호가 이미 다른 명령에 쓰였습니다. 창을 닫고 새로 여세요'),
+      remedy('none', '같은 요청 번호가 이미 다른 명령에 쓰였습니다. 창을 닫고 새로 여십시오'),
       true,
     );
   }
@@ -342,7 +342,7 @@ export function classifyControlFailure(error: unknown): ControlFailure {
       kind: 'refused',
       refusal: refusalFrom(
         errorCode,
-        remedy('none', '이 앱이 알지 못하는 사유입니다. 거래 제어 상태를 직접 확인한 뒤 새로 여세요'),
+        remedy('none', '이 앱이 알지 못하는 사유입니다. 거래 제어 상태를 직접 확인한 뒤 새로 여십시오'),
         'unconfirmed',
         true,
       ),

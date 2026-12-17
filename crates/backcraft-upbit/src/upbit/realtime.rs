@@ -4,6 +4,8 @@
 //! observations only trigger Rust-side reconciliation and update private
 //! projections; the stream never applies fills or balances to financial state.
 
+pub mod reconnect_policy;
+
 use crate::upbit::auth::{
     UPBIT_PRIVATE_WEBSOCKET_ENDPOINT, generate_nonce, verify_private_websocket_endpoint,
 };
@@ -12,12 +14,13 @@ use crate::upbit::client::{
     UpbitOrderDetail, UpbitPrivateClient,
 };
 use backcraft_contracts::{
-    MarketId, RealtimeFeedFailureCode, RealtimeReconnectSample, RealtimeThroughputSample,
-    UtcTimestamp,
+    MarketId, RealtimeFeedFailureCode, RealtimeReconnectSample, RealtimeRetryView,
+    RealtimeThroughputSample, UtcTimestamp,
 };
 use backcraft_market::telemetry::FeedTelemetry;
 use chrono::{DateTime, Utc};
 use futures_util::{SinkExt, StreamExt};
+use reconnect_policy::{jittered_reconnect_delay, retry_view};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -139,6 +142,9 @@ pub struct PrivateRealtimeHealth {
     pub(crate) order_stream_seen: bool,
     pub(crate) asset_stream_seen: bool,
     pub(crate) last_error: Option<PrivateRealtimeFailure>,
+    /// Present only while the stream waits for its next automatic attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<RealtimeRetryView>,
 }
 
 impl PrivateRealtimeHealth {
@@ -188,6 +194,7 @@ impl Default for PrivateRealtimeHealth {
             order_stream_seen: false,
             asset_stream_seen: false,
             last_error: None,
+            retry: None,
         }
     }
 }
@@ -533,6 +540,17 @@ impl PrivateReadinessFence {
         Ok(())
     }
 
+    /// Publish the scheduled attempt; the next phase or generation change clears it.
+    fn record_retry(&self, generation: u64, attempt: u32, delay: Duration) {
+        let Ok(mut state) = self.lock_stream_generation(generation) else {
+            return;
+        };
+        state.health.retry = Some(retry_view(attempt, delay, UtcTimestamp::now()));
+        let snapshot = state.health.clone();
+        drop(state);
+        self.shared.health_sender.send_replace(snapshot);
+    }
+
     fn lock_stream_generation(
         &self,
         generation: u64,
@@ -607,6 +625,7 @@ impl PrivateReadinessFence {
             }
         }
         inner.health.state = state;
+        inner.health.retry = None;
         inner.health.ready_for_decisions = phase == GATE_READY;
         if matches!(
             state,
@@ -721,6 +740,7 @@ impl PrivateReadinessFence {
         inner.health.order_stream_seen = false;
         inner.health.asset_stream_seen = false;
         inner.health.last_error = error;
+        inner.health.retry = None;
         if reconnect {
             inner.health.reconnect_count = inner.health.reconnect_count.saturating_add(1);
             let now = UtcTimestamp::now();
@@ -1223,7 +1243,7 @@ async fn run_private_account_stream_at_with_generation(
                     readiness.begin_recovery(generation, PrivateRealtimeFailure::Connect, false)?;
                 stream_lease.set_generation(generation);
                 backoff_attempt = backoff_attempt.saturating_add(1);
-                if wait_backoff(&cancellation, backoff_attempt).await {
+                if wait_backoff(&readiness, generation, &cancellation, backoff_attempt).await {
                     readiness.mark_stopped(generation);
                     return Ok(());
                 }
@@ -1315,7 +1335,7 @@ async fn run_private_account_stream_at_with_generation(
                 stream_lease.set_generation(generation);
                 close_socket(&mut socket).await;
                 backoff_attempt = backoff_attempt.saturating_add(1);
-                if wait_backoff(&cancellation, backoff_attempt).await {
+                if wait_backoff(&readiness, generation, &cancellation, backoff_attempt).await {
                     readiness.mark_stopped(generation);
                     return Ok(());
                 }
@@ -1382,7 +1402,7 @@ async fn run_private_account_stream_at_with_generation(
                 stream_lease.set_generation(generation);
                 close_socket(&mut socket).await;
                 backoff_attempt = backoff_attempt.saturating_add(1);
-                if wait_backoff(&cancellation, backoff_attempt).await {
+                if wait_backoff(&readiness, generation, &cancellation, backoff_attempt).await {
                     readiness.mark_stopped(generation);
                     return Ok(());
                 }
@@ -1507,20 +1527,27 @@ async fn recover_from_session(
     let next_generation =
         readiness.begin_recovery(generation, failure.health_category(), dropped)?;
     *backoff_attempt = backoff_attempt.saturating_add(1);
-    if wait_backoff(cancellation, *backoff_attempt).await {
+    if wait_backoff(readiness, next_generation, cancellation, *backoff_attempt).await {
         readiness.mark_stopped(next_generation);
         return Ok(next_generation);
     }
     Ok(next_generation)
 }
 
-async fn wait_backoff(cancellation: &CancellationToken, attempt: u32) -> bool {
+async fn wait_backoff(
+    readiness: &PrivateReadinessFence,
+    generation: u64,
+    cancellation: &CancellationToken,
+    attempt: u32,
+) -> bool {
     let shift = attempt.saturating_sub(1).min(6);
     let factor = 1u32 << shift;
     let base = PRIVATE_MIN_BACKOFF
         .saturating_mul(factor)
         .min(PRIVATE_MAX_BACKOFF);
-    let delay = jittered_backoff(base);
+    // Every recovery advances the generation, so it varies the seed per attempt.
+    let delay = jittered_reconnect_delay(base, PRIVATE_MAX_BACKOFF, generation);
+    readiness.record_retry(generation, attempt, delay);
     tokio::select! {
         () = cancellation.cancelled() => true,
         () = sleep(delay) => false,
@@ -1532,22 +1559,6 @@ async fn wait_until_or_cancel(cancellation: &CancellationToken, deadline: Instan
         () = cancellation.cancelled() => true,
         () = sleep_until(deadline) => false,
     }
-}
-
-fn jittered_backoff(base: Duration) -> Duration {
-    let base_ms = base.as_millis();
-    let spread = base_ms / 5;
-    if spread == 0 {
-        return base;
-    }
-    let sample = generate_nonce()
-        .ok()
-        .and_then(|nonce| u16::from_str_radix(&nonce[..4], 16).ok())
-        .map_or(u128::from(32_768_u16), u128::from);
-    let width = spread.saturating_mul(2).saturating_add(1);
-    let offset = sample.saturating_mul(width) / u128::from(u16::MAX);
-    let milliseconds = base_ms.saturating_sub(spread).saturating_add(offset);
-    Duration::from_millis(u64::try_from(milliseconds).unwrap_or(u64::MAX)).min(PRIVATE_MAX_BACKOFF)
 }
 
 fn validate_endpoint(endpoint: &str) -> Result<(), PrivateRealtimeError> {

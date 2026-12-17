@@ -469,7 +469,10 @@ pub fn validate_automation_account_identity(
         Ok(())
     } else {
         Err(LabError::InvalidConfig(
-            "automation account identity does not match the selected venue mode".into(),
+            "automation account identity does not match the selected venue mode: MOCK is \
+             \"mock:upbit-default\", LIVE is \"live:upbit:<64 lowercase hex>\" (read it from \
+             an existing session's account_identity via automation_session_query get)"
+                .into(),
         ))
     }
 }

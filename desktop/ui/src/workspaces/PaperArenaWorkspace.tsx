@@ -27,7 +27,7 @@ import {
 import { usePaperOverview } from './paper/usePaperOverview';
 
 export function PaperArenaWorkspace() {
-  const { client, authExpired, setWsDrawerOpen, inspectEvidence, pushToast } = useWorkbench();
+  const { client, authExpired, setWorkspace, inspectEvidence, pushToast } = useWorkbench();
   const queryClient = useQueryClient();
 
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
@@ -175,11 +175,11 @@ export function PaperArenaWorkspace() {
       });
       if (unknownRequest.action === 'resume') {
         if (!isRecord(res) || res.request_id !== unknownRequest.request_id) {
-          throw new Error('재개 영수증을 아직 확인하지 못했습니다. 잠시 후 다시 확인하세요.');
+          throw new Error('재개 영수증을 아직 확인하지 못했습니다. 잠시 후 다시 확인하십시오.');
         }
         if (res.found !== true) {
           if (res.found === false) setReadbackNotFound(true);
-          throw new Error('재개 영수증을 아직 확인하지 못했습니다. 잠시 후 다시 확인하거나 동일 요청 ID로 재시도하세요.');
+          throw new Error('재개 영수증을 아직 확인하지 못했습니다. 잠시 후 다시 확인하거나 동일 요청 ID로 재시도하십시오.');
         }
         reportResume(res, unknownRequest);
       }
@@ -305,7 +305,7 @@ export function PaperArenaWorkspace() {
         wsBanner={wsBanner}
         isError={overviewQuery.isError}
         dataUpdatedAt={overviewQuery.dataUpdatedAt}
-        onOpenConnectionDrawer={() => setWsDrawerOpen(true)}
+        onOpenConnectionDrawer={() => setWorkspace('websocket')}
       />
 
       {unknownRequest ? (

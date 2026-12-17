@@ -495,7 +495,7 @@ describe('operator copy', () => {
     expect(first!.restore).toContain('재시작 뒤 거래 제어는 실행 중으로 남지 않습니다');
     expect(first!.restore).toContain('거래 제어가 실행 중이고');
     expect(first!.restore).toContain('"거래 제어" 블록에서 시작하거나 재개해야 합니다');
-    expect(first!.restore).not.toMatch(/스스로|기다리세요|새 세션/);
+    expect(first!.restore).not.toMatch(/스스로|기다리십시오|새 세션/);
   });
 
   it('keeps a paused session paused after its restart reason clears', () => {
@@ -512,7 +512,7 @@ describe('operator copy', () => {
     );
     expect(first!.restore).toContain('재개할 수 없습니다');
     expect(first!.restore).toContain('새 세션');
-    expect(first!.restore).toContain('이 앱이 체결로 기록한 포지션');
+    expect(first!.restore).toContain('새 세션은 기존 포지션을 이어받지 않습니다');
   });
 
   it('does not offer resume for a paused session that has a recovery reason', () => {
@@ -552,7 +552,7 @@ describe('operator copy', () => {
     expect(first!.restore).toContain('서버 시작 설정(--live-order-control)');
     expect(first!.restore).toContain('"Trading MCP 노출"');
     expect(first!.restore).toContain('전송 스위치로는 바뀌지 않습니다');
-    expect(first!.restore).not.toMatch(/스위치를 켜세요/);
+    expect(first!.restore).not.toMatch(/스위치를 켜십시오/);
   });
 
   it('reads the policy off the capabilities too, so the switch is never asked to be turned on', () => {

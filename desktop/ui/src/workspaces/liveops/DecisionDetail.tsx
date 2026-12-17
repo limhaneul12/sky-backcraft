@@ -79,7 +79,7 @@ export function DecisionDetail({
       <section aria-label="판단 상세" className="max-h-full overflow-auto border-b border-[var(--border)]">
         <p className="p-3 text-body text-[var(--muted-foreground)]">
           {failed
-            ? '판단 상세를 불러오지 못했습니다. 저장된 기록은 그대로입니다. 판단 탭에서 다시 선택하세요.'
+            ? '판단 상세를 불러오지 못했습니다. 저장된 기록은 그대로입니다. 판단 탭에서 다시 선택하십시오.'
             : loading
               ? '판단 상세 조회 중'
               : '표시할 판단이 없습니다. 최근 48시간 판단이 생기면 여기에 결론과 조건이 나타납니다.'}

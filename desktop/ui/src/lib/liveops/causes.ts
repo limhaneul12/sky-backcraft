@@ -1,4 +1,4 @@
-import type { EntryBlockCategory, AutomationExternalAccountFlowProjection } from '@/lib/contracts';
+import type { AutomationSessionView, EntryBlockCategory, AutomationExternalAccountFlowProjection } from '@/lib/contracts';
 import { formatKrw } from '@/lib/decimal';
 import { knownBlockCodeLabel, labelOfBlockReason } from './labels';
 import { describeRecoveryReason, recoveryRemedy } from './positionManagement';
@@ -49,6 +49,10 @@ interface Rule {
 export interface LadderContext {
   /** `live_order_control_available`: a shared send gate exists, so the code means the gate is off. */
   orderControlAvailable?: boolean | null;
+  /** The session's `unresolved_order_count`; absent means not read (the generic code is then kept). */
+  unresolvedOrderCount?: number | null;
+  /** The session's raw `recovery_reason`. */
+  recoveryReason?: string | null;
 }
 
 const ACCOUNT_FLOW_CODES: ReadonlySet<string> = new Set([
@@ -228,7 +232,8 @@ const RULES: readonly Rule[] = [
     match: exact('LOSS_REFERENCE_UNAVAILABLE'),
     examples: ['LOSS_REFERENCE_UNAVAILABLE'],
   },
-  // Each limit is its own condition, so each keeps its own row.
+  // Each limit is its own condition, so each keeps its own row. The last two refuse new entries
+  // only: a held position's exits and hard stop are still admitted.
   ...[
     'LOSS_LIMIT_REACHED',
     'DAILY_NOTIONAL_LIMIT_REACHED',
@@ -236,7 +241,24 @@ const RULES: readonly Rule[] = [
     'ASSET_EXPOSURE_UNKNOWN',
     'OPEN_ORDER_LIMIT_REACHED',
     'INTERVAL_ORDER_LIMIT_REACHED',
+    'STRATEGY_LOSS_LIMIT_REACHED',
+    'CAPITAL_ALLOCATION_NOT_VALID_FOR_NEW_RISK',
   ].map((code): Rule => ({ key: code, rank: 6, match: exact(code), examples: [code] })),
+  // Buy refusals storage applies at admission; sells and the hard stop stay admitted for both.
+  {
+    key: 'CAPITAL_ALLOCATION_REQUIRED',
+    rank: 6,
+    match: exact('CAPITAL_ALLOCATION_REQUIRED'),
+    examples: ['CAPITAL_ALLOCATION_REQUIRED'],
+    remedy: () => remedy('none', '배정된 자본이 없어 새로 사지 않습니다 · 청산과 강제 손절은 계속 승인됩니다'),
+  },
+  {
+    key: 'LIVE_ENTRY_EXIT_GUARANTEE_MISSING',
+    rank: 6,
+    match: exact('LIVE_ENTRY_EXIT_GUARANTEE_MISSING'),
+    examples: ['LIVE_ENTRY_EXIT_GUARANTEE_MISSING'],
+    remedy: () => remedy('none', '강제 손절이나 진입 호가 조건이 설정되지 않아 새로 사지 않습니다 · 청산과 강제 손절은 계속 승인됩니다'),
+  },
   {
     key: 'not_running',
     rank: 7,
@@ -271,7 +293,7 @@ export function causeRemedyOf(code: string, context: LadderContext = {}): Remedy
  * sending causes (rank 1), because nothing is known about what it blocks.
  */
 const UNKNOWN_RANK = 1.5;
-const UNKNOWN_DESCRIPTION = '알 수 없는 차단 사유 · 서버 로그를 확인하세요';
+const UNKNOWN_DESCRIPTION = '알 수 없는 차단 사유 · 서버 로그를 확인하십시오';
 
 /** Flattens a typed category to `{ code, label }`; the code is what the backend actually sent. */
 function normalize(reason: EntryBlockCategory | string): { code: string; label: string | null } {
@@ -286,6 +308,48 @@ function normalize(reason: EntryBlockCategory | string): { code: string; label: 
 }
 
 /**
+ * BUY refusals storage applies at admission that the readiness projection does not report: a LIVE
+ * session with no bound capital allocation, or one whose frozen risk lacks the hard stop or an
+ * entry book guard (an exit-only session). Port of `buy_refusals` in `live_status_builder.rs`.
+ */
+export function buyRefusals(session: AutomationSessionView | null | undefined): string[] {
+  if (!session || session.mode !== 'LIVE') return [];
+  const risk = session.risk;
+  const unguarded =
+    risk.hard_stop_loss_bps == null ||
+    risk.max_orderbook_age_seconds == null ||
+    risk.max_spread_bps == null ||
+    risk.max_estimated_slippage_bps == null;
+  const unallocated = session.account_risk != null && session.account_risk.capital_allocation == null;
+  return [
+    ...(unguarded ? ['LIVE_ENTRY_EXIT_GUARANTEE_MISSING'] : []),
+    ...(unallocated ? ['CAPITAL_ALLOCATION_REQUIRED'] : []),
+  ];
+}
+
+/**
+ * The server marks "reconciliation required" for ANY recovery reason, so a start that never
+ * happened (LIVE_GRANT_INACTIVE) read as a reconciliation with zero open orders. That row is
+ * kept only when orders really are unresolved or the recovery reason is itself a read-back or a
+ * flow reconciliation; otherwise it names the session's own recovery reason, or nothing.
+ */
+const RECONCILIATION_HEADS: ReadonlySet<string> = new Set([...READBACK_RECOVERY_HEADS, 'LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION']);
+
+function honestReconciliation(
+  rawReasons: ReadonlyArray<EntryBlockCategory | string>,
+  context: LadderContext,
+): ReadonlyArray<EntryBlockCategory | string> {
+  const { unresolvedOrderCount, recoveryReason } = context;
+  if (unresolvedOrderCount === undefined || unresolvedOrderCount === null || unresolvedOrderCount > 0) return rawReasons;
+  const head = recoveryReason ? (recoveryReason.split(':', 1)[0] ?? recoveryReason) : null;
+  if (head !== null && RECONCILIATION_HEADS.has(head)) return rawReasons;
+  return rawReasons.flatMap((reason) => {
+    if (normalize(reason).code !== 'RECONCILIATION_REQUIRED') return [reason];
+    return recoveryReason ? [`RECOVERY:${recoveryReason}`] : [];
+  });
+}
+
+/**
  * Returns `null` when there are no raw codes to rank; the caller then keeps the headline the
  * backend wrote, because inventing a cause from nothing would be a guess.
  */
@@ -294,7 +358,7 @@ export function deriveCauseLadder(
   context: LadderContext = {},
 ): CauseLadder | null {
   const byKey = new Map<string, { cause: Cause; rank: number }>();
-  for (const reason of rawReasons) {
+  for (const reason of honestReconciliation(rawReasons, context)) {
     const { code, label: typedLabel } = normalize(reason);
     const rule = RULES.find((candidate) => candidate.match(code));
     const key = rule ? (rule.keyOf?.(code) ?? rule.key) : `unknown:${code}`;

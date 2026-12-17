@@ -412,6 +412,10 @@ fn live_activation_reference_is_immutable_and_blocks_unreconciled_balance_change
         );
         let mut risk = baseline_test_risk_policy()?;
         risk.activation_loss_limit_krw = Some(QuoteAmount::new(Decimal::from(1_000))?);
+        risk.hard_stop_loss_bps = Some(500);
+        risk.max_orderbook_age_seconds = Some(5);
+        risk.max_spread_bps = Some(30);
+        risk.max_estimated_slippage_bps = Some(30);
         let session_id = seed_live_automation_session(
             &mut store,
             "live-activation-reference-session",
@@ -419,6 +423,7 @@ fn live_activation_reference_is_immutable_and_blocks_unreconciled_balance_change
             &risk,
             now,
         )?;
+        bind_test_allocation(&mut store, &account_identity, &session_id, now)?;
         store
             .connection
             .execute(
@@ -4024,6 +4029,80 @@ pub(super) fn seed_live_automation_session(
     Ok(session_id)
 }
 
+/// Bind a LIVE session an ACTIVE capital allocation valid a day either side of
+/// `at`, wide enough that only the rule under test refuses an order. Its
+/// approval is not seeded, so foreign keys are off for the insert (as
+/// `capital_allocation_tests::before_allocation_was_required`, which drops it again).
+pub(super) fn bind_test_allocation(
+    store: &mut Store,
+    account_identity: &str,
+    session: &backcraft_contracts::AutomationSessionId,
+    at: UtcTimestamp,
+) -> Result<(), LabError> {
+    let day = chrono::Duration::days(1);
+    let digest = ContentHash::of_bytes(b"test-allocation").to_string();
+    store
+        .connection
+        .execute_batch("PRAGMA foreign_keys=OFF;")
+        .map_err(sql_error)?;
+    let inserted = store.connection.execute(
+        "INSERT INTO automation_strategy_capital_allocations(allocation_id,account_identity,\
+             mode,policy_id,revision_id,definition_digest,session_id,approval_id,\
+             approval_digest,allocated_amount_krw,strategy_held_funds_krw,\
+             max_order_notional_krw,max_asset_exposure_krw,max_loss_krw,hard_stop_loss_bps,\
+             valid_from_utc,valid_until_utc,version,state,created_at_utc,updated_at_utc,\
+             last_request_id,note) \
+         VALUES (?1,?2,'LIVE','test-policy','test-revision',?3,?4,'test-approval',?3,\
+             '100000000','0','100000000','100000000','100000000',NULL,?5,?6,1,'ACTIVE',?5,?5,\
+             'test-allocation-request',NULL)",
+        params![
+            format!("test-allocation-{}", session.as_str()),
+            account_identity,
+            digest,
+            session.as_str(),
+            UtcTimestamp(at.0 - day).to_rfc3339(),
+            UtcTimestamp(at.0 + day).to_rfc3339(),
+        ],
+    );
+    store
+        .connection
+        .execute_batch("PRAGMA foreign_keys=ON;")
+        .map_err(sql_error)?;
+    inserted.map_err(sql_error)?;
+    Ok(())
+}
+
+/// Record that a LIVE session bought 10 BTC at 1,000 KRW at `at` (filled,
+/// reservation released), so it owns them: a LIVE session sells only its own
+/// coins. Put `at` before any day baseline the test records.
+pub(super) fn own_test_coins(
+    store: &mut Store,
+    session_id: &backcraft_contracts::AutomationSessionId,
+    account_identity: &str,
+    at: UtcTimestamp,
+) -> Result<(), LabError> {
+    let identifier = seed_reserved_test_order(store, session_id, "own-coins", at)?;
+    let at = at.to_rfc3339();
+    store
+        .connection
+        .execute_batch(&format!(
+            "UPDATE automation_orders SET account_identity='{account_identity}',state='FILLED',\
+                 executed_volume='10',remaining_volume='0',paid_fee_krw='0',remaining_fee_krw='0',\
+                 trades_count=1,updated_at_utc='{at}' WHERE client_identifier='{identifier}';
+             UPDATE automation_risk_reservations SET account_identity='{account_identity}',\
+                 state='RELEASED',released_at_utc='{at}' WHERE client_identifier='{identifier}';
+             UPDATE automation_intents SET state='ORDER_RECONCILED' WHERE intent_id=\
+                 (SELECT intent_id FROM automation_orders WHERE client_identifier='{identifier}');
+             INSERT INTO automation_fills(trade_uuid,client_identifier,session_id,market,side,\
+                 price_krw,volume,funds_krw,trade_time_utc,source_digest,created_at_utc) \
+               VALUES ('own-coins-{session}','{identifier}','{session}','KRW-BTC','BID','1000',\
+                       '10','10000','{at}','fixture','{at}');",
+            identifier = identifier.as_str(),
+            session = session_id.as_str(),
+        ))
+        .map_err(sql_error)
+}
+
 fn krw_baseline_asset(
     amount: Decimal,
 ) -> Result<backcraft_contracts::AutomationBaselineAssetInput, LabError> {
@@ -4353,7 +4432,7 @@ fn with_legacy_mock_baseline_fixture<T>(
     result
 }
 
-fn test_frozen_policy() -> backcraft_contracts::FrozenPolicyRevision {
+pub(super) fn test_frozen_policy() -> backcraft_contracts::FrozenPolicyRevision {
     let definition = backcraft_contracts::PolicyDefinition {
         schema_version: "1.0".into(),
         name: "automation_store_test_policy".into(),

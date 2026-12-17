@@ -26,7 +26,7 @@ export type RemedyKind =
   | 'operator:release-position'
   /** The value is a server start-up setting. */
   | 'operator:server-setting'
-  /** A new session takes over the position; this one cannot be resumed. */
+  /** This session cannot be resumed; a new one does not take over its position. */
   | 'operator:new-session'
   /** Only the exchange can be used; this server sends nothing. */
   | 'exchange-manual';
@@ -78,7 +78,7 @@ const KIND_SENTENCE: Record<RemedyKind, string | null> = {
   'operator:server-setting':
     '이 값은 서버 시작 설정(--live-order-control)이고 서버를 다시 시작해야 바뀝니다. 패키지 앱은 OAuth 인증이며 시스템 · 저장소의 "Trading MCP 노출"이 켜져 있을 때만 이 설정으로 서버를 시작합니다',
   'operator:new-session':
-    '중지한 뒤 새 세션을 시작하면 같은 계좌·마켓에서 이 앱이 체결로 기록한 포지션을 새 세션이 자신의 손절 설정으로 이어받습니다. 시작은 그 계좌·마켓에 실행 중·일시정지·대조 필요 세션이 없을 때만 받아들여집니다',
+    '중지하십시오. 이 세션이 산 코인이 남아 있으면 먼저 업비트에서 팔거나 데스크톱에서 포지션 기록을 해제한 뒤 새 세션을 시작하십시오. 새 세션은 기존 포지션을 이어받지 않습니다. 시작은 그 계좌·마켓에 실행 중·일시정지·대조 필요 세션이 없고, 코인을 보유한 종료된 세션도 없을 때만 받아들여집니다',
   'exchange-manual': '보유 포지션은 업비트에서 직접 확인하고 처리해야 합니다',
 };
 

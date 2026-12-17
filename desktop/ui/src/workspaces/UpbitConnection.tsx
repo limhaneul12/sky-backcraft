@@ -92,7 +92,7 @@ export function UpbitConnection({ hostBusy, setHostBusy }: UpbitConnectionProps)
             </div>
           </div>
           <div className="text-[var(--muted-foreground)] space-y-1">
-            {!stopped ? <p>키를 관리하려면 서버를 중지하세요. 서버가 멈추면 자동매매와 손절도 멈춥니다.</p> : null}
+            {!stopped ? <p>키를 관리하려면 서버를 중지하십시오. 서버가 멈추면 자동매매와 손절도 멈춥니다.</p> : null}
             {stopped && !stored ? <p>macOS 보안 창에서 입력한 키는 이 Mac의 키체인에 저장됩니다.</p> : null}
             {stopped || bootstrap?.authMode !== 'oauth' ? <p>등록한 키는 OAuth 모드로 서버를 시작할 때 사용합니다.</p> : null}
             {stored ? <p>이 Mac에서 삭제해도 업비트에서 발급한 키는 유지됩니다.</p> : null}
@@ -100,11 +100,11 @@ export function UpbitConnection({ hostBusy, setHostBusy }: UpbitConnectionProps)
         </div>
       ) : state === 'unavailable' ? (
         <p role="status" className="text-[var(--warning)]">
-          macOS 키체인을 확인할 수 없습니다. 키체인 잠금을 해제한 뒤 앱을 완전히 종료하고 다시 여세요.
+          macOS 키체인을 확인할 수 없습니다. 키체인 잠금을 해제한 뒤 앱을 완전히 종료하고 다시 여십시오.
         </p>
       ) : null}
       {failed ? (
-        <p role="alert" className="text-[var(--error-text)]">키 관리 요청을 완료하지 못했습니다. 서버 상태와 키체인 접근 권한을 확인하세요.</p>
+        <p role="alert" className="text-[var(--error-text)]">키 관리 요청을 완료하지 못했습니다. 서버 상태와 키체인 접근 권한을 확인하십시오.</p>
       ) : null}
     </div>
   );

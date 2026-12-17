@@ -31,6 +31,7 @@ pub mod owner;
 mod paper_store;
 mod plan_store;
 mod policy_store;
+mod portfolio_overview_store;
 mod portfolio_store;
 mod public_feed_recovery;
 mod query_read;
@@ -41,7 +42,9 @@ mod run_store;
 mod schedule_store;
 mod section_records;
 pub use artifact_read::ArtifactChunkRead;
-pub use automation_store::{AccountReadOutcome, AccountReadRequest};
+pub use automation_store::{
+    AccountReadOutcome, AccountReadRequest, AutomationProtectiveExitFacts, PROTECTIVE_EXIT_MARKER,
+};
 pub use backcraft_contracts::{
     DatasetDigests, dataset_digests, dataset_id, normalized_request_digest, observation_digest,
 };
@@ -62,6 +65,10 @@ pub use oauth_client_store::{
 pub use paper_store::PaperPollRequirement;
 pub use plan_store::StoredPlan;
 pub use policy_store::{PolicyOverviewEntry, PolicyOverviewPage};
+pub use portfolio_overview_store::{
+    PAPER_CLOSED_EPISODES_OVER_BOUND, PAPER_DUPLICATE_CLOSED_EPISODE, PAPER_EVENT_LOG_OVER_BOUND,
+    PaperOverviewRoster, SessionStateCounts,
+};
 pub use public_feed_recovery::{
     MAX_PROVIDER_RECOVERY_ROWS, PersistedProviderRecoveryPage, ProviderFeedRecoveryCursor,
 };

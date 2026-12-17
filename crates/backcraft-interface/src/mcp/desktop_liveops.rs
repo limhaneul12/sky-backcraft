@@ -11,6 +11,8 @@
 mod condition_format;
 #[path = "desktop_liveops/gate_roster.rs"]
 mod gate_roster;
+#[path = "live_status_builder.rs"]
+pub(in crate::mcp) mod live_status_builder;
 
 use crate::contracts::{
     AutomationAccountDayBaselineStatus, AutomationFillView, AutomationOperationalDashboard,
@@ -18,8 +20,8 @@ use crate::contracts::{
     DecisionAnalysisDecisionDetail, DecisionAnalysisDecisionId, DecisionAnalysisDecisionRow,
     DecisionAnalysisPeriod, DecisionAnalysisPopulation, DecisionAnalysisQuery,
     DecisionAnalysisResponse, DecisionAnalysisSource, DecisionAnalysisTotals, EntryBlockCategory,
-    LabError, PolicyConditionReason, PolicyConditionRole, PolicyConditionTrace, PolicyRevision,
-    TradableReadinessBreakdown, UtcTimestamp,
+    LabError, LiveStatusProjection, PolicyConditionReason, PolicyConditionRole,
+    PolicyConditionTrace, PolicyRevision, TradableReadinessBreakdown, UtcTimestamp,
 };
 use axum::{body::Bytes, extract::State, http::StatusCode, response::Response};
 use backcraft_reporting::reporting::metrics::{kst_day_utc_bounds, utc_to_kst_date_string};
@@ -38,6 +40,7 @@ use condition_format::{format_evidence, normalize_outcome, resolve_builtin_condi
 #[cfg(test)]
 use gate_roster::{build_control_cell, session_status_view};
 use gate_roster::{build_gate_model, build_live_roster, is_emergency_latched};
+use live_status_builder::{LiveStatusFacts, project_live_status};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -365,6 +368,10 @@ pub struct LiveOpsBundleResponse {
     pub decision_totals: Option<DecisionAnalysisTotals>,
     pub decisions: Vec<DecisionAnalysisDecisionRow>,
     pub selected_decision: Option<SelectedDecisionBundleDto>,
+    /// The server-computed status band, from the same builder as the `live_status` tool;
+    /// always set by this server, null from an older one.
+    #[serde(default)]
+    pub live_status: Option<LiveStatusProjection>,
 }
 
 struct SessionDetailBundle {
@@ -535,6 +542,7 @@ fn parse_live_ops_request(body: &Bytes) -> Result<LiveOpsBundleRequest, Box<Resp
 }
 
 struct BundleAssemblyContext<'a> {
+    now: UtcTimestamp,
     server_kst_date: String,
     server_utc_date: String,
     control_live_send: LiveSendStatusDto,
@@ -551,6 +559,7 @@ struct BundleAssemblyContext<'a> {
 
 fn assemble_live_ops_response(ctx: BundleAssemblyContext<'_>) -> LiveOpsBundleResponse {
     let BundleAssemblyContext {
+        now,
         server_kst_date,
         server_utc_date,
         control_live_send,
@@ -585,13 +594,26 @@ fn assemble_live_ops_response(ctx: BundleAssemblyContext<'_>) -> LiveOpsBundleRe
         live_order_control.as_ref(),
     );
 
-    let gate_model = Some(build_gate_model(
+    let gate_model = build_gate_model(
         selected_payload.active_session.as_ref(),
         selected_payload.dashboard.as_ref(),
         trading_control.as_ref(),
         live_order_control.as_ref(),
         realtime_status,
-    ));
+    );
+    // The same builder as the `live_status` tool, over the reads this bundle already made.
+    let live_status = project_live_status(&LiveStatusFacts {
+        now,
+        roster: &roster,
+        roster_truncated,
+        session: selected_payload.active_session.as_ref(),
+        gate: &gate_model,
+        emergency_latched,
+        live_send: live_send_state.state,
+        trading_control: trading_control.as_ref(),
+        live_order_control: live_order_control.as_ref(),
+        realtime: realtime_status,
+    });
 
     LiveOpsBundleResponse {
         server_kst_date,
@@ -606,13 +628,14 @@ fn assemble_live_ops_response(ctx: BundleAssemblyContext<'_>) -> LiveOpsBundleRe
         active_session: selected_payload.active_session,
         active_strategy_name,
         dashboard: selected_payload.dashboard,
-        gate_model,
+        gate_model: Some(gate_model),
         orders: selected_payload.orders,
         fills: selected_payload.fills,
         baseline: selected_payload.baseline,
         decision_totals: selected_payload.decision_totals,
         decisions: selected_payload.decisions,
         selected_decision: selected_payload.selected_decision,
+        live_status: Some(live_status),
     }
 }
 
@@ -677,6 +700,7 @@ pub(super) async fn live_ops_bundle(
     };
 
     let response = assemble_live_ops_response(BundleAssemblyContext {
+        now,
         server_kst_date,
         server_utc_date,
         control_live_send,

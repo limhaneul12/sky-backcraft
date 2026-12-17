@@ -5,7 +5,7 @@ use super::account::validate_account_position_freshness;
 use super::decision::restore_checkpoint;
 use super::{
     ACCOUNT_FLOW_FENCE_REASON, ORDER_READBACK_FENCE_REASON, age_seconds, automation_mode_enabled,
-    verify_venue_mode,
+    in_protective_scope, verify_venue_mode,
 };
 use crate::contracts::{
     AutomationSessionMode, AutomationSessionState, AutomationSessionWrite, LabError, PriceKrw,
@@ -216,9 +216,23 @@ impl JobService {
                 Some(ACCOUNT_FLOW_FENCE_REASON | ORDER_READBACK_FENCE_REASON)
             ) {
                 // Keep the candle cursor current so the acknowledgement or the
-                // order recovery finds a fresh mark: every bar is saved as a catch-up HOLD, without an
-                // account read, a decision, an order or a protection check.
-                return self.process_next_decision_batch(record, true).await;
+                // order recovery finds a fresh mark: every bar is saved as a
+                // catch-up HOLD, without an account read, a decision or an
+                // order. The one exception (owner decision 2026-12-16): under
+                // the account-flow fence the newest fresh bar's hard stop is
+                // judged, and a breach sends a protective sell of the
+                // session's own coins. The order-readback fence never sends:
+                // an own order's venue state is unknown there.
+                let account_flow =
+                    record.view.recovery_reason.as_deref() == Some(ACCOUNT_FLOW_FENCE_REASON);
+                if account_flow && self.process_pending_intents(record).await? {
+                    return Ok(());
+                }
+                self.process_next_decision_batch(record, true).await?;
+                if account_flow {
+                    let _processed = self.process_pending_intents(record).await?;
+                }
+                return Ok(());
             }
             if record.view.recovery_reason.as_deref() != Some(AUTOMATION_RECONCILIATION_REASON) {
                 return Ok(());
@@ -299,11 +313,9 @@ impl JobService {
         }
 
         if record.view.state == AutomationSessionState::Paused
-            && record
-                .view
-                .recovery_reason
-                .as_deref()
-                .is_none_or(|reason| reason == AUTOMATION_RECONCILIATION_REASON)
+            && record.view.recovery_reason.as_deref().is_none_or(|reason| {
+                reason == AUTOMATION_RECONCILIATION_REASON || reason == ACCOUNT_FLOW_FENCE_REASON
+            })
         {
             return self.keep_paused_session_current(record).await;
         }
@@ -490,7 +502,10 @@ impl JobService {
     }
 
     /// A paused session saves every bar and keeps its account read current, so
-    /// it can be resumed. It decides, orders and checks no stop.
+    /// it can be resumed. It makes no strategy decision and sends no strategy
+    /// order. Owner decision 2026-12-16: a LIVE pause keeps the hard stop
+    /// (`in_protective_scope`), judged and sent exactly as under the
+    /// account-flow fence.
     async fn keep_paused_session_current(
         &self,
         record: &mut AutomationRuntimeRecord,
@@ -498,8 +513,39 @@ impl JobService {
         let balance_fresh = record.view.account_risk.as_ref().is_some_and(|risk| {
             risk.balance.freshness == crate::contracts::AutomationFreshness::Fresh
         });
+        // A protective exit stranded once its session left the protective
+        // scope would block Resume; storage releases nothing still in scope.
+        let session_id = record.view.session_id.clone();
+        let released = self
+            .inner
+            .database
+            .call(
+                "automation_release_stranded_protective_exits",
+                move |store| {
+                    store.automation_release_stranded_protective_exits(
+                        &session_id,
+                        UtcTimestamp::now(),
+                    )
+                },
+            )
+            .await?;
+        if released > 0 {
+            *record = self
+                .load_runtime_record(&record.view.session_id, UtcTimestamp::now())
+                .await?;
+        }
+        let protective = in_protective_scope(&record.view);
+        if protective && self.process_pending_intents(record).await? {
+            return Ok(());
+        }
         self.process_next_decision_batch(record, false).await?;
+        if protective {
+            let _processed = self.process_pending_intents(record).await?;
+        }
+        // Under the account-flow fence no ordinary (auto-acknowledging) read
+        // is taken, as for the held fenced session.
         if !balance_fresh
+            && record.view.recovery_reason.as_deref() != Some(ACCOUNT_FLOW_FENCE_REASON)
             && crate::jobs::realtime_runtime::live_private_readiness_is_open(self, record.view.mode)
         {
             self.refresh_account(record.view.mode, &record.account_identity)

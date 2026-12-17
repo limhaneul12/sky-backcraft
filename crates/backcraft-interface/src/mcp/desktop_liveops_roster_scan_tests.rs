@@ -30,7 +30,11 @@ fn risk() -> AutomationRiskPolicy {
         "max_open_orders": 2,
         "max_orders_per_interval": 1,
         "max_balance_age_seconds": 30,
-        "max_feed_age_seconds": 90
+        "max_feed_age_seconds": 90,
+        "hard_stop_loss_bps": 500,
+        "max_orderbook_age_seconds": 5,
+        "max_spread_bps": 30,
+        "max_estimated_slippage_bps": 30
     }))
     .expect("risk policy")
 }

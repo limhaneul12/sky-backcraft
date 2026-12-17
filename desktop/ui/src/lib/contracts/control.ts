@@ -19,6 +19,15 @@ export interface TradingControlReceipt {
 }
 
 /** Response of `POST /desktop/ui/emergency-stop-clear`. */
+/** `AutomationAccountReadSource` in Rust: the one value, a read taken from the venue. */
+export type AutomationAccountReadSource = 'VENUE';
+
+/** Answer of `POST /desktop/ui/account-read-refresh`: one fresh venue account read for a session. */
+export interface AutomationAccountReadRefresh {
+  observed_at_utc: string;
+  source: AutomationAccountReadSource;
+}
+
 export interface EmergencyStopClearResponse {
   status: TradingControlStatus;
   receipt: {

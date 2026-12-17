@@ -67,7 +67,7 @@ export function describeBlockedReasons(codes: readonly string[]): CodedReason[] 
   return codes.map((code) => {
     const known = BLOCKED_REASONS[code];
     if (known) return { code, text: renderRemedy(known) ?? '', remedy: known, known: true };
-    const unknown = remedy('none', '이 앱이 알지 못하는 사유입니다 · 서버 로그를 확인하세요');
+    const unknown = remedy('none', '이 앱이 알지 못하는 사유입니다 · 서버 로그를 확인하십시오');
     return { code, text: renderRemedy(unknown) ?? '', remedy: unknown, known: false };
   });
 }
@@ -83,7 +83,7 @@ export type AckOffer =
   /** The projection says it cannot be acknowledged; show the reasons, no button. */
   | { kind: 'blocked'; reasons: CodedReason[] }
   /** Acknowledgeable on paper, but the read is old (or the refresh failed): refresh first. */
-  | { kind: 'stale'; readAgeMs: number | null; direction: AckDirection | null }
+  | { kind: 'stale'; readAgeMs: number | null; direction: AckDirection | null; cause: StaleCause }
   /** `acknowledgeable` with no usable amount: nothing can be confirmed against. */
   | { kind: 'no_amount' }
   /** Freshness cannot be judged (no balance-age bound on the session): fail closed. */
@@ -98,6 +98,9 @@ export type AckOffer =
       assetDeltas: readonly AutomationAccountAssetDelta[];
       readAgeMs: number | null;
     };
+
+/** Why an acknowledgeable offer is stale: the last projection read failed, it is old, or the stored account read is. */
+export type StaleCause = 'read-failed' | 'projection-old' | 'account-read-old';
 
 export interface AckOfferInput {
   flow: AutomationExternalAccountFlowProjection | null | undefined;
@@ -161,13 +164,16 @@ export function deriveAckOffer(input: AckOfferInput): AckOffer {
     return { kind: 'unverifiable', reason: '이 세션의 잔고 읽기 허용 시간을 확인하지 못해 읽은 값이 최신인지 판단할 수 없습니다' };
   }
   const balanceBoundMs = bound * 1000;
-  const stale =
-    input.readFailed ||
-    projectionAgeMs === null ||
-    projectionAgeMs > ACK_PROJECTION_MAX_AGE_MS ||
-    readAgeMs === null ||
-    readAgeMs > balanceBoundMs;
-  return stale ? { kind: 'stale', readAgeMs, direction } : { kind: 'ready', direction, delta, assetDeltas, readAgeMs };
+  const cause: StaleCause | null = input.readFailed
+    ? 'read-failed'
+    : projectionAgeMs === null || projectionAgeMs > ACK_PROJECTION_MAX_AGE_MS
+      ? 'projection-old'
+      : readAgeMs === null || readAgeMs > balanceBoundMs
+        ? 'account-read-old'
+        : null;
+  return cause
+    ? { kind: 'stale', readAgeMs, direction, cause }
+    : { kind: 'ready', direction, delta, assetDeltas, readAgeMs };
 }
 
 /** The server's `delta_krw` without its sign, as the exact string the operator must type. */
@@ -242,7 +248,7 @@ const REFUSALS: ReadonlyArray<{ code: string; remedy: Remedy; refreshable: boole
     code: 'NON_KRW_CURRENCY_DIFFERS',
     remedy: remedy(
       'refresh',
-      '원화 외 자산(코인)의 수량 차이가 요청에 담기지 않아 인정할 수 없습니다. 화면이 서버와 맞지 않으니 새로 불러온 뒤 다시 여세요',
+      '원화 외 자산(코인)의 수량 차이가 요청에 담기지 않아 인정할 수 없습니다. 화면이 서버와 맞지 않으니 새로 불러온 뒤 다시 여십시오',
     ),
     refreshable: true,
   },
@@ -384,19 +390,19 @@ export function classifyAckFailure(error: unknown): AckFailure {
   if (/cannot acknowledge an account flow from/i.test(haystack)) {
     return refused({
       code: 'SESSION_STATE_NOT_ELIGIBLE',
-      step: remedy('none', '이 세션 상태에서는 입출금을 인정할 수 없습니다 (실행 중·일시정지·대조 필요 상태만 가능)'),
+      step: remedy('none', '이 세션 상태에서는 입출금을 인정할 수 없습니다 (실행 중·일시정지·대조 필요 상태의 세션, 또는 이 계좌에 그런 세션이 없을 때의 종료된 세션만 가능합니다)'),
       refreshable: true,
     });
   }
   if (/previously rejected/i.test(haystack)) {
     return refused({
       code: 'REQUEST_PREVIOUSLY_REJECTED',
-      step: remedy('none', '같은 요청 번호가 이미 거절되었습니다. 창을 닫고 새로 여세요'),
+      step: remedy('none', '같은 요청 번호가 이미 거절되었습니다. 창을 닫고 새로 여십시오'),
       refreshable: true,
     });
   }
   if (rawCode === 'TOOL_ERROR') {
-    const step = remedy('none', '이 앱이 알지 못하는 사유입니다. 세션 상태와 계좌를 직접 확인한 뒤 새로 여세요');
+    const step = remedy('none', '이 앱이 알지 못하는 사유입니다. 세션 상태와 계좌를 직접 확인한 뒤 새로 여십시오');
     return {
       kind: 'refused',
       refusal: {
@@ -464,6 +470,14 @@ export function describeAckRefusal(error: unknown): AckRefusal | null {
 export const ACCOUNT_FLOW_RECONCILIATION_REASON = 'LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION';
 
 /**
+ * Whether an acknowledgement through this session leaves it stopped: a STOPPED session stays
+ * STOPPED and needs no resume. The server accepts a STOPPED session only when no RUNNING, PAUSED or
+ * NEEDS_RECONCILIATION LIVE session exists on the account, so it decides; this only words the result.
+ */
+export const isStoppedAck = (item: Pick<AutomationAccountFlowAffectedSession, 'previous_state' | 'state'>): boolean =>
+  item.previous_state === 'STOPPED' && item.state === 'STOPPED';
+
+/**
  * What the server does to one LIVE session on the account (account_flow.rs): a running session is
  * paused, a session held for this account flow becomes paused, a session held for another reason
  * keeps that state and reason, and a paused session stays paused. Every one of them gets the new
@@ -499,7 +513,7 @@ export function describeResumeFailure(error: unknown): string {
       return `서버가 재개를 거절했습니다${code ? ` · ${code}` : ''}`;
     }
   }
-  return '재개 결과를 확인하지 못했습니다. 반영되었을 수 있으니 세션 상태를 확인하세요';
+  return '재개 결과를 확인하지 못했습니다. 반영되었을 수 있으니 세션 상태를 확인하십시오';
 }
 
 export interface ResumeDeps {
@@ -513,7 +527,7 @@ export interface ResumeDeps {
   stateLabel: (state: string) => string;
 }
 
-const ROSTER_UNREAD = '세션 목록을 새로 읽지 못해 재개하지 않았습니다. 다시 시도하세요';
+const ROSTER_UNREAD = '세션 목록을 새로 읽지 못해 재개하지 않았습니다. 다시 시도하십시오';
 
 /**
  * Resumes one affected session. The sequence comes only from a roster read that has just
@@ -567,4 +581,16 @@ export function parseAckResponse(raw: unknown): AckReceipt | null {
     snapshotSequence: ack.snapshot_sequence,
     affected: ack.affected_sessions ?? [],
   };
+}
+
+/** After a successful account read the offer can still be stale; this names the reason that is left. */
+export function describeStaleCause(cause: StaleCause): string {
+  switch (cause) {
+    case 'read-failed':
+      return '이 화면의 마지막 조회가 실패해 이전 값을 보여 주고 있습니다 · 연결을 확인한 뒤 다시 시도하십시오';
+    case 'projection-old':
+      return '서버 응답을 받은 지 오래되어 값이 낡았습니다 · 응답을 새로 받아야 합니다';
+    case 'account-read-old':
+      return '서버에 저장된 계좌 읽기가 이 세션이 허용하는 시간보다 오래되었습니다 · 서버가 새 읽기를 반영하지 않았습니다';
+  }
 }

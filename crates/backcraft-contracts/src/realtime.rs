@@ -190,6 +190,19 @@ pub enum RealtimeFeedFailureCode {
     AuthenticationToken,
 }
 
+/// Automatic reconnect scheduled while a feed waits between attempts. Retries
+/// have no attempt cap; terminal failures (`ERROR` with a `failure_code`) never
+/// carry one because they are not retried automatically.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RealtimeRetryView {
+    /// Consecutive failed attempts since the last stable connection.
+    pub attempt: u32,
+    /// Jittered delay before the next attempt.
+    pub backoff_ms: u64,
+    pub next_retry_at_utc: UtcTimestamp,
+}
+
 /// Bounded aggregate health. This contains no prices, account identifiers or secrets.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -226,6 +239,9 @@ pub struct RealtimeFeedStatus {
     pub readiness_blockers: Vec<RealtimeReadinessBlocker>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subscription_readiness: Vec<RealtimeSubscriptionReadiness>,
+    /// Present only while the owner waits for its next automatic attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<RealtimeRetryView>,
 }
 
 impl RealtimeFeedStatus {
@@ -252,6 +268,7 @@ impl RealtimeFeedStatus {
             throughput_history: Vec::new(),
             readiness_blockers: Vec::new(),
             subscription_readiness: Vec::new(),
+            retry: None,
         }
     }
 }

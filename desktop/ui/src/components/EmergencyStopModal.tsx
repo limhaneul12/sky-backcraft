@@ -119,7 +119,7 @@ export function EmergencyStopModal() {
       );
     } catch (err) {
       setErrorMsg(
-        '긴급 정지 요청의 결과를 확인하지 못했습니다. 상태를 다시 조회했습니다. 걸리지 않았다면 다시 실행하세요.',
+        '긴급 정지 요청의 결과를 확인하지 못했습니다. 상태를 다시 조회했습니다. 걸리지 않았다면 다시 실행하십시오.',
       );
       // The raw failure stays in the evidence panel, not in the body copy.
       inspectEvidence({
@@ -146,12 +146,12 @@ export function EmergencyStopModal() {
       busy={busy}
     >
       {!client ? (
-        <ErrorBanner message="데스크톱 루프백에 연결되어 있지 않아 긴급 정지를 보낼 수 없습니다. 시스템 · 저장소에서 연결을 확인하세요." />
+        <ErrorBanner message="데스크톱 루프백에 연결되어 있지 않아 긴급 정지를 보낼 수 없습니다. 시스템 · 저장소에서 연결을 확인하십시오." />
       ) : (
         <div className="space-y-3">
           {errorMsg ? <ErrorBanner message={errorMsg} /> : null}
           {authExpired ? (
-            <ErrorBanner message="백엔드 인증이 만료되어 긴급 정지가 잠겼습니다. 시스템 · 저장소에서 연결을 다시 확인하세요." />
+            <ErrorBanner message="백엔드 인증이 만료되어 긴급 정지가 잠겼습니다. 시스템 · 저장소에서 연결을 다시 확인하십시오." />
           ) : null}
           {alreadyLatched ? (
             <p role="status" className="authority-strip-estop px-3 py-1.5 font-semibold">
@@ -203,14 +203,14 @@ export function EmergencyStopModal() {
             {positions === null ? (
               <p className="text-caption text-[var(--muted-foreground)]">
                 {positionsUnreadable
-                  ? '세션 목록을 읽지 못했습니다. 보유 포지션은 업비트에서 직접 확인하세요.'
+                  ? '세션 목록을 읽지 못했습니다. 보유 포지션은 업비트에서 직접 확인하십시오.'
                   : '세션 목록을 읽는 중입니다…'}
               </p>
             ) : positions.length === 0 ? (
               <p data-testid="estop-positions-none" className="text-caption text-[var(--muted-foreground)]">
                 {listComplete
                   ? '세션 목록에서 확인된 보유 포지션이 없습니다.'
-                  : '읽은 세션 목록에는 보유 포지션이 없지만, 목록이 전부인지 확인되지 않았습니다. 보유 포지션은 업비트에서 직접 확인하세요.'}
+                  : '읽은 세션 목록에는 보유 포지션이 없지만, 목록이 전부인지 확인되지 않았습니다. 보유 포지션은 업비트에서 직접 확인하십시오.'}
               </p>
             ) : (
               <>

@@ -25,6 +25,35 @@ fn decision_detail_selector_is_optional_and_limited_to_decision_action() {
     assert!(serde_json::from_value::<DecisionAnalysisToolInput>(invalid_overview).is_err());
 }
 
+/// Each action field typed as the union of the distinct schemas its branches give it.
+fn expected_root_properties(
+    branches: &[serde_json::Value],
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut variants = std::collections::BTreeMap::<String, Vec<serde_json::Value>>::new();
+    for branch in branches {
+        for (name, schema) in branch["properties"]
+            .as_object()
+            .expect("supported action branches declare object properties")
+        {
+            let known = variants.entry(name.clone()).or_default();
+            if !known.contains(schema) {
+                known.push(schema.clone());
+            }
+        }
+    }
+    variants
+        .into_iter()
+        .map(|(name, mut known)| {
+            let schema = if known.len() == 1 {
+                known.remove(0)
+            } else {
+                serde_json::json!({"anyOf": known})
+            };
+            (name, schema)
+        })
+        .collect()
+}
+
 #[test]
 fn tagged_schema_preserves_action_constraints_and_serde_closure()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -40,21 +69,15 @@ fn tagged_schema_preserves_action_constraints_and_serde_closure()
         .expect("projected paper review input remains a tagged union");
     assert_eq!(projected_branches.len(), original_branches.len());
 
-    let mut union_fields = std::collections::BTreeSet::new();
-    for branch in original_branches {
-        let fields = branch["properties"]
-            .as_object()
-            .expect("supported action branches declare object properties");
-        union_fields.extend(fields.keys().cloned());
-    }
-    let root_properties = union_fields
-        .iter()
-        .map(|name| (name.clone(), serde_json::json!({})))
-        .collect::<serde_json::Map<_, _>>();
+    let root_properties = expected_root_properties(original_branches);
+    let union_fields = root_properties
+        .keys()
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(
         projected["properties"],
         serde_json::Value::Object(root_properties),
-        "the root declares every action field without weakening branch constraints"
+        "the root types every action field as the union of its branch schemas"
     );
     assert_eq!(projected["additionalProperties"], false);
     assert!(projected["properties"].get("link_id").is_none());
@@ -192,8 +215,8 @@ fn tagged_schema_static_tool_catalog_keeps_root_compositions_host_extensible()
         assert!(
             root_properties
                 .values()
-                .all(|value| value == &serde_json::json!({})),
-            "{} root declarations leave action-specific constraints in branches",
+                .all(|value| value != &serde_json::json!({})),
+            "{} root properties carry the branch types for hosts that drop oneOf",
             tool.name
         );
     }

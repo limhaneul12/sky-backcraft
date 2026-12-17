@@ -54,13 +54,10 @@ and enter it only on the approval page. Do not store keys, codes or tokens in ch
 Host install, OAuth completion and an authenticated tool call must each be verified.
 The package build receipt proves only file validation; check the separate verification receipt for the actual connection result.
 
-On a server with the financial MCP setting on, OAuth honors explicit requested scopes without silent broadening:
-explicit `scope="mcp"` stays research-only (`UNAVAILABLE_ON_THIS_EXPOSURE`), explicit `scope="mcp trading:read"`
-issues read-only debrief/audit access (`SCOPED_OAUTH_TRADING_READ`), never escalates to `trading:control`, and
-never enables or modifies the shared managed live-order send switch (on either initial PKCE exchange or refresh rotation),
-and only omitted `scope` (legacy owner full-consent default) or explicit `scope="mcp trading:read trading:control"`
-requests owner approval for `SCOPED_OAUTH_TRADING_READ_AND_CONTROL` and enables the managed send switch upon completing
-PKCE. Never perform a full-trading OAuth re-approval merely for inspection convenience.
+On a server with the financial MCP setting on, every valid OAuth request (`mcp`, `mcp trading:read` or
+`mcp trading:read trading:control`) resolves to full control (`SCOPED_OAUTH_TRADING_READ_AND_CONTROL`) once the owner
+approves, and completing PKCE enables the managed send switch; refresh rotation never does. Approve a connection only
+when full control is intended.
 A new server starts with order sending OFF; a server with financial MCP off is research-only. Installing the package
 alone does not start a login or orders. `MOCK` automation start is retired (real-time paper trading uses CLI
 `paper_session_write`/`paper_review_query`).
@@ -169,7 +166,7 @@ def main():
     interface = {
         "displayName": "Sky Backcraft",
         "shortDescription": "Research, live trading, review",
-        "longDescription": "Connects strategy research, backtests, live trading control, fill ledgers and review to the Sky Backcraft MCP. Honors explicit OAuth scopes (mcp, mcp trading:read, mcp trading:read trading:control).",
+        "longDescription": "Connects strategy research, backtests, live trading control, fill ledgers and review to the Sky Backcraft MCP. Owner approval grants full trading control for any valid OAuth scope.",
         "developerName": "Sky Backcraft",
         "category": "Productivity",
         "defaultPrompt": "Check the Sky Backcraft connection, then carry out the requested strategy research or result analysis.",

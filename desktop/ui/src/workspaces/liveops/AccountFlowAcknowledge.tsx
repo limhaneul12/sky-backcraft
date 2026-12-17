@@ -4,10 +4,12 @@ import { formatClock, formatPrice, makeRequestId } from '@/lib/decimal';
 import {
   AckNotSentError,
   classifyAckFailure,
+  describeStaleCause,
   expectedAmountText,
   hasOutflow,
   isAcceptableAmountInput,
   parseAckResponse,
+  isStoppedAck,
   previewAckEffect,
   referenceAfter,
   typedAmountMatches,
@@ -17,7 +19,9 @@ import {
   type AckRefusal,
 } from '@/lib/liveops/accountFlowAck';
 import { labelOfSessionState } from '@/lib/liveops/labels';
+import { hardStopRuns } from '@/lib/liveops/positionManagement';
 import { remedy, renderRemedy } from '@/lib/liveops/remedy';
+import type { AccountReadState } from './useAccountRead';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { ModalShell } from '@/components/ui/Primitives';
 import { formatAge } from '@/components/ui/RelativeTime';
@@ -26,7 +30,7 @@ import { StatusGlyph } from '@/components/ui/StatusGlyph';
 const DIRECTION_WORD: Record<AckDirection, string> = { deposit: '입금', withdrawal: '출금' };
 
 /** Coins in the difference make "입금/출금" wrong: a coin bought by hand is cash out and coin in. */
-function flowWord(direction: AckDirection | null, withCoins: boolean): string {
+export function flowWord(direction: AckDirection | null, withCoins: boolean): string {
   if (withCoins) return '외부 변동(원화·코인)';
   return direction === null ? '외부 변동' : DIRECTION_WORD[direction];
 }
@@ -37,6 +41,7 @@ export function AccountFlowAckEntry({
   onOpen,
   onRefresh,
   refreshing = false,
+  accountRead,
   shortfallSessions = [],
   onSelectSession,
 }: {
@@ -44,6 +49,8 @@ export function AccountFlowAckEntry({
   onOpen: () => void;
   onRefresh: () => void;
   refreshing?: boolean;
+  /** The state of the fresh account read the stale button takes; absent means only a refetch. */
+  accountRead?: AccountReadState;
   /** LIVE sessions on this account that trade a coin which differs, for the shortfall remedy. */
   shortfallSessions?: readonly AckSessionRow[];
   /** Goes to that session's own screen, where it is stopped and its position released. */
@@ -66,7 +73,7 @@ export function AccountFlowAckEntry({
         {offer.reasons.some((reason) => reason.code === 'NON_KRW_POSITION_SHORTFALL') ? (
           <div data-testid="ack-shortfall-sessions" className="pl-4 space-y-0.5">
             <p className="text-[var(--muted-foreground)]">
-              이 계좌에서 같은 코인을 거래하는 LIVE 세션입니다. 부족분을 가진 세션을 중지한 뒤 그 세션의 보유 기록을 해제하세요.
+              이 계좌에서 같은 코인을 거래하는 LIVE 세션입니다. 부족분을 가진 세션을 중지한 뒤 그 세션의 보유 기록을 해제하십시오.
             </p>
             {shortfallSessions.length === 0 ? (
               <p className="text-[var(--meta)]">현재 세션 목록에서 해당하는 세션을 찾지 못했습니다.</p>
@@ -109,18 +116,29 @@ export function AccountFlowAckEntry({
       </p>
     );
   }
+  const reading = refreshing || accountRead?.phase === 'reading';
   if (offer.kind === 'stale') {
     return (
       <div data-testid="ack-stale" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-caption">
         <StatusGlyph kind="stale" label={`${age(offer.readAgeMs)} · 오래된 값으로는 인정할 수 없습니다`} />
         <button
           type="button"
-          disabled={refreshing}
+          disabled={reading}
           onClick={onRefresh}
           className="h-6 px-2 rounded border border-[var(--border-strong)] hover:border-[var(--primary)] disabled:opacity-40"
         >
-          {refreshing ? '불러오는 중' : '새로 불러온 뒤 인정'}
+          {reading ? '계좌를 읽는 중' : '새로 불러온 뒤 인정'}
         </button>
+        {accountRead?.phase === 'failed' ? (
+          <span data-testid="ack-read-failed" role="alert" className="basis-full">
+            <StatusGlyph kind="warn" label={accountRead.text} />
+          </span>
+        ) : null}
+        {accountRead?.phase === 'ok' ? (
+          <span data-testid="ack-read-still-stale" className="basis-full">
+            <StatusGlyph kind="stale" label={`${accountRead.text} · 그래도 인정할 수 없습니다: ${describeStaleCause(offer.cause)}`} />
+          </span>
+        ) : null}
       </div>
     );
   }
@@ -134,6 +152,11 @@ export function AccountFlowAckEntry({
         {flowWord(offer.direction, offer.assetDeltas.length > 0)} 인정…
       </button>
       <span className="text-[var(--meta)]">{age(offer.readAgeMs)}</span>
+      {accountRead?.phase === 'ok' ? (
+        <span data-testid="ack-read-ok" className="basis-full">
+          <StatusGlyph kind="ok" label={accountRead.text} />
+        </span>
+      ) : null}
     </div>
   );
 }
@@ -156,6 +179,8 @@ type Phase =
 export interface AccountFlowAckDialogProps {
   /** The session and projection the dialog was opened with; the dialog never re-reads them. */
   sessionId: string;
+  /** The state of that session; a STOPPED one stays stopped after the acknowledgement. */
+  sessionState?: string;
   expectedSequence: number;
   flow: AutomationExternalAccountFlowProjection;
   /** From the same projection: signed, exact. "0" when only coins differ. */
@@ -192,6 +217,7 @@ export interface AccountFlowAckDialogProps {
  */
 export function AccountFlowAckDialog({
   sessionId,
+  sessionState,
   expectedSequence,
   flow,
   delta,
@@ -321,6 +347,7 @@ export function AccountFlowAckDialog({
           {phase.kind === 'done' ? (
             <DonePanel
               receipt={phase.receipt}
+              sessionsOnAccount={sessionsOnAccount}
               amountVisible={amountVisible}
               resumeResult={resumeResult}
               onAskResume={setResumeTarget}
@@ -371,6 +398,9 @@ export function AccountFlowAckDialog({
                       <p className="text-caption text-[var(--meta)]">
                         거래소가 가진 수량에서 장부 수량을 뺀 값입니다 (서버 값). 원화 평가는 인정 시점의 확정 시세로 서버가 정합니다.
                       </p>
+                      <p data-testid="ack-sold-coin-note" className="text-caption text-[var(--muted-foreground)]">
+                        직접 판 코인이 있으면 세션을 중지하고 포지션 기록을 해제하십시오. 그렇지 않으면 앱이 기록된 수량을 그대로 팝니다.
+                      </p>
                     </dd>
                   </div>
                 ) : null}
@@ -412,8 +442,17 @@ export function AccountFlowAckDialog({
                 <p className="font-semibold">이 계좌의 LIVE 세션에 미치는 영향</p>
                 <p className="text-[var(--muted-foreground)]">
                   실행 중인 세션은 일시정지되며 직접 재개해야 합니다. 이 입출금 때문에 대조 필요였던 세션도 일시정지로 바뀌고, 다른 사유로 멈춘 세션은 그
-                  상태가 유지됩니다. 포지션을 가진 세션은 일시정지 동안 손절이 작동하지 않습니다. 실제 결과는 인정 뒤 서버 응답으로 보여 줍니다.
+                  상태가 유지됩니다. 일시정지된 세션은 전략 판단을 하지 않습니다. 사유 없이 일시정지했거나 이 입출금 때문에 멈춘 세션은 조건이 맞으면 강제
+                  손절이 계속 작동하고, 주문 대조나 재시작 뒤 대조를 기다리는 세션은 손절도 작동하지 않으므로 업비트에서 직접 확인하십시오. 인정 뒤의 손절 여부는
+                  세션 화면의 포지션 줄과 서버 응답이 말합니다.
                 </p>
+                {sessionState === 'STOPPED' ? (
+                  <p data-testid="ack-via-stopped" className="text-[var(--muted-foreground)]">
+                    {sessionsOnAccount.length === 0
+                      ? '이 인정은 종료된 세션을 통해 진행됩니다. 현재 목록에는 실행 중·일시정지·대조 필요 LIVE 세션이 없고, 서버가 받으면 세션은 종료된 채로 남으며 재개할 필요가 없습니다.'
+                      : '이 인정은 종료된 세션을 통해 진행됩니다. 이 계좌에 실행 중·일시정지·대조 필요 세션이 있으면 서버가 종료된 세션으로는 받지 않으므로, 그 세션을 선택해 인정하십시오.'}
+                  </p>
+                ) : null}
                 {sessionsOnAccount.length > 0 ? (
                   <ul className="pl-4 list-disc text-caption">
                     {sessionsOnAccount.map((row) => {
@@ -435,7 +474,7 @@ export function AccountFlowAckDialog({
               {hasKrw ? (
               <div className="space-y-1">
                 <label htmlFor="ack-typed" className="block font-semibold">
-                  금액을 숫자로 입력하세요 (부호 제외 · 원)
+                  금액을 숫자로 입력하십시오 (부호 제외 · 원)
                 </label>
                 <div className="flex items-center gap-2">
                   <span aria-hidden="true" className="num w-4 text-center">
@@ -465,7 +504,7 @@ export function AccountFlowAckDialog({
                     className="control-field h-8 w-56 px-2 num"
                   />
                   {amountVisible ? null : (
-                    <span className="text-caption text-[var(--meta)]">먼저 [금액 보기]로 금액을 확인하세요</span>
+                    <span className="text-caption text-[var(--meta)]">먼저 [금액 보기]로 금액을 확인하십시오</span>
                   )}
                   {typedRejected ? (
                     <span role="status" data-testid="ack-typed-rejected" className="text-caption text-[var(--warn)]">
@@ -613,16 +652,26 @@ function RefusedPanel({
 
 function DonePanel({
   receipt,
+  sessionsOnAccount,
   amountVisible,
   resumeResult,
   onAskResume,
 }: {
   receipt: AckReceipt;
+  /** The roster rows read before sending: their recovery reasons say whether a paused session's stop runs. */
+  sessionsOnAccount: readonly AckSessionRow[];
   amountVisible: boolean;
   resumeResult: Record<string, string>;
   onAskResume: (sessionId: string) => void;
 }) {
-  const holding = receipt.affected.filter((item) => item.holds_position);
+  const holding = receipt.affected.filter((item) => item.holds_position && item.state === 'PAUSED');
+  // A paused holder's stop runs only when its reason is known to leave it running; a session the
+  // list did not show, or one waiting for a read-back, is told to be checked at the exchange.
+  const stopRuns = holding.every(
+    (item) => hardStopRuns('PAUSED', sessionsOnAccount.find((row) => row.sessionId === item.session_id)?.recoveryReason) === 'runs' &&
+      sessionsOnAccount.some((row) => row.sessionId === item.session_id),
+  );
+  const stoppedHolding = receipt.affected.filter((item) => item.holds_position && item.state === 'STOPPED');
   const replayed = receipt.outcome === 'REPLAYED';
   return (
     <div data-testid="ack-done" className="space-y-2">
@@ -670,12 +719,25 @@ function DonePanel({
           data-testid="ack-position-warning"
           className="rounded bg-[var(--fault-solid)] text-white px-3 py-2 space-y-1"
         >
-          <p className="font-semibold">◆ 포지션을 보유한 세션이 일시정지 상태입니다 · 손절이 작동하지 않습니다</p>
-          <p>재개하거나 직접 포지션을 정리하세요. 자동으로 재개하지 않습니다.</p>
+          <p className="font-semibold">
+            {stopRuns
+              ? '◆ 포지션을 보유한 세션이 일시정지 상태입니다 · 세션은 전략 판단을 하지 않습니다'
+              : '◆ 포지션을 보유한 세션이 일시정지 상태입니다 · 손절이 작동하지 않을 수 있습니다'}
+          </p>
+          <p>
+            {stopRuns
+              ? '강제 손절은 조건이 맞으면 계속 작동합니다. 지금 작동하는지는 세션 화면의 포지션 줄에서 확인하십시오. 전략 청산을 받으려면 재개하고, 아니면 직접 포지션을 정리하십시오. 자동으로 재개하지 않습니다.'
+              : '주문 대조나 재시작 뒤 대조를 기다리는 세션은 손절도 작동하지 않습니다. 업비트에서 보유 수량을 직접 확인하고, 재개하거나 직접 포지션을 정리하십시오. 자동으로 재개하지 않습니다.'}
+          </p>
+        </div>
+      ) : null}
+      {stoppedHolding.length > 0 ? (
+        <div role="alert" data-testid="ack-stopped-holding" className="rounded bg-[var(--fault-solid)] text-white px-3 py-2">
+          ◆ 종료된 세션에 보유 기록이 남아 있습니다 · 종료된 세션은 손절도 하지 않으므로 업비트에서 보유 수량을 직접 확인하십시오
         </div>
       ) : null}
       {receipt.affected.length === 0 ? (
-        <p className="text-[var(--meta)]">영향받은 세션 목록이 응답에 없습니다. 세션 상태를 직접 확인하세요.</p>
+        <p className="text-[var(--meta)]">영향받은 세션 목록이 응답에 없습니다. 세션 상태를 직접 확인하십시오.</p>
       ) : (
         <table data-testid="ack-affected" className="w-full text-left text-caption">
           <thead className="text-[var(--meta)]">
@@ -699,6 +761,10 @@ function DonePanel({
                   <td className="text-right">
                     {result === 'ok' ? (
                       <StatusGlyph kind="ok" label="재개 요청 반영됨" />
+                    ) : isStoppedAck(item) ? (
+                      <span data-testid="ack-stays-stopped" className="text-[var(--muted-foreground)]">
+                        종료된 채로 남음 · 재개 필요 없음
+                      </span>
                     ) : item.state === 'PAUSED' ? (
                       <>
                         {result ? <span className="text-[var(--error-text)] mr-2">{result}</span> : null}

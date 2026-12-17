@@ -57,15 +57,40 @@ const METADATA_URL: &str = "https://skybackcraft.store/.well-known/oauth-protect
 /// extended `upbit_order_preview` with optional `check_instrument_rules` and
 /// `allow_investment_warning`, and extended `AutomationRiskPolicy` with
 /// optional `block_warning_market_entries`.
-const MCP_SURFACE_DIGEST: &str = "21f02a98623fc9c594b8a717b18e4a0cb651681f57e4329ea14d51719abe6b39";
+/// Re-pinned for the live status contract: added read-only `live_status` and
+/// `portfolio_overview` (Desktop, CLI and every MCP exposure; trading-read at call time).
+/// Re-pinned for description text only: `realtime_private_restart` names automatic
+/// reconnect and its 15 s restart cooldown; `automation_session_write` names the automatic
+/// KRW deposit acknowledgement and the hard stop kept under the account-flow fence.
+/// Re-pinned for description text only: `automation_session_write` names the four risk fields a
+/// LIVE start requires and the `EXIT_ESTIMATE_*` entry refusal, the hard stop's scope (PAUSED
+/// with no recovery reason included), acknowledging through a STOPPED session that stays
+/// stopped, and the auto-acknowledgement exceptions; `realtime_status` says the CLI lane always
+/// shows the private feed UNAVAILABLE, which does not mean disconnected;
+/// `realtime_private_restart` says it is desktop only. The schema doc comments of
+/// `AcknowledgeAccountFlow`, the flow previews and `protection_active` (RUNNING only) changed
+/// with it.
+/// Re-pinned for description text only: `automation_session_write` says a LIVE start while
+/// trading control is not running is refused with `LIVE_GRANT_INACTIVE` and creates no session,
+/// that a LIVE session with no bound allocation never buys (`CAPITAL_ALLOCATION_REQUIRED`), and
+/// drops that case from the automatic KRW acknowledgement exceptions; an older LIVE session
+/// without the exit guarantee is exit-only (`LIVE_ENTRY_EXIT_GUARANTEE_MISSING`).
+/// Re-pinned for description text only: `automation_session_write` names the
+/// `LIVE_MARKET_HELD_BY_STOPPED_SESSION` start refusal and says a new session never takes over
+/// an older session's position.
+const MCP_SURFACE_DIGEST: &str = "f373f887d3840d44ac79af879b74dee8e2a5a2a6bb7a589dafbdd08c059e5911";
 
 /// Method and path of every desktop API route, with the status the route and
 /// the other method answer to a request without a valid body.
 /// Re-pinned for Wave 2C: added `POST /desktop/ui/market-microstructure`
 /// (`400` on invalid payload, `405` on `GET`) and `POST /desktop/ui/market-catalog`
 /// (`400` on invalid payload, `405` on `GET`).
+/// Re-pinned for `GET /desktop/ui/portfolio-overview` (`422` without a job runtime,
+/// `405` on `POST`).
+/// Re-pinned for `POST /desktop/ui/account-read-refresh` (`403` without the
+/// desktop gate's attestation, `405` on `GET`); not an MCP tool.
 const DESKTOP_ROUTES_DIGEST: &str =
-    "4015c42bb33a99f2a2998460439dfcb191c34a084f8b220f0c666be2c9045053";
+    "d797f86a231dc72737fad76d4da682accad5e0b6c61344e91909925c5a474f3d";
 
 struct Root(std::path::PathBuf);
 
@@ -151,12 +176,14 @@ async fn desktop_api_route_table_is_pinned() -> TestResult {
         ("POST", "/desktop/ui/live-ops-bundle"),
         ("POST", "/desktop/ui/market-microstructure"),
         ("POST", "/desktop/ui/market-catalog"),
+        ("GET", "/desktop/ui/portfolio-overview"),
         ("GET", "/desktop/ui/datasets-catalog"),
         ("POST", "/desktop/ui/storage-prune"),
         ("POST", "/desktop/ui/resource-delete"),
         ("GET", "/desktop/ui/policies-overview"),
         ("POST", "/desktop/ui/emergency-stop-clear"),
         ("POST", "/desktop/ui/position-release"),
+        ("POST", "/desktop/ui/account-read-refresh"),
     ];
     let root = Root::new("desktop")?;
     let owner = DatabaseOwner::open(root.0.clone())?;

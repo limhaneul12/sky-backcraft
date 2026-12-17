@@ -7,6 +7,7 @@ import { TRADING_CONTROL_STATUS_QUERY_PREFIX } from '@/lib/liveops/queries';
 import { heldSession } from '@/lib/liveops/positionManagement.fixture';
 import { WorkbenchProvider } from '@/state/workbench';
 import { LiveOpsWorkspace } from '../LiveOpsWorkspace';
+import { liveStatus, nextAction } from '@/lib/liveops/liveStatus.fixture';
 
 /**
  * The workspace path: the block and dialog wired to the real queries, with the transport as the
@@ -80,6 +81,15 @@ const EMPTY_BUNDLE = {
   decision_totals: null,
   decisions: [],
   selected_decision: null,
+  live_status: liveStatus({
+    state: 'NO_SESSION',
+    session_id: null,
+    market: null,
+    headline_ko: '진행 중인 실투자 세션이 없습니다',
+    cause_ko: '전략은 AI 에이전트가 시작합니다. 계좌 전체의 주문 승인(거래 제어)은 아래 "거래 제어"에서 시작·재개·일시정지할 수 있습니다',
+    next_action: nextAction({ who: 'AI' }),
+    holdings: null,
+  }),
 };
 
 function clientFor(fx: Fixture): McpDesktopClient {
@@ -147,9 +157,9 @@ const waitForOffer = (action: 'start' | 'resume' | 'pause') => waitFor(() => exp
 describe('the 거래 제어 block does not depend on a session or the bundle read', () => {
   it('is shown, with its own read, when the roster has no LIVE session, and the empty copy points to it', async () => {
     mount(newFixture('STANDBY'));
-    await waitFor(() => expect(screen.getByText('활성 실투자(LIVE) 전략 세션이 없습니다')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('진행 중인 실투자 세션이 없습니다')).toBeInTheDocument());
     await waitForState('STANDBY', 12);
-    expect(screen.getByText(/아래 "거래 제어"에서 시작·재개·일시정지할 수 있습니다/)).toBeInTheDocument();
+    expect(screen.getByTestId('band-cause')).toHaveTextContent(/아래 "거래 제어"에서 시작·재개·일시정지할 수 있습니다/);
     await waitForOffer('start');
   });
 

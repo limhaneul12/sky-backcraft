@@ -1,8 +1,9 @@
 //! Risk limits never refuse an order that can only reduce the position.
 
 use super::tests::{
-    baseline_test_risk_policy, completed_market_observation, insert_legacy_test_account_day,
-    insert_test_candle, seed_live_automation_session, seed_running_automation_session,
+    baseline_test_risk_policy, bind_test_allocation, completed_market_observation,
+    insert_legacy_test_account_day, insert_test_candle, own_test_coins,
+    seed_live_automation_session, seed_running_automation_session,
 };
 use super::*;
 use backcraft_engine::automation::AutomationProofRecheck;
@@ -992,7 +993,20 @@ impl LiveDesk {
         risk.max_balance_age_seconds = 3_600;
         risk.max_open_orders = 5;
         risk.max_orders_per_interval = 5;
+        risk.hard_stop_loss_bps = Some(500);
+        risk.max_orderbook_age_seconds = Some(5);
+        risk.max_spread_bps = Some(30);
+        risk.max_estimated_slippage_bps = Some(30);
         let session_id = seed_live_automation_session(&mut store, label, &identity, &risk, start)?;
+        bind_test_allocation(&mut store, &identity, &session_id, start)?;
+        // The session bought the 10 BTC the account holds, before any day
+        // baseline a test records, so its exit sells its own coins.
+        own_test_coins(
+            &mut store,
+            &session_id,
+            &identity,
+            UtcTimestamp(start.0 - chrono::Duration::days(2)),
+        )?;
         Ok(Self {
             _root: root,
             store,

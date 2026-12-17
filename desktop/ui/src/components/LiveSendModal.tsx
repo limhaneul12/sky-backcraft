@@ -110,7 +110,7 @@ export function LiveSendModal() {
       subtitle="프로세스 재시작 시 항상 OFF로 초기화됩니다 · 자동화 세션 시작/재개와 분리됨"
     >
       {!client ? (
-        <ErrorBanner message="Desktop 루프백 연결이 비활성 상태입니다. 시스템 · 저장소에서 연결을 확인하세요." />
+        <ErrorBanner message="Desktop 루프백 연결이 비활성 상태입니다. 시스템 · 저장소에서 연결을 확인하십시오." />
       ) : (
         <div className="space-y-3">
           {errorMsg ? <ErrorBanner message={errorMsg} /> : null}
@@ -200,7 +200,7 @@ export function LiveSendModal() {
               <label className="block text-caption text-[var(--muted-foreground)]">
                 활성화하려면 정확히{' '}
                 <code className="num text-[var(--error)] font-semibold">{REQUIRED_CONFIRMATION}</code>
-                를 입력하세요:
+                를 입력하십시오:
               </label>
               <input
                 type="text"

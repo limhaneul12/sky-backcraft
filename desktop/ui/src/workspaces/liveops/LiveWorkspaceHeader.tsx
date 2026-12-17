@@ -3,9 +3,32 @@ import { RefreshCw, ShieldCheck } from 'lucide-react';
 import { switchValueNote, type SendBadge } from '@/lib/liveops/sendState';
 import { ErrorBanner, StatusBadge } from '@/components/ui/Primitives';
 
-interface LiveWorkspaceHeaderProps {
+/**
+ * Where the send state was read from, with the source names the server gave. Those names are
+ * identifiers, so the line lives under "자세히", not in the header.
+ */
+export function SendEvidenceLine({
+  sendBadge,
+  evidence,
+}: {
   sendBadge: SendBadge;
   evidence: { text: string; inferred: boolean } | null;
+}) {
+  if (!evidence) return null;
+  return (
+    <p
+      data-testid="send-evidence"
+      data-inferred={evidence.inferred ? 'true' : 'false'}
+      className={`px-3 py-1 border-b border-[var(--border)] text-caption ${evidence.inferred ? 'text-[var(--warn)]' : 'text-[var(--meta)]'}`}
+    >
+      {sendBadge.kind === 'latched' ? `${switchValueNote(sendBadge.send)} · ` : ''}
+      {evidence.text}
+    </p>
+  );
+}
+
+interface LiveWorkspaceHeaderProps {
+  sendBadge: SendBadge;
   showAccountShortcut: boolean;
   onOpenAccountTab: () => void;
   onRefresh: () => void;
@@ -17,7 +40,6 @@ interface LiveWorkspaceHeaderProps {
 
 export const LiveWorkspaceHeader = memo(function LiveWorkspaceHeader({
   sendBadge,
-  evidence,
   showAccountShortcut,
   onOpenAccountTab,
   onRefresh,
@@ -26,7 +48,6 @@ export const LiveWorkspaceHeader = memo(function LiveWorkspaceHeader({
   onReadbackRecovery,
   errorMsg,
 }: LiveWorkspaceHeaderProps) {
-  const sendLatched = sendBadge.kind === 'latched';
   const showUnknownGlyph =
     sendBadge.kind === 'unknown' ||
     sendBadge.kind === 'disagree' ||
@@ -62,16 +83,6 @@ export const LiveWorkspaceHeader = memo(function LiveWorkspaceHeader({
               }`}
             >
               {sendBadge.detail}
-            </span>
-          ) : null}
-          {evidence ? (
-            <span
-              data-testid="send-evidence"
-              data-inferred={evidence.inferred ? 'true' : 'false'}
-              className={`min-w-0 truncate text-caption ${evidence.inferred ? 'text-[var(--warn)]' : 'text-[var(--meta)]'}`}
-            >
-              {sendLatched ? `${switchValueNote(sendBadge.send)} · ` : ''}
-              {evidence.text}
             </span>
           ) : null}
         </div>

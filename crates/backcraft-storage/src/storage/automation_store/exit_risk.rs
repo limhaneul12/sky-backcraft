@@ -14,6 +14,13 @@
 //! the daily notional cap, the per-asset exposure cap and the per-order
 //! notional cap. Every other gate still applies, and usage accounting is
 //! unchanged.
+//!
+//! The one exception to a held session is not here: under
+//! `LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION` (fenced or paused under it),
+//! and while PAUSED with no recovery reason, a hard-stop sell of the
+//! session's own coins is still admitted (`protective_exit`), waiving these
+//! loss-value reasons, the stale current mark included, and the flow
+//! divergence. Order-readback-fenced and restart-fenced sessions have no stop.
 
 use super::sql_error;
 use backcraft_contracts::{

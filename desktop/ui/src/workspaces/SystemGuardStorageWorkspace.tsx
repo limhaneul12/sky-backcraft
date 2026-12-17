@@ -11,7 +11,7 @@ import { StorageAndBackupSection } from './system/StorageAndBackupSection';
 import { DatasetsAndSchedulesSection } from './system/DatasetsAndSchedulesSection';
 
 export function SystemGuardStorageWorkspace() {
-  const { transportMode, runtimeStatus, client, setWsDrawerOpen } = useWorkbench();
+  const { transportMode, runtimeStatus, client, setWorkspace } = useWorkbench();
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const dataRoot = runtimeStatus?.dataRoot;
@@ -69,7 +69,7 @@ export function SystemGuardStorageWorkspace() {
         </div>
         <button
           type="button"
-          onClick={() => setWsDrawerOpen(true)}
+          onClick={() => setWorkspace('websocket')}
           className="h-7 px-2.5 rounded badge-info font-medium"
         >
           실시간 연결 상태 보기

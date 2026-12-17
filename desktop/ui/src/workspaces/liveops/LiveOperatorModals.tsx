@@ -168,6 +168,7 @@ export const LiveOperatorModals = memo(function LiveOperatorModals({
       {ackTarget ? (
         <AccountFlowAckDialog
           sessionId={ackTarget.sessionId}
+          sessionState={ackTarget.sessionState}
           expectedSequence={ackTarget.expectedSequence}
           flow={ackTarget.flow}
           delta={ackTarget.delta}

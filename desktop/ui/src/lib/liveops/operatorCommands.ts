@@ -35,34 +35,62 @@ export function classifyCommandFailure(error: unknown, texts: Readonly<Record<st
     const text = texts[code];
     return text
       ? { kind: 'refused', code, text, known: true }
-      : { kind: 'refused', code, text: '이 앱이 알지 못하는 거절 사유입니다. 아무것도 바뀌지 않았다고 확인되지 않았으니 상태를 새로 불러와 확인하세요', known: false };
+      : { kind: 'refused', code, text: '이 앱이 알지 못하는 거절 사유입니다. 아무것도 바뀌지 않았다고 확인되지 않았으니 상태를 새로 불러와 확인하십시오', known: false };
   }
   if (status === 403 && body?.category === 'OPERATOR_APPROVAL_REQUIRED') {
-    return { kind: 'refused', code: 'OPERATOR_APPROVAL_REQUIRED', text: '이 명령은 데스크톱 앱에서만 받아들여집니다. 연결을 확인하세요', known: true };
+    return { kind: 'refused', code: 'OPERATOR_APPROVAL_REQUIRED', text: '이 명령은 데스크톱 앱에서만 받아들여집니다. 연결을 확인하십시오', known: true };
   }
   return { kind: 'unknown', code: body?.category ?? String(status) };
 }
 
 export const EMERGENCY_CLEAR_REFUSALS: Readonly<Record<string, string>> = {
-  EMERGENCY_NOT_LATCHED: '긴급 정지가 이미 걸려 있지 않습니다. 화면 상태를 새로 불러와 확인하세요',
-  TRADING_CONTROL_SEQUENCE_CONFLICT: '그 사이 거래 제어 상태가 바뀌었습니다. 상태를 새로 읽은 뒤 창을 다시 열어 확인하세요',
+  EMERGENCY_NOT_LATCHED: '긴급 정지가 이미 걸려 있지 않습니다. 화면 상태를 새로 불러와 확인하십시오',
+  TRADING_CONTROL_SEQUENCE_CONFLICT: '그 사이 거래 제어 상태가 바뀌었습니다. 상태를 새로 읽은 뒤 창을 다시 열어 확인하십시오',
   OPEN_OR_RESERVED_ORDERS:
-    '미체결·예약된 주문이 있어 해제할 수 없습니다. 업비트에서 주문이 모두 끝난 것을 확인한 뒤 다시 시도하세요',
+    '미체결·예약된 주문이 있어 해제할 수 없습니다. 업비트에서 주문이 모두 끝난 것을 확인한 뒤 다시 시도하십시오',
 };
 
 export const POSITION_RELEASE_REFUSALS: Readonly<Record<string, string>> = {
-  UNKNOWN_SESSION: '서버가 이 세션을 찾지 못했습니다. 세션 목록을 새로 불러오세요',
+  UNKNOWN_SESSION: '서버가 이 세션을 찾지 못했습니다. 세션 목록을 새로 불러오십시오',
   NOT_LIVE_SESSION: 'LIVE 세션만 보유 기록을 해제할 수 있습니다',
-  SESSION_NOT_STOPPED: '세션이 중지 상태가 아닙니다. 먼저 세션을 종료한 뒤 다시 시도하세요',
-  EMERGENCY_LATCHED: '긴급 정지가 걸려 있어 해제할 수 없습니다. 먼저 긴급 정지를 해제하세요',
+  SESSION_NOT_STOPPED: '세션이 중지 상태가 아닙니다. 먼저 세션을 종료한 뒤 다시 시도하십시오',
+  EMERGENCY_LATCHED: '긴급 정지가 걸려 있어 해제할 수 없습니다. 먼저 긴급 정지를 해제하십시오',
   OPEN_OR_RESERVED_ORDERS:
-    '미체결·예약된 주문이 있어 해제할 수 없습니다. 업비트에서 주문이 모두 끝난 것을 확인한 뒤 다시 시도하세요',
+    '미체결·예약된 주문이 있어 해제할 수 없습니다. 업비트에서 주문이 모두 끝난 것을 확인한 뒤 다시 시도하십시오',
   RELEASE_EXCEEDS_ACCOUNT_POSITION:
     '이 계좌에는 세션들의 기록이 가진 수량만큼의 코인이 남아 있지 않습니다 (같은 마켓의 다른 세션이 이미 팔았습니다). 남은 수량을 넘어서는 해제는 할 수 없습니다',
-  NO_POSITION_TO_RELEASE: '이 세션에 해제할 보유 기록이 없습니다. 이미 해제되었을 수 있으니 화면을 새로 불러오세요',
+  NO_POSITION_TO_RELEASE: '이 세션에 해제할 보유 기록이 없습니다. 이미 해제되었을 수 있으니 화면을 새로 불러오십시오',
   POSITION_RELEASE_QUANTITY_MISMATCH:
-    '서버가 센 이 세션의 보유 수량이 화면의 수량과 다릅니다. 화면을 새로 불러온 뒤 수량을 다시 확인하세요',
+    '서버가 센 이 세션의 보유 수량이 화면의 수량과 다릅니다. 화면을 새로 불러온 뒤 수량을 다시 확인하십시오',
 };
+
+/** The sentence shown beside the button when the account read did not happen. */
+export function describeAccountReadFailure(error: unknown): string {
+  const status = (error as { httpStatus?: number } | null)?.httpStatus;
+  if (typeof status !== 'number') {
+    return '계좌를 읽었는지 확인하지 못했습니다 · 연결을 확인한 뒤 다시 시도하십시오';
+  }
+  const body = readErrorBody((error as { payload?: unknown }).payload);
+  // A refusal names `reason_code`; every other error names only its `category`.
+  const key = body?.reason_code ?? body?.category ?? String(status);
+  const message = (body as { message?: unknown } | null)?.message;
+  const text = typeof message === 'string' && message !== '' ? message : null;
+  const server = text ? ` · 서버 응답: ${text}` : '';
+  switch (key) {
+    case 'LIVE_TRADING_DISABLED':
+      return text ?? '실거래 실행이 꺼져 있어 업비트 계좌를 새로 읽을 수 없습니다. 화면에는 마지막으로 저장된 조회가 표시됩니다.';
+    case 'OPERATOR_APPROVAL_REQUIRED':
+      return '이 명령은 데스크톱 앱에서만 받아들여집니다. 연결을 확인하십시오';
+    case 'INVALID_CONFIG':
+      return `이 세션의 계좌를 읽을 수 없습니다 (없는 세션이거나 LIVE 세션이 아닙니다)${server}`;
+    case 'RATE_LIMITED':
+      return '잠시 뒤 다시 시도하십시오';
+    case 'CONFLICT':
+      return `거래 런타임이 이 앱에 연결되어 있지 않아 계좌를 읽지 못했습니다${server}`;
+    default:
+      return `계좌를 읽지 못했습니다 (${key})${server}`;
+  }
+}
 
 /* ---------- when the actions are offered ---------- */
 

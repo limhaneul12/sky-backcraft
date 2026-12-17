@@ -577,8 +577,11 @@ pub enum AutomationSessionWrite {
     /// in `expected_asset_deltas`, coins bought, sold or moved outside the app.
     /// The backend reads the account fresh; every named difference must equal
     /// the computed unexplained difference exactly (`expected_delta_krw` is 0
-    /// when only coins differ). Fenced sessions become PAUSED, never RUNNING;
-    /// an explicit `resume` is still required.
+    /// when only coins differ). Every RUNNING LIVE session on the account and
+    /// every session fenced for this flow becomes PAUSED with no reason, never
+    /// RUNNING; an explicit `resume` is required. A STOPPED acting session
+    /// (accepted only while no LIVE session on the account is RUNNING, PAUSED
+    /// or `NEEDS_RECONCILIATION`) stays STOPPED.
     AcknowledgeAccountFlow {
         request_id: RequestId,
         session_id: AutomationSessionId,
@@ -799,6 +802,9 @@ pub enum AutomationSessionQuery {
         session_id: AutomationSessionId,
         after_sequence: Option<u64>,
         limit: u32,
+        /// Return the last `limit` events (oldest first) instead of the first page.
+        #[serde(default)]
+        tail: bool,
     },
     Ledger {
         session_id: AutomationSessionId,
@@ -1029,7 +1035,12 @@ pub struct PositionProtectionState {
     pub estimated_liquidation_price: Option<PriceKrw>,
 
     /// True ONLY IF `actual_qty > 0`, `hard_stop_loss_bps > 0`,
-    /// and `strategy_reference_price` is initialized to a valid positive value.
+    /// `strategy_reference_price` is initialized to a valid positive value,
+    /// and the server judges the stop for the session: it is RUNNING, or it is
+    /// a LIVE session PAUSED with no recovery reason, or PAUSED or
+    /// `NEEDS_RECONCILIATION` under `LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION`.
+    /// It never means the session may enter: entry eligibility is read from the
+    /// session state and its admission readiness.
     pub protection_active: bool,
 }
 
@@ -1226,6 +1237,31 @@ pub const POSITION_RELEASE_NOTE: &str = "Released by the operator: not sold by t
      fill recorded. The app no longer manages this quantity and will never sell it; any of it \
      still on the exchange is the owner's to handle.";
 
+/// Desktop owner request: read the LIVE account of a session from Upbit now,
+/// in any session state. It reads only; no order or cancellation follows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationAccountReadRefreshRequest {
+    pub session_id: AutomationSessionId,
+}
+
+/// Where a refreshed account read came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AutomationAccountReadSource {
+    /// A balance read from the exchange; a call inside the refresh interval
+    /// returns the latest stored venue read instead of reading again.
+    Venue,
+}
+
+/// The account's latest stored balance observation after a refresh.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationAccountReadRefresh {
+    pub observed_at_utc: UtcTimestamp,
+    pub source: AutomationAccountReadSource,
+}
+
 /// LIVE account flows the operator has acknowledged, and the reference
 /// equity the activation loss guard compares against.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1245,6 +1281,19 @@ pub struct AutomationExternalAccountFlowProjection {
     /// Present only while the latest account read does not reconcile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unexplained: Option<AutomationUnexplainedAccountFlow>,
+    /// The latest KRW-only deposit the server acknowledged on its own
+    /// (`SYSTEM_AUTO_KRW_INFLOW`, no session paused); absent when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_auto_acknowledgement: Option<AutomationAutoAcknowledgedDeposit>,
+}
+
+/// A KRW-only deposit the server acknowledged automatically.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationAutoAcknowledgedDeposit {
+    pub amount_krw: QuoteAmount,
+    /// When the venue read that showed the deposit was observed.
+    pub observed_at_utc: UtcTimestamp,
 }
 
 /// The latest account read's difference from the activation reference plus
@@ -1267,8 +1316,8 @@ pub struct AutomationUnexplainedAccountFlow {
     #[serde(default)]
     pub blocked_reasons: Vec<String>,
     /// Every LIVE session on the account an acknowledgement would settle, read
-    /// before submitting so a dialog can warn about positions that stay
-    /// without stop-loss management while their session is not running.
+    /// before submitting so a dialog can warn about positions whose session
+    /// will be paused (a paused LIVE session keeps only its hard stop).
     /// Absent means not evaluated; an empty list means no session would be
     /// affected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1303,8 +1352,9 @@ pub struct AutomationAccountFlowAcknowledgementView {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asset_flows: Vec<AutomationAcknowledgedAssetFlow>,
     /// Every LIVE session on the account the acknowledgement settled. A paused
-    /// or held session is not ticked, so an open position it manages has no
-    /// stop-loss management until it is resumed.
+    /// session makes no strategy decision until it is resumed; its hard stop
+    /// still runs while PAUSED with no reason or under the account-flow fence,
+    /// not under any other recovery reason.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub affected_sessions: Vec<AutomationAccountFlowAffectedSession>,
 }

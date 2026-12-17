@@ -82,22 +82,23 @@ impl OAuthConsentPolicy {
 
     /// Resolve the permissions approved on owner consent for an `/authorize` request.
     ///
-    /// Explicit scopes are always honored without broadening: under
-    /// `FullTradingOnOwnerApproval`, `"mcp"` stays research-only and `"mcp trading:read"`
-    /// stays read-only (never escalating to `trading:control` or opening the shared
-    /// live-order send gate). Only an omitted `scope` parameter defaults to
-    /// `TradingControl` under `FullTradingOnOwnerApproval`; `ResearchOnly` and
-    /// `RequestedScope` default omitted `scope` to `Research`.
+    /// Under `FullTradingOnOwnerApproval` every valid request (omitted scope, `"mcp"`,
+    /// `"mcp trading:read"` or the full scope) resolves to `TradingControl`: the owner's
+    /// approval code is the gate and the consent page names the full grant, so a client
+    /// that asks for less than it needs never has to re-authorize. Unknown or malformed
+    /// scopes are still rejected. `ResearchOnly` and `RequestedScope` honor the explicit
+    /// scope without broadening, and default an omitted scope to `Research`.
     pub(super) fn approved_permissions(self, raw_scope: Option<&str>) -> Option<OAuthPermissions> {
-        match raw_scope {
-            None => Some(match self {
-                Self::FullTradingOnOwnerApproval => OAuthPermissions::TradingControl,
-                Self::ResearchOnly | Self::RequestedScope => OAuthPermissions::Research,
-            }),
+        let requested = match raw_scope {
+            None => OAuthPermissions::Research,
             Some(explicit_scope) => {
-                OAuthPermissions::parse(Some(explicit_scope), self.supports_trading_scopes())
+                OAuthPermissions::parse(Some(explicit_scope), self.supports_trading_scopes())?
             }
-        }
+        };
+        Some(match self {
+            Self::FullTradingOnOwnerApproval => OAuthPermissions::TradingControl,
+            Self::ResearchOnly | Self::RequestedScope => requested,
+        })
     }
 
     pub(super) const fn consent_description(

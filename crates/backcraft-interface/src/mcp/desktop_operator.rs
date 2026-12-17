@@ -1,12 +1,16 @@
-//! Desktop-only operator commands: clear the emergency latch, and release a
-//! stopped LIVE session's position claim after a sale outside the app.
+//! Desktop-only operator commands: clear the emergency latch, release a
+//! stopped LIVE session's position claim after a sale outside the app, and
+//! read a LIVE session's account from Upbit on the owner's request.
 //!
 //! They are routes of the desktop UI router only, not MCP tools, so no MCP
 //! exposure (OAuth, bearer, local, CLI) lists or serves them. Each one issues
 //! an operator approval only for a request the desktop gate attested.
 
 use super::{DesktopApiState, error_response, json_response, lab_error_response};
-use crate::contracts::{AutomationPositionReleaseRequest, LabError};
+use crate::contracts::{
+    AutomationAccountReadRefresh, AutomationAccountReadRefreshRequest, AutomationAccountReadSource,
+    AutomationPositionReleaseRequest, LabError, RefusalReasonCode,
+};
 use crate::mcp::DesktopGateAttestation;
 use axum::{Extension, body::Bytes, extract::State, http::StatusCode, response::Response};
 use backcraft_runtime::control_services::OperatorApproval;
@@ -107,6 +111,59 @@ pub(super) async fn position_release(
     }
 }
 
+/// Fresh Upbit balance read for one LIVE session's account, in any session
+/// state, so the desktop can re-offer the account-flow acknowledgement on a
+/// current read. It reads only: no approval is spent and no order follows.
+pub(super) async fn account_read_refresh(
+    State(state): State<DesktopApiState>,
+    gate: Option<Extension<DesktopGateAttestation>>,
+    body: Bytes,
+) -> Response {
+    if gate.is_none() {
+        return approval_required();
+    }
+    let request: AutomationAccountReadRefreshRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(error) => return invalid_payload("account-read-refresh", &error),
+    };
+    let Some(jobs) = &state.jobs else {
+        return unavailable();
+    };
+    match jobs.refresh_account_read(&request.session_id).await {
+        Ok(receipt) => json_response(
+            StatusCode::OK,
+            &AutomationAccountReadRefresh {
+                observed_at_utc: receipt.observed_at_utc,
+                source: AutomationAccountReadSource::Venue,
+            },
+        ),
+        Err(error) if is_live_disabled(&error) => live_disabled(),
+        Err(error) => command_error(&error),
+    }
+}
+
+/// Matches both the bare `LIVE_TRADING_DISABLED` evidence block and its refusal form.
+fn is_live_disabled(error: &LabError) -> bool {
+    error.to_string()
+        == RefusalReasonCode::LiveTradingDisabled
+            .blocked_bare()
+            .to_string()
+}
+
+fn live_disabled() -> Response {
+    json_response(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &serde_json::json!({
+            "error": {
+                "category": "REFUSED",
+                "message": "실거래 실행이 꺼져 있어 업비트 계좌를 새로 읽을 수 없습니다. \
+                            화면에는 마지막으로 저장된 조회가 표시됩니다.",
+                "reason_code": RefusalReasonCode::LiveTradingDisabled.as_str(),
+            }
+        }),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::build_router;
@@ -117,9 +174,10 @@ mod tests {
     use backcraft_storage::storage::owner::DatabaseOwner;
     use backcraft_upbit::upbit::control::TradingControlRequest;
 
-    const ROUTES: [&str; 2] = [
+    const ROUTES: [&str; 3] = [
         "/desktop/ui/emergency-stop-clear",
         "/desktop/ui/position-release",
+        "/desktop/ui/account-read-refresh",
     ];
 
     async fn post_status(app: axum::Router, route: &str) -> StatusCode {
@@ -190,5 +248,42 @@ mod tests {
         );
         drop(owner);
         let _ignored = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_account_refresh_answers_with_the_venue_observation_or_a_korean_refusal() {
+        use crate::contracts::{
+            AutomationAccountReadRefresh, AutomationAccountReadRefreshRequest,
+            AutomationAccountReadSource, LabError, RefusalReasonCode, UtcTimestamp,
+        };
+        let request: AutomationAccountReadRefreshRequest =
+            serde_json::from_value(serde_json::json!({ "session_id": "s-1" })).expect("request");
+        assert_eq!(request.session_id.as_str(), "s-1");
+        let observed_at_utc = UtcTimestamp::parse_rfc3339("2026-12-17T01:02:03Z").expect("time");
+        let response = AutomationAccountReadRefresh {
+            observed_at_utc,
+            source: AutomationAccountReadSource::Venue,
+        };
+        assert_eq!(
+            serde_json::to_value(&response).expect("json"),
+            serde_json::json!({
+                "observed_at_utc": serde_json::to_value(observed_at_utc).expect("time json"),
+                "source": "VENUE",
+            })
+        );
+        // The runtime's bare block and the coded refusal both read as live-disabled.
+        for error in [
+            LabError::BlockedEvidence("LIVE_TRADING_DISABLED".into()),
+            RefusalReasonCode::LiveTradingDisabled.blocked_bare(),
+        ] {
+            assert!(super::is_live_disabled(&error), "{error}");
+        }
+        assert!(!super::is_live_disabled(&LabError::BlockedEvidence(
+            "LIVE_TRADING_DISABLED: other".into()
+        )));
+        assert_eq!(
+            super::live_disabled().status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
     }
 }

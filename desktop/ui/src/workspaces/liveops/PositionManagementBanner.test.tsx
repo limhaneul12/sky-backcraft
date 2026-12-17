@@ -27,10 +27,10 @@ describe('PositionManagementBanner', () => {
     const alert = screen.getByRole('alert');
     expect(alert).toHaveTextContent('포지션 보유 중 · 대조 필요 상태에서는 손절이 작동하지 않습니다');
     const text = alert.textContent ?? '';
-    expect(text.indexOf('직접 청산할지 판단하세요')).toBeGreaterThan(-1);
-    expect(text.indexOf('직접 청산할지 판단하세요')).toBeLessThan(text.indexOf('복구:'));
+    expect(text.indexOf('직접 청산할지 판단하십시오')).toBeGreaterThan(-1);
+    expect(text.indexOf('직접 청산할지 판단하십시오')).toBeLessThan(text.indexOf('복구:'));
     expect(alert).toHaveTextContent('세션이 복구 상태입니다: 확정 봉이 중간에 비어 있고');
-    expect(alert).toHaveTextContent('이 세션은 재개할 수 없습니다. 중지한 뒤 새 세션을 시작하면');
+    expect(alert).toHaveTextContent('이 세션은 재개할 수 없습니다. 중지하십시오');
     expect(screen.getByTestId('position-management')).toHaveAttribute('data-status', 'unmanaged');
     expect(screen.queryByRole('button')).toBeNull();
   });
@@ -161,15 +161,37 @@ describe('PositionManagementBanner', () => {
   describe('a held position while the session is not evaluated', () => {
     it.each([
       [
-        'PAUSED',
-        '포지션 보유 중 · 일시정지 상태에서는 손절이 작동하지 않습니다 · 보유 포지션은 업비트에서 직접 처리해야 합니다',
+        'a pause with no recovery reason keeps the stop',
+        { state: 'PAUSED' },
+        '포지션 보유 중 · 일시정지 상태에서도 강제 손절은 작동합니다. 손절 가격에 닿으면 이 세션이 산 수량만 시장가로 팝니다 · 보유 포지션은 업비트에서 직접 처리해야 합니다',
       ],
       [
-        'NEEDS_RECONCILIATION',
+        'the account-flow fence keeps the stop',
+        { state: 'NEEDS_RECONCILIATION', recovery_reason: 'LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION' },
+        '포지션 보유 중 · 대조 필요 상태에서도 강제 손절은 작동합니다. 손절 가격에 닿으면 이 세션이 산 수량만 시장가로 팝니다',
+      ],
+      [
+        'a paused session under an account-flow fence keeps the stop',
+        { state: 'PAUSED', recovery_reason: 'LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION' },
+        '포지션 보유 중 · 일시정지 상태에서도 강제 손절은 작동합니다. 손절 가격에 닿으면 이 세션이 산 수량만 시장가로 팝니다',
+      ],
+      [
+        'an order read-back has no stop',
+        { state: 'NEEDS_RECONCILIATION', recovery_reason: 'ORDER_READBACK_REQUIRED' },
         '포지션 보유 중 · 대조 필요 상태에서는 손절이 작동하지 않습니다',
       ],
-    ])('says in the Fault register, as an alert with the action, that stop-loss does not run (%s)', (state, sentence) => {
-      renderBanner(heldSession({ state: state as never }));
+      [
+        'a restart read-back has no stop',
+        { state: 'PAUSED', recovery_reason: 'PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK' },
+        '포지션 보유 중 · 일시정지 상태에서는 손절이 작동하지 않습니다',
+      ],
+      [
+        'a reconciliation hold with no reason does not promise a stop',
+        { state: 'NEEDS_RECONCILIATION' },
+        '포지션 보유 중 · 대조 필요 상태에서는 손절이 작동하지 않습니다',
+      ],
+    ])('says in the Fault register, as an alert, what the stop does: %s', (_name, over, sentence) => {
+      renderBanner(heldSession(over as never));
       const line = screen.getByTestId('position-unevaluated');
       expect(line).toHaveTextContent(sentence);
       const banner = screen.getByTestId('position-management');
@@ -177,6 +199,16 @@ describe('PositionManagementBanner', () => {
       expect(banner.className).toContain('--error');
       expect(banner.className).not.toContain('--warn-tint');
       expect(within(banner).getByRole('alert')).toContainElement(line);
+    });
+
+    it('does not claim the stop runs when no hard stop is configured', () => {
+      const session = heldSession({ state: 'PAUSED' }, {});
+      session.risk.hard_stop_loss_bps = undefined as never;
+      session.protection = { ...session.protection!, protection_active: false, stop_loss_trigger_price: null };
+      renderBanner(session);
+      const line = screen.getByTestId('position-unevaluated');
+      expect(line).toHaveTextContent('일시정지 상태에서는 손절이 작동하지 않습니다');
+      expect(line).not.toHaveTextContent('손절 가격에 닿으면');
     });
 
     it('offers resume for a paused session only when the server says it can be resumed', () => {

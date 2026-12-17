@@ -700,6 +700,7 @@ fn route_category(path: &str) -> &'static str {
         | "/desktop/ui/paper-overview"
         | "/desktop/ui/paper-stop-all"
         | "/desktop/ui/live-ops-bundle"
+        | "/desktop/ui/portfolio-overview"
         | "/desktop/ui/datasets-catalog"
         | "/desktop/ui/storage-prune"
         | "/desktop/ui/resource-delete"

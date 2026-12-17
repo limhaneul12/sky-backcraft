@@ -1021,6 +1021,7 @@ fn read_back(store: &mut Store) -> Result<(), LabError> {
                 session_id: session_id.clone(),
                 after_sequence: None,
                 limit: 100,
+                tail: false,
             },
             now,
             LiveExecutionPolicy::Disabled,

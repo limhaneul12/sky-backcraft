@@ -69,13 +69,13 @@ describe('acknowledge offer', () => {
   });
 
   it.each([
-    ['an old projection', { receivedAtMs: NOW - ACK_PROJECTION_MAX_AGE_MS - 1_000 }],
-    ['a failed refresh', { readFailed: true }],
-    ['an account read older than the session bound', { maxBalanceAgeSeconds: 5 }],
-    ['a projection never received', { receivedAtMs: null }],
-  ])('is not offered from %s: it asks for a refresh', (_name, over) => {
+    ['an old projection', { receivedAtMs: NOW - ACK_PROJECTION_MAX_AGE_MS - 1_000 }, 'projection-old'],
+    ['a failed refresh', { readFailed: true }, 'read-failed'],
+    ['an account read older than the session bound', { maxBalanceAgeSeconds: 5 }, 'account-read-old'],
+    ['a projection never received', { receivedAtMs: null }, 'projection-old'],
+  ])('is not offered from %s: it asks for a refresh', (_name, over, cause) => {
     const offer = offerOf(flowOf({}), over);
-    expect(offer.kind).toBe('stale');
+    expect(offer).toMatchObject({ kind: 'stale', cause });
     const onRefresh = vi.fn();
     render(<AccountFlowAckEntry offer={offer} onOpen={() => {}} onRefresh={onRefresh} />);
     expect(screen.queryByRole('button', { name: /입금 인정|출금 인정/ })).toBeNull();
@@ -526,7 +526,8 @@ describe('acknowledge dialog (T3)', () => {
     const warning = screen.getByTestId('ack-position-warning');
     expect(warning).toHaveAttribute('role', 'alert');
     expect(warning.className).toContain('--fault-solid');
-    expect(warning).toHaveTextContent('손절이 작동하지 않습니다');
+    expect(warning).toHaveTextContent('세션은 전략 판단을 하지 않습니다');
+    expect(warning).toHaveTextContent('강제 손절은 조건이 맞으면 계속 작동합니다');
     const table = screen.getByTestId('ack-affected');
     expect(table).toHaveTextContent('실행 중 → 일시정지');
     expect(table).toHaveTextContent('대조 필요 → 일시정지');

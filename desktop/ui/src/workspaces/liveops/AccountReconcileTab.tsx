@@ -211,7 +211,7 @@ export function AccountReconcileTab({
 
       {failed ? (
         <p role="alert" className="px-3 py-1 text-[var(--error)]">
-          업비트 계좌 조회에 실패했습니다. 주문이나 잔고는 바뀌지 않았고, 아래 값이 있다면 이전 조회분입니다. 연결을 확인한 뒤 [지금 조회]를 다시 누르세요.
+          업비트 계좌 조회에 실패했습니다. 주문이나 잔고는 바뀌지 않았고, 아래 값이 있다면 이전 조회분입니다. 연결을 확인한 뒤 [지금 조회]를 다시 누르십시오.
         </p>
       ) : null}
       {reconciliation || accountFlow ? <ReconciliationLine view={reconciliation} accountFlow={accountFlow} action={accountFlowAction} /> : null}

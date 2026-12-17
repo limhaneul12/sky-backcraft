@@ -13,7 +13,7 @@ function cliGuide(authMode: string | undefined, custom: boolean) {
   if (authMode === 'none') return '공개(no-auth) 모드에서는 CLI 통로가 열리지 않습니다';
   if (authMode !== 'oauth') return null;
   return custom
-    ? 'CLI에서 BACKCRAFT_DATA_ROOT 또는 --data-root에 위 데이터 루트 전체 경로를 지정하세요.'
+    ? 'CLI에서 BACKCRAFT_DATA_ROOT 또는 --data-root에 위 데이터 루트 전체 경로를 지정하십시오.'
     : 'backcraft CLI가 이 경로를 자동으로 사용합니다 (BACKCRAFT_DATA_ROOT로 바꿀 수 있음)';
 }
 
@@ -111,13 +111,13 @@ export function DataRootControl({ hostBusy, setHostBusy }: DataRootControlProps)
         <StatusBadge tone="muted" mono={false}>미확인</StatusBadge>
       )}
       <div className="text-[var(--muted-foreground)] space-y-1">
-        {supportsPicker && !stopped ? <p>위치를 변경하려면 서버를 중지하세요.</p> : null}
+        {supportsPicker && !stopped ? <p>위치를 변경하려면 서버를 중지하십시오.</p> : null}
         {supportsPicker && stopped ? (
           <p>다음 서버 시작부터 선택한 폴더 아래의 research(OAuth) 또는 public-research(공개)를 사용합니다. 기존 데이터는 이동하지 않습니다.</p>
         ) : null}
         {root && helper ? <p data-testid="system-data-root-helper">{helper}</p> : null}
       </div>
-      {failed ? <p role="alert" className="text-[var(--error-text)]">데이터 위치를 변경하지 못했습니다. 서버 상태와 폴더 접근 권한을 확인하세요.</p> : null}
+      {failed ? <p role="alert" className="text-[var(--error-text)]">데이터 위치를 변경하지 못했습니다. 서버 상태와 폴더 접근 권한을 확인하십시오.</p> : null}
     </div>
   );
 }

@@ -1,9 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
 import {
   BarChart3,
+  LayoutDashboard,
   PanelLeftClose,
   PanelLeftOpen,
   Play,
+  Radio,
   Settings2,
   ShieldCheck,
 } from 'lucide-react';
@@ -17,10 +19,12 @@ const NAV_ITEMS: Array<{
   icon: typeof BarChart3;
   dividerBefore?: boolean;
 }> = [
+  { id: 'home', label: '홈', icon: LayoutDashboard },
   { id: 'strategy', label: '전략 · 백테스트', icon: BarChart3 },
   { id: 'paper', label: '모의투자', icon: Play },
   { id: 'live', label: '실투자', icon: ShieldCheck },
   { id: 'system', label: '서버 · 시스템', icon: Settings2, dividerBefore: true },
+  { id: 'websocket', label: '웹소켓', icon: Radio },
 ];
 
 export function LeftActivityBar() {

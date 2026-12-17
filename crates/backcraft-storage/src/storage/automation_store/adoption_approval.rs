@@ -16,8 +16,8 @@ use backcraft_contracts::{
     AutomationApprovalLocalEvidenceVerification, AutomationApprovalMismatch, AutomationRiskPolicy,
     AutomationSessionApprovalCheckView, AutomationSessionId, AutomationSessionMode,
     AutomationSessionState, AutomationSide, CandleInterval, ContentHash, FrozenPolicyRevision,
-    LabError, MarketId, PolicyDefinition, PolicyRevisionRef, RequestId, UtcTimestamp,
-    compare_session_against_approval, frozen_policy_warmup_bars,
+    LabError, MarketId, PolicyDefinition, PolicyRevisionRef, RefusalReasonCode, RequestId,
+    UtcTimestamp, compare_session_against_approval, frozen_policy_warmup_bars,
 };
 use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -49,6 +49,9 @@ pub(super) struct AuditEventInsert<'a> {
     pub(super) mismatches: &'a [AutomationApprovalMismatch],
     pub(super) observed_at_utc: UtcTimestamp,
 }
+
+/// LIVE approvals must rest on backtest evidence created within this window.
+const MAX_LIVE_APPROVAL_EVIDENCE_AGE_MS: i64 = 7 * 24 * 3_600_000;
 
 #[derive(Clone, Copy)]
 pub(super) struct StartApprovalCheckInput<'a> {
@@ -871,24 +874,28 @@ impl Store {
             return Err(error);
         }
 
-        let local_evidence =
-            match verify_local_registration_evidence(&transaction, input, require_local_evidence) {
-                Ok(evidence) => evidence,
-                Err(error) => {
-                    drop(transaction);
-                    persist_rejected_adoption_request(
-                        &mut self.connection,
-                        write,
-                        payload_digest,
-                        Some(&input.account_identity),
-                        None,
-                        Some(&input.approval_id),
-                        &error.to_string(),
-                        now,
-                    )?;
-                    return Err(error);
-                }
-            };
+        let local_evidence = match verify_local_registration_evidence(
+            &transaction,
+            input,
+            require_local_evidence,
+            now,
+        ) {
+            Ok(evidence) => evidence,
+            Err(error) => {
+                drop(transaction);
+                persist_rejected_adoption_request(
+                    &mut self.connection,
+                    write,
+                    payload_digest,
+                    Some(&input.account_identity),
+                    None,
+                    Some(&input.approval_id),
+                    &error.to_string(),
+                    now,
+                )?;
+                return Err(error);
+            }
+        };
 
         let local_policy_verified =
             local_evidence.policy_revision == AutomationApprovalEvidenceStatus::VerifiedLocal;
@@ -1711,6 +1718,7 @@ fn verify_local_registration_evidence(
     connection: &Connection,
     input: &AutomationAdoptionApprovalInput,
     require_local_evidence: bool,
+    now: UtcTimestamp,
 ) -> Result<AutomationApprovalLocalEvidenceVerification, LabError> {
     // 1. Policy revision: verify frozen definition_digest & canonical warmup_bars if present locally.
     let policy_row = connection
@@ -1872,6 +1880,10 @@ fn verify_local_registration_evidence(
         None => AutomationApprovalEvidenceStatus::NotProvided,
     };
 
+    if input.mode == AutomationSessionMode::Live {
+        refuse_stale_local_runs(connection, input, now)?;
+    }
+
     Ok(AutomationApprovalLocalEvidenceVerification {
         policy_revision,
         dataset,
@@ -1880,6 +1892,37 @@ fn verify_local_registration_evidence(
         research_suite,
         paper_session,
     })
+}
+
+/// Age is read from the run rows the server stored, never from the
+/// caller-declared `evaluation_completed_at_utc`. Runs not held locally have no
+/// server-side time and are skipped; `require_local_evidence` governs those.
+fn refuse_stale_local_runs(
+    connection: &Connection,
+    input: &AutomationAdoptionApprovalInput,
+    now: UtcTimestamp,
+) -> Result<(), LabError> {
+    for run_id in std::iter::once(&input.in_sample_run_id).chain(&input.out_of_sample_run_id) {
+        let created_at_ms: Option<i64> = connection
+            .query_row(
+                "SELECT created_at_ms FROM runs WHERE id=?1 \
+                 UNION ALL SELECT created_at_ms FROM portfolio_runs WHERE id=?1",
+                [run_id.as_str()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sql_error)?;
+        if let Some(age_ms) = created_at_ms.map(|created| now.0.timestamp_millis() - created)
+            && age_ms > MAX_LIVE_APPROVAL_EVIDENCE_AGE_MS
+        {
+            return Err(RefusalReasonCode::ApprovalEvidenceStale.blocked(format_args!(
+                "run {run_id} was created {} hours ago; LIVE approvals accept evidence up to {} hours old. Re-run the backtest on current data and register with the new run id",
+                age_ms / 3_600_000,
+                MAX_LIVE_APPROVAL_EVIDENCE_AGE_MS / 3_600_000
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn verify_local_run(

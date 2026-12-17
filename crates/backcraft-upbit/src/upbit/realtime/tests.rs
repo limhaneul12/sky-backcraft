@@ -640,6 +640,17 @@ async fn local_private_stream_buffers_orders_reconnects_and_does_not_wait_for_my
             .mark_ready(generation)
     );
     assert_eq!(consumer.readiness.generation(), invalidated_generation);
+    let scheduled = timeout(
+        Duration::from_secs(2),
+        consumer.health.wait_for(|health| health.retry.is_some()),
+    )
+    .await
+    .expect("the reconnect wait should publish its schedule")
+    .unwrap()
+    .retry
+    .unwrap();
+    assert_eq!(scheduled.attempt, 1);
+    assert!((500..=625).contains(&scheduled.backoff_ms));
 
     wait_for_recovery(&mut consumer.health, generation).await;
     assert!(!consumer.readiness.is_ready());
@@ -661,6 +672,7 @@ async fn local_private_stream_buffers_orders_reconnects_and_does_not_wait_for_my
     assert!(recovering_health.last_order_received_at_utc.is_none());
     assert!(recovering_health.last_asset_received_at_utc.is_none());
     assert!(recovering_health.last_received_at_utc.is_none());
+    assert!(recovering_health.retry.is_none());
     let PrivateAccountEvent::BootstrapComplete {
         generation: recovered_generation,
         gap_reconciliation_required,

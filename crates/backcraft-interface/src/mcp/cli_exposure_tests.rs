@@ -43,6 +43,7 @@ const CLI_TOOLS: &[&str] = &[
     "history_query",
     "job_control",
     "lab_status",
+    "live_status",
     "market_catalog_query",
     "market_microstructure_query",
     "paper_review_query",
@@ -54,6 +55,7 @@ const CLI_TOOLS: &[&str] = &[
     "policy_query",
     "policy_write",
     "portfolio_backtest",
+    "portfolio_overview",
     "preflight_backtest",
     "probe_upbit",
     "realtime_status",
@@ -195,6 +197,16 @@ async fn cli_exposure_cannot_call_private_tools_or_read_automation_analysis()
         let denied = client.call_tool(analysis).await?;
         assert_eq!(denied.is_error, Some(true));
         assert!(result_text(denied).contains(super::TRADING_ACCESS_DENIED_MESSAGE));
+
+        // Listed for discovery, but the LIVE projections refuse the CLI exposure.
+        for projection in super::CLI_LISTED_TRADING_READ_TOOL_NAMES {
+            let mut request = CallToolRequestParams::default();
+            request.name = (*projection).into();
+            request.arguments = Some(object(serde_json::json!({})));
+            let denied = client.call_tool(request).await?;
+            assert_eq!(denied.is_error, Some(true), "{projection}");
+            assert!(result_text(denied).contains(super::TRADING_ACCESS_DENIED_MESSAGE));
+        }
 
         let mut status = CallToolRequestParams::default();
         status.name = "lab_status".into();

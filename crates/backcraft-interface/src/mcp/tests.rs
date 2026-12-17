@@ -287,7 +287,7 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             mode: crate::contracts::AutomationSessionMode::Live,
             risk: crate::contracts::AutomationRiskPolicy {
                 activation_loss_limit_krw: None,
-                hard_stop_loss_bps: None,
+                hard_stop_loss_bps: Some(500),
                 reentry_cooldown_bars: None,
                 max_order_notional_krw: crate::contracts::QuoteAmount::new(
                     rust_decimal::Decimal::from(100_000),
@@ -305,9 +305,9 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
                 max_orders_per_interval: 1,
                 max_balance_age_seconds: 3_600,
                 max_feed_age_seconds: 3_600,
-                max_spread_bps: None,
-                max_estimated_slippage_bps: None,
-                max_orderbook_age_seconds: None,
+                max_spread_bps: Some(30),
+                max_estimated_slippage_bps: Some(30),
+                max_orderbook_age_seconds: Some(5),
                 block_warning_market_entries: false,
             },
             active_from: None,
@@ -528,12 +528,14 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
                 "job_control",
                 "lab_status",
                 "live_order_control",
+                "live_status",
                 "market_catalog_query",
                 "market_microstructure_query",
                 "paper_session_query",
                 "policy_delete_query",
                 "policy_delete_write",
                 "policy_query",
+                "portfolio_overview",
                 "probe_upbit",
                 "realtime_status",
                 "result_query",
@@ -714,6 +716,8 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
                     | "realtime_status"
                     | "preflight_backtest"
                     | "automation_session_query"
+                    | "live_status"
+                    | "portfolio_overview"
                     | "dataset_query"
                     | "decision_analysis_query"
                     | "history_query"

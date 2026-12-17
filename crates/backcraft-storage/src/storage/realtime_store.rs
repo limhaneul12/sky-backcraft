@@ -25,7 +25,8 @@ macro_rules! automation_feed_consumer_sql {
     () => {
         "(state IN ('RUNNING','NEEDS_RECONCILIATION') \
     OR (mode='LIVE' AND state='PAUSED' AND (recovery_reason IS NULL \
-        OR recovery_reason='PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK')))"
+        OR recovery_reason IN ('PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK', \
+            'LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION'))))"
     };
 }
 

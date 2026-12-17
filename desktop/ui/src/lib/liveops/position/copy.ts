@@ -20,7 +20,7 @@ interface ReasonCopy {
 
 /** The one thing that protects the position while management is lost. */
 export const PROTECT_NOW =
-  '먼저 업비트에서 보유 수량을 확인하고 직접 청산할지 판단하세요';
+  '먼저 업비트에서 보유 수량을 확인하고 직접 청산할지 판단하십시오';
 
 function formatSpan(seconds: number): string {
   if (seconds < 60) return `${seconds}초`;
@@ -42,7 +42,7 @@ function freshnessKo(detail: string | null): string {
 type ReasonEntry = (m: PositionManagement, detail: string | null) => { sentence: string; remedy: Remedy };
 
 const NEW_LIVE_START =
-  '새 LIVE 세션은 거래 제어가 실행 중이고 서버가 실주문 실행을 허용하며 긴급 정지가 없을 때만 승인 대기 없이 시작됩니다';
+  '새 LIVE 세션은 거래 제어가 실행 중이고 서버가 실주문 실행을 허용하며 긴급 정지가 없을 때만 시작됩니다';
 
 /**
  * One entry per reason code. Adding a reason (for example "awaiting the
@@ -67,22 +67,28 @@ const REASON_COPY: Record<ManagementReasonCode, ReasonEntry> = {
         : remedy('operator:resume-session', '서버가 재개할 수 있다고 알리지 않았습니다. 차단 사유가 풀려야 재개할 수 있습니다'),
   }),
   SESSION_STOPPED: (m) => ({
-    sentence: m.recoveryReason
-      ? `세션이 종료되었습니다: ${describeRecoveryReason(m.recoveryReason, m.orderControlAvailable)}`
-      : '세션이 종료되었습니다',
-    remedy: remedy('operator:new-session', '종료된 세션은 재개할 수 없습니다'),
+    sentence: `${
+      m.recoveryReason
+        ? `세션이 종료되었습니다: ${describeRecoveryReason(m.recoveryReason, m.orderControlAvailable)}`
+        : '세션이 종료되었습니다'
+    } · 중지된 세션이라 손절이 없습니다`,
+    remedy: remedy('operator:new-session', '종료된 세션은 재개할 수 없습니다. 코인을 직접 팔지 않으려면 "보유 기록 해제"로 포지션 기록을 푸십시오'),
   }),
-  SESSION_BLOCKED_APPROVAL: () => ({
-    sentence: '세션이 승인 대기 상태입니다',
+  // Nobody is waiting for an approval: a start while trading control was not running leaves a
+  // stub that can only be stopped.
+  SESSION_BLOCKED_APPROVAL: (m) => ({
+    sentence: m.recoveryReason
+      ? `세션이 시작되지 않았습니다: ${describeRecoveryReason(m.recoveryReason, m.orderControlAvailable)}`
+      : '세션이 시작되지 않았습니다',
     remedy: remedy('operator:new-session', `이 세션은 재개할 수 없고 중지만 가능합니다. ${NEW_LIVE_START}`),
   }),
   SESSION_FAULTED: () => ({
-    sentence: '세션에 장애가 발생했습니다',
+    sentence: '세션에 장애가 발생했습니다 · 장애가 난 세션이라 손절이 없습니다',
     remedy: remedy('operator:new-session', `이 세션은 재개할 수 없고 중지만 가능합니다. ${NEW_LIVE_START}`),
   }),
   SESSION_STATE_UNRECOGNISED: (_m, detail) => ({
     sentence: `알 수 없는 세션 상태입니다 (${detail ?? '—'})`,
-    remedy: remedy('none', '세션 상태를 직접 확인하세요'),
+    remedy: remedy('none', '세션 상태를 직접 확인하십시오'),
   }),
   LIVE_POLICY_OFF: (m) =>
     m.orderControlAvailable === true
@@ -95,12 +101,12 @@ const REASON_COPY: Record<ManagementReasonCode, ReasonEntry> = {
     sentence: '전송 스위치가 꺼져 있습니다',
     remedy: remedy(
       'none',
-      '전송 스위치는 상단의 실주문 전송 칩에서 바꿉니다. 켜기만으로는 세션이나 계좌 주문 승인이 재개되지 않으므로 두 상태도 함께 확인하세요',
+      '전송 스위치는 상단의 실주문 전송 칩에서 바꿉니다. 켜기만으로는 세션이나 계좌 주문 승인이 재개되지 않으므로 두 상태도 함께 확인하십시오',
     ),
   }),
   SEND_SWITCH_UNKNOWN: () => ({
     sentence: '전송 스위치 상태를 확인하지 못했습니다 (읽지 못했거나 두 읽기가 서로 다릅니다)',
-    remedy: remedy('refresh', '켜져 있는지 꺼져 있는지 모르는 상태입니다. 상단의 실주문 전송 칩과 이 화면의 값이 같아질 때까지 보호되고 있다고 보지 마세요'),
+    remedy: remedy('refresh', '켜져 있는지 꺼져 있는지 모르는 상태입니다. 상단의 실주문 전송 칩과 이 화면의 값이 같아질 때까지 보호되고 있다고 보지 마십시오'),
   }),
   ADMISSION_UNKNOWN: () => ({
     sentence: '계좌 전체의 주문 승인 상태를 확인하지 못했습니다',
@@ -148,23 +154,23 @@ const REASON_COPY: Record<ManagementReasonCode, ReasonEntry> = {
   }),
   BALANCE_NOT_FRESH: (_m, detail) => ({
     sentence: `잔고 확인이 최신이 아닙니다 (${freshnessKo(detail)}). 최신이 아니면 청산 주문이 승인되지 않습니다`,
-    remedy: remedy('wait-server', '잔고가 다시 읽히면 풀립니다. 계속되면 업비트 연결을 확인하세요'),
+    remedy: remedy('wait-server', '잔고가 다시 읽히면 풀립니다. 계속되면 업비트 연결을 확인하십시오'),
   }),
   FEED_NOT_FRESH: (_m, detail) => ({
     sentence: `확정 시세가 최신이 아닙니다 (${freshnessKo(detail)}). 최신이 아니면 청산 주문이 승인되지 않습니다`,
-    remedy: remedy('wait-server', '시세가 다시 들어오면 풀립니다. 계속되면 시세 연결을 확인하세요'),
+    remedy: remedy('wait-server', '시세가 다시 들어오면 풀립니다. 계속되면 시세 연결을 확인하십시오'),
   }),
   ADMISSION_UNRECOGNISED: (_m, detail) => ({
     sentence: `알 수 없는 주문 승인 차단 사유입니다 (${detail ?? '—'})`,
-    remedy: remedy('none', '이 화면은 그 사유를 해석하지 못합니다. 차단 사유를 직접 확인하세요'),
+    remedy: remedy('none', '이 화면은 그 사유를 해석하지 못합니다. 차단 사유를 직접 확인하십시오'),
   }),
   CANDLE_STALE: (m) => ({
     sentence: `마지막 확정 봉이 허용 ${formatSpan(m.maxFeedAgeSeconds)}보다 오래되었습니다. 거래소의 거래 없는 분 확인을 기다리는 중일 수도 있습니다`,
-    remedy: remedy('none', '시세 연결을 확인하세요. 허용 시간을 넘기면 세션이 복구 상태로 바뀔 수 있습니다'),
+    remedy: remedy('none', '시세 연결을 확인하십시오. 허용 시간을 넘기면 세션이 복구 상태로 바뀔 수 있습니다'),
   }),
   NO_FINALIZED_CANDLE: () => ({
     sentence: '확정 봉 기록이 없어 손절 평가를 확인할 수 없습니다',
-    remedy: remedy('none', '시세 연결을 확인하세요'),
+    remedy: remedy('none', '시세 연결을 확인하십시오'),
   }),
   POSITION_UNKNOWN: (_m, detail) => ({
     sentence:
@@ -173,7 +179,7 @@ const REASON_COPY: Record<ManagementReasonCode, ReasonEntry> = {
         : detail === 'view-stale'
           ? '보유 수량을 확인하지 못했습니다: 화면의 상태가 오래되었습니다'
           : '보유 수량을 확인하지 못했습니다',
-    remedy: remedy('none', '업비트 실계좌 조회로 보유 여부를 확인하세요'),
+    remedy: remedy('none', '업비트 실계좌 조회로 보유 여부를 확인하십시오'),
   }),
   VIEW_STALE: () => ({
     sentence: '화면의 상태가 오래되었습니다',
@@ -181,7 +187,7 @@ const REASON_COPY: Record<ManagementReasonCode, ReasonEntry> = {
   }),
   STOP_LOSS_NOT_ARMED: () => ({
     sentence: '강제 손절이 설정되어 있지만 작동하지 않습니다 (기준가 없음)',
-    remedy: remedy('none', '전략의 손절 설정과 평균 매수가를 확인하세요'),
+    remedy: remedy('none', '전략의 손절 설정과 평균 매수가를 확인하십시오'),
   }),
 };
 

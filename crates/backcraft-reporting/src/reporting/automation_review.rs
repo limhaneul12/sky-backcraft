@@ -8,11 +8,15 @@ mod episodes;
 mod episodes_tests;
 mod export;
 mod period;
+mod trade_stats_fold;
 pub use accounting::allocate_order_fees;
 pub use export::{export_manifest, export_read};
 pub use period::{
     PeriodAccountingFold, PeriodBoundaryFlags, PeriodFillStep, PeriodFoldCompletion,
     PeriodFoldOutcome,
+};
+pub use trade_stats_fold::{
+    EPISODE_SUMMARY_MISSING, NO_SESSION_TRADE_RESULTS, SESSION_SUMMARY_CORRUPT, TradeStatsFold,
 };
 
 /// Cumulative session accounting at the two sides of an economic interval.

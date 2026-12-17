@@ -103,7 +103,7 @@ export function useRealtimeSubscription({
             retriedExpiredTokensRef.current.add(tokenKey);
             void refreshBootstrap();
           }
-          pushToast('실시간 스트림 인증이 만료되었습니다. 런타임 상태를 확인하세요.', 'err');
+          pushToast('실시간 스트림 인증이 만료되었습니다. 런타임 상태를 확인하십시오.', 'err');
         },
       },
     });
