@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DesktopBootstrapDto, RuntimeStatusDto } from '@/lib/contracts';
 import { WorkbenchProvider } from '@/state/workbench';
-import { SystemGuardStorageWorkspace } from './SystemGuardStorageWorkspace';
+import { SettingsWorkspace } from './settings/SettingsWorkspace';
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));
@@ -35,8 +35,8 @@ function settings(runtime: Partial<RuntimeStatusDto>, desktop = true) {
   };
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <WorkbenchProvider initialWorkspace="system" bootstrapLoader={async () => ({ ...bootstrap })}>
-        <SystemGuardStorageWorkspace />
+      <WorkbenchProvider initialWorkspace="settings" bootstrapLoader={async () => ({ ...bootstrap })}>
+        <SettingsWorkspace />
       </WorkbenchProvider>
     </QueryClientProvider>,
   );

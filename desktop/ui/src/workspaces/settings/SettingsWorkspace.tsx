@@ -1,18 +1,37 @@
 import { useCallback, useLayoutEffect, useState } from 'react';
+import { HardDrive, KeyRound } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { useWorkbench } from '@/state/workbench';
+import { DataRootControl } from '../DataRootControl';
+import { UpbitConnection } from '../UpbitConnection';
+import { CleanupSection } from './CleanupSection';
 import { retryStartupRead } from '@/state/startupRead';
 import { ErrorBanner, StatusBadge } from '@/components/ui/Primitives';
 import { deriveQueryStatus } from '@/components/ui/QueryState';
-import { SYSTEM_PANEL_ANCHORS, TRANSPORT_LABEL_KO } from './system/systemWorkspaceModel';
-import { RuntimeAndLoopbackSection } from './system/RuntimeAndLoopbackSection';
-import { OAuthClientsSection } from './system/OAuthClientsSection';
-import { StorageAndBackupSection } from './system/StorageAndBackupSection';
-import { DatasetsAndSchedulesSection } from './system/DatasetsAndSchedulesSection';
+import { SYSTEM_PANEL_ANCHORS, TRANSPORT_LABEL_KO } from '../system/systemWorkspaceModel';
+import { RuntimeAndLoopbackSection } from '../system/RuntimeAndLoopbackSection';
+import { OAuthClientsSection } from '../system/OAuthClientsSection';
+import { StorageAndBackupSection } from '../system/StorageAndBackupSection';
+import { DatasetsAndSchedulesSection } from '../system/DatasetsAndSchedulesSection';
 
-export function SystemGuardStorageWorkspace() {
-  const { transportMode, runtimeStatus, client, setWorkspace } = useWorkbench();
+function SettingCard({ id, title, icon, children }: { id: string; title: string; icon: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <section id={id} aria-label={title} className="scroll-mt-2 bg-[var(--card)] border border-[var(--border)] rounded p-4 space-y-3">
+      <div className="flex items-center gap-2 font-semibold text-section">
+        {icon}
+        <span>{title}</span>
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/** Everything here needs the person: keys, locations, grants, storage and deletion. */
+export function SettingsWorkspace() {
+  const { transportMode, runtimeStatus, client } = useWorkbench();
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  // Shared by the key, data-root and server controls: only one host action runs at a time.
+  const [hostBusy, setHostBusy] = useState(false);
 
   const dataRoot = runtimeStatus?.dataRoot;
 
@@ -60,20 +79,13 @@ export function SystemGuardStorageWorkspace() {
       {/* Header */}
       <div className="shrink-0 px-4 py-2 bg-[var(--card)] border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">
-          <h1 className="text-section font-semibold">서버 · 시스템</h1>
+          <h1 className="text-section font-semibold">설정</h1>
           <span title={transportMode}>
             <StatusBadge tone={transportMode === 'OFFLINE_DISCONNECTED' ? 'warn' : 'ok'} mono={false}>
               {TRANSPORT_LABEL_KO[transportMode] ?? transportMode}
             </StatusBadge>
           </span>
         </div>
-        <button
-          type="button"
-          onClick={() => setWorkspace('websocket')}
-          className="h-7 px-2.5 rounded badge-info font-medium"
-        >
-          실시간 연결 상태 보기
-        </button>
       </div>
 
       {errorMsg ? (
@@ -99,8 +111,14 @@ export function SystemGuardStorageWorkspace() {
       </nav>
 
       <div className="flex-1 overflow-y-auto scroll-thin p-4 grid grid-cols-1 lg:grid-cols-2 gap-4 content-start">
-        <RuntimeAndLoopbackSection onError={setErrorMsg} />
+        <SettingCard id="set-upbit" title="업비트 키" icon={<KeyRound className="w-4 h-4 text-[var(--primary)]" />}>
+          <UpbitConnection hostBusy={hostBusy} setHostBusy={setHostBusy} />
+        </SettingCard>
+        <SettingCard id="set-data-root" title="데이터 루트" icon={<HardDrive className="w-4 h-4 text-[var(--primary)]" />}>
+          <DataRootControl hostBusy={hostBusy} setHostBusy={setHostBusy} />
+        </SettingCard>
         <OAuthClientsSection dataRoot={dataRoot} onError={setErrorMsg} />
+        <RuntimeAndLoopbackSection hostBusy={hostBusy} setHostBusy={setHostBusy} onError={setErrorMsg} />
         <StorageAndBackupSection
           dataRoot={dataRoot}
           datasetCountsKnown={datasetCountsKnown}
@@ -116,6 +134,7 @@ export function SystemGuardStorageWorkspace() {
           onRefetchDatasets={handleRefetchDatasets}
           onError={setErrorMsg}
         />
+        <CleanupSection onError={setErrorMsg} />
       </div>
     </section>
   );

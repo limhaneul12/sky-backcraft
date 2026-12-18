@@ -136,13 +136,13 @@ export const OAuthClientsSection = memo(function OAuthClientsSection({
   return (
     <section
       id="sys-oauth"
-      aria-label="OAuth 클라이언트"
+      aria-label="AI 연결 (MCP · OAuth)"
       className="scroll-mt-2 bg-[var(--card)] border border-[var(--border)] rounded p-4 space-y-3"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 font-semibold text-section">
           <KeyRound className="w-4 h-4 text-[var(--primary)]" />
-          <span>OAuth 클라이언트 · 회수 및 목록 정리</span>
+          <span>AI 연결 (MCP · OAuth) · 회수와 목록 정리</span>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           <button

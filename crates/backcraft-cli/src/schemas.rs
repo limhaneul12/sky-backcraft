@@ -408,6 +408,18 @@ pub(super) fn run_schemas(args: &[String]) -> Result<(), LabError> {
             ))?,
         ),
         (
+            "session-chart-request",
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::SessionChartRequest
+            ))?,
+        ),
+        (
+            "session-chart-response",
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::SessionChartResponse
+            ))?,
+        ),
+        (
             "automation-review-snapshot",
             schema_json(&schemars::schema_for!(
                 backcraft_cli::contracts::AutomationReviewSnapshot

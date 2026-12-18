@@ -62,7 +62,7 @@ pub use oauth_client_store::{
     NewOAuthClientRecord, NewOAuthRefreshGrantRecord, StoredOAuthClientRecord,
     StoredOAuthRefreshGrantRecord, StoredOAuthRefreshGrantSummary,
 };
-pub use paper_store::PaperPollRequirement;
+pub use paper_store::{PaperPollRequirement, PaperSessionChartSource};
 pub use plan_store::StoredPlan;
 pub use policy_store::{PolicyOverviewEntry, PolicyOverviewPage};
 pub use portfolio_overview_store::{

@@ -1,0 +1,73 @@
+import { useQuery } from '@tanstack/react-query';
+import { OfflineGuardBanner } from '@/components/ui/Primitives';
+import { QueryState, deriveQueryStatus } from '@/components/ui/QueryState';
+import { useWorkbench } from '@/state/workbench';
+import { ModeBook } from './ModeBook';
+import { OverviewNotice } from './OverviewNotice';
+
+const REFRESH_MS = 30_000;
+
+function ReadingGuide() {
+  return (
+    <details className="rounded-md border border-[var(--border)] bg-[var(--card)] p-3 text-body">
+      <summary className="cursor-pointer font-medium text-[var(--foreground)]">숫자 읽는 법</summary>
+      <div className="mt-2 space-y-2 text-[var(--muted-foreground)]">
+        <p>이긴 횟수가 적어도 번 금액이 잃은 금액보다 크면 이익입니다. 횟수 막대와 금액 막대를 함께 봅니다.</p>
+        <p>
+          예: 1승 +500만원, 100패 −300만원이면 승률은 약 0.99%지만 손익비(총이익 ÷ 총손실)는 500 ÷ 300 = 1.67입니다.
+          평균 손익비는 평균 이익 500만원 ÷ 평균 손실 3만원 = 166.67이고, 순실현은 +200만원입니다.
+        </p>
+        <p>모든 손익은 수수료를 뺀 순손익입니다. 실투자와 모의투자는 별도 장부라 합산하지 않습니다.</p>
+      </div>
+    </details>
+  );
+}
+
+/** Both books (live and paper) from the one read-only portfolio overview. Embedded in 지금. */
+export function PortfolioBooks() {
+  const { client, authExpired } = useWorkbench();
+  const query = useQuery({
+    queryKey: ['portfolio-overview', client?.getBaseUrl()],
+    queryFn: ({ signal }) => {
+      if (!client) throw new Error('Desktop client unavailable');
+      return client.portfolioOverview(signal);
+    },
+    enabled: Boolean(client) && !authExpired,
+    // The workspace mounts only while open; react-query also pauses the interval while the window is hidden.
+    refetchInterval: REFRESH_MS,
+    retry: false,
+  });
+  const data = query.data;
+
+  if (!client) return <OfflineGuardBanner workspaceTitle="지금" />;
+
+  const status = deriveQueryStatus({
+    isPending: query.isPending,
+    isError: query.isError,
+    hasData: data !== undefined,
+    isEmpty: data !== undefined && data.live.sessions_total + data.paper.sessions_total === 0,
+  });
+
+  return (
+    <QueryState
+      status={status}
+      subject="요약"
+      hasData={data !== undefined}
+      error={query.error}
+      lastKnownAtMs={query.dataUpdatedAt || null}
+      onRetry={() => void query.refetch()}
+      empty={{ title: '집계할 세션이 없습니다', description: '실투자나 모의투자 세션이 만들어지면 여기에 요약됩니다.' }}
+    >
+      {data ? (
+        <div className="space-y-3">
+          <OverviewNotice data={data} />
+          <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,5fr)_minmax(0,4fr)] gap-3 items-start">
+            <ModeBook title="실투자" mode={data.live} primary />
+            <ModeBook title="모의투자" mode={data.paper} />
+          </div>
+          <ReadingGuide />
+        </div>
+      ) : null}
+    </QueryState>
+  );
+}

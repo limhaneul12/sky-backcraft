@@ -15,7 +15,7 @@ import { EvidenceInspector } from './EvidenceInspector';
 import { GlobalAuthorityBanner, LIVE_STRIP_WINDOW_MS, liveStripVisible } from './GlobalAuthorityBanner';
 import { LeftActivityBar } from './LeftActivityBar';
 import { TelemetryFooter } from './TelemetryFooter';
-import { WebsocketWorkspace } from '@/workspaces/websocket/WebsocketWorkspace';
+import { ConnectionWorkspace } from '@/workspaces/connection/ConnectionWorkspace';
 import type { RealtimeStatus } from '@/lib/contracts';
 import { TopAuthorityRail } from './TopAuthorityRail';
 
@@ -332,50 +332,27 @@ describe('4-tab observer shell & inspector defaults', () => {
     }
   });
 
-  it('renders 5 clean observer tabs and counts LIVE-only sessions in LeftActivityBar', async () => {
+  it('badges only LIVE sessions that need reconciliation on 지금', async () => {
     const client = {
       getBaseUrl: () => 'http://127.0.0.1:1',
       automationSessionList: () =>
         Promise.resolve({
           items: [
-            { session_id: 'live-1', mode: 'LIVE', state: 'RUNNING' },
-            { session_id: 'mock-1', mode: 'MOCK', state: 'RUNNING' },
+            { session_id: 'live-1', mode: 'LIVE', state: 'NEEDS_RECONCILIATION' },
+            { session_id: 'mock-1', mode: 'MOCK', state: 'NEEDS_RECONCILIATION' },
+            { session_id: 'live-2', mode: 'LIVE', state: 'RUNNING' },
           ],
-          returned_count: 2,
-          total_count: 2,
-        }),
-      paperSessionQuery: () =>
-        Promise.resolve({
-          items: [
-            { session_id: 'paper-1', state: 'RUNNING' },
-            { session_id: 'paper-2', state: 'RUNNING' },
-          ],
-          total_count: 2,
-        }),
-      storageMaintenanceUsage: () =>
-        Promise.resolve({
-          sqlite: { effective_db_bytes: 1024, limit_bytes: 8 * 1024 * 1024 * 1024 },
+          returned_count: 3,
+          total_count: 3,
         }),
     } as unknown as McpDesktopClient;
 
     renderShell(<LeftActivityBar />, { client, railMode: 'expanded' });
 
     const nav = screen.getByRole('navigation', { name: '워크스페이스 탐색' });
-    const navButtons = nav.querySelectorAll('button');
-    expect(navButtons).toHaveLength(6);
-    expect(navButtons[0]).toHaveTextContent('홈');
-    expect(navButtons[1]).toHaveTextContent('전략 · 백테스트');
-    expect(navButtons[4]).toHaveTextContent('서버 · 시스템');
-    expect(navButtons[5]).toHaveTextContent('웹소켓');
-    expect(screen.getByText('전략 · 백테스트')).toBeInTheDocument();
-    expect(screen.getAllByText('모의투자').length).toBeGreaterThan(0);
-    expect(screen.getByText('실투자')).toBeInTheDocument();
-    expect(screen.getByText('서버 · 시스템')).toBeInTheDocument();
-
-    await waitFor(() => expect(screen.getByText('1 활성')).toBeInTheDocument());
-    expect(screen.getByText('2 활성')).toBeInTheDocument();
-    expect(screen.getByText('실투자 (LIVE)')).toBeInTheDocument();
-    expect(screen.queryByText('모의 자동화')).not.toBeInTheDocument();
+    const labels = Array.from(nav.querySelectorAll('button')).map((b) => b.textContent ?? '');
+    expect(labels[0]).toContain('지금');
+    await waitFor(() => expect(nav.querySelectorAll('button')[0]).toHaveTextContent('◆1'));
   });
 });
 
@@ -411,7 +388,7 @@ describe('웹소켓 workspace realtime health', () => {
   };
 
   it('explains an idle public market only when there are no subscriptions', () => {
-    renderShell(<WebsocketWorkspace />, {
+    renderShell(<ConnectionWorkspace />, {
       client: null,
       realtimeStatus: status({ ...feed('IDLE', []), subscription_count: 0, connection_count: 0 }, feed('READY', [])),
     });
@@ -425,7 +402,7 @@ describe('웹소켓 workspace realtime health', () => {
     ['AUTHENTICATION_SCOPE', '권한이 부족'],
     ['AUTHENTICATION_TOKEN', '요청 인증을 거부'],
   ])('explains the reported account error %s and separates refresh from restart', (code, explanation) => {
-    renderShell(<WebsocketWorkspace />, {
+    renderShell(<ConnectionWorkspace />, {
       client: null,
       realtimeStatus: status(feed('READY', []), { ...feed('ERROR', []), failure_code: code }),
     });
@@ -444,7 +421,7 @@ describe('웹소켓 workspace realtime health', () => {
       storageMaintenanceUsage: never,
     });
     const pushToast = vi.fn();
-    const view = renderShell(<WebsocketWorkspace />, {
+    const view = renderShell(<ConnectionWorkspace />, {
       client,
       realtimeStatus: status(feed('READY', []), { ...feed('ERROR', []), failure_code: 'AUTHENTICATION' }),
       pushToast,
@@ -524,14 +501,15 @@ describe('웹소켓 workspace realtime health', () => {
   it('shows private authentication guidance without diagnosing a particular key, IP or permission', () => {
     renderShell(
       <>
-        <WebsocketWorkspace />
+        <ConnectionWorkspace />
         <TelemetryFooter />
       </>, {
       client: null,
       realtimeStatus: status(feed('READY', []), { ...feed('ERROR', []), failure_code: 'AUTHENTICATION' }),
     });
     const drawer = screen.getByRole('region', { name: '전역 WebSocket 실시간 헬스 모니터' });
-    expect(drawer).toHaveTextContent('계좌 · 인증 실패');
+    expect(drawer).toHaveTextContent('계좌 (비공개 연결)');
+    expect(drawer).toHaveTextContent('인증 실패');
     expect(drawer).toHaveTextContent('Access Key와 Secret Key가 한 쌍인지');
     expect(drawer).toHaveTextContent('허용 IP와 조회 권한');
     expect(drawer).not.toHaveTextContent('AUTHENTICATION');
@@ -543,7 +521,7 @@ describe('웹소켓 workspace realtime health', () => {
     { state: 'ERROR', code: 'UNRECOGNIZED_DETAIL' },
     { state: 'ERROR', code: undefined },
   ] as const)('does not infer private authentication failure from other status, history or unknown codes ($state, $code)', ({ state, code }) => {
-    renderShell(<WebsocketWorkspace />, {
+    renderShell(<ConnectionWorkspace />, {
       client: null,
       realtimeStatus: status(
         { ...feed('ERROR', []), failure_code: 'AUTHENTICATION' },
@@ -556,7 +534,7 @@ describe('웹소켓 workspace realtime health', () => {
   });
 
   it('never paints healthy market throughput as a fault because the account feed is down', () => {
-    renderShell(<WebsocketWorkspace />, {
+    renderShell(<ConnectionWorkspace />, {
       client: null,
       realtimeStatus: status(
         feed('READY', [[900, false], [880, false], [910, false]]),
@@ -572,19 +550,20 @@ describe('웹소켓 workspace realtime health', () => {
   });
 
   it('labels the account feed recovering as a connection, not as old candles', () => {
-    renderShell(<WebsocketWorkspace />, {
+    renderShell(<ConnectionWorkspace />, {
       client: null,
       realtimeStatus: status(feed('READY', [[900, false]]), feed('RECOVERING', [[0, true]])),
     });
     const drawer = screen.getByRole('region', { name: '전역 WebSocket 실시간 헬스 모니터' });
-    expect(drawer).toHaveTextContent('계좌 · 연결 복구 중');
+    expect(drawer).toHaveTextContent('계좌 (비공개 연결)');
+    expect(drawer).toHaveTextContent('연결 복구 중');
     expect(drawer).not.toHaveTextContent('과거 봉');
     expect(drawer).not.toHaveTextContent('RECOVERING');
     expect(drawer).not.toHaveTextContent('READY');
   });
 
   it('labels the merged fallback as merged when neither feed reports a history', () => {
-    renderShell(<WebsocketWorkspace />, {
+    renderShell(<ConnectionWorkspace />, {
       client: null,
       realtimeStatus: status(feed('READY', []), feed('READY', [])),
       throughputSeries: [{ atUtc: '2026-12-09T15:00:00Z', eventsPerMin: 5, disconnected: true }],

@@ -136,7 +136,7 @@ export function OfflineGuardBanner({ workspaceTitle }: { workspaceTitle: string 
         <div className="pt-1 flex items-center gap-2">
           <button
             type="button"
-            onClick={() => setWorkspace('system')}
+            onClick={() => setWorkspace('settings')}
             className="h-7 px-3 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90"
           >
             시스템 · 저장소에서 로컬 루프백 연결 구성

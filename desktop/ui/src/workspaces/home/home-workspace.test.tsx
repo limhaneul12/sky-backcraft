@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { McpDesktopClient } from '@/lib/api';
 import type { PortfolioModeOverview, PortfolioOverview } from '@/lib/contracts';
 import { WorkbenchProvider } from '@/state/workbench';
-import { HomeWorkspace } from './HomeWorkspace';
+import { PortfolioBooks } from './PortfolioBooks';
 
 const overrides = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
 vi.mock('@/state/workbench', async (importOriginal) => {
@@ -98,7 +98,7 @@ function renderHome(overview: PortfolioOverview | Error) {
   return render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <WorkbenchProvider disableAutoBootstrap>
-        <HomeWorkspace />
+        <PortfolioBooks />
       </WorkbenchProvider>
     </QueryClientProvider>,
   );

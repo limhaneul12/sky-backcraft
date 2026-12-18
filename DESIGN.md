@@ -167,15 +167,7 @@ The Tauri v2 main window opens at **1440×900** with a **1200×780** minimum siz
 1. **Top Authority & Safety Rail**:
    - Workspace context label, `⌘K` Command Palette trigger, dark/light theme toggle, then the status chips in order of risk: default-ON Balance Privacy Mask (`••••••`) toggle, realtime connection chip, global **`LIVE SEND`** modal switch (default OFF) and **`E-STOP`** modal trigger, and the **`⌘I`** toggle for the on-demand detail inspector.
    - A full-width strip sits under the rail only when something changes or fails: for the first 60 seconds after live sending turns on (a one-time announcement; afterwards the chip alone carries the armed state), for an emergency-stop latch, for expired authentication and for a stale control read. The normal armed state is therefore quiet and a real fault is the loudest thing on screen. When the last known state of live sending is ON and the control read fails or goes stale, the chip keeps the ON identity with its age ("실주문 전송 켜짐 · 마지막 확인 N초 전 · 조회 실패") and the strip returns in the Fault register saying the state is unverified and was last known ON; a switch that was never read stays "미확인" and is never shown as OFF.
-2. **Left Activity Bar (6 Workspaces)**:
-   - Collapsible (`176px` expanded / `56px` icon rail); expanded at every window width by default, and the user's explicit choice is remembered. Icons are `lucide-react` (1.5px stroke) and badges show live active counts:
-     1. **`홈`** (`home`)
-     2. **`전략 · 백테스트`** (`strategy`)
-     3. **`모의투자`** (`paper`) — badge shows active real-time paper session count
-     4. **`실투자`** (`live`) — badge shows active `LIVE`-only session count (or reconciliation warning)
-     5. **`서버 · 시스템`** (`system`)
-     6. **`웹소켓`** (`websocket`)
-   - Compact footer displays active `실투자 (LIVE)` count, active `모의투자` count, and the `8 GiB` SQLite quota bar (clicking jumps to `서버 · 시스템`).
+2. **Left Activity Bar (6 Workspaces, supervisor desk)**: `지금` (`now`), `활동` (`activity`), `계좌` (`account`), `연구` (`research`), then after a divider `연결` (`connection`) and `설정` (`settings`). Collapsible (`176px` / `56px`); icons are `lucide-react`. The only badge is `◆N` on `지금` for LIVE sessions that need reconciliation. The old per-count footer and SQLite quota bar are gone.
 3. **Center Observer Canvas**:
    - Dedicated to the active tab with clean split panes, high-legibility KPIs, synchronized charts, and 1-click safe cleanup controls.
 4. **On-Demand Raw Detail Inspector (`상세 원문 보기`, `⌘I`)**:
@@ -226,6 +218,28 @@ A fail-closed block is not a fault: it is the system working, so it is shown as 
 - **Read states** go through one primitive, `QueryState`: loading shows a skeleton and "조회 중" and never the empty copy; an error shows ◆, the cause, the raw message as a secondary detail, a retry button and the next automatic retry; an error that still holds data shows the data under an Attention strip with its age; empty says what the area is, why it is empty and the next step. An error is never rendered as empty or as "clean".
 - **Provenance** travels with every result: `EvidenceLine` is one caption of run, model, policy and revision plus the observed and received clocks in KST.
 - **Confirmation tiers**: reads need none; reversible actions (pause, resume) act inline; irreversible local actions (delete a paper session, prune and compact storage, revoke every grant, delete a schedule) use `ConfirmDialog`, which states what, how many and that it cannot be undone, names its button for the outcome ("세션 3건 삭제"), focuses cancel first and cancels on Escape; market-affecting actions (live sending, E-STOP, stopping a live session) keep their server-snapshot dialogs. The E-STOP dialog is the one irreversible action with no undo in this version: it opens with the consequence as the first thing read (cannot be undone, all LIVE trading on this data stays stopped including exits and stop-losses, the app does not exit positions), lists the held LIVE positions from the session list (unreadable or unknown ones are said so, never shown as none), takes no typed input, puts initial focus on cancel and needs one explicit confirm. **T3** is above T2 and is used once, for acknowledging an external deposit or withdrawal on a LIVE account (see Live ops): an action that changes the loss reference the safety limits are measured from and cannot be undone.
+
+## Supervisor Desk (decision 2026-12-18)
+
+The desk replaces the per-feature workspaces. A person does four things: know, release, check, stop. The AI runs the account and the strategy lifecycle over MCP/CLI; the screens read.
+
+**Rule**: if the AI can do it over MCP, the UI has no button for it and shows only the read-out. A control stays only when it is desktop-only, CLI-only or a human decision. Never invent a write: the public market feed has no restart route, so its panel says "자동 재연결" and has no button.
+
+**Human zone (the only buttons)**: emergency stop and its **clear**, the live-send switch, trading-control resume/pause, account-feed restart, account sync (`계좌 동기화`), position release, owned-order cancel, outflow acknowledgement, and everything in `설정` (Upbit key, data root, AI connection revoke, storage backup/prune/compact, resource delete, collection schedule pause/resume, paper stop-all). Removed from the UI because the AI does them: LIVE session start/stop/pause/resume, paper session start/stop, order reconcile, inflow acknowledgement.
+
+**Screens**
+- `지금`: one mode sentence (`mode.ts`, pure), the owner's to-do list (server `next_action.who`, E-stop clear, send switch off while running), `실거래 승인` (send switch and trading control), the two P&L books, sessions (active first, ended folded).
+- `활동`: server status band, session chart with BUY/SELL markers (`POST /desktop/ui/session-chart`), "AI가 한 일" timeline (identical decisions fold into `판단 유지 × N`), orders, collapsed daily review. Evidence opens in the `⌘I` inspector.
+- `계좌`: cash, capital and limits, holdings (unknown is "확인 중", never 0), external flows, sync, position release.
+- `연구`: `전략 · 백테스트` and `모의투자` tabs, read-only, paper chart with fill markers and trade stats.
+- `연결`: public and private feed side by side, readiness, reconnect history, account-feed restart.
+- `설정`: Upbit key, data root, AI connection, local server and tunnel, storage and backup, collection schedules, cleanup.
+
+Faults rise and normal is quiet: the strip under the rail shows only a change or a failure; the live-send strip announces for 60 seconds and then the top chip carries it.
+
+Review without a server: `desktop/ui/fixtures.html` (`?scene=running|estop&ws=<id>&theme=`) renders the real app against canned reads (`src/fixtures/fakeClient.ts`). It is excluded from the production build.
+
+The sections below (`Home`, `The Other Workspaces`) describe the earlier layout; where they disagree with this section, this section wins. Component-level rules (status language, units, unknown-is-not-zero) still hold.
 
 ## Home (`홈`)
 

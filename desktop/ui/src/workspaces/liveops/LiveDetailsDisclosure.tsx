@@ -30,7 +30,7 @@ export function LiveDetailsDisclosure({
       >
         <Icon className="w-4 h-4" aria-hidden="true" />
         자세히
-        <span className="text-caption font-normal text-[var(--muted-foreground)]">준비도 · 규칙 · 판단 근거 · 주문 기록</span>
+        <span className="text-caption font-normal text-[var(--muted-foreground)]">진입 준비도 · 서버 원본 코드</span>
       </button>
       {open ? (
         <div id="live-details" data-testid="live-details" className="mt-2 rounded-md border border-[var(--border)] overflow-hidden">

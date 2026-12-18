@@ -129,7 +129,7 @@ export function WorkbenchProvider({
   children,
   initialClient = null,
   initialTransportMode,
-  initialWorkspace = 'home',
+  initialWorkspace = 'now',
   initialRealtimeStatus = null,
   disableAutoBootstrap = false,
   bootstrapLoader,

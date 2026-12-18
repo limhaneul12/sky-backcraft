@@ -9,7 +9,6 @@ import type {
 } from '@/lib/contracts';
 import type { EvidenceRecord } from '@/state/workbench';
 import { StatusBadge } from '@/components/ui/Primitives';
-import { OverflowMenu } from '@/components/ui/OverflowMenu';
 import {
   formatRunOptionLabel,
   resolveModelStrategyName,
@@ -30,7 +29,6 @@ interface StrategyWorkspaceHeaderProps {
   onSelectModel: (modelId: string) => void;
   onRefreshAll: () => void;
   onExportCsv: () => void;
-  onRequestDeleteRun: () => void;
   onInspectEvidence: (record: EvidenceRecord, open: boolean) => void;
 }
 
@@ -48,7 +46,6 @@ export const StrategyWorkspaceHeader = memo(function StrategyWorkspaceHeader({
   onSelectModel,
   onRefreshAll,
   onExportCsv,
-  onRequestDeleteRun,
   onInspectEvidence,
 }: StrategyWorkspaceHeaderProps) {
   const [showDefinition, setShowDefinition] = useState(false);
@@ -191,19 +188,6 @@ export const StrategyWorkspaceHeader = memo(function StrategyWorkspaceHeader({
             <span>CSV 내보내기</span>
           </button>
 
-          {activeRunId ? (
-            <OverflowMenu
-              label="백테스트 관리"
-              items={[
-                {
-                  label: '선택 백테스트 삭제…',
-                  onSelect: onRequestDeleteRun,
-                  disabled: actionBusy,
-                  danger: true,
-                },
-              ]}
-            />
-          ) : null}
         </div>
       </div>
     </header>

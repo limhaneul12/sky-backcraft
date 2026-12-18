@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Copy, FolderOpen, HardDrive } from 'lucide-react';
+import { Copy, FolderOpen } from 'lucide-react';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { isTauriEnvironment, manageDataRoot } from '@/lib/tauri';
 import { useWorkbench } from '@/state/workbench';
@@ -53,12 +53,8 @@ export function DataRootControl({ hostBusy, setHostBusy }: DataRootControlProps)
   };
 
   return (
-    <div data-testid="system-data-root-row" className="pt-2 space-y-1.5">
+    <div data-testid="system-data-root-row" className="space-y-1.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 text-[var(--muted-foreground)] font-medium">
-          <HardDrive className="w-3.5 h-3.5 text-[var(--primary)] shrink-0" />
-          <span>데이터 루트</span>
-        </div>
         {supportsPicker ? (
           <div className="flex flex-wrap items-center gap-1.5">
             <button

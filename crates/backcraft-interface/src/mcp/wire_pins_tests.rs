@@ -89,8 +89,10 @@ const MCP_SURFACE_DIGEST: &str = "f373f887d3840d44ac79af879b74dee8e2a5a2a6bb7a58
 /// `405` on `POST`).
 /// Re-pinned for `POST /desktop/ui/account-read-refresh` (`403` without the
 /// desktop gate's attestation, `405` on `GET`); not an MCP tool.
+/// Re-pinned for `POST /desktop/ui/session-chart` (`400` on invalid payload, `405` on `GET`);
+/// read only, no gate attestation, not an MCP tool.
 const DESKTOP_ROUTES_DIGEST: &str =
-    "d797f86a231dc72737fad76d4da682accad5e0b6c61344e91909925c5a474f3d";
+    "72ababf9a82ae42ce970656ee8c9423d60579a70b7262ad1c36e44855768d1c9";
 
 struct Root(std::path::PathBuf);
 
@@ -177,6 +179,7 @@ async fn desktop_api_route_table_is_pinned() -> TestResult {
         ("POST", "/desktop/ui/market-microstructure"),
         ("POST", "/desktop/ui/market-catalog"),
         ("GET", "/desktop/ui/portfolio-overview"),
+        ("POST", "/desktop/ui/session-chart"),
         ("GET", "/desktop/ui/datasets-catalog"),
         ("POST", "/desktop/ui/storage-prune"),
         ("POST", "/desktop/ui/resource-delete"),

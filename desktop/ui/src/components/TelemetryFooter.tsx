@@ -58,7 +58,7 @@ export function TelemetryFooter() {
       <div className="flex items-center gap-4 overflow-hidden">
         <button
           type="button"
-          onClick={() => setWorkspace('websocket')}
+          onClick={() => setWorkspace('connection')}
           className="flex items-center gap-1.5 shrink-0 text-[var(--foreground)] hover:text-[var(--primary)] transition-colors"
           title="연결 상태 보기"
         >
@@ -103,7 +103,7 @@ export function TelemetryFooter() {
         <button
           type="button"
           data-testid="footer-storage-read"
-          onClick={() => setWorkspace('system')}
+          onClick={() => setWorkspace('settings')}
           className="hover:text-[var(--foreground)] transition-colors"
         >
           {storageQuery.isError && effectiveBytes === undefined ? (

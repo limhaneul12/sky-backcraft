@@ -27,6 +27,8 @@ import type {
   RunLedgerCsvResponse,
   RunResultSummary,
   StorageGrowthResult,
+  SessionChartRequest,
+  SessionChartResponse,
   StorageGrowthSample,
   StoragePruneOutcome,
   StorageUsage,
@@ -273,6 +275,10 @@ export class McpDesktopClient {
       body: params,
       signal,
     });
+  }
+
+  fetchSessionChart(body: SessionChartRequest, signal?: AbortSignal): Promise<SessionChartResponse> {
+    return this.desktopHttp<SessionChartResponse>('/desktop/ui/session-chart', { method: 'POST', body, signal });
   }
 
   exportRunLedgerCsv(

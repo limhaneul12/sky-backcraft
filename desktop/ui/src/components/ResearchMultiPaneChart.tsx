@@ -18,10 +18,11 @@ import type {
   ChartOverlayPoint,
   EquityChartPoint,
 } from '@/lib/contracts';
-import { formatPrice, parseDecimal } from '@/lib/decimal';
+import { formatPrice, formatQty, parseDecimal } from '@/lib/decimal';
 import { useWorkbench } from '@/state/workbench';
 
-export type ChartFillMarker = ChartMarkerDto;
+/** A marker may carry the fill's price and quantity (decimal strings); they show in the hover tooltip. */
+export type ChartFillMarker = ChartMarkerDto & { price?: string | null; quantity?: string | null };
 
 const KST = 'Asia/Seoul';
 
@@ -113,10 +114,12 @@ interface ResearchMultiPaneChartProps {
   equityPoints: EquityChartPoint[];
   ema20?: ChartOverlayPoint[];
   ema60?: ChartOverlayPoint[];
-  markers: ChartMarkerDto[];
+  markers: ChartFillMarker[];
   showEma: boolean;
   showMarkers: boolean;
   theme: 'dark' | 'light';
+  /** Price pane only: no equity and drawdown panes (a session has candles and fills, not a run). */
+  priceOnly?: boolean;
 }
 
 function toUtcTimestamp(iso: string | undefined): UTCTimestamp | null {
@@ -149,7 +152,7 @@ function parseOverlaySeries(
 }
 
 function buildSeriesMarkers(
-  markers: ChartMarkerDto[],
+  markers: ChartFillMarker[],
   upColor: string,
   downColor: string,
   neutralColor: string,
@@ -179,11 +182,13 @@ export function ResearchMultiPaneChart({
   showEma,
   showMarkers,
   theme,
+  priceOnly = false,
 }: ResearchMultiPaneChartProps) {
   const { balanceMasked } = useWorkbench();
   const priceContainerRef = useRef<HTMLDivElement>(null);
   const equityContainerRef = useRef<HTMLDivElement>(null);
   const ddContainerRef = useRef<HTMLDivElement>(null);
+  const tipRef = useRef<HTMLDivElement>(null);
 
   const dedupedCandles = useMemo(() => {
     if (candles.length === 0) return [];
@@ -239,9 +244,9 @@ export function ResearchMultiPaneChart({
 
   useEffect(() => {
     const priceEl = priceContainerRef.current;
-    const eqEl = equityContainerRef.current;
-    const ddEl = ddContainerRef.current;
-    if (!eqEl || !ddEl) return;
+    const eqEl = priceOnly ? null : equityContainerRef.current;
+    const ddEl = priceOnly ? null : ddContainerRef.current;
+    if (priceOnly ? !priceEl : !eqEl || !ddEl) return;
 
     const isDark = theme === 'dark';
     // Colours come from the design tokens so the chart follows the theme and the direction
@@ -347,29 +352,64 @@ export function ResearchMultiPaneChart({
         createSeriesMarkers(candleSeries, preparedMarkers);
       }
 
+      // Hover tooltip for fills that carry a price or quantity. A marker sits on the last bar at or
+      // before its time, so it is looked up by that bar.
+      const tip = tipRef.current;
+      const priced = showMarkers ? markers.filter((m) => m.price != null || m.quantity != null) : [];
+      if (tip && priced.length > 0) {
+        const barTimes = dedupedCandles.map((c) => Number(c.time));
+        const byBar = new Map<number, ChartFillMarker[]>();
+        for (const m of priced) {
+          const t = toUtcTimestamp(m.time_utc);
+          const bar = t === null ? undefined : barTimes.filter((b) => b <= Number(t)).pop();
+          if (bar !== undefined) byBar.set(bar, [...(byBar.get(bar) ?? []), m]);
+        }
+        const sideLabel = { BUY: '매수', SELL: '매도', BLOCKED: '차단' } as const;
+        priceChart.subscribeCrosshairMove((param) => {
+          const hits = param.time !== undefined && param.point ? byBar.get(Number(param.time)) : undefined;
+          if (!hits || !param.point) {
+            tip.style.display = 'none';
+            return;
+          }
+          tip.replaceChildren(
+            ...hits.map((m) => {
+              const line = document.createElement('div');
+              line.textContent = `${sideLabel[m.side]} · ${formatPrice(m.price)} · 수량 ${formatQty(m.quantity, { masked: balanceMasked })}`;
+              return line;
+            }),
+          );
+          tip.style.display = 'block';
+          tip.style.left = `${Math.max(0, Math.min(param.point.x + 12, (priceEl.clientWidth || 640) - 240))}px`;
+          tip.style.top = `${param.point.y + 12}px`;
+        });
+      }
+
       priceChart.timeScale().fitContent();
       charts.push(priceChart);
     }
 
-    // 2. Equity Curve Pane
-    const eqChart = createChart(eqEl, {
-      layout: commonLayout,
-      localization: equityLocalization,
-      width: eqEl.clientWidth || 640,
-      height: eqEl.clientHeight || 150,
-      grid: commonGrid,
-      crosshair: { mode: CrosshairMode.Normal },
-      rightPriceScale: commonPriceScale,
-      timeScale: commonTimeScale,
-    });
-    const eqSeries = eqChart.addSeries(AreaSeries, {
-      lineColor: primary,
-      topColor: isDark ? 'rgba(79, 143, 247, 0.20)' : 'rgba(37, 99, 235, 0.14)',
-      bottomColor: 'rgba(79, 143, 247, 0.0)',
-      lineWidth: 2,
-      priceLineVisible: false,
-      lastValueVisible: false,
-    });
+    // 2. Equity Curve Pane (absent in price-only mode)
+    const eqChart = eqEl
+      ? createChart(eqEl, {
+          layout: commonLayout,
+          localization: equityLocalization,
+          width: eqEl.clientWidth || 640,
+          height: eqEl.clientHeight || 150,
+          grid: commonGrid,
+          crosshair: { mode: CrosshairMode.Normal },
+          rightPriceScale: commonPriceScale,
+          timeScale: commonTimeScale,
+        })
+      : null;
+    const eqSeries =
+      eqChart?.addSeries(AreaSeries, {
+        lineColor: primary,
+        topColor: isDark ? 'rgba(79, 143, 247, 0.20)' : 'rgba(37, 99, 235, 0.14)',
+        bottomColor: 'rgba(79, 143, 247, 0.0)',
+        lineWidth: 2,
+        priceLineVisible: false,
+        lastValueVisible: false,
+      }) ?? null;
 
     // Fallback price/EMA pane from AccountMark.mark_price when OHLC candles are not bundled
     if (!priceChart && priceEl && uniqueMarks.length > 0) {
@@ -399,38 +439,42 @@ export function ResearchMultiPaneChart({
     }
 
     for (const point of [...uniqueEq, ...uniqueDd, ...uniqueMarks]) allTimes.push(Number(point.time));
-    eqSeries.setData(uniqueEq);
-
-    if (!priceChart && preparedMarkers.length > 0 && uniqueEq.length > 0) {
-      createSeriesMarkers(eqSeries, preparedMarkers);
+    if (eqChart && eqSeries) {
+      eqSeries.setData(uniqueEq);
+      if (!priceChart && preparedMarkers.length > 0 && uniqueEq.length > 0) {
+        createSeriesMarkers(eqSeries, preparedMarkers);
+      }
+      eqChart.timeScale().fitContent();
+      charts.push(eqChart);
     }
 
-    eqChart.timeScale().fitContent();
-    charts.push(eqChart);
-
-    // 3. Drawdown (%) Pane
-    const ddChart = createChart(ddEl, {
-      layout: commonLayout,
-      localization: percentLocalization,
-      width: ddEl.clientWidth || 640,
-      height: ddEl.clientHeight || 110,
-      grid: commonGrid,
-      crosshair: { mode: CrosshairMode.Normal },
-      rightPriceScale: commonPriceScale,
-      timeScale: commonTimeScale,
-    });
-    const ddSeries = ddChart.addSeries(AreaSeries, {
-      // A drawdown is a fall: the down colour, not the error colour.
-      lineColor: downColor,
-      topColor: 'rgba(110, 168, 255, 0.0)',
-      bottomColor: isDark ? 'rgba(110, 168, 255, 0.22)' : 'rgba(29, 78, 216, 0.14)',
-      lineWidth: 1,
-      priceLineVisible: false,
-      lastValueVisible: false,
-    });
-    ddSeries.setData(uniqueDd);
-    ddChart.timeScale().fitContent();
-    charts.push(ddChart);
+    // 3. Drawdown (%) Pane (absent in price-only mode)
+    const ddChart = ddEl
+      ? createChart(ddEl, {
+          layout: commonLayout,
+          localization: percentLocalization,
+          width: ddEl.clientWidth || 640,
+          height: ddEl.clientHeight || 110,
+          grid: commonGrid,
+          crosshair: { mode: CrosshairMode.Normal },
+          rightPriceScale: commonPriceScale,
+          timeScale: commonTimeScale,
+        })
+      : null;
+    if (ddChart) {
+      const ddSeries = ddChart.addSeries(AreaSeries, {
+        // A drawdown is a fall: the down colour, not the error colour.
+        lineColor: downColor,
+        topColor: 'rgba(110, 168, 255, 0.0)',
+        bottomColor: isDark ? 'rgba(110, 168, 255, 0.22)' : 'rgba(29, 78, 216, 0.14)',
+        lineWidth: 1,
+        priceLineVisible: false,
+        lastValueVisible: false,
+      });
+      ddSeries.setData(uniqueDd);
+      ddChart.timeScale().fitContent();
+      charts.push(ddChart);
+    }
 
     // One shared window by timestamp (not by bar index, which differs between panes), padded a
     // little at both ends so the first and last time labels are not cut by the pane edge.
@@ -475,19 +519,23 @@ export function ResearchMultiPaneChart({
           ...(priceEl.clientHeight ? { height: priceEl.clientHeight } : {}),
         });
       }
-      eqChart.applyOptions({
-        width: eqEl.clientWidth || 640,
-        ...(eqEl.clientHeight ? { height: eqEl.clientHeight } : {}),
-      });
-      ddChart.applyOptions({
-        width: ddEl.clientWidth || 640,
-        ...(ddEl.clientHeight ? { height: ddEl.clientHeight } : {}),
-      });
+      if (eqChart && eqEl) {
+        eqChart.applyOptions({
+          width: eqEl.clientWidth || 640,
+          ...(eqEl.clientHeight ? { height: eqEl.clientHeight } : {}),
+        });
+      }
+      if (ddChart && ddEl) {
+        ddChart.applyOptions({
+          width: ddEl.clientWidth || 640,
+          ...(ddEl.clientHeight ? { height: ddEl.clientHeight } : {}),
+        });
+      }
     });
 
     if (priceEl) resizeObserver.observe(priceEl);
-    resizeObserver.observe(eqEl);
-    resizeObserver.observe(ddEl);
+    if (eqEl) resizeObserver.observe(eqEl);
+    if (ddEl) resizeObserver.observe(ddEl);
 
     return () => {
       resizeObserver.disconnect();
@@ -501,6 +549,7 @@ export function ResearchMultiPaneChart({
     markers,
     memoEma20,
     memoEma60,
+    priceOnly,
     showEma,
     showMarkers,
     theme,
@@ -518,7 +567,7 @@ export function ResearchMultiPaneChart({
     <div
       data-testid="research-chart"
       className="flex flex-col gap-2"
-      style={{ height: 'clamp(440px, calc(100vh - 360px), 680px)' }}
+      style={{ height: priceOnly ? 'clamp(300px, 46vh, 460px)' : 'clamp(440px, calc(100vh - 360px), 680px)' }}
     >
       {/* Legend: what each colour on the price pane means, drawn once. */}
       <ul aria-label="차트 범례" className="shrink-0 flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-caption text-[var(--muted-foreground)]">
@@ -557,10 +606,19 @@ export function ResearchMultiPaneChart({
               {candles.length > 0 ? `${candles.length} bars` : `${equityPoints.length} marks`}
             </span>
           </div>
-          <div ref={priceContainerRef} className="w-full flex-1 min-h-[120px]" />
+          <div className="relative flex-1 min-h-[120px] flex">
+            <div ref={priceContainerRef} className="w-full flex-1 min-h-[120px]" />
+            <div
+              ref={tipRef}
+              role="status"
+              style={{ display: 'none' }}
+              className="pointer-events-none absolute z-10 num text-caption rounded border border-[var(--border-strong)] bg-[var(--elevated)] px-2 py-1 text-[var(--foreground)]"
+            />
+          </div>
         </div>
       ) : null}
 
+      {priceOnly ? null : (<>
       <div className="flex-[3] min-h-0 flex flex-col rounded border border-[var(--border)] overflow-hidden bg-[var(--background)]">
         <div className="shrink-0 px-2.5 py-1 border-b border-[var(--border)] bg-[var(--content)] text-caption text-[var(--meta)] flex justify-between gap-3">
           <span className="truncate">자산 곡선 (원) — 단일 불변 실행/모델 전용 (타 기간·타 마켓 병합 없음)</span>
@@ -579,6 +637,7 @@ export function ResearchMultiPaneChart({
         </div>
         <div ref={ddContainerRef} className="w-full flex-1 min-h-[70px]" />
       </div>
+      </>)}
 
       <ChartAttribution />
     </div>

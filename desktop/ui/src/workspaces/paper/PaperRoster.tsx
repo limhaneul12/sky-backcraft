@@ -1,18 +1,16 @@
 import type { PaperSessionOverviewDto } from '@/lib/contracts';
-import { OverflowMenu, type OverflowMenuItem } from '@/components/ui/OverflowMenu';
 import { QueryState, type QueryStateStatus } from '@/components/ui/QueryState';
 import { StatusBadge } from '@/components/ui/Primitives';
-import { ROSTER_MENU_LABEL, toBadgeTone } from './paperModel';
+import { toBadgeTone } from './paperModel';
 
 interface PaperRosterProps {
   entries: PaperSessionOverviewDto[];
-  /** False until the overview has loaded once: counts and the menu stay hidden. */
+  /** False until the overview has loaded once: counts stay hidden. */
   loaded: boolean;
   status: QueryStateStatus;
   activeSessionId: string | null;
   activeCount: number;
   stoppedCount: number;
-  menu: OverflowMenuItem[];
   onSelect: (sessionId: string) => void;
   onRetry: () => void;
 }
@@ -24,7 +22,6 @@ export function PaperRoster({
   activeSessionId,
   activeCount,
   stoppedCount,
-  menu,
   onSelect,
   onRetry,
 }: PaperRosterProps) {
@@ -72,11 +69,10 @@ export function PaperRoster({
         )}
       </div>
       {loaded ? (
-        <div className="shrink-0 h-10 px-2 border-t border-[var(--border)] flex items-center justify-between gap-2">
+        <div className="shrink-0 h-9 px-3 border-t border-[var(--border)] flex items-center">
           <span className="text-caption text-[var(--meta)] num">
             진행 중 {activeCount} · 종료 {stoppedCount}
           </span>
-          <OverflowMenu label={ROSTER_MENU_LABEL} items={menu} placement="up" />
         </div>
       ) : null}
     </aside>

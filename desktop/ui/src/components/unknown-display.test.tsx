@@ -70,7 +70,7 @@ const AFFECTED: Array<{ name: string; node: React.ReactNode; context?: Partial<W
   { name: 'the authority banner', node: <GlobalAuthorityBanner /> },
   { name: 'the live-send modal', node: <LiveSendModal />, context: { liveSendModalOpen: true }, says: /LIVE ORDER SENDING: (확인 중|조회 실패)/ },
   { name: 'the emergency-stop modal', node: <EmergencyStopModal />, context: { estopModalOpen: true } },
-  { name: 'the LIVE workspace', node: <LiveOpsWorkspace />, context: { workspace: 'live' }, says: /LIVE · 전송 상태 미확인/ },
+  { name: 'the LIVE workspace', node: <LiveOpsWorkspace />, context: { workspace: 'activity' }, says: /LIVE · 전송 상태 미확인/ },
 ];
 
 describe.each(['never', 'failing'] as const)('with every read %s answering', (how) => {
@@ -127,7 +127,7 @@ describe('a bundle whose live_send_state is UNKNOWN', () => {
     ['an older server with no answer and no truncation flag', {}],
   ])('prints nothing reassuring and says 미확인 for %s', async (_name, over) => {
     const { container } = await renderWithReadMissing(<LiveOpsWorkspace />, 'failing', {
-      workspace: 'live',
+      workspace: 'activity',
       client: clientWithBundle(bundle(over)),
     });
     await waitFor(() => expect(screen.getByTestId('send-badge')).toHaveAttribute('data-kind', 'unknown'));

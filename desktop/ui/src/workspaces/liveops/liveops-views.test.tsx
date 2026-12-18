@@ -490,7 +490,7 @@ describe('LiveOpsWorkspace — 1-trip /desktop/ui/live-ops-bundle binding & lazy
         <WorkbenchProvider
           initialClient={client}
           initialTransportMode="TAURI_CONNECTED"
-          initialWorkspace="live"
+          initialWorkspace="activity"
           disableAutoBootstrap
         >
           <LiveOpsWorkspace />
@@ -527,7 +527,7 @@ describe('LiveOpsWorkspace — 1-trip /desktop/ui/live-ops-bundle binding & lazy
         <WorkbenchProvider
           initialClient={client}
           initialTransportMode="TAURI_CONNECTED"
-          initialWorkspace="live"
+          initialWorkspace="activity"
           disableAutoBootstrap
         >
           <LiveOpsWorkspace />
@@ -880,7 +880,7 @@ describe('LiveOpsWorkspace — 1-trip /desktop/ui/live-ops-bundle binding & lazy
         <WorkbenchProvider
           initialClient={client}
           initialTransportMode="TAURI_CONNECTED"
-          initialWorkspace="live"
+          initialWorkspace="activity"
           disableAutoBootstrap
         >
           <LiveOpsWorkspace />
@@ -1082,7 +1082,7 @@ describe('LiveOpsWorkspace — daily debrief Alexandria receipt verification', (
         <WorkbenchProvider
           initialClient={client}
           initialTransportMode="TAURI_CONNECTED"
-          initialWorkspace="live"
+          initialWorkspace="activity"
           disableAutoBootstrap
         >
           <LiveOpsWorkspace />
@@ -1351,14 +1351,14 @@ describe('LiveOpsWorkspace — account feed restart step', () => {
     }
     render(
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-        <WorkbenchProvider initialClient={client} initialTransportMode="TAURI_CONNECTED" initialWorkspace="live" disableAutoBootstrap>
+        <WorkbenchProvider initialClient={client} initialTransportMode="TAURI_CONNECTED" initialWorkspace="activity" disableAutoBootstrap>
           <LiveOpsWorkspace />
           <Where />
         </WorkbenchProvider>
       </QueryClientProvider>,
     );
     fireEvent.click(await screen.findByRole('button', { name: '계좌 연결 다시 시작 (데스크톱)' }));
-    expect(screen.getByTestId('where')).toHaveTextContent('websocket');
+    expect(screen.getByTestId('where')).toHaveTextContent('connection');
     expect(calls.filter((name) => /restart|feed/i.test(name))).toEqual([]);
   });
 });

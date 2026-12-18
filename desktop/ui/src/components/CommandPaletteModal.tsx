@@ -129,7 +129,7 @@ export function CommandPaletteModal() {
         hint: sess.state,
         run: () => {
           setFocusedSessionId(sess.session_id);
-          setWorkspace('live');
+          setWorkspace('activity');
         },
       });
     }
@@ -142,7 +142,7 @@ export function CommandPaletteModal() {
         hint: `${pol.family} · ${pol.origin}`,
         run: () => {
           setFocusedPolicyId(pol.policy_id);
-          setWorkspace('strategy');
+          setWorkspace('research');
         },
       });
     }
@@ -155,7 +155,7 @@ export function CommandPaletteModal() {
         hint: `${run.status} · ${run.model_count} models`,
         run: () => {
           setFocusedRunId(run.run_id);
-          setWorkspace('strategy');
+          setWorkspace('research');
         },
       });
     }

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import type { RealtimeFeedStatus } from '@/lib/contracts';
 import {
   feedStateGlyph,
@@ -23,10 +24,13 @@ export function FeedKpiCard({
   title,
   kind,
   feed,
+  children,
 }: {
   title: string;
   kind: FeedKind;
   feed: RealtimeFeedStatus | null | undefined;
+  /** Throughput and the feed's own action, drawn inside the card so each feed reads as one unit. */
+  children?: ReactNode;
 }) {
   const state = feed?.state;
   const received = formatAgeFromUtc(feed?.last_received_at_utc);
@@ -61,12 +65,13 @@ export function FeedKpiCard({
           </dd>
         </div>
         <div className="col-span-2 flex justify-between gap-2 text-[var(--meta)]">
-          <dt className="shrink-0">수신 / REST 대조 (KST)</dt>
+          <dt className="shrink-0">수신 / 대조 시각 (KST)</dt>
           <dd className="num truncate">
             {formatClock(feed?.last_received_at_utc)} / {formatClock(feed?.last_reconciled_at_utc)}
           </dd>
         </div>
       </dl>
+      {children}
     </div>
   );
 }

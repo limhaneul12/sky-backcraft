@@ -130,7 +130,7 @@ function mount(server: Server) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const { unmount } = render(
     <QueryClientProvider client={queryClient}>
-      <WorkbenchProvider initialClient={clientFor(server)} initialTransportMode="TAURI_CONNECTED" initialWorkspace="live" disableAutoBootstrap>
+      <WorkbenchProvider initialClient={clientFor(server)} initialTransportMode="TAURI_CONNECTED" initialWorkspace="activity" disableAutoBootstrap>
         <LiveOpsWorkspace />
       </WorkbenchProvider>
     </QueryClientProvider>,

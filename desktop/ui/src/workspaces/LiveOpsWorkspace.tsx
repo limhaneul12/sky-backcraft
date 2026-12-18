@@ -443,7 +443,7 @@ export function LiveOpsWorkspace() {
         break;
       // The restart itself (abort fence, no replay, cooldown) lives in the websocket workspace.
       case 'RESTART_ACCOUNT_FEED':
-        setWorkspace('websocket');
+        setWorkspace('connection');
         break;
     }
   };

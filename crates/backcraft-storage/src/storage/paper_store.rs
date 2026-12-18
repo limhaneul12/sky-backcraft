@@ -36,7 +36,10 @@ mod review;
 mod review_audit;
 mod review_counterfactual;
 mod review_decision;
+mod session_chart;
 pub(crate) mod shadow;
+
+pub use session_chart::PaperSessionChartSource;
 
 /// Market/interval polling requirement for an active `RUNNING` paper session.
 #[derive(Debug, Clone, PartialEq, Eq)]

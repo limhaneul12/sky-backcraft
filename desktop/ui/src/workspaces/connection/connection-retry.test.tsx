@@ -1,10 +1,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { McpToolError, type McpDesktopClient } from '@/lib/api';
 import type { RealtimeStatus } from '@/lib/contracts';
 import { WorkbenchProvider, type WorkbenchContextValue } from '@/state/workbench';
-import { WebsocketWorkspace } from './WebsocketWorkspace';
+import { ConnectionWorkspace } from './ConnectionWorkspace';
 import { restartCooldownMs } from './useRestartPrivateFeed';
 
 const overrides = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
@@ -31,8 +31,9 @@ const statusOf = (market: RealtimeStatus['market'], priv: RealtimeStatus['privat
   private: priv,
 });
 
-function mount(status: RealtimeStatus, restart?: () => Promise<unknown>) {
+function mount(status: RealtimeStatus, restart?: () => Promise<unknown>, extra: Record<string, unknown> = {}) {
   const client = {
+    ...extra,
     getBaseUrl: () => 'http://127.0.0.1:1',
     realtimeStatus: () => Promise.resolve(status),
     realtimePrivateRestart: restart ?? (() => new Promise(() => {})),
@@ -42,7 +43,7 @@ function mount(status: RealtimeStatus, restart?: () => Promise<unknown>) {
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <WorkbenchProvider disableAutoBootstrap>
-        <WebsocketWorkspace />
+        <ConnectionWorkspace />
       </WorkbenchProvider>
     </QueryClientProvider>,
   );
@@ -103,5 +104,30 @@ describe('restart cooldown', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
     expect(button).toBeEnabled();
     expect(restart).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('account sync', () => {
+  const sessions = (items: { mode: string; state: string }[]) => ({
+    automationSessionList: () =>
+      Promise.resolve({ items: items.map((item, i) => ({ session_id: `s${i}`, ...item })), returned_count: items.length, total_count: items.length }),
+  });
+
+  it('is disabled with a stated reason when no live session is open', async () => {
+    mount(statusOf(feed('READY'), feed('READY')), undefined, sessions([{ mode: 'LIVE', state: 'STOPPED' }, { mode: 'MOCK', state: 'RUNNING' }]));
+    expect(await screen.findByText(/진행 중인 실투자 세션이 없어/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '계좌 동기화' })).toBeDisabled();
+  });
+
+  it('reads the account of the open live session only', async () => {
+    const readAccount = vi.fn(() => Promise.resolve({ observed_at_utc: '2026-12-16T06:00:00Z' }));
+    mount(statusOf(feed('READY'), feed('READY')), undefined, {
+      ...sessions([{ mode: 'MOCK', state: 'RUNNING' }, { mode: 'LIVE', state: 'RUNNING' }]),
+      readAccount,
+    });
+    const button = screen.getByRole('button', { name: '계좌 동기화' });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    await waitFor(() => expect(readAccount).toHaveBeenCalledWith({ session_id: 's1' }));
   });
 });

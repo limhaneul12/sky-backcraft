@@ -69,6 +69,8 @@ pub mod live_status;
 pub use live_status::*;
 pub mod portfolio_overview;
 pub use portfolio_overview::*;
+pub mod session_chart;
+pub use session_chart::*;
 pub mod regime;
 pub use regime::*;
 pub mod maintenance;

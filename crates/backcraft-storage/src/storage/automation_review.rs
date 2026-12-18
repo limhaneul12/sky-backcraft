@@ -28,7 +28,46 @@ impl Store {
         cutoff: UtcTimestamp,
         count: ProbeCount,
     ) -> Result<Vec<CandleObservation>, LabError> {
-        let limit = count.get();
+        self.automation_candle_tail(session, cutoff, count.get())
+    }
+
+    /// The session's newest `max_candles` stored candles (ascending) and at most
+    /// `max_fills` of its fills, read together on the owner thread.
+    ///
+    /// # Errors
+    /// `InvalidConfig` for a zero or over-cap candle count, `ResourceLimit` when the
+    /// session has more than `max_fills` fills, and stored-row decoding failures.
+    pub fn automation_session_chart(
+        &self,
+        session: &AutomationSessionView,
+        max_candles: u32,
+        max_fills: usize,
+    ) -> Result<(Vec<CandleObservation>, Vec<AutomationFillView>), LabError> {
+        if !(1..=backcraft_contracts::MAX_SESSION_CHART_CANDLES).contains(&max_candles) {
+            return Err(LabError::InvalidConfig(format!(
+                "session chart candle count must be 1..={}",
+                backcraft_contracts::MAX_SESSION_CHART_CANDLES
+            )));
+        }
+        let candles = self.automation_candle_tail(session, session.updated_at_utc, max_candles)?;
+        let fill_limit = u32::try_from(max_fills.saturating_add(1))
+            .map_err(|_| LabError::InvalidConfig("session chart fill bound is too large".into()))?;
+        let fills =
+            automation_store::load_fills(&self.connection, &session.session_id, fill_limit, 0)?;
+        if fills.len() > max_fills {
+            return Err(LabError::ResourceLimit(format!(
+                "session has more than {max_fills} fills; the chart refuses to drop markers"
+            )));
+        }
+        Ok((candles, fills))
+    }
+
+    fn automation_candle_tail(
+        &self,
+        session: &AutomationSessionView,
+        cutoff: UtcTimestamp,
+        limit: u32,
+    ) -> Result<Vec<CandleObservation>, LabError> {
         let row_count = usize::try_from(limit).map_err(|_| {
             LabError::ResourceLimit("automation window count exceeds capacity".into())
         })?;

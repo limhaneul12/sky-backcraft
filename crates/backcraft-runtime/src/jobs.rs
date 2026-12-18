@@ -12,6 +12,7 @@ mod portfolio_overview;
 mod realtime_runtime;
 mod research_control;
 mod review_control;
+mod session_chart;
 mod shadow;
 
 pub use automation_service::AccountReadReceipt;
