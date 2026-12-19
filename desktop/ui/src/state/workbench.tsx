@@ -323,7 +323,8 @@ export function WorkbenchProvider({
         }
         setBootstrap(dto);
         setRuntimeStatus(dto.runtime);
-        setBalanceMasked(dto.balancePrivacyMasked ?? true);
+        // The stored host flag is always true (settings save hard-codes it), so it
+        // must not override the visible-by-default decision of 2026-12-19.
         setBootstrapError(null);
 
         const nextBaseUrl = dto.desktopBaseUrl ? normalizeBaseUrl(dto.desktopBaseUrl) : '';

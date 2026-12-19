@@ -26,17 +26,19 @@ function figureSize(value: string | undefined): string {
 
 const SIGN_CLASS = { positive: 'text-[var(--dir-up)]', negative: 'text-[var(--dir-down)]', zero: '', unknown: '' } as const;
 
-function BookRows({ label, code, book }: { label: string; code: string; book: PortfolioModeOverview | undefined }) {
+function BookRows({ label, code, book, failed }: { label: string; code: string; book: PortfolioModeOverview | undefined; failed: boolean }) {
   const trades = book?.trades;
-  // A book with nothing in it is one sentence, not four rows of zero.
-  if (book && trades && trades.closed === 0 && book.sessions_running === 0) {
+  // A book with nothing in it, or not read yet, is one sentence, not four rows of zero or dashes.
+  if (!book || (trades && trades.closed === 0 && book.sessions_running === 0)) {
     return (
       <div className="border-t border-[var(--border)] pt-3">
         <h3 className="flex items-center gap-2 text-section font-semibold">
           <span aria-hidden="true" className="inline-block h-3 w-3" style={{ background: code }} />
           {label}
         </h3>
-        <p className="mt-1.5 text-[var(--muted-foreground)]">끝난 거래와 실행 중인 세션이 없습니다.</p>
+        <p className="mt-1.5 text-[var(--muted-foreground)]">
+          {book ? '끝난 거래와 실행 중인 세션이 없습니다.' : failed ? '장부를 읽지 못했습니다. 30초 뒤 다시 읽습니다.' : '불러오는 중입니다.'}
+        </p>
       </div>
     );
   }
@@ -140,8 +142,8 @@ export function NowHero() {
             </p>
           ) : null}
         </div>
-        <BookRows label="모의 장부" code="var(--book-paper)" book={overview.data?.paper} />
-        <BookRows label="실거래 장부" code="var(--live-edge)" book={overview.data?.live} />
+        <BookRows label="모의 장부" code="var(--book-paper)" book={overview.data?.paper} failed={overview.isError} />
+        <BookRows label="실거래 장부" code="var(--live-edge)" book={overview.data?.live} failed={overview.isError} />
       </div>
 
       <div className="px-6 py-5 border-l border-[var(--border)] min-w-0">
