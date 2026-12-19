@@ -117,7 +117,7 @@ const overview = (live: PortfolioModeOverview, paper: PortfolioModeOverview, ext
 describe('홈 dashboard', () => {
   it('reads one win and 100 losses as a thin count share but a larger money share', async () => {
     renderHome(overview(exampleMode, unknownMode));
-    const live = await screen.findByRole('region', { name: '실투자' });
+    const live = await screen.findByRole('region', { name: '실거래' });
     expect(within(live).getByRole('img', { name: /횟수 기준.*101건 중 이김 1건 1\.0%, 짐 100건 99\.0%, 본전 0건 0\.0%/ })).toBeInTheDocument();
     expect(within(live).getByRole('img', { name: /금액 기준. 총이익 ₩5,000,000 62\.5%, 총손실 ₩3,000,000 37\.5%/ })).toBeInTheDocument();
     expect(within(live).getByRole('img', { name: /손익비 1\.67, 1\.5 초과/ })).toBeInTheDocument();
@@ -172,7 +172,7 @@ describe('홈 dashboard', () => {
 
   it('keeps LIVE and PAPER as separate books and never sums them', async () => {
     renderHome(overview(exampleMode, otherBook));
-    const live = await screen.findByRole('region', { name: '실투자' });
+    const live = await screen.findByRole('region', { name: '실거래' });
     const paper = screen.getByRole('region', { name: '모의투자' });
     expect(live).toHaveTextContent('₩2,000,000');
     expect(paper).toHaveTextContent('₩700,000');
@@ -188,8 +188,8 @@ describe('홈 dashboard', () => {
     renderHome(overview(exampleMode, exampleMode, { partial: true, roster_truncated: true, notes: [english, gap, unknown] }));
     const notice = await screen.findByTestId('overview-partial-notice');
     expect(notice).toHaveTextContent('집계에서 빠진 것');
-    expect(notice).toHaveTextContent('일부 세션 3개(실투자 2, 모의투자 1)가 거래 통계에서 빠졌습니다');
-    expect(notice).toHaveTextContent('실투자 세션 2개가 거래 통계에서 빠졌습니다. 다른 계산이 진행 중이라');
+    expect(notice).toHaveTextContent('일부 세션 3개(실거래 2, 모의투자 1)가 거래 통계에서 빠졌습니다');
+    expect(notice).toHaveTextContent('실거래 세션 2개가 거래 통계에서 빠졌습니다. 다른 계산이 진행 중이라');
     expect(notice).toHaveTextContent('세션이 많아 읽는 범위를 넘었습니다');
     expect(notice).toHaveTextContent('알 수 없는 안내');
     for (const raw of [english, gap, unknown, 'REVIEW_CAPACITY_BUSY']) expect(screen.queryByText(raw)).toBeNull();
@@ -203,6 +203,6 @@ describe('홈 dashboard', () => {
   it('shows a failed read as an error, not as zeros', async () => {
     renderHome(new Error('boom'));
     await waitFor(() => expect(screen.getByTestId('query-error')).toBeInTheDocument());
-    expect(screen.queryByRole('region', { name: '실투자' })).toBeNull();
+    expect(screen.queryByRole('region', { name: '실거래' })).toBeNull();
   });
 });

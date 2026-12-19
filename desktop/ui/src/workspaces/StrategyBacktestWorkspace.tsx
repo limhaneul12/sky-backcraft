@@ -262,6 +262,7 @@ export function StrategyBacktestWorkspace() {
           client={client}
           selectedPolicy={selectedPolicy}
           totalRunsCount={runs.length}
+          runsUnknown={runsQuery.data !== undefined ? null : runsStatus === 'error' ? 'failed' : runsStatus === 'loading' ? 'loading' : null}
           visibleRuns={visibleRuns}
           activeRunId={activeRunId}
           summary={summary}

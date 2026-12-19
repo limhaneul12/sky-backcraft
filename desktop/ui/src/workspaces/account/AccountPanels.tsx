@@ -10,6 +10,7 @@ import type {
   DecimalString,
 } from '@/lib/contracts';
 import type { LiveHoldingsFacts } from '@/lib/contracts/live-status';
+import { formatAge, useNow } from '@/components/ui/RelativeTime';
 import { formatClock, formatUtcDetail, parseDecimal } from '@/lib/decimal';
 import type { CapitalView } from './capitalView';
 
@@ -31,8 +32,15 @@ export function Money({ value, signed = false }: { value: string | null | undefi
   );
 }
 
-export function Qty({ value }: { value: string | null | undefined }) {
-  return parseDecimal(value) === null ? <span className="num text-[var(--unknown)]">{UNKNOWN}</span> : <QtyValue value={value} />;
+export function Qty({ value, unit }: { value: string | null | undefined; unit?: string }) {
+  return parseDecimal(value) === null ? (
+    <span className="num text-[var(--unknown)]">{UNKNOWN}</span>
+  ) : (
+    <>
+      <QtyValue value={value} />
+      {unit ? <span className="ml-1 text-[var(--muted-foreground)] font-normal">{unit}</span> : null}
+    </>
+  );
 }
 
 export function Panel({ title, note, action, children }: { title: string; note?: ReactNode; action?: ReactNode; children: ReactNode }) {
@@ -52,12 +60,12 @@ export function Facts({ children }: { children: ReactNode }) {
   return <dl className="grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-x-6 gap-y-3 text-body">{children}</dl>;
 }
 
-export function Fact({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+export function Fact({ label, hint, hintTitle, children }: { label: string; hint?: string; hintTitle?: string; children: ReactNode }) {
   return (
     <div className="min-w-0">
       <dt className="text-caption text-[var(--muted-foreground)]">{label}</dt>
       <dd className="num font-semibold">{children}</dd>
-      {hint ? <dd className="text-caption text-[var(--meta)] font-normal">{hint}</dd> : null}
+      {hint ? <dd title={hintTitle} className="text-caption text-[var(--meta)] font-normal">{hint}</dd> : null}
     </div>
   );
 }
@@ -81,10 +89,14 @@ const BASIS: Record<AutomationLossReferenceBasis, string> = {
   UNAVAILABLE: '기준 없음',
 };
 
-function Clock({ iso }: { iso: string | null }) {
+/** `age` adds how long ago it was, so an old value is not judged from the date alone. */
+function Clock({ iso, age = false }: { iso: string | null; age?: boolean }) {
+  const now = useNow(30_000);
+  const ms = iso ? Date.parse(iso) : Number.NaN;
   return iso ? (
     <time dateTime={iso} title={formatUtcDetail(iso)} className="num">
       {formatClock(iso, { zone: true })}
+      {age && !Number.isNaN(ms) ? ` (${formatAge(Math.max(0, Math.floor((now - ms) / 1000)))})` : ''}
     </time>
   ) : (
     <span className="text-[var(--unknown)]">{UNKNOWN}</span>
@@ -109,20 +121,23 @@ export function CashPanel({ balance }: { balance: AutomationAccountRiskProjectio
           <StatusGlyph kind={fresh.kind} label={fresh.label} />
           <span>{SOURCE[balance.source] ?? balance.source}</span>
           <span>
-            기준 <Clock iso={balance.observed_at_utc} />
+            기준 <Clock iso={balance.observed_at_utc} age />
           </span>
           <span>
-            수신 <Clock iso={balance.received_at_utc} />
+            수신 <Clock iso={balance.received_at_utc} age />
           </span>
         </span>
       }
     >
-      <Facts>
-        <Fact label="전체"><Money value={balance.quote_total} /></Fact>
-        <Fact label="사용 가능"><Money value={balance.quote_free} /></Fact>
-        <Fact label="거래소 주문 잠금"><Money value={balance.quote_exchange_locked} /></Fact>
-        <Fact label="앱 예약" hint="아직 거래소에 나가지 않은 주문 몫"><Money value={balance.quote_local_reserved} /></Fact>
-      </Facts>
+      {/* A value that is not fresh stays readable but loses weight, as on 실거래. */}
+      <div className={balance.freshness === 'FRESH' ? '' : 'opacity-70'}>
+        <Facts>
+          <Fact label="전체"><Money value={balance.quote_total} /></Fact>
+          <Fact label="사용 가능"><Money value={balance.quote_free} /></Fact>
+          <Fact label="거래소 주문 잠금"><Money value={balance.quote_exchange_locked} /></Fact>
+          <Fact label="앱 예약" hint="아직 거래소에 나가지 않은 주문 몫"><Money value={balance.quote_local_reserved} /></Fact>
+        </Facts>
+      </div>
     </Panel>
   );
 }
@@ -145,11 +160,24 @@ export function CapitalPanel({
   risk,
   policy,
   capital,
+  strategyName,
+  sessionId,
+  sessionLabel,
 }: {
   risk: AutomationAccountRiskProjection | null;
   policy: AutomationRiskPolicy | null;
   capital: CapitalView | null;
+  /** The strategy the session runs, when the server names it. The session id is only a short secondary. */
+  strategyName?: string | null;
+  sessionId?: string | null;
+  /** Market and interval of the session, when the bundle has them. */
+  sessionLabel?: string | null;
 }) {
+  const shortId = sessionId ? `…${sessionId.slice(-6)}` : null;
+  const sessionText = sessionLabel ?? (shortId ? `세션 ${shortId}` : null);
+  const who = strategyName ?? sessionText ?? '이 세션';
+  const whoHint = strategyName ? (sessionText ?? undefined) : undefined;
+  const whoTitle = sessionId ? `세션 ${sessionId}` : undefined;
   if (!risk || !policy) {
     return (
       <Panel title="자본과 한도">
@@ -168,9 +196,9 @@ export function CapitalPanel({
           <Facts>
             <Fact label="계좌 총 한도"><Money value={capital.accountCap?.maxCapital} /></Fact>
             <Fact label="배정 합계" hint="모든 활성 전략"><Money value={capital.totalActiveAllocated} /></Fact>
-            <Fact label="이 전략 배정"><Money value={capital.allocated} /></Fact>
-            <Fact label="이 전략 보유 자금"><Money value={capital.strategyHeld} /></Fact>
-            <Fact label="이 전략 미예약"><Money value={capital.unreserved} /></Fact>
+            <Fact label={`${who} 배정`} hint={whoHint} hintTitle={whoTitle}><Money value={capital.allocated} /></Fact>
+            <Fact label={`${who} 보유 자금`} hint={whoHint} hintTitle={whoTitle}><Money value={capital.strategyHeld} /></Fact>
+            <Fact label={`${who} 미예약`} hint={whoHint} hintTitle={whoTitle}><Money value={capital.unreserved} /></Fact>
             <Fact label="계좌 보류 자금"><Money value={capital.accountCap?.heldFunds} /></Fact>
           </Facts>
           {capital.validForNewRisk === false ? (
@@ -212,8 +240,8 @@ export function HoldingsPanel({ holdings }: { holdings: LiveHoldingsFacts | null
       {holdings ? (
         <>
           <Facts>
-            <Fact label="계좌 보유 수량" hint="주문 잠금 포함"><Qty value={holdings.account_total_quantity} /></Fact>
-            <Fact label="전략이 산 수량"><Qty value={holdings.strategy_bought_quantity} /></Fact>
+            <Fact label="계좌 보유 수량" hint="주문 잠금 포함"><Qty value={holdings.account_total_quantity} unit={symbol} /></Fact>
+            <Fact label="전략이 산 수량"><Qty value={holdings.strategy_bought_quantity} unit={symbol} /></Fact>
           </Facts>
           {holdings.unavailable_reason ? (
             <p className="mt-2 text-caption text-[var(--meta)]">{holdings.unavailable_reason}</p>

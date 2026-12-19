@@ -50,9 +50,9 @@ function syncDisabledReason(input: {
 }): string | null {
   if (!input.hasClient) return '서버에 연결되어 있지 않습니다.';
   if (input.authExpired) return '인증이 만료되어 동기화할 수 없습니다.';
-  if (input.pending) return '진행 중인 실투자 세션을 확인하는 중입니다.';
+  if (input.pending) return '진행 중인 실거래 세션을 확인하는 중입니다.';
   if (input.failed) return '세션 목록을 읽지 못해 동기화할 수 없습니다.';
-  if (!input.hasSession) return '진행 중인 실투자 세션이 없어 동기화할 대상이 없습니다.';
+  if (!input.hasSession) return '진행 중인 실거래 세션이 없어 동기화할 대상이 없습니다.';
   return null;
 }
 
@@ -85,6 +85,8 @@ export function ConnectionWorkspace() {
     polled && (!realtimeStatus || Date.parse(polled.observed_at_utc) > Date.parse(realtimeStatus.observed_at_utc))
       ? polled
       : realtimeStatus;
+  // A failed read with nothing held is unknown; every panel below says so instead of claiming it is empty.
+  const unreadable = pollRealtimeQuery.isError && status === null;
   const market = status?.market ?? null;
   const priv = status?.private ?? null;
 
@@ -190,28 +192,28 @@ export function ConnectionWorkspace() {
 
       <div className="flex-1 min-h-0 overflow-y-auto scroll-thin p-3 space-y-3">
         {perFeed ? null : (
-          <ThroughputLane label="시세·계좌 합산 (연결별 구분 불가)" samples={throughputSeries} merged />
+          <ThroughputLane label="시세·계좌 합산 (연결별 구분 불가)" samples={throughputSeries} merged unavailable={unreadable} />
         )}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 items-start">
           <div className="space-y-3 min-w-0">
             <FeedKpiCard title="시세 (공개 연결)" kind="market" feed={market}>
-              {perFeed ? <ThroughputLane label="시세" samples={perFeed.market} /> : null}
+              {perFeed ? <ThroughputLane label="시세" samples={perFeed.market} unavailable={unreadable} /> : null}
               <AutoReconnectNote feed={market} />
             </FeedKpiCard>
-            <SubscriptionReadinessTable subscriptions={subscriptions} />
+            <SubscriptionReadinessTable subscriptions={subscriptions} unavailable={unreadable} />
             {subscriptions.some((s) => !s.ready) ? (
               <button
                 type="button"
                 onClick={() => setWorkspace('activity')}
                 className="self-start px-2 py-1 rounded badge-warn text-caption font-medium hover:opacity-90"
               >
-                일부 마켓 복구 대기 중 → 활동에서 세션 확인
+                일부 마켓 복구 대기 중 → 실거래에서 세션 확인
               </button>
             ) : null}
           </div>
           <div className="space-y-3 min-w-0">
             <FeedKpiCard title="계좌 (비공개 연결)" kind="account" feed={priv}>
-              {perFeed ? <ThroughputLane label="계좌" samples={perFeed.account} /> : null}
+              {perFeed ? <ThroughputLane label="계좌" samples={perFeed.account} unavailable={unreadable} /> : null}
               <div className="pt-2 border-t border-[var(--border)] space-y-1.5">
                 <RestartButton
                   disabled={!client || authExpired || restarting || priv?.state === 'UNAVAILABLE'}
@@ -225,7 +227,7 @@ export function ConnectionWorkspace() {
                 ) : null}
               </div>
             </FeedKpiCard>
-            <ReconnectHistory reconnects={recentReconnects} />
+            <ReconnectHistory reconnects={recentReconnects} unavailable={unreadable} />
           </div>
         </div>
       </div>

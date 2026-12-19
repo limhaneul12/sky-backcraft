@@ -61,7 +61,7 @@ export const PolicyCatalogRail = memo(function PolicyCatalogRail({
 
   const filterOptions: Array<[OriginFilter, string]> = [
     ['all', `전체 ${policiesLoaded ? policies.length : '—'}`],
-    ['user', `내 전략(USER) ${policiesLoaded ? userPolicyCount : '—'}`],
+    ['user', `내 전략 ${policiesLoaded ? userPolicyCount : '—'}`],
     ['builtin', `기본 내장 ${policiesLoaded ? builtinPolicyCount : '—'}`],
   ];
 

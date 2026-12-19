@@ -40,7 +40,7 @@ export const LiveStatusBandCard = memo(function LiveStatusBandCard({
   const live = band.alert ? { role: 'alert' } : band.tone !== 'neutral' ? { role: 'status' } : {};
   return (
     <section
-      aria-label="실투자 상태"
+      aria-label="실거래 상태"
       data-testid="live-status-band"
       data-kind={band.key}
       data-tone={band.tone}

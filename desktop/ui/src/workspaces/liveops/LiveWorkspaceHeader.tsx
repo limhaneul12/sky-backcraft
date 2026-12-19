@@ -59,7 +59,7 @@ export const LiveWorkspaceHeader = memo(function LiveWorkspaceHeader({
       <div className="shrink-0 h-11 px-3 bg-[var(--content)] border-b border-[var(--border)] flex items-center justify-between gap-2 text-caption">
         <div className="flex items-center gap-2 min-w-0">
           <ShieldCheck className="w-4 h-4 text-[var(--primary)] shrink-0" />
-          <h1 className="text-section font-semibold truncate">실투자 (Upbit 실계좌 LIVE)</h1>
+          <h1 className="text-section font-semibold truncate">실거래 (Upbit 실계좌 LIVE)</h1>
           <span
             data-testid="send-badge"
             data-kind={sendBadge.kind}
@@ -100,7 +100,7 @@ export const LiveWorkspaceHeader = memo(function LiveWorkspaceHeader({
             type="button"
             onClick={onRefresh}
             className="h-7 px-2 rounded border border-[var(--border-strong)] bg-[var(--background)] hover:border-[var(--primary)] inline-flex items-center gap-1 text-caption"
-            title="실투자 세션 새로고침"
+            title="실거래 세션 새로고침"
           >
             <RefreshCw className="w-3 h-3" />
             <span>새로고침</span>

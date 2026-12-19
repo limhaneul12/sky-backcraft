@@ -37,7 +37,7 @@ export function StatusBadge({
   return (
     <span
       title={title}
-      className={`${TONE_CLASS[tone]} inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-caption ${
+      className={`${TONE_CLASS[tone]} inline-flex shrink-0 items-center gap-1 whitespace-nowrap px-1.5 py-0.5 rounded text-caption ${
         mono ? 'num' : ''
       } ${className}`}
     >

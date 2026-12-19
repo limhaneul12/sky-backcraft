@@ -19,6 +19,8 @@ interface StrategyWorkspaceHeaderProps {
   client: McpDesktopClient;
   selectedPolicy: PolicyOverviewEntry | null;
   totalRunsCount: number;
+  /** `loading` or `failed` means the run list is unknown: no count and no "none" may be claimed. */
+  runsUnknown: 'loading' | 'failed' | null;
   visibleRuns: RunHistoryEntry[];
   activeRunId: string | null;
   summary: RunResultSummary | null;
@@ -36,6 +38,7 @@ export const StrategyWorkspaceHeader = memo(function StrategyWorkspaceHeader({
   client,
   selectedPolicy,
   totalRunsCount,
+  runsUnknown,
   visibleRuns,
   activeRunId,
   summary,
@@ -75,8 +78,12 @@ export const StrategyWorkspaceHeader = memo(function StrategyWorkspaceHeader({
                 </StatusBadge>
               </>
             ) : (
-              <StatusBadge tone="muted" mono={false}>
-                전체 백테스트 {totalRunsCount}건
+              <StatusBadge tone={runsUnknown ? 'unknown' : 'muted'} mono={false}>
+                {runsUnknown === 'failed'
+                  ? '백테스트 건수 확인 못 함'
+                  : runsUnknown === 'loading'
+                    ? '백테스트 건수 조회 중'
+                    : `전체 백테스트 ${totalRunsCount}건`}
               </StatusBadge>
             )}
           </div>
@@ -151,7 +158,13 @@ export const StrategyWorkspaceHeader = memo(function StrategyWorkspaceHeader({
             aria-label="백테스트 실행 선택"
           >
             {visibleRuns.length === 0 ? (
-              <option value="">백테스트 기록 없음</option>
+              <option value="">
+                {runsUnknown === 'failed'
+                  ? '백테스트 목록을 불러오지 못했습니다'
+                  : runsUnknown === 'loading'
+                    ? '백테스트 목록 조회 중'
+                    : '백테스트 기록 없음'}
+              </option>
             ) : (
               visibleRuns.map((run) => (
                 <option key={run.run_id} value={run.run_id}>

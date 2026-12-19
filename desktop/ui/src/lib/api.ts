@@ -25,6 +25,7 @@ import type {
   RunChartBundle,
   RunHistoryEntry,
   RunLedgerCsvResponse,
+  RunLedgerResult,
   RunResultSummary,
   StorageGrowthResult,
   PnlWaveformRequest,
@@ -303,7 +304,8 @@ export class McpDesktopClient {
   }
 
   fetchPolicyDetail(
-    params: { policy_id: string; run_id?: string | null },
+    /** `revision_id` names an exact revision of `policy_id` and wins over `run_id`. */
+    params: { policy_id: string; run_id?: string | null; revision_id?: string | null },
     signal?: AbortSignal,
   ): Promise<PolicyRevision> {
     return this.desktopHttp<PolicyRevision>('/desktop/ui/policy-detail', {
@@ -543,7 +545,7 @@ export class McpDesktopClient {
     },
     signal?: AbortSignal,
   ) {
-    return this.callTool<Record<string, unknown>>(
+    return this.callTool<RunLedgerResult>(
       'result_query',
       {
         action: 'ledger',

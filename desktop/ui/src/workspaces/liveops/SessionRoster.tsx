@@ -65,7 +65,7 @@ export function SessionRoster({
 
   return (
     <nav
-      aria-label="실투자 세션"
+      aria-label="실거래 세션"
       className={`${collapsed ? 'w-12' : 'w-60'} shrink-0 flex flex-col min-h-0 border-r border-[var(--border)] bg-[var(--content)]`}
     >
       <div className="h-11 shrink-0 flex items-center justify-between gap-1 px-2 border-b border-[var(--border)]">
@@ -75,7 +75,7 @@ export function SessionRoster({
           </span>
         ) : (
           <span className="text-section font-semibold truncate">
-            실투자 세션{' '}
+            실거래 세션{' '}
             <span className="num font-normal text-[var(--muted-foreground)]">
               {rows.length}
               {truncated === true ? '+' : ''}
@@ -115,7 +115,7 @@ export function SessionRoster({
               subject="세션 목록"
               onRetry={onRetry}
               skeletonRows={2}
-              empty={{ title: '실투자 세션 없음', description: '등록된 실투자(LIVE) 세션이 없습니다.' }}
+              empty={{ title: '실거래 세션 없음', description: '등록된 실거래(LIVE) 세션이 없습니다.' }}
             />
           </div>
         )

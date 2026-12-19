@@ -115,7 +115,7 @@ describe('account sync', () => {
 
   it('is disabled with a stated reason when no live session is open', async () => {
     mount(statusOf(feed('READY'), feed('READY')), undefined, sessions([{ mode: 'LIVE', state: 'STOPPED' }, { mode: 'MOCK', state: 'RUNNING' }]));
-    expect(await screen.findByText(/진행 중인 실투자 세션이 없어/)).toBeInTheDocument();
+    expect(await screen.findByText(/진행 중인 실거래 세션이 없어/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '계좌 동기화' })).toBeDisabled();
   });
 

@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
+  ChartCandlestick,
   FlaskConical,
   Gauge,
   PanelLeftClose,
@@ -20,9 +21,10 @@ const NAV_ITEMS: Array<{
   dividerBefore?: boolean;
 }> = [
   { id: 'now', label: '홈', icon: Gauge },
-  { id: 'activity', label: '활동', icon: Activity },
-  { id: 'account', label: '계좌', icon: Wallet },
+  { id: 'activity', label: '실거래', icon: Activity },
+  { id: 'paper', label: '모의투자', icon: ChartCandlestick },
   { id: 'research', label: '연구', icon: FlaskConical },
+  { id: 'account', label: '계좌', icon: Wallet },
   { id: 'connection', label: '연결', icon: Plug, dividerBefore: true },
   { id: 'settings', label: '설정', icon: Settings2 },
 ];
@@ -41,13 +43,13 @@ export function LeftActivityBar() {
       data-rail={railMode}
       className={`${expanded ? 'w-44 px-2' : 'w-14 px-1.5'} shrink-0 bg-[var(--sidebar)] border-r border-[var(--border)] flex flex-col justify-between py-2 overflow-y-auto scroll-thin select-none`}
     >
-      <nav className="space-y-0.5" aria-label="워크스페이스 탐색">
+      <nav className="space-y-0.5" aria-label="화면 탐색">
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const active = workspace === item.id;
           const badge =
             item.id === 'now' && needsReconCount > 0
-              ? { text: `◆${needsReconCount}`, title: `실투자 대조 필요 ${needsReconCount}건` }
+              ? { text: `◆${needsReconCount}`, title: `실거래 대조 필요 ${needsReconCount}건` }
               : null;
           return (
             <div key={item.id}>

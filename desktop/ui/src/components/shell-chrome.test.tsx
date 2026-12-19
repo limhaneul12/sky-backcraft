@@ -349,9 +349,10 @@ describe('4-tab observer shell & inspector defaults', () => {
 
     renderShell(<LeftActivityBar />, { client, railMode: 'expanded' });
 
-    const nav = screen.getByRole('navigation', { name: '워크스페이스 탐색' });
+    const nav = screen.getByRole('navigation', { name: '화면 탐색' });
     const labels = Array.from(nav.querySelectorAll('button')).map((b) => b.textContent ?? '');
-    expect(labels[0]).toContain('홈');
+    // Live and paper trading are separate sections, each with its own rail entry.
+    expect(labels.map((label) => label.replace(/◆\d+/, ''))).toEqual(['홈', '실거래', '모의투자', '연구', '계좌', '연결', '설정']);
     await waitFor(() => expect(nav.querySelectorAll('button')[0]).toHaveTextContent('◆1'));
   });
 });

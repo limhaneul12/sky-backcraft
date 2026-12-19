@@ -13,6 +13,7 @@ import { NowWorkspace } from '@/workspaces/now/NowWorkspace';
 import { AccountWorkspace } from '@/workspaces/account/AccountWorkspace';
 import { ResearchWorkspace } from '@/workspaces/research/ResearchWorkspace';
 import { ActivityWorkspace } from '@/workspaces/activity/ActivityWorkspace';
+import { PaperArenaWorkspace } from '@/workspaces/PaperArenaWorkspace';
 import { SettingsWorkspace } from '@/workspaces/settings/SettingsWorkspace';
 import { ConnectionWorkspace } from '@/workspaces/connection/ConnectionWorkspace';
 import {
@@ -69,8 +70,9 @@ const WorkspaceViewport = memo(function WorkspaceViewport({ workspace }: { works
       <WorkspaceErrorBoundary key={workspace}>
         {workspace === 'now' ? <NowWorkspace /> : null}
         {workspace === 'activity' ? <ActivityWorkspace /> : null}
-        {workspace === 'account' ? <AccountWorkspace /> : null}
+        {workspace === 'paper' ? <PaperArenaWorkspace /> : null}
         {workspace === 'research' ? <ResearchWorkspace /> : null}
+        {workspace === 'account' ? <AccountWorkspace /> : null}
         {workspace === 'connection' ? <ConnectionWorkspace /> : null}
         {workspace === 'settings' ? <SettingsWorkspace /> : null}
       </WorkspaceErrorBoundary>

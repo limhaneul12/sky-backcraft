@@ -1,5 +1,10 @@
 import type { McpDesktopClient } from '@/lib/api';
 import { liveStatus, nextAction } from '@/lib/liveops/liveStatus.fixture';
+import { withSceneData, type FixtureData } from './sceneData';
+import {
+  asMarkers, fillsAtCandles, iso, kstDate, kstDayStart, kstMinuteNow, makeCandles, marketCatalog, microstructure, notionalKrw, paperChart, paperOverview, policyDetail,
+  spreadIndexes, type FixtureInterval,
+} from './paperData';
 
 /**
  * Canned reads for screenshots and design review only (`fixtures.html`). It never talks to a
@@ -8,19 +13,53 @@ import { liveStatus, nextAction } from '@/lib/liveops/liveStatus.fixture';
  */
 /** `idle` is what the owner usually opens: no live session, send switch off, one paper session running. */
 export type FixtureScene = 'running' | 'estop' | 'idle';
+/** The account-wide trading control the page opens with: `standby` offers 시작, `paused` offers 재개; the default runs, which offers 일시정지. */
+export type FixtureControl = 'standby' | 'paused';
 
-const NOW = Date.parse('2026-12-17T14:52:00Z');
-const iso = (offsetMin: number) => new Date(NOW + offsetMin * 60_000).toISOString();
+interface LiveSpec {
+  id: string;
+  state: string;
+  strategy: string;
+  market: string;
+  interval: FixtureInterval;
+  startMin: number;
+  endMin: number;
+  /** The fills the session list reports; the chart and the fills read carry exactly this many. */
+  fills: number;
+  candleCount: number;
+}
 
-function session(id: string, state: string, startMin: number, endMin: number, fills = 0) {
+const LIVE_RUNNING: LiveSpec = {
+  id: 'automation-7d3f5305', state: 'RUNNING', strategy: 'S3 RSI 눌림목', market: 'KRW-BTC', interval: 'm1', startMin: -108, endMin: 0, fills: 2, candleCount: 108,
+};
+// Ended sessions differ in market, strategy, interval and fill count so the list can be told apart.
+const LIVE_ENDED: LiveSpec[] = [
+  { id: 'automation-old-1', state: 'STOPPED', strategy: 'S1 추세 추종 (EMA 정렬)', market: 'KRW-ETH', interval: 'm5', startMin: -2200, endMin: -2100, fills: 4, candleCount: 90 },
+  { id: 'automation-old-2', state: 'STOPPED', strategy: 'S5 변동성 돌파', market: 'KRW-XRP', interval: 'm15', startMin: -2400, endMin: -2300, fills: 0, candleCount: 40 },
+  { id: 'automation-old-3', state: 'STOPPED', strategy: 'S3 RSI 눌림목', market: 'KRW-BTC', interval: 'm1', startMin: -2600, endMin: -2500, fills: 6, candleCount: 100 },
+  { id: 'automation-old-4', state: 'BLOCKED_APPROVAL', strategy: 'S2 돌파 (채널 20/10)', market: 'KRW-SOL', interval: 'm5', startMin: -2800, endMin: -2800, fills: 0, candleCount: 0 },
+  { id: 'automation-old-5', state: 'STOPPED', strategy: 'S1 추세 추종 (EMA 정렬)', market: 'KRW-BTC', interval: 'm15', startMin: -3000, endMin: -2900, fills: 8, candleCount: 60 },
+];
+
+function liveChart(spec: LiveSpec) {
+  const candles = makeCandles(spec.market, spec.interval, spec.candleCount, spec.endMin);
+  const fills = candles.length > 0 ? fillsAtCandles(candles, spreadIndexes(candles.length, spec.fills), '0.0004', spec.id) : [];
+  return {
+    kind: 'LIVE' as const, session_id: spec.id, market: spec.market, markets: [spec.market], interval: spec.interval, candles,
+    markers: asMarkers(fills, null), candles_note_ko: candles.length === 0 ? '이 세션은 봉이 만들어지기 전에 끝났습니다' : null, as_of_utc: iso(spec.endMin),
+  };
+}
+
+function session(spec: LiveSpec) {
+  const { id, state, startMin, endMin, market, interval, fills } = spec;
   return {
     session_id: id,
     account_identity: 'live:upbit:fixture',
     mode: 'LIVE',
     state,
     sequence: 3,
-    market: 'KRW-BTC',
-    decision_interval: 'm1',
+    market,
+    decision_interval: interval,
     created_at_utc: iso(startMin),
     updated_at_utc: iso(endMin),
     last_finalized_candle_at: iso(endMin),
@@ -33,20 +72,31 @@ function session(id: string, state: string, startMin: number, endMin: number, fi
   };
 }
 
-export function makeFixtureClient(scene: FixtureScene): McpDesktopClient {
+/**
+ * `data` picks the canned read model on top of `scene`: `default` is the small set below, the others
+ * (`hard`, `stale`, `error`, `unknown`, `empty`) are layered by `sceneData.ts`.
+ */
+export function makeFixtureClient(scene: FixtureScene, data: FixtureData = 'default', control?: FixtureControl): McpDesktopClient {
+  const base = makeBaseClient(data === 'empty' ? 'idle' : scene, control);
+  return data === 'default' ? base : withSceneData(base, data);
+}
+
+function makeBaseClient(scene: FixtureScene, control?: FixtureControl): McpDesktopClient {
   const estop = scene === 'estop';
   const idle = scene === 'idle';
-  const sessions = [
-    ...(estop || idle ? [] : [session('automation-7d3f5305', 'RUNNING', -108, 12)]),
-    ...[1, 2, 3, 4, 5].map((n) => session(`automation-old-${n}`, 'STOPPED', -2000 - n * 200, -1900 - n * 200)),
-  ];
+  const specs = [...(estop || idle ? [] : [LIVE_RUNNING]), ...LIVE_ENDED];
+  const sessions = specs.map(session);
+  const roster = specs.map((spec, index) => ({
+    session: sessions[index]!, strategy_name: spec.strategy, sort_rank: spec.state === 'RUNNING' ? 0 : 3,
+    status_view: { mode_label: 'LIVE', combined_label: spec.state, stop_only: false, has_row_warning: false, has_error: false },
+  }));
   const trading = {
     exchange_read_mode: 'LIVE_READ',
     live_trading_enabled: !estop && !idle,
-    state: estop ? 'EMERGENCY_STOP_ACTIVE' : 'RUNNING',
+    state: estop ? 'EMERGENCY_STOP_ACTIVE' : control === 'standby' ? 'STANDBY' : control === 'paused' ? 'PAUSED' : 'RUNNING',
     sequence: estop ? 14 : 11,
-    observed_at_utc: iso(0),
-    order_admission_blocked: estop,
+    observed_at_utc: new Date().toISOString(), // the control snapshot is fresh at load: a dialog's 30 s validity runs from the real clock
+    order_admission_blocked: estop || control !== undefined,
     emergency_latched: estop,
   };
   const send = {
@@ -54,7 +104,7 @@ export function makeFixtureClient(scene: FixtureScene): McpDesktopClient {
     live_order_control_available: true,
     live_trading_enabled: !estop && !idle,
     sequence: 1,
-    observed_at_utc: iso(0),
+    observed_at_utc: new Date().toISOString(),
     exchange_read_mode: 'LIVE_READ',
     order_admission_blocked: estop,
     emergency_latched: estop,
@@ -138,39 +188,52 @@ export function makeFixtureClient(scene: FixtureScene): McpDesktopClient {
     liveOrderControl: () => send,
     portfolioOverview: () => ({
       as_of_utc: iso(0),
-      live: book(estop || idle ? 0 : 1, 0, 0),
+      live: book(estop || idle ? 0 : 1, 2, 1),
       paper: book(1, 3, 2),
       partial: false,
       roster_truncated: false,
       notes: [],
     }),
-    fetchLiveOpsBundle: () => ({
-      server_kst_date: '2026-12-17',
-      server_utc_date: '2026-12-17',
-      live_send_enabled: !estop,
-      emergency_latched: estop,
-      trading_control: trading,
-      live_order_control: send,
-      roster: [],
-      live_status: status,
-      dashboard: null,
-      active_session: estop ? null : { ...sessions[0], risk: sessionRisk, account_risk: accountRisk },
-      active_strategy_name: 'S3 RSI 눌림목',
-      decisions: Array.from({ length: 6 }, (_, i) => ({
-        decision_id: { family: 'automation', intent_id: i < 5 ? `intent-hold-${i}` : 'intent-buy' },
-        market: 'KRW-BTC',
-        decision_time: iso(-12 + i * 2),
-        period_placement: 'in_period',
-        policy_ref: {},
-        saved_fact_digest: 'f'.repeat(64),
-        strategy_action: i < 5 ? 'HOLD' : 'BUY',
-        constrained_action: i < 5 ? 'HOLD' : 'BUY',
-        execution_state: i < 5 ? 'NO_ORDER' : 'SENT',
-        reasons: [{ stage: 'STRATEGY', code: i < 5 ? 'UNMET' : 'MET', label_ko: i < 5 ? '진입 기준 미달' : '진입 기준 충족' }],
-      })),
-      orders: [],
-      fills: [],
-    }),
+    fetchLiveOpsBundle: (params?: { selected_session_id?: string | null }) => {
+      const pick = specs.find((spec) => spec.id === params?.selected_session_id) ?? specs[0] ?? null;
+      const picked = pick ? sessions[specs.indexOf(pick)]! : null;
+      const fills = pick
+        ? liveChart(pick).markers.map((marker, n) => ({
+            trade_uuid: `${pick.id}-fill-${n}`, client_identifier: `${pick.id}-order-${n}`, market: pick.market, side: marker.side,
+            price_krw: marker.price, volume: marker.quantity, funds_krw: notionalKrw(marker.price, marker.quantity), observed_at_utc: marker.time_utc,
+          }))
+        : [];
+      const ended = pick !== null && pick.state !== 'RUNNING';
+      return {
+        server_kst_date: kstDate(0),
+        server_utc_date: iso(0).slice(0, 10),
+        live_send_enabled: !estop,
+        emergency_latched: estop,
+        trading_control: trading,
+        live_order_control: send,
+        roster,
+        live_status: ended
+          ? liveStatus({ state: 'STOPPED', headline_ko: '이 세션은 끝났습니다', cause_ko: '새 주문을 내지 않습니다', session_id: pick.id, market: pick.market })
+          : status,
+        dashboard: null,
+        active_session: picked ? { ...picked, risk: sessionRisk, account_risk: accountRisk } : null,
+        active_strategy_name: pick?.strategy ?? null,
+        decisions: Array.from({ length: 6 }, (_, i) => ({
+          decision_id: { family: 'automation', intent_id: i < 5 ? `intent-hold-${i}` : 'intent-buy' },
+          market: 'KRW-BTC',
+          decision_time: iso(-12 + i * 2),
+          period_placement: 'in_period',
+          policy_ref: {},
+          saved_fact_digest: 'f'.repeat(64),
+          strategy_action: i < 5 ? 'HOLD' : 'BUY',
+          constrained_action: i < 5 ? 'HOLD' : 'BUY',
+          execution_state: i < 5 ? 'NO_ORDER' : 'SENT',
+          reasons: [{ stage: 'STRATEGY', code: i < 5 ? 'UNMET' : 'MET', label_ko: i < 5 ? '진입 기준 미달' : '진입 기준 충족' }],
+        })),
+        orders: [],
+        fills,
+      };
+    },
     // Synthetic: six KST days of a paper book, the newest one stopping at the fixture's "now".
     fetchPnlWaveform: () => {
       // Shaped like the real book: flat while out of the market, moving only while a position is held.
@@ -182,8 +245,12 @@ export function makeFixtureClient(scene: FixtureScene): McpDesktopClient {
         { date: 16, holds: [[250, 390, -119], [790, 930, 337]] },
         { date: 17, holds: [[1210, 1350, 86]] },
       ];
-      const days = plan.map(({ date, holds }, d) => {
-        const until = d === plan.length - 1 ? 287 : 288;
+      const nowMinute = kstMinuteNow();
+      const days = plan.map(({ date, holds: planned }, d) => {
+        const today = d === plan.length - 1;
+        // Today stops at the clock: no position opens or closes after the fixture's now.
+        const holds = today ? planned.filter(([, to]) => to < nowMinute - 5) : planned;
+        const until = today ? Math.max(1, Math.floor(nowMinute / 5)) : 288;
         let settled = 0;
         const points = Array.from({ length: until }, (_, i) => {
           const minute = i * 5;
@@ -201,10 +268,10 @@ export function makeFixtureClient(scene: FixtureScene): McpDesktopClient {
         });
         const fill = (minute: number, side: 'BUY' | 'SELL', price: string) => ({
           minute, side, price, quantity: '0.0004', market: 'KRW-BTC', session_id: 'paper-session-fixture',
-          time_utc: new Date(Date.parse(`2026-12-${date}T00:00:00+09:00`) + minute * 60_000).toISOString(),
+          time_utc: new Date(kstDayStart(date - 17) + minute * 60_000).toISOString(),
         });
         return {
-          day_kst: `2026-12-${date}`,
+          day_kst: kstDate(date - 17),
           pnl_krw: points[points.length - 1]!.pnl_krw,
           points,
           fills: holds.flatMap(([from, to]) => [fill(from, 'BUY', String(98_000_000 + from * 400)), fill(to, 'SELL', String(98_000_000 + to * 420))]),
@@ -212,34 +279,35 @@ export function makeFixtureClient(scene: FixtureScene): McpDesktopClient {
       });
       return { book: 'PAPER', bucket_minutes: 5, days, session_count: 1, latest_equity_krw: '45420.212', note_ko: null, as_of_utc: iso(0) };
     },
-    fetchSessionChart: () => {
-      const candles = Array.from({ length: 110 }, (_, i) => {
-        const base = 98_000_000 + Math.sin(i / 9) * 450_000 + i * 8_000;
-        const open = base + Math.sin(i * 1.7) * 90_000;
-        const close = base + Math.cos(i * 1.3) * 90_000;
-        return {
-          market: 'KRW-BTC', interval: 'm1', open_time_utc: iso(-110 + i), close_time_utc: iso(-109 + i),
-          open: String(Math.round(open)), high: String(Math.round(Math.max(open, close) + 70_000)),
-          low: String(Math.round(Math.min(open, close) - 70_000)), close: String(Math.round(close)),
-          volume: '1.2', quote_turnover: '118000000', completed: true,
-        };
-      });
-      return {
-        kind: 'LIVE', session_id: 'automation-7d3f5305', market: 'KRW-BTC', interval: 'm1', candles,
-        markers: [
-          { time_utc: candles[40]!.close_time_utc, side: 'BUY', price: candles[40]!.close, quantity: '0.0004', fee_krw: '18', order_id: 'o1', text: '매수' },
-          { time_utc: candles[78]!.close_time_utc, side: 'SELL', price: candles[78]!.close, quantity: '0.0004', fee_krw: null, order_id: 'o2', text: '매도' },
-        ],
-        candles_note_ko: null, as_of_utc: iso(0),
-      };
+    fetchSessionChart: (body: { kind: 'LIVE' | 'PAPER'; session_id: string; market?: string | null }) => {
+      if (body.kind === 'PAPER') {
+        const chart = paperChart(body.session_id, body.market);
+        if (chart) return chart;
+      } else {
+        const spec = specs.find((s) => s.id === body.session_id);
+        if (spec) return liveChart(spec);
+      }
+      throw new Error(`fixture: unknown session ${body.session_id}`);
     },
+    fetchPaperOverview: () => paperOverview(),
+    fetchPolicyDetail: (params: { policy_id: string; revision_id?: string | null }) => policyDetail(params.policy_id, params.revision_id),
+    fetchMarketMicrostructure: (params: { market?: string }) => microstructure(params.market ?? 'KRW-BTC'),
+    fetchMarketCatalog: () => marketCatalog(),
   };
   return new Proxy(known, {
     get(target, prop: string) {
       if (prop in target) {
         const value = target[prop];
         if (prop === 'getBaseUrl' || prop === 'getToken') return value;
-        return typeof value === 'function' ? (...args: unknown[]) => Promise.resolve((value as (...a: unknown[]) => unknown)(...args)) : value;
+        return typeof value === 'function'
+          ? (...args: unknown[]) => {
+              try {
+                return Promise.resolve((value as (...a: unknown[]) => unknown)(...args));
+              } catch (error) {
+                return Promise.reject(error);
+              }
+            }
+          : value;
       }
       if (prop === 'then') return undefined;
       return () => Promise.reject(new Error(`fixture: no canned data for ${prop}`));

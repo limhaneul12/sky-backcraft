@@ -1,6 +1,7 @@
 import { useRef, type RefObject } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { OfflineGuardBanner } from '@/components/ui/Primitives';
+import { intervalLabel } from '../liveops/SessionHeader';
 import { useControlSnapshot } from '@/components/GlobalAuthorityBanner';
 import { useNow } from '@/components/ui/RelativeTime';
 import { formatClock } from '@/lib/decimal';
@@ -14,9 +15,8 @@ import { LiveOperatorModals } from '@/workspaces/liveops/LiveOperatorModals';
 import { TradingControlBlock, useTradingControlRead } from '@/workspaces/liveops/TradingControlBlock';
 import type { ControlTarget } from '@/workspaces/liveops/liveWorkspaceHelpers';
 import { useState } from 'react';
-import { deriveMode, deriveOwnerItems, isActiveSession, type ModeTone } from './mode';
+import { deriveMode, deriveOwnerItems, isActiveSession, ownerListEmptyCopy, type ModeTier, type ModeTone } from './mode';
 import { NowHero } from './NowHero';
-import { SessionTable } from './SessionTable';
 
 const TONE_CLASS: Record<ModeTone, { box: string; dot: string }> = {
   // Calm states sit on the ground; only a state that needs the owner gets a tinted band.
@@ -27,15 +27,22 @@ const TONE_CLASS: Record<ModeTone, { box: string; dot: string }> = {
   unknown: { box: 'bg-[var(--unknown-tint)]', dot: 'text-[var(--unknown)]' },
 };
 
-/** The state's shape, drawn rather than typed so it does not change with the platform font. */
-function ModeMark({ tone }: { tone: ModeTone }) {
+/** The state's shape, drawn rather than typed so it does not change with the platform font. One per tier. */
+function ModeMark({ tier, tone }: { tier: ModeTier; tone: ModeTone }) {
   const shape = {
-    ok: <circle cx="10" cy="10" r="7" fill="currentColor" />,
-    idle: <circle cx="10" cy="10" r="6.25" fill="none" stroke="currentColor" strokeWidth="1.5" />,
-    warn: <path d="M10 3 18 17H2Z" fill="currentColor" />,
-    fault: <rect x="3" y="3" width="14" height="14" fill="currentColor" />,
+    estop: <path d="M6.5 2h7L18 6.5v7L13.5 18h-7L2 13.5v-7Z" fill="currentColor" />,
+    owner: <path d="M10 3 18 17H2Z" fill="currentColor" />,
+    feed: (
+      <>
+        <circle cx="10" cy="10" r="6.25" fill="none" stroke="currentColor" strokeWidth="1.5" />
+        <path d="M5.5 14.5 14.5 5.5" stroke="currentColor" strokeWidth="1.5" />
+      </>
+    ),
     unknown: <path d="M10 2.5 17.5 10 10 17.5 2.5 10Z" fill="none" stroke="currentColor" strokeWidth="1.5" />,
-  }[tone];
+    attention: <rect x="3" y="3" width="14" height="14" fill="currentColor" />,
+    running: <circle cx="10" cy="10" r="7" fill="currentColor" />,
+    idle: <circle cx="10" cy="10" r="6.25" fill="none" stroke="currentColor" strokeWidth="1.5" />,
+  }[tier];
   return (
     <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" className={`shrink-0 ${TONE_CLASS[tone].dot}`}>
       {shape}
@@ -73,33 +80,47 @@ export function NowWorkspace() {
   const liveSessions = Array.isArray(rawItems) ? rawItems.filter((s) => s.mode === 'LIVE') : null;
   const active = (liveSessions ?? []).filter(isActiveSession);
   const watched = active.find((s) => s.state === 'RUNNING') ?? active[0] ?? null;
+  // With nothing running, the newest session still carries the roster (strategy names) the table needs.
+  const newest = [...(liveSessions ?? [])].sort((a, b) => b.created_at_utc.localeCompare(a.created_at_utc))[0] ?? null;
+  const bundleSession = watched ?? newest;
   const bundle = useQuery(
-    liveOpsBundleQuery(client, { selectedSessionId: watched?.session_id ?? null }, { enabled: watched !== null }),
+    liveOpsBundleQuery(client, { selectedSessionId: bundleSession?.session_id ?? null }, { enabled: bundleSession !== null }),
   );
-  const status = watched ? (bundle.data?.live_status ?? null) : null;
+  // The newest session carries the status too: a stopped session that still holds a coin is the server's to flag.
+  const status = bundleSession ? (bundle.data?.live_status ?? null) : null;
+  const risk = watched && bundle.data?.active_session?.session_id === watched.session_id ? bundle.data.active_session.account_risk : null;
+  const accountFeedStale = [risk?.balance.freshness, risk?.feed.freshness].some((f) => f === 'STALE' || f === 'UNAVAILABLE');
 
   if (!client) return <OfflineGuardBanner workspaceTitle="홈" />;
 
+  const strategyNames = new Map((bundle.data?.roster ?? []).map((row) => [row.session.session_id, row.strategy_name]));
+
   const tradingState = controlRead.status?.state ?? null;
-  const mode = deriveMode({
-    connected: true,
-    authExpired,
-    emergencyLatched: control.emergencyLatched,
-    tradingState,
-    liveSessions,
-    causeKo: status ? `${status.headline_ko} · ${status.cause_ko}` : null,
-  });
   const items = deriveOwnerItems({
     emergencyLatched: control.emergencyLatched,
     liveSendEnabled: control.liveSendEnabled,
     tradingState,
     runningSessionCount: active.filter((s) => s.state === 'RUNNING').length,
-    nextAction: status?.next_action ?? null,
+    // Frozen: 내가 할 일 reads the watched session's step only, as before.
+    nextAction: watched ? (status?.next_action ?? null) : null,
   });
-  const tone = TONE_CLASS[mode.tone];
   // Read-only peek at the overview the money view fetches (same key, no second request).
   const paperRunning =
     queryClient.getQueryData<PortfolioOverview>(['portfolio-overview', client.getBaseUrl()])?.paper.sessions_running ?? 0;
+  const mode = deriveMode({
+    authExpired,
+    emergencyLatched: control.emergencyLatched,
+    tradingState,
+    controlHealth: controlRead.view.health,
+    liveSessions,
+    rosterFailed: sessionsQuery.isError,
+    status,
+    statusFailed: bundleSession !== null && bundle.isError,
+    accountFeedStale,
+    ownerItems: items,
+    paperRunning,
+  });
+  const tone = TONE_CLASS[mode.tone];
 
   const openControlDialog = (action: ControlAction) => {
     const { status: st, receivedAtMs, view } = controlRead;
@@ -125,15 +146,13 @@ export function NowWorkspace() {
           role="status"
           data-testid="now-mode"
           data-tone={mode.tone}
+          data-state={mode.tier}
           className={`border-b border-[var(--border)] px-6 py-4 flex items-center gap-4 ${tone.box}`}
         >
-          <ModeMark tone={mode.tone} />
+          <ModeMark tier={mode.tier} tone={mode.tone} />
           <div className="min-w-0">
             <h1 className="text-display font-semibold tracking-[-0.02em]">{mode.title}</h1>
-            <p className="text-body text-[var(--muted-foreground)]">
-              {mode.detail}
-              {paperRunning > 0 ? ` 모의 세션 ${paperRunning}개가 실행 중입니다.` : ''}
-            </p>
+            <p className="text-body text-[var(--muted-foreground)]">{mode.detail}</p>
           </div>
           <div className="ml-auto flex items-center gap-4 shrink-0">
             {items.length > 0 ? (
@@ -147,7 +166,15 @@ export function NowWorkspace() {
           </div>
         </div>
 
-        <NowHero />
+        <NowHero
+          live={{
+            sessions: liveSessions,
+            rosterFailure: sessionsQuery.isError ? { error: sessionsQuery.error, retry: () => void sessionsQuery.refetch() } : null,
+            strategyNames,
+            fills: watched ? (bundle.data?.fills ?? []) : [],
+            fillsOf: watched ? `${watched.market} ${intervalLabel(watched.decision_interval)}` : null,
+          }}
+        />
 
         <div className="p-6 space-y-4">
 
@@ -155,12 +182,12 @@ export function NowWorkspace() {
           <div className="px-3.5 py-2 border-b border-[var(--border)] flex items-center gap-2">
             <h2 className="text-section font-semibold">내가 할 일</h2>
             <span className="text-caption text-[var(--muted-foreground)]">
-              {items.length === 0 ? '없음' : `${items.length}건`}
+              {items.length === 0 ? ownerListEmptyCopy(mode.tier).caption : `${items.length}건`}
             </span>
           </div>
           {items.length === 0 ? (
             <p className="px-3.5 py-3 text-[var(--muted-foreground)]">
-              지금 소유자가 할 일은 없습니다. 판단과 주문은 AI가 하고, 막히는 순간에만 여기에 항목이 올라옵니다.
+              {ownerListEmptyCopy(mode.tier).text}
             </p>
           ) : (
             <ul>
@@ -212,14 +239,6 @@ export function NowWorkspace() {
           </div>
         </details>
 
-        <SessionTable
-          sessions={liveSessions}
-          headline={status ? { sessionId: watched?.session_id ?? '', text: status.headline_ko } : null}
-          onOpen={(sessionId) => {
-            setFocusedSessionId(sessionId);
-            setWorkspace('activity');
-          }}
-        />
         </div>
       </div>
 

@@ -108,11 +108,11 @@ export function TopAuthorityRail() {
       <button
         type="button"
         onClick={() => setCommandPaletteOpen(true)}
-        className="hidden md:flex items-center justify-between gap-3 h-7 px-2.5 rounded border border-[var(--border-strong)] bg-[var(--background)] hover:border-[var(--primary)] text-caption text-[var(--muted-foreground)] transition-colors w-56 min-w-0 shrink"
+        className="hidden md:flex items-center justify-between gap-3 h-7 px-2.5 rounded border border-[var(--border-strong)] bg-[var(--background)] hover:border-[var(--primary)] text-caption text-[var(--muted-foreground)] transition-colors w-72 min-w-0 shrink"
       >
         <span className="flex items-center gap-1.5 truncate">
           <Search className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
-          <span>전략 · 세션 · 워크스페이스 이동</span>
+          <span className="truncate">전략 · 세션 · 화면 이동</span>
         </span>
         <kbd className="num text-caption px-1 rounded border border-[var(--border)] bg-[var(--card)]">
           ⌘K

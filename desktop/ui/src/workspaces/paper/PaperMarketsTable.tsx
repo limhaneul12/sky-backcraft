@@ -5,7 +5,7 @@ import { MoneyValue, QtyValue, StatusBadge } from '@/components/ui/Primitives';
 import { DirectionValue } from '@/components/ui/DirectionValue';
 import { StatusGlyph } from '@/components/ui/StatusGlyph';
 import type { EvidenceRecord } from '@/state/workbench';
-import { formatAgeSecondsKo, toBadgeTone } from './paperModel';
+import { baseAsset, formatAgeSecondsKo, toBadgeTone } from './paperModel';
 
 interface PaperMarketsTableProps {
   entry: PaperSessionOverviewDto;
@@ -27,7 +27,7 @@ export function PaperMarketsTable({ entry, marketViewByMarket, inspectEvidence }
             <th className="px-2 font-medium text-right">미실현 손익</th>
             <th className="px-2 font-medium text-right">보유 수량</th>
             <th className="px-2 font-medium text-right">낙폭</th>
-            <th className="px-2 font-medium text-right">가상 체결</th>
+            <th className="px-2 font-medium text-right">모의 체결</th>
             <th className="px-3 font-medium">확정봉 · 수신 (KST)</th>
           </tr>
         </thead>
@@ -77,7 +77,7 @@ export function PaperMarketsTable({ entry, marketViewByMarket, inspectEvidence }
                     <MoneyValue value={mkt.unrealized_pnl} decimals={2} signed colored />
                   </td>
                   <td className="px-2 text-right whitespace-nowrap">
-                    <QtyValue value={mkt.quantity} maxDecimals={6} />
+                    <QtyValue value={mkt.quantity} maxDecimals={6} /> <span className="text-caption text-[var(--muted-foreground)]">{baseAsset(mkt.market)}</span>
                   </td>
                   <td className="px-2 text-right whitespace-nowrap num">
                     {formatPercentFromRatio(mkt.drawdown_fraction)}

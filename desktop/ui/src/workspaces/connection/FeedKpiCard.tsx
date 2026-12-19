@@ -45,10 +45,10 @@ export function FeedKpiCard({
       <FeedRetryLine feed={feed} kind={kind} />
       {kind === 'market' && state === 'IDLE' && feed?.subscription_count === 0 ? (
         <p className="text-caption text-[var(--muted-foreground)]">
-          구독 중인 시세가 없어 정상 대기 중입니다. 모의투자나 실투자 세션이 시세를 요청하면 자동으로 연결됩니다.
+          구독 중인 시세가 없어 정상 대기 중입니다. 모의투자나 실거래 세션이 시세를 요청하면 자동으로 연결됩니다.
         </p>
       ) : null}
-      <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-caption">
+      <dl className={`grid grid-cols-2 gap-x-4 gap-y-1 text-caption ${state === 'STALE' ? 'opacity-70' : ''}`}>
         <FeedRow label="누적 이벤트" value={feed?.received_event_count !== undefined ? feed.received_event_count.toLocaleString() : '—'} />
         <FeedRow label="최근 60초" value={feed?.events_last_60s !== undefined ? `${feed.events_last_60s}건` : '—'} />
         <FeedRow label="단절 / 재연결" value={feed ? `${feed.disconnect_count ?? 0}회 / ${feed.reconnect_count}회` : '—'} />

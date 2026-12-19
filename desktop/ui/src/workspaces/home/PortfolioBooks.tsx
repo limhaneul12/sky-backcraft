@@ -17,7 +17,7 @@ function ReadingGuide() {
           예: 1승 +500만원, 100패 −300만원이면 승률은 약 0.99%지만 손익비(총이익 ÷ 총손실)는 500 ÷ 300 = 1.67입니다.
           평균 손익비는 평균 이익 500만원 ÷ 평균 손실 3만원 = 166.67이고, 순실현은 +200만원입니다.
         </p>
-        <p>모든 손익은 수수료를 뺀 순손익입니다. 실투자와 모의투자는 별도 장부라 합산하지 않습니다.</p>
+        <p>모든 손익은 수수료를 뺀 순손익입니다. 실거래와 모의투자는 별도 장부라 합산하지 않습니다.</p>
       </div>
     </details>
   );
@@ -56,13 +56,13 @@ export function PortfolioBooks() {
       error={query.error}
       lastKnownAtMs={query.dataUpdatedAt || null}
       onRetry={() => void query.refetch()}
-      empty={{ title: '집계할 세션이 없습니다', description: '실투자나 모의투자 세션이 만들어지면 여기에 요약됩니다.' }}
+      empty={{ title: '집계할 세션이 없습니다', description: '실거래나 모의투자 세션이 만들어지면 여기에 요약됩니다.' }}
     >
       {data ? (
         <div className="space-y-3">
           <OverviewNotice data={data} />
           <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,5fr)_minmax(0,4fr)] gap-3 items-start">
-            <ModeBook title="실투자" mode={data.live} primary />
+            <ModeBook title="실거래" mode={data.live} primary />
             <ModeBook title="모의투자" mode={data.paper} />
           </div>
           <ReadingGuide />

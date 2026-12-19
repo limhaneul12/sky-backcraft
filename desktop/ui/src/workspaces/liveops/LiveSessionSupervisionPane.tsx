@@ -187,7 +187,7 @@ export const LiveSessionSupervisionPane = memo(function LiveSessionSupervisionPa
         <QueryState
           status="error"
           hasData
-          subject="실투자 세션"
+          subject="실거래 세션"
           error={bundleErrorObj}
           lastKnownAtMs={bundleDataUpdatedAt || null}
           onRetry={onRetryBundle}

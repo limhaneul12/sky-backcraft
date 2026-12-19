@@ -10,6 +10,7 @@ import { deriveAckOffer, type AckLiveView } from '@/lib/liveops/accountFlowAck';
 import { deriveReleaseOffer } from '@/lib/liveops/operatorCommands';
 import { invalidateControlReads, liveOpsBundleQuery } from '@/lib/liveops/queries';
 import { useWorkbench } from '@/state/workbench';
+import { intervalLabel } from '../liveops/SessionHeader';
 import { AccountFlowAckEntry } from '../liveops/AccountFlowAcknowledge';
 import { LiveOperatorModals } from '../liveops/LiveOperatorModals';
 import { PositionReleaseDialog } from '../liveops/PositionRelease';
@@ -125,10 +126,10 @@ export function AccountWorkspace() {
           <span className="text-caption text-[var(--muted-foreground)]">
             {session ? (
               <>
-                실투자 계좌 · <span className="num select-all">{session.account_identity}</span> · {session.market}
+                실거래 계좌 · <span className="num select-all">{session.account_identity}</span> · {session.market}
               </>
             ) : (
-              '실투자 계좌'
+              '실거래 계좌'
             )}
           </span>
           <div className="ml-auto flex flex-wrap items-center gap-3">
@@ -166,7 +167,7 @@ export function AccountWorkspace() {
                 <li key={claim.sessionId} className="flex flex-wrap items-center gap-x-4 gap-y-1">
                   <span className="font-semibold num">{claim.market}</span>
                   <span className="text-[var(--muted-foreground)]">
-                    중지된 세션이 보유 기록 <Qty value={claim.quantity} />을 아직 쥐고 있습니다
+                    중지된 세션이 보유 기록 <Qty value={claim.quantity} unit={claim.market.split('-')[1]} />을 아직 쥐고 있습니다
                   </span>
                   <span className="num text-caption text-[var(--meta)] select-all">{claim.sessionId}</span>
                   <button type="button" className={`${BUTTON} ml-auto`} onClick={() => setReleasing(claim)}>
@@ -189,7 +190,14 @@ export function AccountWorkspace() {
           {session ? (
             <div className="space-y-3">
               <CashPanel balance={risk?.balance ?? null} />
-              <CapitalPanel risk={risk} policy={session.risk} capital={capital} />
+              <CapitalPanel
+                risk={risk}
+                policy={session.risk}
+                capital={capital}
+                strategyName={bundle?.active_strategy_name ?? null}
+                sessionId={session.session_id}
+                sessionLabel={`${session.market} ${intervalLabel(session.decision_interval)}`}
+              />
               <HoldingsPanel holdings={bundle?.live_status?.holdings ?? null} />
               <Panel title="외부 입출금" note="입금 인정은 AI가 하고, 출금 인정만 직접 합니다">
                 <FlowTotals flow={flow} />
@@ -232,7 +240,7 @@ export function AccountWorkspace() {
               </Panel>
             </div>
           ) : (
-            <Panel title="실투자 계좌">
+            <Panel title="실거래 계좌">
               <StatusGlyph kind="unknown" label="읽을 LIVE 세션이 없어 계좌 값을 확인하지 못했습니다" />
               <p className="mt-1 text-caption text-[var(--muted-foreground)]">
                 세션이 없는 동안은 잔고, 한도, 보유 수량이 비어 있는 것이 아니라 읽지 못한 상태입니다.

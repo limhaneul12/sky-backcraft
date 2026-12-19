@@ -44,8 +44,8 @@ const RECEIPT_FLAGS = [
 function Money({ label, value, pnl = false }: { label: string; value: DecimalString | null | undefined; pnl?: boolean }) {
   return (
     <div className="flex items-baseline justify-between gap-2">
-      <dt className="text-[var(--muted-foreground)]">{label}</dt>
-      <dd className="text-right whitespace-nowrap">
+      <dt className="min-w-0 text-[var(--muted-foreground)]">{label}</dt>
+      <dd className="shrink-0 text-right whitespace-nowrap">
         <MoneyValue value={value} decimals={pnl ? 2 : 0} signed={pnl} colored={pnl} />
       </dd>
     </div>
@@ -102,7 +102,7 @@ function TotalPnlAndReleases({ review }: { review: AutomationOperationalDashboar
 
 function Column({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <section className="min-w-0 px-3 py-2">
+    <section className="min-w-0 px-3 py-2 break-words border-b border-r border-[var(--border)]">
       <h3 className="text-section font-semibold mb-1">{title}</h3>
       {children}
     </section>
@@ -201,9 +201,16 @@ function BaselineBody({ mode, status }: { mode: AutomationSessionMode; status: A
         ) : null}
       </dl>
       {status.admission_blocked ? (
-        <p className="mt-1">
-          <StatusGlyph kind="warn" label={`신규 진입 보류${reasons.length ? ` — ${reasons.join(', ')}` : ''}`} />
-        </p>
+        <div data-testid="baseline-block-reasons" className="mt-1">
+          <StatusGlyph kind="warn" label="신규 진입 보류" />
+          {reasons.length > 0 ? (
+            <ul className="mt-0.5 space-y-0.5 pl-4 list-disc break-words [overflow-wrap:anywhere]">
+              {reasons.map((reason) => (
+                <li key={reason}>{reason}</li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
       ) : null}
     </>
   );
@@ -261,7 +268,7 @@ export function DailyReviewTab({
         </span>
       </div>
 
-      <div className="grid grid-cols-3 divide-x divide-[var(--border)]">
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(15rem,1fr))]">
         <Column title="일일 손실 기준 (UTC 00:00)">
           <BaselineCard
             mode={mode}

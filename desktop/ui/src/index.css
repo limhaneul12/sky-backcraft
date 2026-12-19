@@ -180,6 +180,14 @@ body,
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   background: var(--background);
   color: var(--foreground);
+  /* Korean breaks between words, never inside one; a long code or hash still wraps rather than overflows. */
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+/* `anywhere` shrinks a table column's minimum width to one character; table cells wrap only when they must. */
+table {
+  overflow-wrap: break-word;
 }
 
 ::selection {
@@ -289,6 +297,8 @@ select {
   font-size: var(--text-num-lg);
   line-height: var(--text-num-lg--line-height);
   font-weight: 600;
+  /* A sign never separates from its amount. */
+  white-space: nowrap;
 }
 
 /* Boundary of text inputs, selects and date pickers. */

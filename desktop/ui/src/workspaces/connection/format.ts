@@ -1,3 +1,4 @@
+import { formatAge } from '@/components/ui/RelativeTime';
 import { formatClock } from '@/lib/decimal';
 
 export function formatDurationMs(ms: number | null | undefined): string {
@@ -14,5 +15,5 @@ export function formatAgeFromUtc(iso: string | null | undefined): { text: string
   if (diffSec < 15) return { text: `${diffSec.toFixed(1)}초 전`, fresh: true };
   if (diffSec < 60) return { text: `${Math.round(diffSec)}초 전`, fresh: true };
   if (diffSec < 3600) return { text: `${Math.floor(diffSec / 60)}분 ${Math.round(diffSec % 60)}초 전`, fresh: false };
-  return { text: formatClock(iso), fresh: false };
+  return { text: `${formatClock(iso)} (${formatAge(Math.floor(diffSec))})`, fresh: false };
 }

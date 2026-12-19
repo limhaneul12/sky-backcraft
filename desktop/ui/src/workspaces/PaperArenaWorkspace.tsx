@@ -68,10 +68,13 @@ export function PaperArenaWorkspace() {
 
   return (
     <section className="flex-1 flex flex-col min-h-0 overflow-hidden text-body">
-      <div className="shrink-0 h-11 px-4 bg-[var(--card)] border-b border-[var(--border)] flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <h1 className="text-section font-semibold">모의투자</h1>
-          <StatusBadge tone="info">VIRTUAL / SIMULATED · 실주문 없음</StatusBadge>
+      <div className="shrink-0 min-h-11 px-4 py-1 bg-[var(--card)] border-b border-[var(--border)] flex items-center justify-between gap-x-4 gap-y-1">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 min-w-0">
+          <div className="flex items-center gap-2.5">
+            <h1 className="text-section font-semibold">모의투자</h1>
+            <StatusBadge tone="info">VIRTUAL / SIMULATED · 실주문 없음</StatusBadge>
+          </div>
+          <PaperTradeStats client={client} />
         </div>
         <button
           type="button"
@@ -101,14 +104,11 @@ export function PaperArenaWorkspace() {
           loaded={overview !== null}
           status={overviewStatus}
           activeSessionId={activeSession?.session_id ?? null}
-          activeCount={overview?.active_count ?? 0}
-          stoppedCount={overview?.stopped_count ?? 0}
           onSelect={setSelectedSessionId}
           onRetry={retryOverview}
         />
 
         <div className="flex-1 min-w-0 overflow-y-auto scroll-thin p-4 space-y-3">
-          <PaperTradeStats client={client} />
           {!activeEntry || !activeSession ? (
             <>
               <QueryState
@@ -136,6 +136,7 @@ export function PaperArenaWorkspace() {
                 />
               ) : null}
               <PaperSessionSummary
+                client={client}
                 entry={activeEntry}
                 stale={overviewQuery.isError}
                 dataUpdatedAt={overviewQuery.dataUpdatedAt}
@@ -146,6 +147,7 @@ export function PaperArenaWorkspace() {
                 client={client}
                 sessionId={activeSession.session_id}
                 running={activeSession.state === 'RUNNING'}
+                fillCountByMarket={new Map(activeSession.markets.map((m) => [m.market, m.fill_count]))}
               />
 
               <PaperMarketsTable

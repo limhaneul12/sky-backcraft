@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { formatAge, useNow } from '@/components/ui/RelativeTime';
+import { useEffect, useMemo, useRef, type MutableRefObject, type ReactNode } from 'react';
+import type Decimal from 'decimal.js';
 import {
   AreaSeries,
   CandlestickSeries,
@@ -7,7 +9,12 @@ import {
   LineSeries,
   createChart,
   createSeriesMarkers,
+  type AutoscaleInfo,
+  type CandlestickData,
   type IChartApi,
+  type IPriceLine,
+  type ISeriesApi,
+  type LogicalRange,
   type SeriesMarker,
   type Time,
   type UTCTimestamp,
@@ -18,11 +25,109 @@ import type {
   ChartOverlayPoint,
   EquityChartPoint,
 } from '@/lib/contracts';
-import { formatPrice, formatQty, parseDecimal } from '@/lib/decimal';
+import { formatClock, formatKrw, formatPrice, formatQty, parseDecimal } from '@/lib/decimal';
 import { useWorkbench } from '@/state/workbench';
 
-/** A marker may carry the fill's price and quantity (decimal strings); they show in the hover tooltip. */
-export type ChartFillMarker = ChartMarkerDto & { price?: string | null; quantity?: string | null };
+/**
+ * A marker may carry the fill's price, quantity, fee and (on the fill that closes a round trip) its
+ * realized P&L, all decimal strings; they show in the hover tooltip and the exit label.
+ */
+export type ChartFillMarker = ChartMarkerDto & {
+  price?: string | null;
+  quantity?: string | null;
+  fee_krw?: string | null;
+  realized_pnl_krw?: string | null;
+};
+
+/** One drawn bar in epoch seconds: it holds the fills with `open < t <= close`. Bars are keyed by `close`. */
+export interface BarSpan {
+  open: number;
+  close: number;
+}
+
+export interface FillPlacement<T> {
+  /** Fills by the `close` key of the bar that holds them, in time order. */
+  byBar: Map<number, T[]>;
+  /** Before the first drawn bar. */
+  earlier: T[];
+  /** After the last drawn bar. */
+  later: T[];
+  /** Between two drawn bars where the source has no bar. */
+  gap: T[];
+}
+
+const toSeconds = (iso: string | undefined | null): number | null => {
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
+};
+
+/**
+ * The bars a set of candles draws, oldest first. A candle's own open time bounds it; when that is
+ * missing or not before the close, the previous close (or one step back) stands in.
+ */
+export function barsOfCandles(candles: readonly Pick<CandleRecord, 'open_time_utc' | 'close_time_utc'>[]): BarSpan[] {
+  const closes = candles
+    .map((c) => ({ open: toSeconds(c.open_time_utc), close: toSeconds(c.close_time_utc) }))
+    .filter((c): c is { open: number | null; close: number } => c.close !== null)
+    .sort((a, b) => a.close - b.close);
+  const out: BarSpan[] = [];
+  for (const [i, c] of closes.entries()) {
+    if (out.length > 0 && out[out.length - 1]!.close === c.close) continue;
+    const prev = out[out.length - 1]?.close;
+    const step = i + 1 < closes.length ? closes[i + 1]!.close - c.close : prev !== undefined ? c.close - prev : 60;
+    out.push({ open: c.open !== null && c.open < c.close ? c.open : (prev ?? c.close - step), close: c.close });
+  }
+  return out;
+}
+
+/**
+ * Puts each fill on the bar whose interval `(open, close]` holds its time, so a fill stamped at a
+ * bar's close (the paper engine's accounting time) stays on that bar and a fill in the middle of a
+ * bar lands on the bar that was forming. Fills outside the bars are returned by direction instead
+ * of being handed to the library, which would pile them on the edge bar.
+ */
+export function placeFills<T extends { time_utc: string }>(fills: readonly T[], bars: readonly BarSpan[]): FillPlacement<T> {
+  const out: FillPlacement<T> = { byBar: new Map(), earlier: [], later: [], gap: [] };
+  const sorted = fills
+    .map((fill) => ({ fill, t: toSeconds(fill.time_utc) }))
+    .filter((x): x is { fill: T; t: number } => x.t !== null)
+    .sort((a, b) => a.t - b.t);
+  for (const { fill, t } of sorted) {
+    const first = bars[0];
+    const last = bars[bars.length - 1];
+    if (!first || !last || t <= first.open) {
+      out.earlier.push(fill);
+      continue;
+    }
+    if (t > last.close) {
+      out.later.push(fill);
+      continue;
+    }
+    // First bar whose close is at or after t.
+    let lo = 0;
+    let hi = bars.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (bars[mid]!.close >= t) hi = mid;
+      else lo = mid + 1;
+    }
+    const bar = bars[lo]!;
+    if (t > bar.open) out.byBar.set(bar.close, [...(out.byBar.get(bar.close) ?? []), fill]);
+    else out.gap.push(fill);
+  }
+  return out;
+}
+
+/** Sum of the realized P&L the given fills carry, or null when none carries one. Decimal, not float. */
+export function realizedSum(fills: readonly { realized_pnl_krw?: string | null }[]): Decimal | null {
+  let sum: Decimal | null = null;
+  for (const fill of fills) {
+    const value = parseDecimal(fill.realized_pnl_krw);
+    if (value !== null) sum = sum === null ? value : sum.plus(value);
+  }
+  return sum;
+}
 
 const KST = 'Asia/Seoul';
 
@@ -120,6 +225,77 @@ interface ResearchMultiPaneChartProps {
   theme: 'dark' | 'light';
   /** Price pane only: no equity and drawdown panes (a session has candles and fills, not a run). */
   priceOnly?: boolean;
+  /** Last traded price (decimal string) drawn as a "현재가" line; moves without rebuilding the chart. */
+  lastPrice?: string | null;
+  /** When the last trade behind `lastPrice` happened (epoch ms); its age is shown once it is over a minute. */
+  lastPriceAtMs?: number | null;
+  /**
+   * Where fills outside the drawn bars can be read, for the note under the chart. A function gets
+   * the counts by direction so the caller can name the control that brings them in.
+   */
+  outOfRangeWhere?: string | ((counts: { earlier: number; later: number; gap: number }) => ReactNode);
+  /** False when the caller prints `ChartAttribution` itself, at the bottom edge of its own card. */
+  attribution?: boolean;
+  /** The bar still forming on the feed, drawn hollow after the completed ones. */
+  formingCandle?: CandleRecord | null;
+  /** An open position: a solid entry line and, when there is one, a stop line in the warning tone. */
+  position?: { quantity: string; avgEntryPrice: string; stopPrice?: string | null } | null;
+  /** Why a holding the session records shows has no entry or stop line; shown where their legend would be. */
+  positionNote?: string | null;
+  /** Unit of fill and position quantities ("BTC"), for the tooltip and legend. */
+  quantityUnit?: string;
+  /** Price-only title strip, left side; defaults to the bar count. */
+  paneTitle?: string;
+}
+
+const SIDE_LABEL = { BUY: '매수', SELL: '매도', BLOCKED: '차단' } as const;
+
+/** "이전 체결 2건 · 이후 체결 1건": the fills left off the bars, by direction. */
+export function outsideCounts({ earlier, later, gap }: { earlier: number; later: number; gap: number }): string {
+  return [
+    earlier > 0 ? `이전 체결 ${earlier}건` : '',
+    later > 0 ? `이후 체결 ${later}건` : '',
+    gap > 0 ? `봉이 없는 구간의 체결 ${gap}건` : '',
+  ].filter(Boolean).join(' · ');
+}
+
+function LegendArrow({ up }: { up: boolean }) {
+  return (
+    <svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" style={{ color: up ? 'var(--dir-up)' : 'var(--dir-down)' }}>
+      <path d={up ? 'M5 1 L9 8 L1 8 Z' : 'M5 9 L9 2 L1 2 Z'} fill="currentColor" />
+    </svg>
+  );
+}
+
+/** Short signed amount for an exit label: "+₩1,234" / "−₩56". */
+function shortPnl(value: Decimal, masked: boolean): string {
+  return formatKrw(value.toString(), { decimals: 0, signed: true, masked });
+}
+
+/** Create, move or remove the "현재가" line. 2 is the library's dashed line style. */
+function syncLastPriceLine(
+  series: ISeriesApi<'Candlestick'> | null,
+  lineRef: MutableRefObject<IPriceLine | null>,
+  price: number | null,
+) {
+  if (!series) return;
+  const line = lineRef.current;
+  if (line && price === null) {
+    series.removePriceLine(line);
+    lineRef.current = null;
+  } else if (line && price !== null) {
+    line.applyOptions({ price });
+  } else if (price !== null) {
+    lineRef.current = series.createPriceLine({
+      price,
+      color: token('--foreground', '#ebedf0'),
+      lineWidth: 1,
+      lineStyle: 2,
+      axisLabelVisible: true,
+      // No title on the pane: it would sit on the newest bars. The legend names the line.
+      title: '',
+    });
+  }
 }
 
 function toUtcTimestamp(iso: string | undefined): UTCTimestamp | null {
@@ -127,6 +303,26 @@ function toUtcTimestamp(iso: string | undefined): UTCTimestamp | null {
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return null;
   return Math.floor(ms / 1000) as UTCTimestamp;
+}
+
+interface ParsedCandle {
+  time: UTCTimestamp;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  completed: boolean;
+}
+
+/** Plot values for one candle, keyed by close time; null when any price is unreadable. */
+function parseCandle(c: CandleRecord): ParsedCandle | null {
+  const time = toUtcTimestamp(c.close_time_utc);
+  const open = parseDecimal(c.open)?.toNumber();
+  const high = parseDecimal(c.high)?.toNumber();
+  const low = parseDecimal(c.low)?.toNumber();
+  const close = parseDecimal(c.close)?.toNumber();
+  if (time === null || open === undefined || high === undefined || low === undefined || close === undefined) return null;
+  return { time, open, high, low, close, completed: c.completed !== false };
 }
 
 function dedupByTime<T extends { time: UTCTimestamp }>(arr: T[]): T[] {
@@ -151,12 +347,8 @@ function parseOverlaySeries(
   return dedupByTime(parsed);
 }
 
-function buildSeriesMarkers(
-  markers: ChartFillMarker[],
-  upColor: string,
-  downColor: string,
-  neutralColor: string,
-): SeriesMarker<Time>[] {
+/** Library marker for fills drawn without bars (the mark-price fallback): one per fill, as before. */
+function rawSeriesMarkers(markers: ChartFillMarker[], colors: MarkerColors): SeriesMarker<Time>[] {
   const out: SeriesMarker<Time>[] = [];
   for (const m of markers) {
     const t = toUtcTimestamp(m.time_utc);
@@ -165,12 +357,71 @@ function buildSeriesMarkers(
       time: t,
       position: m.side === 'BUY' ? 'belowBar' : 'aboveBar',
       shape: m.side === 'BUY' ? 'arrowUp' : m.side === 'SELL' ? 'arrowDown' : 'circle',
-      color: m.side === 'BUY' ? upColor : m.side === 'SELL' ? downColor : neutralColor,
-      text: m.text,
+      color: m.side === 'BUY' ? colors.up : m.side === 'SELL' ? colors.down : colors.neutral,
+      text: m.side === 'BLOCKED' ? m.text : SIDE_LABEL[m.side],
     });
   }
   out.sort((a, b) => Number(a.time) - Number(b.time));
   return out;
+}
+
+interface MarkerColors {
+  up: string;
+  down: string;
+  neutral: string;
+}
+
+/**
+ * One marker per side per bar. The arrow carries the side (buy up below the bar, sell down above
+ * it); text is only a count when fills merged. A round trip's net realized P&L (entry to exit, fees
+ * included) rides on its last fill; it is drawn as a separate shapeless label in the direction tone,
+ * because the library paints a marker's text in its colour.
+ */
+export function barMarkers(byBar: ReadonlyMap<number, readonly ChartFillMarker[]>, colors: MarkerColors, masked: boolean): SeriesMarker<Time>[] {
+  const out: SeriesMarker<Time>[] = [];
+  for (const [bar, fills] of [...byBar.entries()].sort((a, b) => a[0] - b[0])) {
+    const time = bar as UTCTimestamp;
+    for (const side of ['BUY', 'SELL', 'BLOCKED'] as const) {
+      const group = fills.filter((f) => f.side === side);
+      if (group.length === 0) continue;
+      const position = side === 'BUY' ? 'belowBar' : 'aboveBar';
+      const count = group.length > 1 ? `${group.length}건` : undefined;
+      out.push({
+        time,
+        position,
+        shape: side === 'BUY' ? 'arrowUp' : side === 'SELL' ? 'arrowDown' : 'circle',
+        color: side === 'BUY' ? colors.up : side === 'SELL' ? colors.down : colors.neutral,
+        // A blocked entry keeps the server's own short text.
+        text: side === 'BLOCKED' ? `${group[0]!.text}${count ? ` ${count}` : ''}` : count,
+      });
+      const pnl = realizedSum(group);
+      if (pnl !== null) {
+        out.push({
+          time,
+          position,
+          shape: 'circle',
+          size: 0,
+          color: pnl.isNeg() ? colors.down : pnl.isZero() ? colors.neutral : colors.up,
+          text: shortPnl(pnl, masked),
+        });
+      }
+    }
+  }
+  return out;
+}
+
+/** Tooltip lines: every fill of the bar with its exact time, side, quantity, price, fee and P&L. */
+function fillLines(fills: readonly ChartFillMarker[], unit: string, masked: boolean): string[] {
+  return fills.map((m) => {
+    const parts = [formatClock(m.time_utc), SIDE_LABEL[m.side]];
+    if (m.side === 'BLOCKED') return [...parts, m.text].join(' · ');
+    if (m.quantity != null) parts.push(`${formatQty(m.quantity, { masked })}${unit ? ` ${unit}` : ''}`);
+    if (m.price != null) parts.push(formatPrice(m.price));
+    if (m.fee_krw !== undefined) parts.push(`수수료 ${m.fee_krw === null ? '기록 없음' : formatKrw(m.fee_krw, { decimals: 2, masked })}`);
+    const pnl = parseDecimal(m.realized_pnl_krw);
+    if (pnl !== null) parts.push(`한 거래(진입~청산) 전체의 실현 손익, 수수료 반영 ${formatKrw(pnl.toString(), { decimals: 0, signed: true, masked })}`);
+    return parts.join(' · ');
+  });
 }
 
 export function ResearchMultiPaneChart({
@@ -183,34 +434,57 @@ export function ResearchMultiPaneChart({
   showMarkers,
   theme,
   priceOnly = false,
+  lastPrice = null,
+  lastPriceAtMs = null,
+  outOfRangeWhere = '이 차트에 표시되지 않습니다',
+  attribution = true,
+  formingCandle = null,
+  position = null,
+  positionNote = null,
+  quantityUnit = '',
+  paneTitle,
 }: ResearchMultiPaneChartProps) {
   const { balanceMasked } = useWorkbench();
   const priceContainerRef = useRef<HTMLDivElement>(null);
   const equityContainerRef = useRef<HTMLDivElement>(null);
   const ddContainerRef = useRef<HTMLDivElement>(null);
   const tipRef = useRef<HTMLDivElement>(null);
+  const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
+  const priceLineRef = useRef<IPriceLine | null>(null);
+  const lastPriceNumber = useMemo(() => (lastPrice ? (parseDecimal(lastPrice)?.toNumber() ?? null) : null), [lastPrice]);
+  const lastPriceRef = useRef(lastPriceNumber);
+  const hollowRef = useRef<(bar: ParsedCandle) => CandlestickData<Time>>((bar) => bar);
+  // The price-only view the user zoomed or panned to, kept across rebuilds (a refresh, a new bar).
+  const viewRef = useRef<{ series: string; anchorTime: number; anchorIndex: number; logical: LogicalRange } | null>(null);
 
-  const dedupedCandles = useMemo(() => {
-    if (candles.length === 0) return [];
-    const parsed: Array<{
-      time: UTCTimestamp;
-      open: number;
-      high: number;
-      low: number;
-      close: number;
-    }> = [];
-    for (const c of candles) {
-      const t = toUtcTimestamp(c.close_time_utc);
-      const o = parseDecimal(c.open)?.toNumber();
-      const h = parseDecimal(c.high)?.toNumber();
-      const l = parseDecimal(c.low)?.toNumber();
-      const cl = parseDecimal(c.close)?.toNumber();
-      if (t !== null && o !== undefined && h !== undefined && l !== undefined && cl !== undefined) {
-        parsed.push({ time: t, open: o, high: h, low: l, close: cl });
-      }
-    }
-    return dedupByTime(parsed);
-  }, [candles]);
+  const dedupedCandles = useMemo(
+    () => dedupByTime(candles.map(parseCandle).filter((c): c is ParsedCandle => c !== null)),
+    [candles],
+  );
+  // The forming bar is drawn only when it is newer than every completed one. The chart is rebuilt
+  // when a new bar starts forming; its moving prices are applied in place (see the effect below).
+  const formingBar = useMemo(() => {
+    const parsed = formingCandle ? parseCandle(formingCandle) : null;
+    const last = dedupedCandles[dedupedCandles.length - 1];
+    return parsed && (!last || Number(parsed.time) > Number(last.time)) ? { ...parsed, completed: false } : null;
+  }, [formingCandle, dedupedCandles]);
+  const formingKey = formingBar ? Number(formingBar.time) : null;
+  const formingRef = useRef(formingBar);
+  formingRef.current = formingBar;
+  const formingOpenUtc = formingCandle?.open_time_utc ?? null;
+  const bars = useMemo(
+    () =>
+      barsOfCandles([
+        ...candles,
+        ...(formingKey !== null && formingOpenUtc ? [{ open_time_utc: formingOpenUtc, close_time_utc: new Date(formingKey * 1000).toISOString() }] : []),
+      ]),
+    [candles, formingKey, formingOpenUtc],
+  );
+  const hasIncomplete = formingBar !== null || dedupedCandles.some((c) => !c.completed);
+  const entryPrice = position ? (parseDecimal(position.avgEntryPrice)?.toNumber() ?? null) : null;
+  // Primitives, so a position prop rebuilt on every render does not rebuild the chart.
+  const positionQty = position?.quantity ?? null;
+  const stopPrice = position?.stopPrice ? (parseDecimal(position.stopPrice)?.toNumber() ?? null) : null;
 
   const { uniqueEq, uniqueDd, uniqueMarks } = useMemo(() => {
     const parsedEq: Array<{ time: UTCTimestamp; value: number }> = [];
@@ -238,6 +512,14 @@ export function ResearchMultiPaneChart({
       uniqueMarks: dedupByTime(parsedMarkPrice),
     };
   }, [equityPoints]);
+
+  // Fills outside the drawn bars would pile onto the edge bar; they are counted instead.
+  const placement = useMemo(() => placeFills(markers, bars), [bars, markers]);
+  const outside = showMarkers && dedupedCandles.length > 0
+    ? { earlier: placement.earlier.length, later: placement.later.length, gap: placement.gap.length }
+    : { earlier: 0, later: 0, gap: 0 };
+  const hiddenMarkerCount = outside.earlier + outside.later + outside.gap;
+  const hasPnlLabel = showMarkers && [...placement.byBar.values()].some((fills) => realizedSum(fills) !== null);
 
   const memoEma20 = useMemo(() => parseOverlaySeries(ema20), [ema20]);
   const memoEma60 = useMemo(() => parseOverlaySeries(ema60), [ema60]);
@@ -273,7 +555,13 @@ export function ResearchMultiPaneChart({
       fontFamily: 'Archivo, -apple-system, "Apple SD Gothic Neo", sans-serif',
     };
     // The same price-scale width on every pane keeps the shared time axis aligned.
-    const commonPriceScale = { borderColor: border, minimumWidth: 96 };
+    // Margins keep the extreme candles off the pane edges; a label that would be cut is left out.
+    const commonPriceScale = {
+      borderColor: border,
+      minimumWidth: 96,
+      scaleMargins: { top: 0.12, bottom: 0.12 },
+      entireTextOnly: true,
+    };
     const commonGrid = { vertLines: { visible: false }, horzLines: { color: grid } };
     const priceLocalization = { priceFormatter: formatKrwTick, timeFormatter: formatKstCrosshair };
     // Equity is a balance: under privacy the axis shows a mask. The curve keeps its shape.
@@ -297,8 +585,22 @@ export function ResearchMultiPaneChart({
     const allTimes: number[] = [];
     const parsedEma20 = showEma ? memoEma20 : [];
     const parsedEma60 = showEma ? memoEma60 : [];
+    const hasCandles = dedupedCandles.length > 0;
+    const markerColors = { up: upColor, down: downColor, neutral: markerNeutral };
     const preparedMarkers =
-      showMarkers && markers.length > 0 ? buildSeriesMarkers(markers, upColor, downColor, markerNeutral) : [];
+      showMarkers && markers.length > 0
+        ? hasCandles
+          ? barMarkers(placement.byBar, markerColors, balanceMasked)
+          : rawSeriesMarkers(markers, markerColors)
+        : [];
+    // A bar that has not closed is drawn hollow: outline in its direction colour, body the background.
+    const styleBar = (bar: ParsedCandle): CandlestickData<Time> => {
+      const { completed, ...data } = bar;
+      if (completed) return data;
+      const tone = bar.close >= bar.open ? upColor : downColor;
+      return { ...data, color: bg, borderColor: tone, wickColor: tone };
+    };
+    hollowRef.current = styleBar;
 
     const attachEmaOverlays = (chart: IChartApi) => {
       if (!showEma) return;
@@ -336,6 +638,8 @@ export function ResearchMultiPaneChart({
         timeScale: commonTimeScale,
       });
 
+      // Entry and stop lines stay on screen even when they sit outside the candles' own range.
+      const levels = [entryPrice, stopPrice].filter((p): p is number => p !== null);
       const candleSeries = priceChart.addSeries(CandlestickSeries, {
         lastValueVisible: false,
         priceLineVisible: false,
@@ -345,45 +649,77 @@ export function ResearchMultiPaneChart({
         borderDownColor: downColor,
         wickUpColor: upColor,
         wickDownColor: downColor,
+        ...(levels.length > 0
+          ? {
+              autoscaleInfoProvider: (original: () => AutoscaleInfo | null) => {
+                const base = original();
+                if (!base?.priceRange) return base;
+                return {
+                  ...base,
+                  priceRange: {
+                    minValue: Math.min(base.priceRange.minValue, ...levels),
+                    maxValue: Math.max(base.priceRange.maxValue, ...levels),
+                  },
+                };
+              },
+            }
+          : {}),
       });
 
-      candleSeries.setData(dedupedCandles);
-      for (const point of dedupedCandles) allTimes.push(Number(point.time));
+      const forming = formingRef.current;
+      const drawn = forming ? [...dedupedCandles, forming] : dedupedCandles;
+      candleSeries.setData(drawn.map(styleBar));
+      candleSeriesRef.current = candleSeries;
+      priceLineRef.current = null;
+      syncLastPriceLine(candleSeries, priceLineRef, lastPriceRef.current);
+      if (entryPrice !== null && positionQty !== null) {
+        candleSeries.createPriceLine({
+          price: entryPrice,
+          color: primary,
+          lineWidth: 1,
+          lineStyle: 0,
+          axisLabelVisible: true,
+          title: '',
+        });
+      }
+      if (stopPrice !== null) {
+        candleSeries.createPriceLine({
+          price: stopPrice,
+          color: markerNeutral,
+          lineWidth: 1,
+          lineStyle: 0,
+          axisLabelVisible: true,
+          title: '',
+        });
+      }
+      for (const point of drawn) allTimes.push(Number(point.time));
       attachEmaOverlays(priceChart);
 
       if (preparedMarkers.length > 0) {
         createSeriesMarkers(candleSeries, preparedMarkers);
       }
 
-      // Hover tooltip for fills that carry a price or quantity. A marker sits on the last bar at or
-      // before its time, so it is looked up by that bar.
+      // Hover tooltip: every fill of the bar under the crosshair, looked up by the bar it was placed on.
       const tip = tipRef.current;
-      const priced = showMarkers ? markers.filter((m) => m.price != null || m.quantity != null) : [];
-      if (tip && priced.length > 0) {
-        const barTimes = dedupedCandles.map((c) => Number(c.time));
-        const byBar = new Map<number, ChartFillMarker[]>();
-        for (const m of priced) {
-          const t = toUtcTimestamp(m.time_utc);
-          const bar = t === null ? undefined : barTimes.filter((b) => b <= Number(t)).pop();
-          if (bar !== undefined) byBar.set(bar, [...(byBar.get(bar) ?? []), m]);
-        }
-        const sideLabel = { BUY: '매수', SELL: '매도', BLOCKED: '차단' } as const;
+      if (tip && showMarkers && placement.byBar.size > 0) {
         priceChart.subscribeCrosshairMove((param) => {
-          const hits = param.time !== undefined && param.point ? byBar.get(Number(param.time)) : undefined;
+          const hits = param.time !== undefined && param.point ? placement.byBar.get(Number(param.time)) : undefined;
           if (!hits || !param.point) {
             tip.style.display = 'none';
             return;
           }
           tip.replaceChildren(
-            ...hits.map((m) => {
+            ...fillLines(hits, quantityUnit, balanceMasked).map((text) => {
               const line = document.createElement('div');
-              line.textContent = `${sideLabel[m.side]} · ${formatPrice(m.price)} · 수량 ${formatQty(m.quantity, { masked: balanceMasked })}`;
+              line.textContent = text;
               return line;
             }),
           );
           tip.style.display = 'block';
-          tip.style.left = `${Math.max(0, Math.min(param.point.x + 12, (priceEl.clientWidth || 640) - 240))}px`;
-          tip.style.top = `${param.point.y + 12}px`;
+          const width = priceEl.clientWidth || 640;
+          const height = priceEl.clientHeight || 220;
+          tip.style.left = `${Math.max(0, Math.min(param.point.x + 12, width - tip.offsetWidth - 4))}px`;
+          tip.style.top = `${Math.max(0, Math.min(param.point.y + 12, height - tip.offsetHeight - 4))}px`;
         });
       }
 
@@ -500,7 +836,27 @@ export function ResearchMultiPaneChart({
           : formatKstTick(time, tickMarkType);
       for (const chart of ranged) {
         chart.applyOptions({ timeScale: { tickMarkFormatter: edgeSafeTick } });
-        chart.timeScale().setVisibleRange?.({ from: (first - pad) as UTCTimestamp, to: (last + pad) as UTCTimestamp });
+        chart.timeScale().setVisibleRange?.({ from: (first - pad) as UTCTimestamp, to: windowTo as UTCTimestamp });
+      }
+      // A time range stops at the newest bar; empty bars to its right leave room for an exit label
+      // on that bar, which is wider than the bar. Only the price-only chart has no pane to align.
+      if (priceOnly && priceChart) {
+        priceChart.applyOptions({ timeScale: { rightOffset: Math.max(4, Math.round(dedupedCandles.length * 0.04)) } });
+        priceChart.timeScale().fitContent();
+      }
+    }
+
+    // A rebuild keeps the user's view: the saved range is re-anchored on a bar it showed, so it holds
+    // when the newest-bars window slides as well as when only the last bar changed.
+    const viewSeries = `${candles[0]?.market ?? ''}|${candles[0]?.interval ?? ''}`;
+    const defaultView = priceOnly ? (priceChart?.timeScale().getVisibleLogicalRange?.() ?? null) : null;
+    const saved = viewRef.current;
+    viewRef.current = null;
+    if (priceChart && defaultView && saved && saved.series === viewSeries) {
+      const index = dedupedCandles.findIndex((c) => Number(c.time) === saved.anchorTime);
+      const shift = index - saved.anchorIndex;
+      if (index >= 0) {
+        priceChart.timeScale().setVisibleLogicalRange({ from: saved.logical.from + shift, to: saved.logical.to + shift });
       }
     }
 
@@ -545,7 +901,15 @@ export function ResearchMultiPaneChart({
     if (ddEl) resizeObserver.observe(ddEl);
 
     return () => {
+      const view = priceChart?.timeScale().getVisibleLogicalRange?.() ?? null;
+      const moved = view && defaultView && (Math.abs(view.from - defaultView.from) > 0.5 || Math.abs(view.to - defaultView.to) > 0.5);
+      if (moved && dedupedCandles.length > 0) {
+        const anchorIndex = Math.min(dedupedCandles.length - 1, Math.max(0, Math.round(view.from)));
+        viewRef.current = { series: viewSeries, anchorTime: Number(dedupedCandles[anchorIndex]!.time), anchorIndex, logical: view };
+      }
       resizeObserver.disconnect();
+      candleSeriesRef.current = null;
+      priceLineRef.current = null;
       for (const c of charts) {
         c.remove();
       }
@@ -553,7 +917,13 @@ export function ResearchMultiPaneChart({
   }, [
     balanceMasked,
     dedupedCandles,
+    entryPrice,
+    formingKey,
     markers,
+    placement,
+    positionQty,
+    quantityUnit,
+    stopPrice,
     memoEma20,
     memoEma60,
     priceOnly,
@@ -564,6 +934,16 @@ export function ResearchMultiPaneChart({
     uniqueEq,
     uniqueMarks,
   ]);
+
+  useEffect(() => {
+    lastPriceRef.current = lastPriceNumber;
+    syncLastPriceLine(candleSeriesRef.current, priceLineRef, lastPriceNumber);
+  }, [lastPriceNumber]);
+
+  // The forming bar's prices move every read; they are applied in place so zoom and hover survive.
+  useEffect(() => {
+    if (formingBar && candleSeriesRef.current) candleSeriesRef.current.update(hollowRef.current(formingBar));
+  }, [formingBar]);
 
   const hasPricePane = candles.length > 0 || equityPoints.some((pt) => Boolean(pt.mark_price));
   // The last value is read from the decimal strings, not from the plotted floats.
@@ -578,14 +958,55 @@ export function ResearchMultiPaneChart({
     >
       {/* Legend: what each colour on the price pane means, drawn once. */}
       <ul aria-label="차트 범례" className="shrink-0 flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-caption text-[var(--muted-foreground)]">
+        {dedupedCandles.length > 0 ? (
         <li className="inline-flex items-center gap-1.5">
-          <span aria-hidden="true" className="inline-block w-3 h-3 rounded-sm" style={{ background: 'var(--dir-up)' }} />
-          상승 · 매수 ↑
+          <span aria-hidden="true" className="inline-flex gap-px">
+            <span className="inline-block w-1.5 h-3 rounded-[1px]" style={{ background: 'var(--dir-up)' }} />
+            <span className="inline-block w-1.5 h-3 rounded-[1px]" style={{ background: 'var(--dir-down)' }} />
+          </span>
+          상승 · 하락 봉
         </li>
-        <li className="inline-flex items-center gap-1.5">
-          <span aria-hidden="true" className="inline-block w-3 h-3 rounded-sm" style={{ background: 'var(--dir-down)' }} />
-          하락 · 매도 ↓
-        </li>
+        ) : null}
+        {showMarkers ? (
+          <>
+            <li className="inline-flex items-center gap-1.5">
+              <LegendArrow up />
+              매수 (봉 아래)
+            </li>
+            <li className="inline-flex items-center gap-1.5">
+              <LegendArrow up={false} />
+              매도 (봉 위)
+            </li>
+          </>
+        ) : null}
+        {hasPnlLabel ? <li>+/− 금액 = 한 거래(진입~청산) 전체의 실현 손익, 수수료 반영</li> : null}
+        {hasIncomplete && dedupedCandles.length > 0 ? (
+          <li className="inline-flex items-center gap-1.5">
+            <span aria-hidden="true" className="inline-block w-2 h-3 rounded-[1px] border border-[var(--muted-foreground)]" />
+            진행 중인 봉 (속이 빈 봉)
+          </li>
+        ) : null}
+        {positionNote ? (
+          <li className="inline-flex items-center gap-1.5 text-[var(--unknown)]" data-testid="chart-position-note">
+            <span aria-hidden="true" className="font-semibold">?</span>
+            {positionNote}
+          </li>
+        ) : null}
+        {position && entryPrice !== null ? (
+          <li className="inline-flex items-center gap-1.5">
+            <span aria-hidden="true" className="inline-block w-4 border-t border-[var(--primary)]" />
+            <span className="num">
+              진입 평균가 {formatPrice(position.avgEntryPrice)} · {formatQty(position.quantity, { masked: balanceMasked })}
+              {quantityUnit ? ` ${quantityUnit}` : ''}
+            </span>
+          </li>
+        ) : null}
+        {position?.stopPrice && stopPrice !== null ? (
+          <li className="inline-flex items-center gap-1.5">
+            <span aria-hidden="true" className="inline-block w-4 border-t border-[var(--warn)]" />
+            <span className="num">손절 기준 {formatPrice(position.stopPrice)}</span>
+          </li>
+        ) : null}
         {showEma ? (
           <>
             <li className="inline-flex items-center gap-1.5">
@@ -598,20 +1019,39 @@ export function ResearchMultiPaneChart({
             </li>
           </>
         ) : null}
-        <li className="ml-auto">시간축 KST · 가격 단위 원</li>
+        {lastPriceNumber !== null ? (
+          <li className="inline-flex items-center gap-1.5">
+            <span aria-hidden="true" className="inline-block w-4 border-t border-dashed border-[var(--foreground)]" />
+            현재가 {formatPrice(lastPrice)}
+            {lastPriceAtMs !== null ? <TradeAge atMs={lastPriceAtMs} /> : null}
+          </li>
+        ) : null}
+        {priceOnly ? null : <li className="ml-auto">시간축 KST · 가격 단위 원</li>}
       </ul>
       {hasPricePane ? (
         <div className="flex-[5] min-h-0 flex flex-col rounded border border-[var(--border)] overflow-hidden bg-[var(--background)]">
           <div className="shrink-0 px-2.5 py-1 border-b border-[var(--border)] bg-[var(--content)] text-caption text-[var(--meta)] flex justify-between gap-3">
-            <span className="truncate">
-              {candles.length > 0
-                ? '가격 (원) · 캔들 · 지표 오버레이 · 확정 체결/차단 마커'
-                : '마크 가격 (원) · EMA 오버레이 · 확정 체결/차단 마커'}
-            </span>
-            <span className="num shrink-0">
-              {lastClose !== undefined ? `마지막 종가 ${formatPrice(lastClose)} · ` : ''}
-              {candles.length > 0 ? `${candles.length} bars` : `${equityPoints.length} marks`}
-            </span>
+            {priceOnly ? (
+              <>
+              <span className="num truncate">
+                {paneTitle ?? `봉 ${candles.length}개`}
+                {lastClose !== undefined ? ` · 마지막 완료 봉 종가 ${formatPrice(lastClose)}` : ''}
+              </span>
+              <span className="shrink-0">시간축 KST · 가격 원</span>
+              </>
+            ) : (
+              <>
+                <span className="truncate">
+                  {candles.length > 0
+                    ? '가격 (원) · 캔들 · 지표 오버레이 · 확정 체결/차단 마커'
+                    : '마크 가격 (원) · EMA 오버레이 · 확정 체결/차단 마커'}
+                </span>
+                <span className="num shrink-0">
+                  {lastClose !== undefined ? `마지막 종가 ${formatPrice(lastClose)} · ` : ''}
+                  {candles.length > 0 ? `${candles.length} bars` : `${equityPoints.length} marks`}
+                </span>
+              </>
+            )}
           </div>
           <div className="relative flex-1 min-h-[120px] flex">
             <div ref={priceContainerRef} className="w-full flex-1 min-h-[120px]" />
@@ -646,7 +1086,20 @@ export function ResearchMultiPaneChart({
       </div>
       </>)}
 
-      <ChartAttribution />
+      {hiddenMarkerCount > 0 ? (
+        <p data-testid="chart-markers-outside" className="shrink-0 px-1 text-caption text-[var(--muted-foreground)]">
+          {typeof outOfRangeWhere === 'function'
+            ? outOfRangeWhere(outside)
+            : `차트 범위 밖 체결 ${hiddenMarkerCount}건 (${outsideCounts(outside)})은 ${outOfRangeWhere}`}
+        </p>
+      ) : null}
+      {attribution ? <ChartAttribution /> : null}
     </div>
   );
+}
+
+/** "· 마지막 체결 N분 전", only once the last trade is over a minute old. */
+function TradeAge({ atMs }: { atMs: number }) {
+  const now = useNow(5_000);
+  return now - atMs > 60_000 ? <span className="text-[var(--muted-foreground)]">· 마지막 체결 {formatAge(Math.floor((now - atMs) / 1000))}</span> : null;
 }

@@ -239,7 +239,7 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
     expect(drawer.querySelectorAll('[title*="건/분"]')).toHaveLength(4);
     expect(screen.getByText('14,820')).toBeInTheDocument();
     expect(screen.getByText('Remote EOF')).toBeInTheDocument();
-    expect(screen.getByText('KRW-BTC · h1')).toBeInTheDocument();
+    expect(screen.getByText('KRW-BTC · 1시간봉')).toBeInTheDocument();
 
     // Cmd+K opens command palette
     fireEvent.keyDown(window, { key: 'k', metaKey: true });
@@ -1448,10 +1448,10 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
     // 1. 전략 · 백테스트 (홈이 기본 화면이라 명시적으로 연다)
     await waitFor(() => expect(screen.getAllByText('BTC 모멘텀 돌파').length).toBeGreaterThan(0));
 
-    // 2. Tab 2: 모의투자 — pure observer backed by 1-trip /desktop/ui/paper-overview
-    const nav = screen.getByRole('navigation', { name: '워크스페이스 탐색' });
-    fireEvent.click(within(nav).getByRole('button', { name: /연구/ }));
-    fireEvent.click(await screen.findByRole('tab', { name: '모의투자' }));
+    // 2. 모의투자 is its own section, not a tab of 연구: pure observer backed by 1-trip /desktop/ui/paper-overview
+    const nav = screen.getByRole('navigation', { name: '화면 탐색' });
+    expect(screen.queryByRole('tab', { name: '모의투자' })).not.toBeInTheDocument();
+    fireEvent.click(within(nav).getByRole('button', { name: /모의투자/ }));
     expect(screen.getByText(/VIRTUAL \/ SIMULATED · 실주문 없음/)).toBeInTheDocument();
     await waitFor(() => expect(screen.getByText(/실시간 Upbit WebSocket 수신 중/)).toBeInTheDocument());
     expect(screen.getByText(/단절 복구 완료:/)).toBeInTheDocument();
@@ -1594,13 +1594,12 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
         workbenchProps={{
           initialClient: client,
           initialTransportMode: 'TAURI_CONNECTED',
-          initialWorkspace: 'research',
+          initialWorkspace: 'paper',
           disableAutoBootstrap: true,
         }}
       />,
     );
 
-    fireEvent.click(await screen.findByRole('tab', { name: '모의투자' }));
     await waitFor(() =>
       expect(screen.getByText(/연결 단절 감지 → 끊긴 시간 구간 REST 캔들 보충 중/)).toBeInTheDocument(),
     );
@@ -1840,8 +1839,7 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
       // Evidence and assumptions: what the projection carries is shown, the rest is missing.
       const assumptions = screen.getByLabelText('백테스트 가정');
       expect(assumptions).toHaveTextContent('초기 자본');
-      expect(assumptions).toHaveTextContent('수수료율 —');
-      expect(assumptions).toHaveTextContent('데이터 기간 —');
+      expect(assumptions).toHaveTextContent('이 실행에 기록되지 않았습니다');
       expect(screen.getAllByTestId('evidence-line')[0]).toHaveTextContent('model-btc-trend');
       expect(screen.getAllByTestId('evidence-line')[0]).toHaveTextContent('pol-trend@rev-1');
       expect(bundleCalls).toHaveLength(1);
@@ -1933,7 +1931,7 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
     );
 
     await waitFor(() => expect(tradingControlCalls).toBe(1));
-    const nav = screen.getByRole('navigation', { name: '워크스페이스 탐색' });
+    const nav = screen.getByRole('navigation', { name: '화면 탐색' });
     fireEvent.click(within(nav).getByRole('button', { name: /설정/ }));
 
     const standaloneStrip = await screen.findByTestId('system-connectivity-strip');
