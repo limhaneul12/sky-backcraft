@@ -36,6 +36,7 @@ fn parse_research_command(args: &[String]) -> Result<(ResearchCommand, bool), La
             let action: ResearchSuiteAction = read_config(&path)?;
             match &action {
                 ResearchSuiteAction::Create { request } => {
+                    request.template.validate_admission()?;
                     let _geometry = backcraft_research::research::expand_geometry(request)?;
                 }
                 ResearchSuiteAction::Plan { request } => {

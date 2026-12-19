@@ -111,6 +111,8 @@ pub enum PaperSessionMode {
     Simulated,
 }
 
+/// Feed freshness of a market. `OFFLINE` also covers a session that has not
+/// finalized its first candle yet (`last_finalized_candle_at` is empty).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum PaperFreshness {
@@ -330,7 +332,9 @@ pub struct PaperMarketSnapshot {
     pub realized_pnl: super::SignedAmount,
     pub unrealized_pnl: Option<super::SignedAmount>,
     pub total_fees: QuoteAmount,
+    /// Current drawdown from the equity peak at the latest mark, not the maximum drawdown.
     pub drawdown_amount: Option<QuoteAmount>,
+    /// Current drawdown fraction from the equity peak at the latest mark, not the maximum drawdown.
     pub drawdown_fraction: Option<Weight>,
     pub signal_count: u64,
     pub fill_count: u64,

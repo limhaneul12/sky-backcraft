@@ -121,7 +121,7 @@ const CLI_ONLY_TOOL_NAMES: &[&str] = &[
     "resource_hard_delete",
     "storage_maintenance",
 ];
-const TRADING_ACCESS_DENIED_MESSAGE: &str = "private Upbit account, order and control tools require the native desktop capability or an explicitly scoped OAuth trading grant";
+use crate::contracts::TRADING_ACCESS_DENIED_MESSAGE;
 const DESKTOP_TOOL_NAMES: &[&str] = &[
     "artifact_query",
     "automation_adoption_write",

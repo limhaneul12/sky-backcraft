@@ -443,7 +443,10 @@ fn advance_execution_segment(
                     &mut continuation.evaluator,
                     decision_bar.candle.close_time_utc,
                 )?;
-                let marked = continuation.state.account.mark(decision_bar.candle.close)?;
+                let marked = continuation
+                    .state
+                    .account
+                    .value_at(decision_bar.candle.close)?;
                 let position = continuation.state.position_view(
                     marked,
                     decision_bar,
@@ -1857,7 +1860,7 @@ impl EngineState {
     ) -> Result<(), LabError> {
         if plan.spec.latency_ms != 0 {
             return Err(LabError::InvalidConfig(
-                "terminal close liquidation requires zero configured latency".into(),
+                backcraft_contracts::TERMINAL_LIQUIDATION_LATENCY_MESSAGE.into(),
             ));
         }
         let zero = Weight::new(Decimal::ZERO)?;

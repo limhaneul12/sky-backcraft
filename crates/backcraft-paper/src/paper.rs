@@ -1106,7 +1106,7 @@ impl PaperMarketCheckpoint {
                 // Never consume it without updating the policy's observation state.
                 break;
             }
-            let marked = self.engine_state.account.mark(bar.candle.close)?;
+            let marked = self.engine_state.account.value_at(bar.candle.close)?;
             let position = self.engine_state.position_view(
                 marked,
                 bar,
@@ -1184,7 +1184,7 @@ impl PaperMarketCheckpoint {
             }));
         }
         {
-            let marked = self.engine_state.account.mark(previous.candle.close)?;
+            let marked = self.engine_state.account.value_at(previous.candle.close)?;
             let position = self.engine_state.position_view(
                 marked,
                 &previous,
@@ -1410,7 +1410,7 @@ impl PaperMarketCheckpoint {
                 let source_ready =
                     self.feed_sources_until_prepared(source_frame, prev.candle.close_time_utc)?;
                 if source_ready {
-                    let marked = self.engine_state.account.mark(prev.candle.close)?;
+                    let marked = self.engine_state.account.value_at(prev.candle.close)?;
                     let position = self.engine_state.position_view(
                         marked,
                         &prev,
@@ -1634,6 +1634,7 @@ impl PaperMarketCheckpoint {
         let account = self.engine_state.account.state()?;
         let (mark_price, equity, unrealized_pnl, drawdown_amount, drawdown_fraction, last_mark_at) =
             if let Some(mark) = &self.latest_mark {
+                // Current drawdown from the peak at this mark, not the maximum drawdown.
                 let dd_amount = QuoteAmount::new(checked::sub(
                     mark.peak_equity.get(),
                     mark.equity.get(),

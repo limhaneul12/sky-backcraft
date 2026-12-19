@@ -511,7 +511,7 @@ pub fn plan_suite_shape(
             estimates_saturated: false,
         })
     };
-    if let Err(error) = request.template.validate() {
+    if let Err(error) = request.template.validate_admission() {
         return invalid(failure_message(&error));
     }
     if request.template.costs.dynamic.is_some() {

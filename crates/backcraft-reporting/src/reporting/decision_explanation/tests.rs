@@ -126,6 +126,31 @@ fn explicit_no_action_is_distinct_from_a_missing_order_fact() {
 }
 
 #[test]
+fn fallback_hold_of_a_long_digit_weight_survives_the_engine_f64_round_trip() {
+    use rust_decimal::prelude::ToPrimitive;
+    use std::str::FromStr;
+    let held = Decimal::from_str("0.4237591630194857261038475912").expect("held weight");
+    // The engine's fallback HOLD target is the held weight sent through f64.
+    let target =
+        Decimal::from_str(&held.to_f64().expect("f64 weight").to_string()).expect("target weight");
+    assert_ne!(target, held);
+    let mut signal = signal(
+        SignalOutcome::NoAction,
+        vec![ReasonCode::NoAction],
+        Some(Weight::new(held).expect("actual weight")),
+        None,
+    );
+    signal.raw_target_weight = Weight::new(target).expect("raw target");
+    signal.constrained_target_weight = Weight::new(target).expect("constrained target");
+
+    let explanation =
+        paper_recorded_decision(Some(&signal), None, &[], &[]).expect("saved hold projection");
+
+    assert_eq!(explanation.strategy_action, RecordedDecisionAction::Hold);
+    assert_eq!(explanation.constrained_action, RecordedDecisionAction::Hold);
+}
+
+#[test]
 fn artificial_terminal_exit_does_not_present_copied_policy_trace_as_a_new_decision() {
     let mut signal = signal(
         SignalOutcome::Executed,

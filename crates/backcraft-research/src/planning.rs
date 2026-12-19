@@ -238,7 +238,7 @@ fn model_count(spec: &ExperimentSpec) -> Result<usize, LabError> {
 pub fn preflight_experiment_spec(
     spec: &ExperimentSpec,
 ) -> Result<BacktestPreflightResponse, LabError> {
-    spec.validate()?;
+    spec.validate_admission()?;
     let per_model = model_event_count(spec)?;
     let model_count = model_count(spec)?;
     let run_events = per_model

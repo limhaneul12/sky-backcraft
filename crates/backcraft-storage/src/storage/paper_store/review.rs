@@ -140,15 +140,22 @@ pub(super) fn load_event_page(
             break;
         }
         let size: i64 = row.get(1).map_err(sql_error)?;
-        bytes = bytes.saturating_add(
+        let next_bytes = bytes.saturating_add(
             usize::try_from(size)
                 .map_err(|_| LabError::DataCorrupt("negative paper event size".into()))?,
         );
-        if bytes > max_bytes {
-            return Err(LabError::ResourceLimit(
-                "paper event page exceeds byte budget; request a smaller limit".into(),
-            ));
+        if next_bytes > max_bytes {
+            // Only an event that alone exceeds the budget fails; otherwise the
+            // page ends here and the cursor resumes at this event.
+            if items.is_empty() {
+                return Err(LabError::ResourceLimit(
+                    "paper event page exceeds byte budget; request a smaller limit".into(),
+                ));
+            }
+            has_more = true;
+            break;
         }
+        bytes = next_bytes;
         let sequence: i64 = row.get(0).map_err(sql_error)?;
         let json: String = row.get(2).map_err(sql_error)?;
         let event: PaperSessionEvent = serde_json::from_str(&json).map_err(json_error)?;
@@ -190,7 +197,7 @@ mod tests {
              PRIMARY KEY(session_id, sequence));",
         )?;
         let session_id = PaperSessionId::new("review-byte-fixture")?;
-        let event = PaperSessionEvent {
+        let mut event = PaperSessionEvent {
             preparation: None,
             sequence: 1,
             kind: backcraft_contracts::PaperEventKind::CandleProcessed,
@@ -212,12 +219,29 @@ mod tests {
             "INSERT INTO paper_session_events VALUES(?1,1,?2)",
             params![session_id.as_str(), json],
         )?;
+        // A single event larger than the whole budget still fails.
         assert!(matches!(
             load_event_page(&connection, &session_id, None, 1, 1, 1),
             Err(LabError::ResourceLimit(_))
         ));
+        event.sequence = 2;
+        let second = serde_json::to_string(&event)?;
         connection.execute(
             "INSERT INTO paper_session_events VALUES(?1,2,?2)",
+            params![session_id.as_str(), second],
+        )?;
+        // A budget that fits one event cuts the page there and returns a cursor.
+        let budget = json.len() + second.len() - 1;
+        let cut = load_event_page(&connection, &session_id, None, 2, 2, budget)?;
+        assert_eq!((cut.returned_count, cut.total_count), (1, 2));
+        assert_eq!(cut.items[0].sequence, 1);
+        assert_eq!(cut.next_cursor.expect("byte cut cursor").sequence, 1);
+        let rest = load_event_page(&connection, &session_id, Some(1), 2, 2, budget)?;
+        assert_eq!((rest.returned_count, rest.total_count), (1, 2));
+        assert_eq!(rest.items[0].sequence, 2);
+        assert!(rest.next_cursor.is_none());
+        connection.execute(
+            "UPDATE paper_session_events SET event_json=?2 WHERE session_id=?1 AND sequence=2",
             params![session_id.as_str(), "not a decodable event".repeat(100)],
         )?;
         let first = load_event_page(&connection, &session_id, None, 2, 1, 1024)?;

@@ -197,6 +197,7 @@ impl JobService {
         &self,
         request: ResearchSuiteRequest,
     ) -> Result<Value, LabError> {
+        request.template.validate_admission()?;
         let _geometry = backcraft_research::research::expand_geometry(&request)?;
         let _verified_inputs =
             crate::plan_preparation::load_inputs(&self.inner.database, &request.template).await?;

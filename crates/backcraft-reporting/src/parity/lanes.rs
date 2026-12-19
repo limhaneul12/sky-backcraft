@@ -178,7 +178,7 @@ pub(super) fn run_paper_lane(
             false,
         )?;
 
-        let marked = engine_state.account.mark(decision_bar.candle.close)?;
+        let marked = engine_state.account.value_at(decision_bar.candle.close)?;
         let position =
             engine_state.position_view(marked, decision_bar, pending.as_ref(), &plan, now)?;
         let evaluation = evaluator

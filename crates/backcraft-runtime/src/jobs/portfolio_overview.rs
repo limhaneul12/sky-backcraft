@@ -37,7 +37,7 @@ const REVIEW_SNAPSHOT_TOO_LARGE: &str = "REVIEW_SNAPSHOT_TOO_LARGE";
 const REVIEW_RESOURCE_LIMIT: &str = "REVIEW_RESOURCE_LIMIT";
 const REVIEW_FAILED: &str = "REVIEW_FAILED";
 /// The message `bounded_saved_review` refuses with when every review permit is held.
-const REVIEW_BUDGET_FULL_MESSAGE: &str = "saved review compute capacity is full";
+const REVIEW_BUDGET_FULL_MESSAGE: &str = crate::contracts::SAVED_REVIEW_CAPACITY_FULL_MESSAGE;
 const PAPER_MARK_UNAVAILABLE: &str = "PAPER_MARK_UNAVAILABLE";
 const PAPER_FEES_NOT_SPLIT: &str = "PAPER_FEES_NOT_ALLOCATED_TO_OPEN_POSITION";
 

@@ -6,7 +6,9 @@ use super::{
     CLI_ONLY_TOOL_NAMES, CLI_TOOL_NAMES, DESKTOP_TOOL_NAMES, LabMcpService,
     TRADING_ACCESS_DENIED_MESSAGE,
 };
-use crate::contracts::{LabError, McpDiagnosticError, McpDiagnosticErrorCode};
+use crate::contracts::{
+    LabError, McpDiagnosticError, McpDiagnosticErrorCode, PRIVATE_EXCHANGE_DESKTOP_ONLY_MESSAGE,
+};
 use crate::oauth::OAuthPermissions;
 use rmcp::{
     ErrorData as McpError, RoleServer,
@@ -231,7 +233,7 @@ impl LabMcpService {
             Ok(())
         } else {
             Err(LabError::Conflict(
-                "private Upbit account, order and control tools require the native desktop capability".into(),
+                PRIVATE_EXCHANGE_DESKTOP_ONLY_MESSAGE.into(),
             ))
         }
     }
