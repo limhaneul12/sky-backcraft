@@ -37,7 +37,7 @@ pub(super) fn ledger_page_result(
     if encoded_len(&full)? <= max_result_bytes {
         return Ok(full);
     }
-    let record_count = value["page"]["records"].as_array().map_or(0, Vec::len);
+    let record_count = value["page"]["items"].as_array().map_or(0, Vec::len);
     // Largest kept count whose result fits; the encoding grows with it.
     let (mut fits, mut over) = (0_usize, record_count);
     let mut best = None;
@@ -66,7 +66,7 @@ fn oversized_record_error(
     max_result_bytes: usize,
 ) -> Result<CallToolResult, McpError> {
     let section = value["section"].as_str().unwrap_or("ledger");
-    let record = &value["page"]["records"][0];
+    let record = &value["page"]["items"][0];
     let record_bytes = serde_json::to_vec(record)
         .map_err(|_| McpError::internal_error("serialize ledger record", None))?
         .len();
@@ -108,7 +108,7 @@ fn cut(
 ) -> Result<serde_json::Value, McpError> {
     let mut value = value.clone();
     let page = &mut value["page"];
-    if let Some(records) = page["records"].as_array_mut() {
+    if let Some(records) = page["items"].as_array_mut() {
         records.truncate(kept);
     }
     let kept = u64::try_from(kept)

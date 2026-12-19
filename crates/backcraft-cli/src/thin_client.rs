@@ -158,9 +158,8 @@ fn resolve_debrief_receipt_target(
 
 fn format_cli_endpoint_tool_error(payload: &serde_json::Value) -> String {
     payload
-        .get("message")
+        .get("error")
         .and_then(serde_json::Value::as_str)
-        .or_else(|| payload.get("error").and_then(serde_json::Value::as_str))
         .map_or_else(|| payload.to_string(), ToOwned::to_owned)
 }
 

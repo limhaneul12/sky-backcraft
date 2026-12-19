@@ -4,11 +4,18 @@
 //! verifies `last_account_mark_at` against; `occurred_at_utc` is only a coarse prefilter.
 //! Every market of a paper session runs its own cash account, so each series is one
 //! `(session, market)` and session and book P&L are sums over those series.
+//!
+//! The LIVE book has no intraday equity series, so its curve is realized P&L only, split per
+//! sale by the session review's own fold (`build_realized_steps`).
 
 use super::{Store, sql_error};
 use backcraft_contracts::{
-    FillRecord, FillTiming, LabError, PnlWaveformDay, PnlWaveformFill, PnlWaveformPoint,
-    QuoteAmount, SignedAmount, UtcTimestamp,
+    AutomationSessionMode, AutomationSide, FillRecord, FillTiming, LabError,
+    PNL_WAVEFORM_BUCKET_MINUTES, PnlWaveformDay, PnlWaveformFill, PnlWaveformPoint, QuoteAmount,
+    Side, SignedAmount, UtcTimestamp,
+};
+use backcraft_reporting::reporting::automation_review::{
+    SESSION_SUMMARY_CORRUPT, SessionRealizedSteps, TradeStatsFold,
 };
 use chrono::Timelike;
 use rusqlite::{Connection, Statement, params};
@@ -23,17 +30,18 @@ const PREFILTER_SLACK_SECONDS: i64 = 86_400;
 /// Rows scanned back from a series' first bucket to find its opening mark.
 const MAX_OPEN_LOOKBACK_ROWS: i64 = 64;
 
-/// Last mark per `(session, market, KST day, 5-minute bucket)`. A bucket whose last mark is
+/// Last mark per `(session, market, KST day, bucket)`; `?3` is the bucket width in seconds,
+/// `?4` in minutes and `?5` the KST offset in seconds. A bucket whose last mark is
 /// malformed is skipped whole and counted; rows whose mark time does not parse fall into a NULL
 /// day group and are only counted.
 const BUCKET_SQL: &str = "\
     SELECT session_id, market, date(kst_s, 'unixepoch') AS day, \
-           (kst_s % 86400) / 300 * 5 AS minute, MAX(sequence), equity, COUNT(*) \
+           (kst_s % 86400) / ?3 * ?4 AS minute, MAX(sequence), equity, COUNT(*) \
     FROM ( \
         SELECT session_id, market, sequence, \
                json_extract(event_json, '$.account_marks[#-1].equity') AS equity, \
                unixepoch(json_extract(event_json, \
-                   '$.account_marks[#-1].context.accounting_event_time')) + 32400 AS kst_s \
+                   '$.account_marks[#-1].context.accounting_event_time')) + ?5 AS kst_s \
         FROM paper_session_events \
         WHERE occurred_at_utc >= ?1 AND json_array_length(event_json, '$.account_marks') > 0 \
     ) \
@@ -167,7 +175,7 @@ fn pnl_waveform(
 
     Ok(PaperPnlWaveformSource {
         days,
-        session_count: u32::try_from(sessions.len()).unwrap_or(u32::MAX),
+        session_count: session_count(sessions.len())?,
         latest_equity: latest_equity.map(QuoteAmount::new).transpose()?,
         skipped_rows,
         fills_capped,
@@ -188,7 +196,13 @@ fn load_buckets(
     let mut series = Series::new();
     let mut statement = connection.prepare(BUCKET_SQL).map_err(sql_error)?;
     let mut rows = statement
-        .query(params![prefilter, start_seconds + KST_OFFSET_SECONDS])
+        .query(params![
+            prefilter,
+            start_seconds + KST_OFFSET_SECONDS,
+            i64::from(PNL_WAVEFORM_BUCKET_MINUTES) * 60,
+            PNL_WAVEFORM_BUCKET_MINUTES,
+            KST_OFFSET_SECONDS
+        ])
         .map_err(sql_error)?;
     while let Some(row) = rows.next().map_err(sql_error)? {
         let session = row.get::<_, String>(0).map_err(sql_error)?;
@@ -312,11 +326,9 @@ fn window_fills(
             if fills.len() == max_fills {
                 return Ok((fills, true));
             }
-            let kst = time_utc.0 + chrono::Duration::seconds(KST_OFFSET_SECONDS);
-            let minute = u16::try_from(kst.hour() * 60 + kst.minute())
-                .map_err(|_| LabError::Internal("minute of day exceeds u16".into()))?;
+            let (day, minute) = kst_day_minute(time_utc)?;
             fills.push((
-                kst.format("%Y-%m-%d").to_string(),
+                day,
                 PnlWaveformFill {
                     minute,
                     time_utc,
@@ -330,6 +342,275 @@ fn window_fills(
         }
     }
     Ok((fills, false))
+}
+
+/// The LIVE book's realized-only waveform, or the reasons it has no trustworthy number.
+#[derive(Debug)]
+pub struct LivePnlWaveformSource {
+    /// Oldest first; days with at least one fill. Empty when `unavailable` is non-empty.
+    pub days: Vec<PnlWaveformDay>,
+    /// LIVE sessions with at least one fill in the window.
+    pub session_count: u32,
+    pub fills_capped: bool,
+    /// Reason code -> sessions, for every LIVE session without a realized P&L.
+    pub unavailable: BTreeMap<String, u32>,
+}
+
+/// Realized-only LIVE curves per KST day from each LIVE session's review steps.
+///
+/// Any session whose review failed (`Err(reason)`), whose realized P&L is unavailable or whose
+/// episode summary does not reconcile makes the whole answer unavailable, exactly when the home
+/// screen's cumulative LIVE realized P&L is null, so no partial sum is ever shown. Non-LIVE
+/// sessions are ignored. `beyond_kept_fills` is what [`keep_newest_live_fills`] returned for
+/// `sessions`, `None` when nothing was dropped.
+///
+/// # Errors
+/// `DataCorrupt` on decimal overflow; `Internal` on an impossible minute of day.
+pub fn live_pnl_waveform(
+    sessions: &[Result<SessionRealizedSteps, &str>],
+    window_start: UtcTimestamp,
+    max_fills: usize,
+    beyond_kept_fills: Option<UtcTimestamp>,
+) -> Result<LivePnlWaveformSource, LabError> {
+    let (live, unavailable) = trusted_live_sessions(sessions)?;
+    if !unavailable.is_empty() {
+        return Ok(LivePnlWaveformSource {
+            days: Vec::new(),
+            session_count: 0,
+            fills_capped: false,
+            unavailable,
+        });
+    }
+
+    // KST day -> bucket minute -> realized in that bucket, over every session.
+    let mut realized = BTreeMap::<String, BTreeMap<u16, Decimal>>::new();
+    let mut fills = Vec::new();
+    let mut sessions_in_window = BTreeSet::new();
+    for steps in live {
+        for step in steps
+            .steps
+            .iter()
+            .filter(|step| step.at_utc >= window_start)
+        {
+            let (day, minute) = kst_day_minute(step.at_utc)?;
+            let bucket = realized
+                .entry(day)
+                .or_default()
+                .entry(bucket_start(minute)?)
+                .or_default();
+            *bucket = checked(bucket.checked_add(step.realized_krw))?;
+        }
+        for row in steps
+            .fills
+            .iter()
+            .filter(|row| row.stored_trade_time_utc >= window_start)
+        {
+            let fill = &row.fill;
+            let (day, minute) = kst_day_minute(row.stored_trade_time_utc)?;
+            sessions_in_window.insert(steps.report.session.session_id.as_str());
+            fills.push((
+                day,
+                PnlWaveformFill {
+                    minute,
+                    time_utc: row.stored_trade_time_utc,
+                    session_id: steps.report.session.session_id.as_str().to_owned(),
+                    market: fill.market.code(),
+                    side: match fill.side {
+                        AutomationSide::Bid => Side::Buy,
+                        AutomationSide::Ask => Side::Sell,
+                    },
+                    price: fill.price_krw,
+                    quantity: fill.volume,
+                },
+            ));
+        }
+    }
+    // Only the newest fills are kept as markers; realized steps are never capped.
+    fills.sort_by_key(|(_, fill)| std::cmp::Reverse(fill.time_utc));
+    let fills_capped =
+        fills.len() > max_fills || beyond_kept_fills.is_some_and(|at| at >= window_start);
+    fills.truncate(max_fills);
+    let zero = SignedAmount::new(Decimal::ZERO)?;
+    let mut days = BTreeMap::<String, PnlWaveformDay>::new();
+    for (day_kst, minutes) in realized {
+        days.insert(day_kst.clone(), realized_day(day_kst, minutes)?);
+    }
+    for (day_kst, fill) in fills {
+        days.entry(day_kst.clone())
+            .or_insert_with(|| PnlWaveformDay {
+                day_kst,
+                pnl_krw: zero,
+                points: vec![PnlWaveformPoint {
+                    minute: 0,
+                    pnl_krw: zero,
+                }],
+                fills: Vec::new(),
+            })
+            .fills
+            .push(fill);
+    }
+    let mut days = days.into_values().collect::<Vec<_>>();
+    for day in &mut days {
+        day.fills.sort_by_key(|fill| fill.time_utc);
+    }
+    Ok(LivePnlWaveformSource {
+        days,
+        session_count: session_count(sessions_in_window.len())?,
+        fills_capped,
+        unavailable,
+    })
+}
+
+/// Drops the LIVE fills no [`live_pnl_waveform`] call with `max_fills` can show, so a cached pass
+/// holds at most `max_fills` plus one per session: the newest `max_fills` over all LIVE sessions,
+/// ranked as that function ranks them, and each session's newest so it is still counted. Non-LIVE
+/// sessions keep none. Steps are untouched.
+///
+/// Returns the trade time of the fill ranked just past `max_fills`, or of an earlier call's if
+/// newer, `None` when nothing was ranked out: a window starting at or before it holds more than
+/// `max_fills` fills. Applied again after adding sessions, the result stays exact.
+pub fn keep_newest_live_fills(
+    sessions: &mut [Result<SessionRealizedSteps, &str>],
+    max_fills: usize,
+    earlier: Option<UtcTimestamp>,
+) -> Option<UtcTimestamp> {
+    let mut ranked = Vec::new();
+    for (index, session) in sessions.iter_mut().enumerate() {
+        let Ok(steps) = session else { continue };
+        if steps.report.session.mode != AutomationSessionMode::Live {
+            steps.fills = Vec::new();
+            continue;
+        }
+        ranked.extend(steps.fills.iter().enumerate().map(|(position, row)| {
+            (
+                std::cmp::Reverse(row.stored_trade_time_utc),
+                index,
+                position,
+            )
+        }));
+    }
+    if ranked.len() <= max_fills {
+        return earlier;
+    }
+    ranked.sort_unstable();
+    let beyond = ranked[max_fills].0.0;
+    let mut keep = sessions
+        .iter()
+        .map(|session| vec![false; session.as_ref().map_or(0, |steps| steps.fills.len())])
+        .collect::<Vec<_>>();
+    let mut counted = vec![false; sessions.len()];
+    for (rank, &(_, index, position)) in ranked.iter().enumerate() {
+        if rank < max_fills || !counted[index] {
+            keep[index][position] = true;
+        }
+        counted[index] = true;
+    }
+    for (session, keep) in sessions.iter_mut().zip(keep) {
+        if let Ok(steps) = session {
+            let mut keep = keep.into_iter();
+            steps.fills.retain(|_| keep.next().unwrap_or(false));
+            steps.fills.shrink_to_fit();
+        }
+    }
+    Some(earlier.map_or(beyond, |earlier| earlier.max(beyond)))
+}
+
+/// The LIVE sessions whose realized P&L the home screen would sum, and reason -> count for
+/// every LIVE session it would not.
+fn trusted_live_sessions<'a>(
+    sessions: &'a [Result<SessionRealizedSteps, &str>],
+) -> Result<(Vec<&'a SessionRealizedSteps>, BTreeMap<String, u32>), LabError> {
+    let mut unavailable = BTreeMap::<String, u32>::new();
+    let mut live = Vec::with_capacity(sessions.len());
+    for session in sessions {
+        let reason = match session {
+            Err(reason) => Some((*reason).to_owned()),
+            Ok(steps) if steps.report.session.mode != AutomationSessionMode::Live => continue,
+            Ok(steps) => match (
+                &steps.report.realized_pnl_krw,
+                TradeStatsFold::default().add_summary(steps.report.episode_summary.as_ref())?,
+            ) {
+                (_, Some(reason)) if reason == SESSION_SUMMARY_CORRUPT => Some(reason),
+                (metric, _) if metric.value.is_none() => Some(
+                    metric
+                        .unavailable_reason
+                        .clone()
+                        .unwrap_or_else(|| "REALIZED_PNL_UNAVAILABLE".into()),
+                ),
+                _ => {
+                    live.push(steps);
+                    None
+                }
+            },
+        };
+        if let Some(reason) = reason {
+            *unavailable.entry(reason).or_default() += 1;
+        }
+    }
+    Ok((live, unavailable))
+}
+
+/// A step curve from 0: before each change the held level is repeated at the previous bucket.
+fn realized_day(
+    day_kst: String,
+    minutes: BTreeMap<u16, Decimal>,
+) -> Result<PnlWaveformDay, LabError> {
+    let mut points = Vec::with_capacity(minutes.len() * 2 + 1);
+    let mut level = Decimal::ZERO;
+    for (minute, delta) in minutes {
+        if let Some(held) = minute.checked_sub(bucket_minutes()?) {
+            if points.is_empty() && held > 0 {
+                points.push(PnlWaveformPoint {
+                    minute: 0,
+                    pnl_krw: SignedAmount::new(Decimal::ZERO)?,
+                });
+            }
+            if points.last().map(|point: &PnlWaveformPoint| point.minute) != Some(held) {
+                points.push(PnlWaveformPoint {
+                    minute: held,
+                    pnl_krw: SignedAmount::new(level)?,
+                });
+            }
+        }
+        level = checked(level.checked_add(delta))?;
+        points.push(PnlWaveformPoint {
+            minute,
+            pnl_krw: SignedAmount::new(level)?,
+        });
+    }
+    Ok(PnlWaveformDay {
+        day_kst,
+        pnl_krw: SignedAmount::new(level)?,
+        points,
+        fills: Vec::new(),
+    })
+}
+
+fn bucket_minutes() -> Result<u16, LabError> {
+    u16::try_from(PNL_WAVEFORM_BUCKET_MINUTES)
+        .map_err(|_| LabError::Internal("waveform bucket width exceeds u16".into()))
+}
+
+/// Start minute of the bucket holding `minute`.
+fn bucket_start(minute: u16) -> Result<u16, LabError> {
+    let width = bucket_minutes()?;
+    minute
+        .checked_div(width)
+        .and_then(|bucket| bucket.checked_mul(width))
+        .ok_or_else(|| LabError::Internal("waveform bucket width is zero".into()))
+}
+
+fn session_count(sessions: usize) -> Result<u32, LabError> {
+    u32::try_from(sessions)
+        .map_err(|_| LabError::ResourceLimit("waveform session count exceeds u32".into()))
+}
+
+/// KST day and exact minute of day of an instant.
+fn kst_day_minute(at: UtcTimestamp) -> Result<(String, u16), LabError> {
+    let kst = at.0 + chrono::Duration::seconds(KST_OFFSET_SECONDS);
+    let minute = u16::try_from(kst.hour() * 60 + kst.minute())
+        .map_err(|_| LabError::Internal("minute of day exceeds u16".into()))?;
+    Ok((kst.format("%Y-%m-%d").to_string(), minute))
 }
 
 fn decimal_text(text: Option<String>) -> Option<Decimal> {

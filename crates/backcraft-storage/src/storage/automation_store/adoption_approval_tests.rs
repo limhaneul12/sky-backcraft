@@ -1026,9 +1026,10 @@ fn enforce_live_policy_refuses_unapproved_start_and_legacy_session_observes_befo
     // Verify audit log recorded START_REFUSED with APPROVAL_REQUIRED_BY_POLICY.
     let audit_val = store.automation_query_with_policy(
         AutomationSessionQuery::AdoptionAudit {
+            cursor: None,
             account_identity: Some(account),
             session_id: None,
-            offset: 0,
+            offset: Some(0),
             limit: 5,
         },
         now,

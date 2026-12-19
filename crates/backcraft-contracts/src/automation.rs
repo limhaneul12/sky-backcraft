@@ -789,7 +789,14 @@ impl AutomationRiskPolicy {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AutomationSessionQuery {
     List {
-        offset: u32,
+        /// The previous answer's `next_cursor`, unchanged; absent for the first page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<u32>,
+        /// Deprecated name of `cursor`; send one of them, not both.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u32>,
+        /// Page size; 50 when omitted.
+        #[serde(default = "crate::default_page_limit")]
         limit: u32,
     },
     Get {
@@ -800,7 +807,13 @@ pub enum AutomationSessionQuery {
     },
     Events {
         session_id: AutomationSessionId,
+        /// The previous answer's `next_cursor`, unchanged; absent for the first page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<u64>,
+        /// Deprecated name of `cursor`; send one of them, not both.
         after_sequence: Option<u64>,
+        /// Page size; 50 when omitted.
+        #[serde(default = "crate::default_page_limit")]
         limit: u32,
         /// Return the last `limit` events (oldest first) instead of the first page.
         #[serde(default)]
@@ -808,7 +821,13 @@ pub enum AutomationSessionQuery {
     },
     Ledger {
         session_id: AutomationSessionId,
+        /// The previous answer's `next_cursor`, unchanged; absent for the first page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<u64>,
+        /// Deprecated name of `cursor`; send one of them, not both.
         after_sequence: Option<u64>,
+        /// Page size; 50 when omitted.
+        #[serde(default = "crate::default_page_limit")]
         limit: u32,
     },
     Baseline {
@@ -818,7 +837,14 @@ pub enum AutomationSessionQuery {
     },
     Decisions {
         session_id: AutomationSessionId,
-        offset: u32,
+        /// The previous answer's `next_cursor`, unchanged; absent for the first page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<u32>,
+        /// Deprecated name of `cursor`; send one of them, not both.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u32>,
+        /// Page size; 50 when omitted.
+        #[serde(default = "crate::default_page_limit")]
         limit: u32,
     },
     Decision {
@@ -891,8 +917,14 @@ pub enum AutomationSessionQuery {
         account_identity: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<AutomationSessionMode>,
-        #[serde(default)]
-        offset: u32,
+        /// The previous answer's `next_cursor`, unchanged; absent for the first page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<u32>,
+        /// Deprecated name of `cursor`; send one of them, not both.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u32>,
+        /// Page size; 50 when omitted.
+        #[serde(default = "crate::default_page_limit")]
         limit: u32,
     },
     /// Read the durable adoption enforcement policy (`OBSERVE_LEGACY` vs `ENFORCE_LIVE_APPROVAL`)
@@ -907,8 +939,14 @@ pub enum AutomationSessionQuery {
         account_identity: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session_id: Option<AutomationSessionId>,
-        #[serde(default)]
-        offset: u32,
+        /// The previous answer's `next_cursor`, unchanged; absent for the first page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<u32>,
+        /// Deprecated name of `cursor`; send one of them, not both.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u32>,
+        /// Page size; 50 when omitted.
+        #[serde(default = "crate::default_page_limit")]
         limit: u32,
     },
     /// Reconcile the account-wide shared capital cap, active strategy allocations,
@@ -931,8 +969,14 @@ pub enum AutomationSessionQuery {
         mode: Option<AutomationSessionMode>,
         #[serde(default)]
         include_recalled: bool,
-        #[serde(default)]
-        offset: u32,
+        /// The previous answer's `next_cursor`, unchanged; absent for the first page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<u32>,
+        /// Deprecated name of `cursor`; send one of them, not both.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u32>,
+        /// Page size; 50 when omitted.
+        #[serde(default = "crate::default_page_limit")]
         limit: u32,
     },
     /// List append-only capital allocation and recall ledger events (newest first).
@@ -943,8 +987,14 @@ pub enum AutomationSessionQuery {
         allocation_id: Option<crate::AutomationCapitalAllocationId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session_id: Option<AutomationSessionId>,
-        #[serde(default)]
-        offset: u32,
+        /// The previous answer's `next_cursor`, unchanged; absent for the first page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<u32>,
+        /// Deprecated name of `cursor`; send one of them, not both.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u32>,
+        /// Page size; 50 when omitted.
+        #[serde(default = "crate::default_page_limit")]
         limit: u32,
     },
 }
@@ -1488,6 +1538,9 @@ pub struct AutomationSessionPage {
     pub items: Vec<AutomationSessionView>,
     pub returned_count: u64,
     pub total_count: u64,
+    /// Send back unchanged as `cursor` for the next page; null at the last page.
+    pub next_cursor: Option<u32>,
+    /// Deprecated: the same value as `next_cursor`.
     pub next_offset: Option<u32>,
 }
 
@@ -1528,6 +1581,12 @@ pub struct AutomationEvent {
 #[serde(deny_unknown_fields)]
 pub struct AutomationEventPage {
     pub items: Vec<AutomationEvent>,
+    pub returned_count: u64,
+    /// Always null: an event stream is not counted.
+    pub total_count: Option<u64>,
+    /// Send back unchanged as `cursor` for the next page; null at the last page.
+    pub next_cursor: Option<u64>,
+    /// Deprecated: the same value as `next_cursor`.
     pub next_sequence: Option<u64>,
 }
 
@@ -1582,6 +1641,9 @@ pub struct AutomationFillView {
 pub struct AutomationLedgerPage {
     pub orders: Vec<AutomationOrderView>,
     pub fills: Vec<AutomationFillView>,
+    /// Send back unchanged as `cursor` for the next page; null at the last page.
+    pub next_cursor: Option<u64>,
+    /// Deprecated: the same value as `next_cursor`.
     pub next_sequence: Option<u64>,
 }
 

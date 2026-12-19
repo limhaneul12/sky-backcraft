@@ -1608,6 +1608,7 @@ impl Store {
             items,
             returned_count,
             total_count,
+            next_cursor: next_offset,
             next_offset,
         })
     }
@@ -1705,6 +1706,7 @@ impl Store {
             items,
             returned_count,
             total_count,
+            next_cursor: next_offset,
             next_offset,
         })
     }

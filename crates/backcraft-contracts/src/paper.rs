@@ -65,7 +65,13 @@ pub enum PaperMarketRuleScenario {
 pub enum PaperSessionQuery {
     StartOptions,
     List {
+        /// The previous answer's `next_cursor`, unchanged; absent for the first page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<PaperSessionCursor>,
+        /// Deprecated: `cursor.session_id`; send one of them, not both.
         after_session_id: Option<super::PaperSessionId>,
+        /// Page size; 50 when omitted.
+        #[serde(default = "super::default_page_limit")]
         limit: u32,
     },
     Get {
@@ -73,14 +79,26 @@ pub enum PaperSessionQuery {
     },
     Events {
         session_id: super::PaperSessionId,
+        /// The previous answer's `next_cursor`, unchanged; absent for the first page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<PaperEventCursor>,
+        /// Deprecated: `cursor.sequence`; send one of them, not both.
         after_sequence: Option<u64>,
+        /// Page size; 50 when omitted.
+        #[serde(default = "super::default_page_limit")]
         limit: u32,
     },
     /// Saved facts only: no feed polling, reconciliation or policy evaluation.
     ReviewEvents {
         session_id: super::PaperSessionId,
+        /// The previous answer's `next_cursor`, unchanged; absent for the first page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<PaperEventCursor>,
+        /// Deprecated: `cursor.sequence`; send one of them, not both.
         after_sequence: Option<u64>,
         as_of_sequence: Option<u64>,
+        /// Page size; 50 when omitted.
+        #[serde(default = "super::default_page_limit")]
         limit: u32,
     },
     Request {

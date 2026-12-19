@@ -178,9 +178,7 @@ pub fn tool_minimal_invocation_example(tool_name: &str) -> Option<serde_json::Va
         | "realtime_private_restart"
         | "upbit_account_balances" => Some(serde_json::json!({})),
         "dataset_query" | "policy_query" => Some(serde_json::json!({
-            "action": "list",
-            "offset": 0,
-            "limit": 20
+            "action": "list"
         })),
         "decision_analysis_query" => Some(serde_json::json!({
             "action": "overview",

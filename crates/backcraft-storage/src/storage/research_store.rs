@@ -175,7 +175,7 @@ impl Store {
                 .ok_or_else(|| LabError::DataCorrupt("listed suite disappeared".into()))?;
             records.push(backcraft_research::research::summarize(&record));
         }
-        Ok(page(records, offset, total_count))
+        Ok(ResearchPage::at_offset(records, offset, total_count))
     }
 
     /// List stable suite cases.
@@ -191,7 +191,7 @@ impl Store {
         validate_page(limit)?;
         require_suite(&self.connection, id)?;
         let total_count = count_for_suite(&self.connection, "research_suite_cases", id)?;
-        Ok(page(
+        Ok(ResearchPage::at_offset(
             load_cases(&self.connection, id, offset, u64::from(limit))?,
             offset,
             total_count,
@@ -261,7 +261,7 @@ impl Store {
                 comparison: serde_json::from_str(&comparison).map_err(json_error)?,
             });
         }
-        Ok(page(records, offset, total_count))
+        Ok(ResearchPage::at_offset(records, offset, total_count))
     }
 
     /// Return bounded running suites ready for one coordinator decision.
@@ -1169,16 +1169,6 @@ fn count_for_suite(
             .map_err(sql_error)?,
         "suite row count",
     )
-}
-
-fn page<T>(records: Vec<T>, offset: u64, total_count: u64) -> ResearchPage<T> {
-    let returned = u64::try_from(records.len()).unwrap_or(u64::MAX);
-    let next = offset.saturating_add(returned);
-    ResearchPage {
-        records,
-        total_count,
-        next_offset: (next < total_count).then_some(next),
-    }
 }
 
 fn page_i64(value: u64) -> Result<i64, LabError> {

@@ -154,17 +154,11 @@ impl Store {
             .collect::<Result<Vec<_>, _>>()?;
         let total_count = u64::try_from(total)
             .map_err(|_| LabError::DataCorrupt("negative collection schedule count".into()))?;
-        let consumed =
-            offset
-                .checked_add(u64::try_from(records.len()).map_err(|_| {
-                    LabError::ResourceLimit("schedule page length exceeds u64".into())
-                })?)
-                .ok_or_else(|| LabError::ResourceLimit("schedule page offset overflow".into()))?;
-        Ok(CollectionSchedulePage {
+        Ok(CollectionSchedulePage::at_offset(
             records,
+            offset,
             total_count,
-            next_offset: (consumed < total_count).then_some(consumed),
-        })
+        ))
     }
 
     /// Check if any schedule fire is currently in flight, queued or waiting retry.

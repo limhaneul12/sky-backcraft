@@ -417,9 +417,9 @@ async fn portfolio_admission_snapshot(
 fn normalize_portfolio_fact_occurrence_ids(
     value: &serde_json::Value,
 ) -> Result<serde_json::Value, LabError> {
-    let facts = value
+    let facts = value["items"]
         .as_array()
-        .ok_or_else(|| LabError::DataCorrupt("portfolio facts response was not an array".into()))?;
+        .ok_or_else(|| LabError::DataCorrupt("portfolio facts response had no items".into()))?;
     let mut normalized = Vec::with_capacity(facts.len());
     for fact in facts {
         let mut fact = fact.clone();
@@ -849,7 +849,9 @@ async fn real_http_mcp_closes_research_runtime_contracts() -> Result<(), Box<dyn
         );
         if kind == "fill" || kind == "mark" {
             assert!(
-                split_facts.as_array().is_some_and(|facts| !facts.is_empty()),
+                split_facts["items"]
+                    .as_array()
+                    .is_some_and(|facts| !facts.is_empty()),
                 "split fixture did not persist expected {kind} facts"
             );
         }

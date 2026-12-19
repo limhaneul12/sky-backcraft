@@ -259,25 +259,40 @@ impl Store {
         }))
     }
 
-    /// List bounded dataset identities, newest first.
+    /// List a bounded page of dataset identities, newest first, starting
+    /// `offset` datasets in, with the count of all datasets.
     ///
     /// # Errors
     /// Rejects an out-of-range limit or corrupt/failed SQLite results.
-    pub fn list_datasets(&self, limit: usize) -> Result<Vec<DatasetId>, LabError> {
+    pub fn list_datasets(
+        &self,
+        offset: u64,
+        limit: usize,
+    ) -> Result<(Vec<DatasetId>, u64), LabError> {
         if limit == 0 || limit > 1_000 {
             return Err(LabError::ResourceLimit(
                 "dataset list limit must be 1..=1000".into(),
             ));
         }
+        let total: i64 = self
+            .connection
+            .query_row("SELECT COUNT(*) FROM datasets", [], |row| row.get(0))
+            .map_err(sql_error)?;
+        let total = u64::try_from(total)
+            .map_err(|_| LabError::DataCorrupt("negative dataset count".into()))?;
         let mut statement = self
             .connection
-            .prepare("SELECT id FROM datasets ORDER BY rowid DESC LIMIT ?1")
+            .prepare("SELECT id FROM datasets ORDER BY rowid DESC LIMIT ?1 OFFSET ?2")
             .map_err(sql_error)?;
         let rows = statement
-            .query_map([usize_to_i64(limit)?], |row| row.get::<_, String>(0))
+            .query_map(params![usize_to_i64(limit)?, u64_to_i64(offset)?], |row| {
+                row.get::<_, String>(0)
+            })
             .map_err(sql_error)?;
-        rows.map(|row| DatasetId::new(row.map_err(sql_error)?))
-            .collect()
+        let ids = rows
+            .map(|row| DatasetId::new(row.map_err(sql_error)?))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((ids, total))
     }
 }
 fn validate_derived_snapshot(

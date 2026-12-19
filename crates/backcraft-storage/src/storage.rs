@@ -42,6 +42,7 @@ mod run_store;
 mod schedule_store;
 mod section_records;
 pub use artifact_read::ArtifactChunkRead;
+pub use automation_review::AutomationSessionChart;
 pub use automation_store::{
     AccountReadOutcome, AccountReadRequest, AutomationProtectiveExitFacts, PROTECTIVE_EXIT_MARKER,
 };
@@ -62,7 +63,10 @@ pub use oauth_client_store::{
     NewOAuthClientRecord, NewOAuthRefreshGrantRecord, StoredOAuthClientRecord,
     StoredOAuthRefreshGrantRecord, StoredOAuthRefreshGrantSummary,
 };
-pub use paper_store::{PaperPnlWaveformSource, PaperPollRequirement, PaperSessionChartSource};
+pub use paper_store::{
+    LivePnlWaveformSource, PaperChartWindow, PaperPnlWaveformSource, PaperPollRequirement,
+    PaperSessionChartSource, keep_newest_live_fills, live_pnl_waveform,
+};
 pub use plan_store::StoredPlan;
 pub use policy_store::{PolicyOverviewEntry, PolicyOverviewPage};
 pub use portfolio_overview_store::{

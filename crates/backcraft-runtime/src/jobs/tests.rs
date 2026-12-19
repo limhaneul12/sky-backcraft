@@ -166,6 +166,7 @@ fn paper_review_query_does_not_drive_a_stopped_runtime() -> Result<(), Box<dyn s
         for _ in 0..2 {
             let value = service
                 .paper_session_query(crate::contracts::PaperSessionQuery::ReviewEvents {
+                    cursor: None,
                     session_id: session_id.clone(),
                     after_sequence: None,
                     as_of_sequence: None,

@@ -37,7 +37,7 @@ impl LabMcpService {
                 "destructive operations are disabled when public_no_auth is enabled; authenticated local or bearer access required".into(),
             ));
         }
-        let request: PolicyDeleteWriteRequest = parse_arguments(arguments)?;
+        let request: PolicyDeleteWriteRequest = parse_arguments("policy_delete_write", arguments)?;
         match backcraft_runtime::control_services::DeletionService::new(self.database.clone())
             .write_policy_delete(request)
             .await
@@ -67,7 +67,7 @@ impl LabMcpService {
         &self,
         arguments: JsonObject,
     ) -> Result<CallToolResult, McpError> {
-        let request: PolicyDeleteQueryRequest = parse_arguments(arguments)?;
+        let request: PolicyDeleteQueryRequest = parse_arguments("policy_delete_query", arguments)?;
         let readback = self
             .database
             .call("policy_delete_readback", move |store| {
@@ -92,7 +92,7 @@ impl LabMcpService {
         &self,
         arguments: JsonObject,
     ) -> Result<CallToolResult, McpError> {
-        let resource: DeleteResource = parse_arguments(arguments)?;
+        let resource: DeleteResource = parse_arguments("resource_delete_preview", arguments)?;
         let result = self
             .database
             .call("resource_delete_preview", move |store| {
@@ -117,7 +117,7 @@ impl LabMcpService {
         &self,
         arguments: JsonObject,
     ) -> Result<CallToolResult, McpError> {
-        let request: HardDeleteRequest = parse_arguments(arguments)?;
+        let request: HardDeleteRequest = parse_arguments("resource_hard_delete", arguments)?;
         if self.exposure.public_no_auth() {
             return tool_error(&LabError::Conflict(
                 "destructive operations are disabled when public_no_auth is enabled; authenticated local or bearer access required".into(),
@@ -139,7 +139,8 @@ impl LabMcpService {
         &self,
         arguments: JsonObject,
     ) -> Result<CallToolResult, McpError> {
-        let action: crate::contracts::StorageMaintenanceAction = parse_arguments(arguments)?;
+        let action: crate::contracts::StorageMaintenanceAction =
+            parse_arguments("storage_maintenance", arguments)?;
         if self.exposure.public_no_auth()
             && !matches!(
                 &action,

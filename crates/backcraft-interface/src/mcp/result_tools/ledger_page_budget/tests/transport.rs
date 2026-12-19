@@ -152,7 +152,7 @@ async fn an_oversized_signals_page_is_cut_through_the_transport_and_resumes() {
         assert_ne!(is_error, Some(true), "{text}");
         let value: serde_json::Value = serde_json::from_str(&text).expect("page json");
         let page = &value["page"];
-        let records = page["records"].as_array().expect("records");
+        let records = page["items"].as_array().expect("records");
         assert!(!records.is_empty());
         seen.extend(
             records

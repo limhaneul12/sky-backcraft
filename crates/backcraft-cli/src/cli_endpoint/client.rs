@@ -88,8 +88,8 @@ pub async fn call_tool(
             Err(ServiceError::McpError(error)) => Ok(CallOutcome::ToolError(serde_json::json!({
                 "tool": name,
                 "code": error.code.0,
-                "message": error.message,
-                "data": error.data,
+                "error": error.message,
+                "hint": error.data,
             }))),
             Err(error) => Err(transport_failure(
                 &format!("tools/call {name}"),
@@ -266,19 +266,25 @@ fn first_sentence(description: &str) -> String {
     sentence.trim_end_matches('.').to_owned()
 }
 
+/// A tool refusal is `{"tool","code","error","hint"}`: `code` is the JSON-RPC code of a
+/// protocol error and null for a tool-result error; `error` is always a string; `hint`
+/// is the structured body (the hint object, or the error text when it is JSON).
 fn call_outcome(name: &str, result: CallToolResult) -> CallOutcome {
     let is_error = result.is_error == Some(true);
     let structured = result.structured_content.clone();
     let text = backcraft_interface::mcp::result_text(result);
-    let text_value = serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text));
     if is_error {
+        let hint = structured.or_else(|| serde_json::from_str(&text).ok());
         CallOutcome::ToolError(serde_json::json!({
             "tool": name,
-            "error": text_value,
-            "hint": structured,
+            "code": null,
+            "error": text,
+            "hint": hint,
         }))
     } else {
-        CallOutcome::Success(structured.unwrap_or(text_value))
+        CallOutcome::Success(structured.unwrap_or_else(|| {
+            serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text))
+        }))
     }
 }
 

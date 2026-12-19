@@ -967,7 +967,7 @@ fn read_back(store: &mut Store) -> Result<(), LabError> {
         .load_plan(&bundle.plan.id)?
         .ok_or_else(|| LabError::DataCorrupt("finished run plan is missing".into()))?;
     assert_eq!(plan.resolved.id, bundle.plan.id);
-    assert_eq!(store.list_datasets(10)?.len(), 1);
+    assert_eq!(store.list_datasets(0, 10)?.0.len(), 1);
     for dataset in &bundle.datasets {
         let stored = store
             .load_dataset(&dataset.manifest.id)?
@@ -1018,6 +1018,7 @@ fn read_back(store: &mut Store) -> Result<(), LabError> {
     let events: crate::contracts::AutomationEventPage =
         serde_json::from_value(store.automation_query_with_policy(
             crate::contracts::AutomationSessionQuery::Events {
+                cursor: None,
                 session_id: session_id.clone(),
                 after_sequence: None,
                 limit: 100,
@@ -1031,8 +1032,9 @@ fn read_back(store: &mut Store) -> Result<(), LabError> {
     let decisions: crate::contracts::AutomationDecisionPage =
         serde_json::from_value(store.automation_query_with_policy(
             crate::contracts::AutomationSessionQuery::Decisions {
+                cursor: None,
                 session_id: session_id.clone(),
-                offset: 0,
+                offset: Some(0),
                 limit: 10,
             },
             now,

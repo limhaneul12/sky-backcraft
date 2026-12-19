@@ -592,6 +592,32 @@ pub fn actionable_error_hint(error: &LabError) -> ActionableErrorHint {
     }
 }
 
+/// Hint for tool arguments that do not deserialize: the field the parser
+/// names, and the command that prints the request schema of `tool` (and of
+/// its `action`, when the request names one).
+#[must_use]
+pub fn argument_parse_hint(
+    parse_message: &str,
+    tool: &str,
+    action: Option<&str>,
+) -> ActionableErrorHint {
+    let offending_field = ["missing field `", "unknown field `", "duplicate field `"]
+        .iter()
+        .find_map(|marker| {
+            let (_, rest) = parse_message.split_once(marker)?;
+            rest.split_once('`').map(|(field, _)| field.to_owned())
+        });
+    let schema = action.map_or_else(
+        || format!("backcraft tool-schema {tool}"),
+        |action| format!("backcraft tool-schema {tool} --action {action}"),
+    );
+    let mut hint = HINT_CONTRACT_PARSE.instantiate(parse_message);
+    hint.offending_field = offending_field;
+    hint.minimal_fix_hint =
+        format!("Read the request shape with `{schema}` and fix the arguments ({parse_message}).");
+    hint
+}
+
 fn storage_pressure_hint(message: &str) -> ActionableErrorHint {
     let field = if message.contains("WAL") {
         "wal_storage"
@@ -618,6 +644,33 @@ fn invalid_config_hint(message: &str) -> ActionableErrorHint {
             minimal_fix_hint: format!(
                 "Give {field} between {allowed} entries (it has {count}); split the work into \
                  several plans if needed, then resubmit ({message})."
+            ),
+            reason_code: None,
+        };
+    }
+    if let Some((requested, allowed)) = crate::envelope::page_limit_parts(message) {
+        return ActionableErrorHint {
+            error_code: "INVALID_CONFIG".into(),
+            retryable: false,
+            offending_field: Some("limit".into()),
+            requested: Some(requested.into()),
+            allowed: Some(allowed.into()),
+            minimal_fix_hint: format!(
+                "Send limit in {allowed}, or leave it out for the default page size ({message})."
+            ),
+            reason_code: None,
+        };
+    }
+    if let Some(legacy) = crate::envelope::cursor_conflict_field(message) {
+        return ActionableErrorHint {
+            error_code: "INVALID_CONFIG".into(),
+            retryable: false,
+            offending_field: Some("cursor".into()),
+            requested: Some(format!("cursor and {legacy}")),
+            allowed: Some(format!("cursor or {legacy}")),
+            minimal_fix_hint: format!(
+                "Send only cursor (the previous answer's next_cursor, unchanged) and drop \
+                 {legacy} ({message})."
             ),
             reason_code: None,
         };

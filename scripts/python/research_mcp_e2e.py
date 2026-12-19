@@ -333,12 +333,12 @@ def compare_contract(client, suite_id, expected_phases):
         "research_suite",
         {"action": "comparisons", "suite_id": suite_id, "offset": 0, "limit": 100},
     )
-    if not page["records"]:
+    if not page["items"]:
         raise RuntimeError(f"suite {suite_id} produced no comparison rows")
-    phases = {row["phase"] for row in page["records"]}
+    phases = {row["phase"] for row in page["items"]}
     if not expected_phases.issubset(phases):
         raise RuntimeError(f"suite {suite_id} phases {phases} omit {expected_phases}")
-    for row in page["records"]:
+    for row in page["items"]:
         costs = row.get("costs", {})
         comparison = row.get("comparison", {})
         if "scenario_index" not in row or "policy_ref" not in comparison:
@@ -483,8 +483,8 @@ def run(binary, evidence_root):
                 "research_suite",
                 {"action": "cases", "suite_id": reused_created["id"], "offset": 0, "limit": 100},
             )
-            original_plans = {case["plan_id"] for case in original_cases["records"]}
-            reused_plans = {case["plan_id"] for case in reused_cases["records"]}
+            original_plans = {case["plan_id"] for case in original_cases["items"]}
+            reused_plans = {case["plan_id"] for case in reused_cases["items"]}
             if original_plans != reused_plans or None in original_plans:
                 raise RuntimeError("identical suite specification did not reuse frozen plan identities")
             result["steps"]["identical_spec_reuse"] = "PASS"
@@ -524,7 +524,7 @@ def run(binary, evidence_root):
                 {"action": "cases", "suite_id": walk_id, "offset": 0, "limit": 100},
             )
             completed_ids = {
-                item["id"] for item in cases_before["records"] if item["status"] == "completed"
+                item["id"] for item in cases_before["items"] if item["status"] == "completed"
             }
             server.stop()
             client = server.start_cli()
@@ -539,7 +539,7 @@ def run(binary, evidence_root):
                 "research_suite",
                 {"action": "cases", "suite_id": walk_id, "offset": 0, "limit": 100},
             )
-            if not completed_ids.issubset({item["id"] for item in cases_after["records"]}):
+            if not completed_ids.issubset({item["id"] for item in cases_after["items"]}):
                 raise RuntimeError("restart/resume replaced a completed suite case")
             comparisons = compare_contract(client, walk_id, {"selection", "evaluation"})
             result["walk_forward_suite_id"] = walk_id
@@ -547,7 +547,7 @@ def run(binary, evidence_root):
             result["steps"]["walk_forward_restart_resume"] = "PASS"
 
             evaluation = next(
-                row for row in comparisons["records"] if row["phase"] == "evaluation"
+                row for row in comparisons["items"] if row["phase"] == "evaluation"
             )
             exported = submit_and_wait(
                 client,

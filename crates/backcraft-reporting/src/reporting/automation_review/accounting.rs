@@ -97,42 +97,14 @@ pub(super) fn calculate(s: &AutomationReviewSnapshot) -> Result<Accounting, LabE
         warnings.push(UNCERTAIN_ORDER.into());
     }
     let (allocated, fees, unresolved) = allocate_fees(s, &mut warnings)?;
-    let mut buys = Decimal::ZERO;
-    let mut sells = Decimal::ZERO;
-    let mut volume = Decimal::ZERO;
-    let mut cost = Decimal::ZERO;
-    let mut realized = Decimal::ZERO;
-    let mut inherited = s
-        .opening_inventory
-        .as_ref()
-        .is_some_and(|reference| reference.base_quantity.get() > Decimal::ZERO);
-    for row in &s.fills {
-        let f = &row.fill;
-        let fee = allocated
-            .get(f.trade_uuid.as_str())
-            .copied()
-            .unwrap_or(Decimal::ZERO);
-        match f.side {
-            AutomationSide::Bid => {
-                buys = add(buys, f.funds_krw.get())?;
-                volume = add(volume, f.volume.get())?;
-                cost = add(cost, add(f.funds_krw.get(), fee)?)?;
-            }
-            AutomationSide::Ask => {
-                sells = add(sells, f.funds_krw.get())?;
-                if f.volume.get() > volume {
-                    inherited = true;
-                }
-                if !inherited {
-                    let (consumed, remaining_cost) =
-                        remove_pro_rata_cost(cost, f.volume.get(), volume)?;
-                    realized = add(realized, sub(sub(f.funds_krw.get(), fee)?, consumed)?)?;
-                    cost = remaining_cost;
-                    volume = sub(volume, f.volume.get())?;
-                }
-            }
-        }
-    }
+    let FillFold {
+        buys,
+        sells,
+        mut volume,
+        mut cost,
+        realized,
+        mut inherited,
+    } = fold_fills(s, &allocated, |_, _| {})?;
     apply_releases(s, &mut volume, &mut cost, &mut inherited, &mut warnings)?;
     let released = !s.position_releases.is_empty();
     let missing_opening = (!s.fills.is_empty() || !fees.is_zero()) && s.opening_inventory.is_none();
@@ -187,6 +159,66 @@ pub(super) fn calculate(s: &AutomationReviewSnapshot) -> Result<Accounting, LabE
         .into(),
         warnings,
     })
+}
+
+pub(super) struct FillFold {
+    pub buys: Decimal,
+    pub sells: Decimal,
+    pub volume: Decimal,
+    pub cost: Decimal,
+    pub realized: Decimal,
+    pub inherited: bool,
+}
+
+/// The session's weighted-average fill fold before releases: buy cost includes the allocated
+/// fee, a sale realizes its funds less its allocated fee less its pro-rata cost.
+/// `on_sale` sees each sale's realized amount while the cost basis is still known.
+pub(super) fn fold_fills(
+    s: &AutomationReviewSnapshot,
+    allocated: &BTreeMap<&str, Decimal>,
+    mut on_sale: impl FnMut(&AutomationReviewFill, Decimal),
+) -> Result<FillFold, LabError> {
+    let mut fold = FillFold {
+        buys: Decimal::ZERO,
+        sells: Decimal::ZERO,
+        volume: Decimal::ZERO,
+        cost: Decimal::ZERO,
+        realized: Decimal::ZERO,
+        inherited: s
+            .opening_inventory
+            .as_ref()
+            .is_some_and(|reference| reference.base_quantity.get() > Decimal::ZERO),
+    };
+    for row in &s.fills {
+        let f = &row.fill;
+        let fee = allocated
+            .get(f.trade_uuid.as_str())
+            .copied()
+            .unwrap_or(Decimal::ZERO);
+        match f.side {
+            AutomationSide::Bid => {
+                fold.buys = add(fold.buys, f.funds_krw.get())?;
+                fold.volume = add(fold.volume, f.volume.get())?;
+                fold.cost = add(fold.cost, add(f.funds_krw.get(), fee)?)?;
+            }
+            AutomationSide::Ask => {
+                fold.sells = add(fold.sells, f.funds_krw.get())?;
+                if f.volume.get() > fold.volume {
+                    fold.inherited = true;
+                }
+                if !fold.inherited {
+                    let (consumed, remaining_cost) =
+                        remove_pro_rata_cost(fold.cost, f.volume.get(), fold.volume)?;
+                    let realized = sub(sub(f.funds_krw.get(), fee)?, consumed)?;
+                    on_sale(row, realized);
+                    fold.realized = add(fold.realized, realized)?;
+                    fold.cost = remaining_cost;
+                    fold.volume = sub(fold.volume, f.volume.get())?;
+                }
+            }
+        }
+    }
+    Ok(fold)
 }
 
 /// A release removes quantity and its share of cost without an exit price or realized P&L.

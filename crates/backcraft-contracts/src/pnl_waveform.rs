@@ -1,5 +1,6 @@
-//! Read-only paper-book P&L waveform: intraday P&L per KST day, one curve per day.
-//! Mirrors the desktop TypeScript contract; both sides change together.
+//! Read-only book P&L waveform: intraday P&L per KST day, one curve per day.
+//! PAPER is equity-based; LIVE is realized P&L only. Mirrors the desktop TypeScript contract;
+//! both sides change together.
 
 use super::{AssetQuantity, PriceKrw, QuoteAmount, Side, SignedAmount, UtcTimestamp};
 use schemars::JsonSchema;
@@ -14,10 +15,13 @@ pub const PNL_WAVEFORM_BUCKET_MINUTES: u32 = 5;
 /// Newest fills kept in the window; older ones are dropped and the note says so.
 pub const MAX_PNL_WAVEFORM_FILLS: usize = 2_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum PnlWaveformBook {
+    #[default]
     Paper,
+    /// Realized P&L of the app's LIVE sessions only, net of fees, as a step curve.
+    Live,
 }
 
 /// `POST /desktop/ui/pnl-waveform` request.
@@ -26,9 +30,13 @@ pub enum PnlWaveformBook {
 pub struct PnlWaveformRequest {
     #[serde(default)]
     pub days: Option<u32>,
+    /// Defaults to `PAPER`.
+    #[serde(default)]
+    pub book: PnlWaveformBook,
 }
 
-/// Book P&L at the end of one bucket, relative to the day's open.
+/// Book P&L at the end of one bucket, relative to the day's open. LIVE: realized P&L since the
+/// day's open, with a held-level point before each change so straight segments draw steps.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PnlWaveformPoint {
@@ -37,7 +45,7 @@ pub struct PnlWaveformPoint {
     pub pnl_krw: SignedAmount,
 }
 
-/// One paper fill placed on its KST day.
+/// One fill of the book placed on its KST day.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PnlWaveformFill {
@@ -67,13 +75,20 @@ pub struct PnlWaveformDay {
 pub struct PnlWaveformResponse {
     pub book: PnlWaveformBook,
     pub bucket_minutes: u32,
-    /// Oldest first; only days with at least one account mark.
+    /// Oldest first; PAPER: days with at least one account mark; LIVE: days with at least one
+    /// fill. Empty when `unavailable`.
     pub days: Vec<PnlWaveformDay>,
-    /// Paper sessions with at least one mark in the window.
+    /// PAPER: sessions with a mark in the window; LIVE: sessions with a fill in the window.
     pub session_count: u32,
-    /// Sum of each contributing session's newest equity; null when no marks.
+    /// PAPER: sum of each contributing session's newest equity; null when no marks. Always null
+    /// for LIVE.
     pub latest_equity_krw: Option<QuoteAmount>,
-    /// What was clamped, capped or skipped, in 합니다체; null when nothing was.
+    /// What was clamped, capped or skipped and, for LIVE, what the curve covers and why it is
+    /// unavailable, in 합니다체; null when there is nothing to say.
     pub note_ko: Option<String>,
+    /// The book has no trustworthy number for the window; `days` is empty and `note_ko` says
+    /// why. Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unavailable: bool,
     pub as_of_utc: UtcTimestamp,
 }

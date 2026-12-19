@@ -1,16 +1,57 @@
 //! Argument parsing and the mapping of lab outcomes onto MCP tool results and
 //! protocol errors, shared by every tool group.
 
-use crate::contracts::{LabError, McpDiagnosticError};
+use crate::contracts::{
+    LabError, McpDiagnosticError, argument_parse_hint, conflicting_legacy_input, cursor_conflict,
+};
 use rmcp::{
     ErrorData as McpError,
     model::{CallToolResult, ContentBlock, JsonObject, MetaObject},
 };
 use serde::{Serialize, de::DeserializeOwned};
 
-pub(super) fn parse_arguments<T: DeserializeOwned>(arguments: JsonObject) -> Result<T, McpError> {
-    serde_json::from_value(serde_json::Value::Object(arguments))
-        .map_err(|error| McpError::invalid_params(error.to_string(), None))
+/// Deserialize `tool`'s arguments. A failure carries the `CONTRACT_PARSE` hint:
+/// the field the parser names and the schema command for the request's action.
+/// A request that sends `cursor` together with its legacy paging input is refused
+/// here, before any handler or database call, as `invalid_params` like a bad limit.
+pub(super) fn parse_arguments<T: DeserializeOwned>(
+    tool: &str,
+    arguments: JsonObject,
+) -> Result<T, McpError> {
+    // `kind` selects the action only where it is the tool's tag; elsewhere it is data.
+    let tag_keys: &[&str] = if tool == "resource_delete_preview" {
+        &["kind"]
+    } else {
+        &["action"]
+    };
+    let action = tag_keys.iter().copied().find_map(|key| {
+        let value = arguments.get(key)?.as_str()?;
+        Some((key, value.to_owned()))
+    });
+    let conflict = conflicting_legacy_input(&arguments);
+    let parsed = serde_json::from_value(serde_json::Value::Object(arguments)).map_err(|error| {
+        let message = error.to_string();
+        // A mistyped action has no schema of its own: point at the tool and the tag.
+        let unknown_action = action
+            .as_ref()
+            .filter(|(_, value)| message.contains(&format!("unknown variant `{value}`")));
+        let mut hint = argument_parse_hint(
+            &message,
+            tool,
+            action
+                .as_ref()
+                .filter(|_| unknown_action.is_none())
+                .map(|(_, value)| value.as_str()),
+        );
+        if let Some((key, _)) = unknown_action {
+            hint.offending_field = Some((*key).to_owned());
+        }
+        McpError::invalid_params(message, serde_json::to_value(hint).ok())
+    })?;
+    match conflict {
+        Some(legacy) => Err(invalid_params(&cursor_conflict(legacy))),
+        None => Ok(parsed),
+    }
 }
 
 /// Protocol `invalid_params` error. Its data is the actionable hint; a request
@@ -110,13 +151,7 @@ pub(super) fn result_or_error<T: Serialize>(
 }
 
 pub(super) fn validate_history_limit(limit: u32) -> Result<(), LabError> {
-    if (1..=100).contains(&limit) {
-        Ok(())
-    } else {
-        Err(LabError::InvalidConfig(
-            "history limit must be in 1..=100".into(),
-        ))
-    }
+    crate::contracts::validate_page_limit(limit, 100)
 }
 
 /// Flatten a tool result into its text content blocks.

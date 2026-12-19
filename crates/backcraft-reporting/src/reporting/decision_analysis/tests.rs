@@ -221,7 +221,8 @@ fn missing_times_capture_states_and_numeric_tie_identity_stay_distinct() -> Resu
     let page_query = DecisionAnalysisQuery::Decisions {
         selection: source_snapshot.selection.clone(),
         page: backcraft_contracts::DecisionAnalysisPageRequest {
-            offset: 0,
+            cursor: None,
+            offset: Some(0),
             limit: 10,
         },
         filter: None,
@@ -631,7 +632,8 @@ fn captured_condition_wire_corpus_preserves_enum_evidence_and_decimal_text() -> 
     let decisions_query = DecisionAnalysisQuery::Decisions {
         selection: left_source.selection.clone(),
         page: backcraft_contracts::DecisionAnalysisPageRequest {
-            offset: 0,
+            cursor: None,
+            offset: Some(0),
             limit: 10,
         },
         filter: None,

@@ -86,7 +86,7 @@ echo '{"action":"create_backup","request_id":"skill-backup-001"}' | backcraft ca
 ```
 
 Actual response: `{"result":"backup","receipt":{"id":"backup-0bed381359f955c189e16ba9e94658a1cdfe70c3f1fa81216c311acbf3c4c667","bytes":15937165,"created_at":"2026-12-09T03:31:45.595784Z","manifest_digest":"cd8f6768…","source_identity_digest":"d646114b…","request_id":"skill-backup-001"}}`.
-The same `request_id` returns the same receipt. `list_backups` → `{"result":"backups","page":{"records":[...],"total_count":1,"next_offset":null}}`.
+The same `request_id` returns the same receipt. `list_backups` → `{"result":"backups","page":{"items":[...],"returned_count":1,"total_count":1,"next_cursor":null}}`.
 Creating a backup is not a client download or a restore verification.
 
 ## Example 5. `checkpoint` and `compact`
@@ -107,7 +107,7 @@ delete. It may be rejected while compute or collection is running. Do not cancel
 {"action":"retention_candidates","cutoff":"2026-12-10T00:00:00Z","keep_recent":1,"offset":0,"limit":2}
 ```
 
-Actual response: `page.total_count` 5, `next_offset` 2. Each `records[]` is `{created_at, resource:{kind:"job",job_id:...}, preview:{...}}`, and
+`list_backups` answers one page: `page.next_cursor` is always `null` and it takes no paging input. Each `page.items[]` is `{created_at, resource:{kind:"job",job_id:...}, preview:{...}}`, and
 `preview` has the same shape as `resource_delete_preview` (`cascade_required`, `blockers`, `cascade`,
 `retained_shared`, `confirmation_token`, `expires_at`, etc.). A collection-job candidate's preview showed the
 datasets and runs that job made as `live_reference`, and lineage a research suite retains as `protected_reference`

@@ -340,6 +340,8 @@ mod cli_exposure_tests;
 #[cfg(test)]
 mod closure_tests;
 #[cfg(test)]
+mod envelope_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]

@@ -12,6 +12,16 @@ trading tokens, owner approval codes, or auth files in chat, plugin files, or ha
 Report an auth failure as an auth failure; do not bypass it by disabling auth or switching to a
 public/desktop endpoint.
 
+## Tool envelope (version 1.0)
+
+`lab_status.tool_envelope_version` names the envelope this server speaks. Under `"1.0"` every list answer and error has one shape:
+
+- A list answer holds `items`, `returned_count`, `total_count` (`null` when the tool does not count) and `next_cursor`. A page may sit under a wrapper key (`page`, `data`). Send `next_cursor` back unchanged as `cursor`; `null` means the last page. `limit` is optional (default 50).
+- The older inputs (`offset`, `after_sequence`, `after_session_id`, `after_policy_id`, `before_revision_number`) and the older fields `next_offset` / `next_sequence` still work but are deprecated. A request with both `cursor` and its older input is refused.
+- Before 1.0 the list was `records` (result ledger, research suite, collection schedule, storage maintenance), `dataset_ids` / `observations` (`dataset_query`), `artifacts` (`artifact_query list`) or a bare array (`portfolio_backtest facts` / `list`). All are `items` now.
+- Exceptions: `automation_session_query ledger` answers `orders` and `fills`; byte-range reads (`artifact_query read`, `export_read`) keep `offset` / `next_offset` as byte positions; `upbit_orders_*` mirror the exchange's paging.
+- A refused call carries one hint: `error_code`, `retryable`, `offending_field`, `requested`, `allowed`, `minimal_fix_hint`. A malformed request (arguments that do not parse, a limit out of range, or `cursor` sent together with its legacy input such as `offset` or `after_sequence`) is refused before any work as a protocol `invalid_params` error carrying this hint with `offending_field`. An argument that does not parse answers `CONTRACT_PARSE` and names `backcraft tool-schema <tool> --action <action>`, with the `--action` part only when the request named an action.
+
 ## OAuth scopes and authority boundaries (`10-P0`)
 
 Check this connection's permission with `lab_status.scope.private_api`. The server's

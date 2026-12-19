@@ -1187,12 +1187,9 @@ impl Store {
             receipt.unverifiable_reason = self.unverifiable_reason(&receipt)?;
             records.push(receipt);
         }
-        Ok(ResearchPage {
-            total_count: u64::try_from(records.len())
-                .map_err(|_| LabError::ResourceLimit("backup count overflow".into()))?,
-            records,
-            next_offset: None,
-        })
+        let total_count = u64::try_from(records.len())
+            .map_err(|_| LabError::ResourceLimit("backup count overflow".into()))?;
+        Ok(ResearchPage::at_offset(records, 0, total_count))
     }
 
     /// Return paged advisory candidates. This method never deletes or mutates state.
@@ -1226,14 +1223,7 @@ impl Store {
                 preview: self.delete_preview(&seed.resource, now)?,
             });
         }
-        let next = offset
-            .checked_add(u64::try_from(records.len()).unwrap_or(u64::MAX))
-            .ok_or_else(|| LabError::ResourceLimit("retention next offset overflow".into()))?;
-        Ok(ResearchPage {
-            records,
-            total_count,
-            next_offset: (next < total_count).then_some(next),
-        })
+        Ok(ResearchPage::at_offset(records, offset, total_count))
     }
 
     fn persist_backup_receipt(

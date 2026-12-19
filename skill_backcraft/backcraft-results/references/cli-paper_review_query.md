@@ -155,7 +155,7 @@ PnL of an independent virtual account, not real fills.
   Use the `as_of_sequence` from `review_events`.
 - `INVALID_CONFIG: source review limit must be in 1..=4096` (`code -32602`): `max_source_bars` out of range.
 - `INVALID_CONFIG: paper comparison observed facts are resolved from storage; pass an empty observed array`.
-- `{"code":-32602,"message":"missing field \`source_session_id\`"}`: the counterfactual candidate object is empty.
+- `{"error":"missing field \`source_session_id\`","hint":{"error_code":"CONTRACT_PARSE","offending_field":"source_session_id",...}}`: the counterfactual candidate object is empty.
 - `INSUFFICIENT_WARMUP: candidate policy needs N contiguous completed H1 decision bars ending at the last boundary at or
   before the PAPER session start; warmed M ...` (shadow; or `needs N completed M15 source bars ...`): the history saved before
   the session start is too short, or has a gap, for the candidate's indicators. A session running that candidate would

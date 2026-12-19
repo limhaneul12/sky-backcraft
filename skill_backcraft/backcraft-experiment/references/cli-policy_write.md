@@ -254,8 +254,8 @@ bars only.
 
 ## Common errors
 
-Errors come as JSON on stderr with exit code 1. `{"error":"CODE: ...","hint":{...}}` is a tool
-error; `{"code":-32602,"message":...}` means the request did not match the schema and was rejected before execution.
+Errors come as JSON on stderr with exit code 1, always `{"tool","code","error","hint"}`, where `code` is the JSON-RPC code for a protocol error such as a malformed request (-32602), `null` for a tool error. `hint.error_code` `CONTRACT_PARSE`
+means the request did not match the schema and was rejected before execution; `hint.offending_field` names the field.
 
 - `CONFLICT: policy head changed before revision` (`offending_field: expected_parent_revision_id`):
   another revision was created first. Read the latest head with `policy_query` (`get`), confirm the fields you meant to change

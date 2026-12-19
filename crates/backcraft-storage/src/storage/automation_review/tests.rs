@@ -986,7 +986,9 @@ mod period_review_acceptance_tests {
         AutomationPeriodCompleteness, AutomationPeriodReviewPage, AutomationSessionQuery,
         SignedAmount,
     };
-    use backcraft_reporting::reporting::automation_review::build_performance;
+    use backcraft_reporting::reporting::automation_review::{
+        build_performance, build_realized_steps,
+    };
     use backcraft_reporting::reporting::debrief::project_bounded_automation_debrief;
     use backcraft_reporting::reporting::metrics::kst_day_utc_bounds;
     use std::str::FromStr;
@@ -3043,5 +3045,344 @@ mod period_review_acceptance_tests {
         );
         tie_fixture.close()?;
         Ok(())
+    }
+
+    /// KST 2026-10-15 00:00.
+    const LIVE_WINDOW_START: &str = "2026-10-14T15:00:00Z";
+
+    /// A buy before the window, then a partial sell, a second buy, a full sell and a buy inside
+    /// it; every order pays a fee. Trades at close + 5 s, recorded at close + 6 s.
+    fn seed_live_round_trips(fixture: &mut ReviewFixture) -> Result<(), LabError> {
+        seed_zero_opening_snapshot(fixture, 1, "2026-10-14T13:59:00Z", "2026-10-14T13:59:01Z")?;
+        for (seed, close, action, side, price, volume, funds, fee) in [
+            (
+                "lw-b1",
+                "2026-10-14T14:00:00Z",
+                "BUY",
+                "BID",
+                "100",
+                "2",
+                "200",
+                "0.1",
+            ),
+            (
+                "lw-s1",
+                "2026-10-15T01:00:00Z",
+                "SELL",
+                "ASK",
+                "120",
+                "0.5",
+                "60",
+                "0.03",
+            ),
+            (
+                "lw-b2",
+                "2026-10-15T02:00:00Z",
+                "BUY",
+                "BID",
+                "110",
+                "1.5",
+                "165",
+                "0.15",
+            ),
+            (
+                "lw-s2",
+                "2026-10-15T16:00:00Z",
+                "SELL",
+                "ASK",
+                "130",
+                "3",
+                "390",
+                "0.39",
+            ),
+            (
+                "lw-b3",
+                "2026-10-15T17:00:00Z",
+                "BUY",
+                "BID",
+                "100",
+                "1",
+                "100",
+                "0.1",
+            ),
+        ] {
+            let at = |seconds: i64| -> Result<String, LabError> {
+                Ok(UtcTimestamp(time(close)?.0 + chrono::Duration::seconds(seconds)).to_rfc3339())
+            };
+            let intent = seed_decision_at_close(
+                fixture,
+                seed,
+                close,
+                &at(1)?,
+                action,
+                dec(price),
+                &evaluation(close, seed),
+            )?;
+            let (created, traded, recorded, updated) = (at(2)?, at(5)?, at(6)?, at(10)?);
+            seed_order_with_fills(
+                fixture,
+                &SeedOrder {
+                    intent_id: &intent,
+                    client_id: &format!("auto-{seed}"),
+                    side,
+                    state: "FILLED",
+                    requested_notional: funds,
+                    executed_volume: volume,
+                    paid_fee_krw: fee,
+                    created_at_utc: &created,
+                    updated_at_utc: &updated,
+                    fills: &[SeedFill {
+                        trade_uuid: seed,
+                        price_krw: price,
+                        volume,
+                        funds_krw: funds,
+                        trade_time_utc: &traded,
+                        recorded_at_utc: &recorded,
+                        inferred: false,
+                    }],
+                    accruals: &[(fee, fee, &updated)],
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    fn make_live(fixture: &ReviewFixture) -> Result<(), LabError> {
+        fixture
+            .store
+            .connection
+            .execute_batch(
+                "UPDATE automation_sessions SET mode='LIVE'; \
+                 UPDATE automation_account_snapshots SET source_mode='LIVE';",
+            )
+            .map_err(sql_error)
+    }
+
+    fn live_waveform(
+        fixtures: &mut [&mut ReviewFixture],
+    ) -> Result<crate::storage::LivePnlWaveformSource, LabError> {
+        let mut sessions = Vec::new();
+        for fixture in fixtures {
+            let snapshot = fixture
+                .store
+                .automation_review_snapshot(&fixture.session_id)?;
+            sessions.push(Ok(build_realized_steps(&snapshot)?));
+        }
+        crate::storage::live_pnl_waveform(&sessions, time(LIVE_WINDOW_START)?, 100, None)
+    }
+
+    fn curve_lines(source: &crate::storage::LivePnlWaveformSource) -> Vec<String> {
+        source
+            .days
+            .iter()
+            .map(|day| {
+                let points = day
+                    .points
+                    .iter()
+                    .map(|point| format!("{}:{}", point.minute, point.pnl_krw.get().normalize()));
+                let fills = day
+                    .fills
+                    .iter()
+                    .map(|fill| format!("{}{:?}", fill.minute, fill.side));
+                format!(
+                    "{} {} [{}] [{}]",
+                    day.day_kst,
+                    day.pnl_krw.get().normalize(),
+                    points.collect::<Vec<_>>().join(" "),
+                    fills.collect::<Vec<_>>().join(" ")
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn live_waveform_steps_net_realized_per_kst_day_and_a_release_adds_none() -> Result<(), LabError>
+    {
+        let mut fixture = ReviewFixture::new()?;
+        seed_live_round_trips(&mut fixture)?;
+        fixture
+            .store
+            .connection
+            .execute(
+                "INSERT INTO automation_position_releases(request_id,session_id,account_identity,\
+                     market,quantity,reason,approval_evidence,released_at_utc) \
+                 VALUES ('lw-release',?1,'mock:review-account','KRW-BTC','0.4','moved by hand',\
+                     'owner','2026-10-15T18:00:00Z')",
+                [fixture.session_id.as_str()],
+            )
+            .map_err(sql_error)?;
+        make_live(&fixture)?;
+
+        let source = live_waveform(&mut [&mut fixture])?;
+
+        // Basis 200.1 for 2; sell 0.5 for 60 - 0.03 - 50.025 = 9.945. Basis 150.075 + 165.15
+        // = 315.225 for 3; sell all for 390 - 0.39 - 315.225 = 74.385. The release realizes 0.
+        assert_eq!(
+            curve_lines(&source),
+            [
+                "2026-10-15 9.945 [0:0 595:0 600:9.945] [600Sell 660Buy]",
+                "2026-10-16 74.385 [0:0 55:0 60:74.385] [60Sell 120Buy]",
+            ]
+        );
+        assert_eq!(source.session_count, 1);
+        assert!(source.unavailable.is_empty() && !source.fills_capped);
+        fixture.close()
+    }
+
+    #[test]
+    fn live_waveform_days_match_the_period_review_and_sum_to_the_session_review()
+    -> Result<(), LabError> {
+        let mut fixture = ReviewFixture::new()?;
+        seed_live_round_trips(&mut fixture)?;
+        make_live(&fixture)?;
+
+        let source = live_waveform(&mut [&mut fixture])?;
+
+        let mut window_total = Decimal::ZERO;
+        for day in &source.days {
+            let page = fixture.store.automation_review_period(
+                &fixture.session_id,
+                Some(day.day_kst.as_str()),
+                None,
+                None,
+                None,
+                0,
+                Some(100),
+            )?;
+            assert_eq!(Some(day.pnl_krw), page.summary.realized_pnl_krw.value);
+            window_total += day.pnl_krw.get();
+        }
+        let snapshot = fixture
+            .store
+            .automation_review_snapshot(&fixture.session_id)?;
+        assert_eq!(
+            Some(SignedAmount::new(window_total)?),
+            build_performance(&snapshot)?.realized_pnl_krw.value
+        );
+        assert_eq!(window_total, dec("84.33"));
+        fixture.close()
+    }
+
+    #[test]
+    fn live_waveform_from_the_kept_fills_matches_the_one_from_every_fill() -> Result<(), LabError> {
+        let mut first = ReviewFixture::new()?;
+        let mut second = ReviewFixture::new()?;
+        let mut sessions: Vec<Result<_, &str>> = Vec::new();
+        for (fixture, id) in [
+            (&mut first, "review-session"),
+            (&mut second, "review-session-2"),
+        ] {
+            seed_live_round_trips(fixture)?;
+            make_live(fixture)?;
+            let snapshot = fixture
+                .store
+                .automation_review_snapshot(&fixture.session_id)?;
+            let mut steps = build_realized_steps(&snapshot)?;
+            // Two sessions with the same trades, counted apart.
+            steps.report.session.session_id = AutomationSessionId::new(id)?;
+            sessions.push(Ok(steps));
+        }
+        let summary = |source: &crate::storage::LivePnlWaveformSource| {
+            (
+                curve_lines(source),
+                source.session_count,
+                source.fills_capped,
+            )
+        };
+        // KST 10-15 00:00, 10-16 00:00 and 10-16 01:30 hold 8, 4 and 2 of the 10 fills.
+        for window in [
+            LIVE_WINDOW_START,
+            "2026-10-15T15:00:00Z",
+            "2026-10-15T16:30:00Z",
+        ] {
+            for max_fills in 1..=10 {
+                let whole =
+                    crate::storage::live_pnl_waveform(&sessions, time(window)?, max_fills, None)?;
+                // As the overview pass does: trim after each session's review.
+                let (mut kept, mut beyond) = (Vec::new(), None);
+                for session in &sessions {
+                    kept.push(session.clone());
+                    beyond = crate::storage::keep_newest_live_fills(&mut kept, max_fills, beyond);
+                }
+                let held = kept.iter().flatten().map(|steps| steps.fills.len());
+                assert!(held.sum::<usize>() <= max_fills + 2);
+                let trimmed =
+                    crate::storage::live_pnl_waveform(&kept, time(window)?, max_fills, beyond)?;
+                assert_eq!(summary(&trimmed), summary(&whole), "{window} {max_fills}");
+            }
+        }
+        first.close()?;
+        second.close()
+    }
+
+    #[test]
+    fn live_waveform_ignores_mock_sessions() -> Result<(), LabError> {
+        let mut fixture = ReviewFixture::new()?;
+        seed_live_round_trips(&mut fixture)?;
+
+        let source = live_waveform(&mut [&mut fixture])?;
+
+        assert!(source.days.is_empty() && source.unavailable.is_empty());
+        assert_eq!(source.session_count, 0);
+        fixture.close()
+    }
+
+    #[test]
+    fn live_waveform_is_unavailable_when_a_session_sells_more_than_it_holds() -> Result<(), LabError>
+    {
+        let mut good = ReviewFixture::new()?;
+        seed_live_round_trips(&mut good)?;
+        make_live(&good)?;
+        let mut oversold = ReviewFixture::new()?;
+        seed_zero_opening_snapshot(
+            &mut oversold,
+            1,
+            "2026-10-15T00:59:00Z",
+            "2026-10-15T00:59:01Z",
+        )?;
+        let intent = seed_decision_at_close(
+            &mut oversold,
+            "lw-oversell",
+            "2026-10-15T01:00:00Z",
+            "2026-10-15T01:00:01Z",
+            "SELL",
+            dec("120"),
+            &evaluation("2026-10-15T01:00:00Z", "lw-oversell"),
+        )?;
+        seed_order_with_fills(
+            &mut oversold,
+            &SeedOrder {
+                intent_id: &intent,
+                client_id: "auto-lw-oversell",
+                side: "ASK",
+                state: "FILLED",
+                requested_notional: "120",
+                executed_volume: "1",
+                paid_fee_krw: "0.06",
+                created_at_utc: "2026-10-15T01:00:02Z",
+                updated_at_utc: "2026-10-15T01:00:10Z",
+                fills: &[SeedFill {
+                    trade_uuid: "lw-oversell",
+                    price_krw: "120",
+                    volume: "1",
+                    funds_krw: "120",
+                    trade_time_utc: "2026-10-15T01:00:05Z",
+                    recorded_at_utc: "2026-10-15T01:00:06Z",
+                    inferred: false,
+                }],
+                accruals: &[("0.06", "0.06", "2026-10-15T01:00:10Z")],
+            },
+        )?;
+        make_live(&oversold)?;
+
+        let source = live_waveform(&mut [&mut good, &mut oversold])?;
+
+        assert!(source.days.is_empty(), "no partial sum of the good session");
+        assert_eq!(
+            source.unavailable.into_iter().collect::<Vec<_>>(),
+            [("OPENING_INVENTORY_COST_UNKNOWN".to_owned(), 1)]
+        );
+        good.close()?;
+        oversold.close()
     }
 }

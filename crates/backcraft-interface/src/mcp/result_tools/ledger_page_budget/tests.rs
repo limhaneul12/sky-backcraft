@@ -24,7 +24,7 @@ fn page(count: u64, record_bytes: usize, start: u64, total: u64) -> serde_json::
     serde_json::json!({
         "section": "signals",
         "page": {
-            "records": records,
+            "items": records,
             "returned_count": count,
             "total_count": total,
             "next_cursor": (next < total)
@@ -56,7 +56,7 @@ fn hundred_large_signals_are_cut_to_the_byte_budget_with_a_resumable_cursor() {
     assert!(encoded_len(&result) <= budget, "{}", encoded_len(&result));
 
     let page = returned_page(&result);
-    let kept = page["records"].as_array().expect("records").len();
+    let kept = page["items"].as_array().expect("records").len();
     assert!((1..100).contains(&kept), "{kept}");
     assert_eq!(page["returned_count"], kept);
     assert_eq!(page["total_count"], 1_000);
@@ -64,7 +64,7 @@ fn hundred_large_signals_are_cut_to_the_byte_budget_with_a_resumable_cursor() {
     assert_eq!(page["next_cursor"]["model_id"], "model-budget");
     assert_eq!(page["next_cursor"]["offset"], 200 + kept);
     assert_eq!(
-        page["records"][kept - 1]["context"]["event_seq"],
+        page["items"][kept - 1]["context"]["event_seq"],
         200 + kept - 1
     );
 }
@@ -75,7 +75,7 @@ fn a_cut_last_page_still_gets_a_cursor_for_the_rest() {
     let last = page(100, 8_000, 900, 1_000);
     let result = ledger_page_result(&last, 900, &model(), budget).expect("page result");
     let page = returned_page(&result);
-    let kept = page["records"].as_array().expect("records").len();
+    let kept = page["items"].as_array().expect("records").len();
     assert!(kept < 100);
     assert_eq!(page["truncated_reason"], "BYTE_BUDGET");
     assert_eq!(page["next_cursor"]["offset"], 900 + kept);
@@ -109,7 +109,7 @@ fn a_single_record_over_the_budget_is_refused_without_a_partial_page() {
     );
     assert_eq!(hint["record"]["offset"], 7);
     assert_eq!(hint["record"]["context"]["event_seq"], 7);
-    let record_bytes = serde_json::to_vec(&huge["page"]["records"][0])
+    let record_bytes = serde_json::to_vec(&huge["page"]["items"][0])
         .expect("encode record")
         .len();
     assert_eq!(hint["record"]["encoded_bytes"], record_bytes);

@@ -1845,7 +1845,7 @@ fn query_json_page<T: serde::de::DeserializeOwned>(
         .checked_add(returned_count)
         .ok_or_else(|| LabError::ResourceLimit("result cursor overflow".into()))?;
     Ok(Page {
-        records,
+        items: records,
         returned_count,
         total_count,
         next_cursor: (next_offset < total_count).then(|| QueryCursor {
@@ -1913,7 +1913,7 @@ fn streamed_sealed_json_page<T: serde::de::DeserializeOwned>(
         .checked_add(returned_count)
         .ok_or_else(|| LabError::ResourceLimit("result cursor overflow".into()))?;
     Ok(Some(Page {
-        records,
+        items: records,
         returned_count,
         total_count: matching_count,
         next_cursor: (next_offset < matching_count).then(|| QueryCursor {
@@ -1969,7 +1969,7 @@ fn sealed_json_page<T: serde::de::DeserializeOwned>(
         .checked_add(returned_count)
         .ok_or_else(|| LabError::ResourceLimit("result cursor overflow".into()))?;
     Ok(Page {
-        records,
+        items: records,
         returned_count,
         total_count,
         next_cursor: (next_offset < total_count).then(|| QueryCursor {
@@ -2222,7 +2222,7 @@ mod tests {
         let ResultPage::Signals(page) = &detail_past_end else {
             panic!("expected signals page");
         };
-        assert!(page.records.is_empty());
+        assert!(page.items.is_empty());
         assert_eq!(page.returned_count, 0);
         assert_eq!(page.total_count, head_page.total_count);
         assert!(page.next_cursor.is_none());

@@ -109,6 +109,7 @@ impl LabMcpService {
             "lockfile_digest": build.identity.lockfile_sha256,
             "toolchain": build.identity.toolchain,
             "schema_version": crate::contracts::SCHEMA_VERSION,
+            "tool_envelope_version": crate::contracts::TOOL_ENVELOPE_VERSION,
             "engine_version": crate::contracts::ENGINE_VERSION,
             "rounding_version": crate::contracts::ROUNDING_VERSION,
             "normalizer_version": crate::contracts::NORMALIZER_VERSION,

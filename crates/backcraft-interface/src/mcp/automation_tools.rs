@@ -44,7 +44,7 @@ impl LabMcpService {
         if let Err(error) = self.require_trading_read(&context) {
             return self.trading_permission_error(error);
         }
-        let query: AutomationSessionQuery = parse_arguments(arguments)?;
+        let query: AutomationSessionQuery = parse_arguments("automation_session_query", arguments)?;
         validate_automation_query(&query).map_err(|error| invalid_params(&error))?;
         result_or_error(self.jobs.automation_session_query(query).await)
     }
@@ -68,7 +68,7 @@ impl LabMcpService {
         if let Err(error) = self.require_trading_read(&context) {
             return self.trading_permission_error(error);
         }
-        let query: LiveStatusQuery = parse_arguments(arguments)?;
+        let query: LiveStatusQuery = parse_arguments("live_status", arguments)?;
         let trading_control = match self
             .trading_control
             .execute(TradingControlRequest {
@@ -147,7 +147,8 @@ impl LabMcpService {
                 "daily debrief receipt import is disabled when public_no_auth is enabled; authenticated local, desktop, or CLI owner access required".into(),
             ));
         }
-        let receipt: AlexandriaDebriefReceipt = parse_arguments(arguments)?;
+        let receipt: AlexandriaDebriefReceipt =
+            parse_arguments("daily_debrief_receipt", arguments)?;
         receipt.validate().map_err(|error| invalid_params(&error))?;
         validate_automation_account_identity(receipt.mode, &receipt.account_identity)
             .map_err(|error| invalid_params(&error))?;
@@ -173,7 +174,8 @@ impl LabMcpService {
         if let Err(error) = self.require_trading_permission(&context, true) {
             return self.trading_permission_error(error);
         }
-        let write: AutomationAdoptionWrite = parse_arguments(arguments)?;
+        let write: AutomationAdoptionWrite =
+            parse_arguments("automation_adoption_write", arguments)?;
         if !matches!(self.exposure, McpExposure::Desktop)
             && matches!(
                 &write,
@@ -210,7 +212,7 @@ impl LabMcpService {
         if let Err(error) = self.require_trading_permission(&context, true) {
             return self.trading_permission_error(error);
         }
-        let write: AutomationCapitalWrite = parse_arguments(arguments)?;
+        let write: AutomationCapitalWrite = parse_arguments("automation_capital_write", arguments)?;
         write.validate().map_err(|error| invalid_params(&error))?;
         result_or_error(self.jobs.automation_capital_write(write).await)
     }
@@ -234,7 +236,7 @@ impl LabMcpService {
         if let Err(error) = self.require_trading_permission(&context, true) {
             return self.trading_permission_error(error);
         }
-        let write: AutomationSessionWrite = parse_arguments(arguments)?;
+        let write: AutomationSessionWrite = parse_arguments("automation_session_write", arguments)?;
         if !matches!(self.exposure, McpExposure::Desktop)
             && !matches!(
                 &write,
@@ -299,7 +301,7 @@ impl LabMcpService {
         if let Err(error) = self.require_trading_read(&context) {
             return self.trading_permission_error(error);
         }
-        let request: LiveOrderControlRequest = parse_arguments(arguments)?;
+        let request: LiveOrderControlRequest = parse_arguments("live_order_control", arguments)?;
         if request.action.is_mutation()
             && let Err(error) = self.require_trading_permission(&context, true)
         {
@@ -327,7 +329,7 @@ impl LabMcpService {
         if let Err(error) = self.require_trading_read(&context) {
             return self.trading_permission_error(error);
         }
-        let request: TradingControlRequest = parse_arguments(arguments)?;
+        let request: TradingControlRequest = parse_arguments("trading_control", arguments)?;
         if request.action.is_mutation() {
             if let Err(error) = self.require_trading_permission(&context, true) {
                 return self.trading_permission_error(error);
@@ -373,7 +375,8 @@ fn validate_automation_query(query: &AutomationSessionQuery) -> Result<(), LabEr
         | AutomationSessionQuery::Approvals { limit, .. }
         | AutomationSessionQuery::AdoptionAudit { limit, .. }
         | AutomationSessionQuery::CapitalAllocations { limit, .. }
-        | AutomationSessionQuery::CapitalEvents { limit, .. } => validate_history_limit(*limit),
+        | AutomationSessionQuery::CapitalEvents { limit, .. }
+        | AutomationSessionQuery::Decisions { limit, .. } => validate_history_limit(*limit),
         AutomationSessionQuery::AdoptionPolicy {
             account_identity,
             mode,
@@ -382,15 +385,6 @@ fn validate_automation_query(query: &AutomationSessionQuery) -> Result<(), LabEr
             account_identity,
             mode,
         } => validate_automation_account_identity(*mode, account_identity),
-        AutomationSessionQuery::Decisions { limit, .. } => {
-            if (1..=100).contains(limit) {
-                Ok(())
-            } else {
-                Err(LabError::InvalidConfig(
-                    "automation decision page limit must be in 1..=100".into(),
-                ))
-            }
-        }
         AutomationSessionQuery::PeriodReview {
             kst_date,
             period_start_utc,

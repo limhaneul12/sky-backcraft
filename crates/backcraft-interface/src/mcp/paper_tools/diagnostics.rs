@@ -281,7 +281,7 @@ where
     let started_at = std::time::Instant::now();
     let shape = PaperQueryDiagnosticShape::from_arguments(tool, &arguments);
     record_paper_query_entry(context, shape);
-    let query: T = match parse_arguments(arguments) {
+    let query: T = match parse_arguments(tool.as_str(), arguments) {
         Ok(query) => query,
         Err(error) => {
             record_paper_query_completion(

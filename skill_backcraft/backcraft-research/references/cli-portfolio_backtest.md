@@ -16,8 +16,8 @@ Not in the public MCP list. Run with `backcraft call portfolio_backtest --reques
 |---|---|---|
 | `create` | `request` | Submit a portfolio run; returns a job |
 | `get` | `run_id` | Status, totals (`totals`), benchmarks (`benchmarks`) |
-| `facts` | `run_id`, `kind`, `offset`, `limit` | `kind`: `intent`/`fill`/`rejection`/`mark`, `limit` 1~500 |
-| `list` | `offset`, `limit` | Portfolio run ID list |
+| `facts` | `run_id`, `kind`, `limit` (optional), `cursor` | `kind`: `intent`/`fill`/`rejection`/`mark`, `limit` 1~500 |
+| `list` | `limit` (optional), `cursor` | Portfolio run ID list in `items` |
 
 `create.request` fields:
 
@@ -130,9 +130,9 @@ echo '{"action":"facts","run_id":"run-00047cfe8f5a0d0a13fc9661608c3dd74a77d2960a
 ```
 
 Actual response: `[{"decision_time":"2026-11-26T02:00:00Z","event_seq":55,"market":"KRW-BTC","reason":"ASSET_WEIGHT_CAP","requested_notional":"3995800.45769997769600000000","side":"BUY","target_weight":"1"}, {...}]`
-(Returns a bare array. Read the next page by increasing `offset`; an empty array means the end.)
+(Returns `{items, returned_count, total_count, next_cursor}`. Send `next_cursor` back as `cursor`; `null` means the end.)
 
-`{"action":"list","offset":0,"limit":5}` → `["run-00047cfe8f5a…"]`. Find shared runs that do not appear in the regular runs
+`{"action":"list","limit":5}` → `{"items":["run-00047cfe8f5a…"],"returned_count":1,"total_count":1,"next_cursor":null}`. Find shared runs that do not appear in the regular runs
 history here.
 
 ## Common errors

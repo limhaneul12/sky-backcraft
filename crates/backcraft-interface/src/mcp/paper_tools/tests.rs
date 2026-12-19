@@ -168,7 +168,8 @@ fn saved_decision_analysis_mcp_workflow_preserves_both_source_families()
                     DecisionAnalysisQuery::Decisions {
                         selection: selection.clone(),
                         page: DecisionAnalysisPageRequest {
-                            offset: 0,
+                            cursor: None,
+                            offset: Some(0),
                             limit: 1,
                         },
                         filter: None,
@@ -188,7 +189,8 @@ fn saved_decision_analysis_mcp_workflow_preserves_both_source_families()
                     DecisionAnalysisQuery::Decisions {
                         selection: selection.clone(),
                         page: DecisionAnalysisPageRequest {
-                            offset: 1,
+                            cursor: None,
+                            offset: Some(1),
                             limit: 1,
                         },
                         filter: None,
@@ -274,7 +276,11 @@ fn saved_decision_analysis_mcp_workflow_preserves_both_source_families()
                     client.peer(),
                     DecisionAnalysisQuery::Decisions {
                         selection: history_selection.clone(),
-                        page: DecisionAnalysisPageRequest { offset: 0, limit: 1 },
+                        page: DecisionAnalysisPageRequest {
+                            cursor: None,
+                            offset: Some(0),
+                            limit: 1,
+                        },
                         filter: None,
                     },
                 )
@@ -363,7 +369,8 @@ fn saved_decision_analysis_mcp_workflow_preserves_both_source_families()
                     DecisionAnalysisQuery::Decisions {
                         selection: selection.clone(),
                         page: DecisionAnalysisPageRequest {
-                            offset: 0,
+                            cursor: None,
+                            offset: Some(0),
                             limit: 10,
                         },
                         filter: Some(DecisionAnalysisDecisionFilter {

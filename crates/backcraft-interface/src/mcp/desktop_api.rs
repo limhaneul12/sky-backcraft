@@ -974,6 +974,111 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn policy_detail_serves_a_named_revision_and_refuses_another_policys_revision() {
+        use crate::contracts::{PolicyWrite, RequestId};
+
+        let root = ApiTempRoot::new("policy-detail-revision");
+        let owner = DatabaseOwner::open(root.0.clone()).expect("open owner");
+        let now = UtcTimestamp::parse_rfc3339("2026-10-10T00:00:00Z").expect("valid time");
+        let (first, head, other) = owner
+            .handle()
+            .call("seed_policy_revisions", move |store| {
+                let first = store.write_policy(
+                    &PolicyWrite::Create {
+                        request_id: RequestId::new("detail-create")?,
+                        definition: sample_rules_policy_definition(),
+                    },
+                    now,
+                )?;
+                let mut revised = sample_rules_policy_definition();
+                revised.description = "개정본".to_owned();
+                let head = store.write_policy(
+                    &PolicyWrite::Revise {
+                        request_id: RequestId::new("detail-revise")?,
+                        policy_id: first.snapshot.reference.policy_id.clone(),
+                        expected_parent_revision_id: first.snapshot.reference.revision_id.clone(),
+                        definition: revised,
+                    },
+                    now,
+                )?;
+                let mut other_definition = sample_rules_policy_definition();
+                other_definition.name = "다른 정책".to_owned();
+                let other = store.write_policy(
+                    &PolicyWrite::Create {
+                        request_id: RequestId::new("detail-other")?,
+                        definition: other_definition,
+                    },
+                    now,
+                )?;
+                Ok((
+                    first.snapshot.reference,
+                    head.snapshot.reference,
+                    other.snapshot.reference,
+                ))
+            })
+            .await
+            .expect("seed policy revisions");
+        assert_ne!(first.revision_id, head.revision_id);
+        let app = router(owner.handle(), None);
+        let detail = |revision_id: Option<&str>| {
+            serde_json::json!({
+                "policy_id": first.policy_id.as_str(),
+                "revision_id": revision_id,
+            })
+            .to_string()
+        };
+
+        let (status, body) = call_route(
+            app.clone(),
+            TestMethod::Post,
+            "/desktop/ui/policy-detail",
+            detail(Some(first.revision_id.as_str())).as_bytes(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body["snapshot"]["reference"]["revision_id"],
+            first.revision_id.as_str()
+        );
+        assert_eq!(
+            body["snapshot"]["definition"]["description"],
+            "4시간 추세 필터 기반 진입"
+        );
+
+        let (head_status, head_body) = call_route(
+            app.clone(),
+            TestMethod::Post,
+            "/desktop/ui/policy-detail",
+            detail(None).as_bytes(),
+        )
+        .await;
+        assert_eq!(head_status, StatusCode::OK);
+        assert_eq!(
+            head_body["snapshot"]["reference"]["revision_id"],
+            head.revision_id.as_str()
+        );
+
+        let (refused, refusal) = call_route(
+            app,
+            TestMethod::Post,
+            "/desktop/ui/policy-detail",
+            detail(Some(other.revision_id.as_str())).as_bytes(),
+        )
+        .await;
+        assert_eq!(refused, StatusCode::BAD_REQUEST);
+        assert_eq!(refusal["error"]["category"], "INVALID_CONFIG");
+        assert!(
+            refusal["error"]["message"]
+                .as_str()
+                .expect("message")
+                .contains("unknown policy revision"),
+            "{refusal}"
+        );
+
+        owner.shutdown().expect("shutdown owner");
+    }
+
+    #[tokio::test]
     async fn resource_delete_protects_builtins_and_refs_and_deletes_unreferenced_items() {
         use crate::contracts::{PolicyWrite, RequestId};
 

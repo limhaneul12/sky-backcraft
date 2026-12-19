@@ -87,7 +87,7 @@ It means even MCP-only agents should run this tool via the CLI.
 ## Common errors
 
 - Sending the `{"request_id":..., "spec":...}` wrapper as is gets rejected before execution:
-  `{"code":-32602,"message":"unknown field \`request_id\`, expected one of \`schema_version\`, \`dataset_ids\`, ...","tool":"preflight_backtest"}`.
+  `{"tool":"preflight_backtest","error":"unknown field \`request_id\`, expected one of \`schema_version\`, \`dataset_ids\`, ...","hint":{"error_code":"CONTRACT_PARSE","offending_field":"request_id",...}}`.
   Send only the `spec` content.
 - A missing field or typo yields the field name in the same `-32602` format.
   Start from the example `spec` in `cli-plan_backtest.md`.

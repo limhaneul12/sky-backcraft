@@ -322,7 +322,7 @@ impl LabMcpService {
         if let Err(error) = self.require_trading_read(&context) {
             return self.trading_permission_error(error);
         }
-        let params: UpbitOrderChanceParams = parse_arguments(arguments)?;
+        let params: UpbitOrderChanceParams = parse_arguments("upbit_order_chance", arguments)?;
         match self
             .upbit_exchange
             .client()
@@ -353,7 +353,7 @@ impl LabMcpService {
         if let Err(error) = self.require_trading_read(&context) {
             return self.trading_permission_error(error);
         }
-        let params: UpbitOrderGetParams = parse_arguments(arguments)?;
+        let params: UpbitOrderGetParams = parse_arguments("upbit_order_get", arguments)?;
         match self
             .upbit_exchange
             .client()
@@ -384,7 +384,7 @@ impl LabMcpService {
         if let Err(error) = self.require_trading_read(&context) {
             return self.trading_permission_error(error);
         }
-        let params: UpbitOpenOrdersParams = parse_arguments(arguments)?;
+        let params: UpbitOpenOrdersParams = parse_arguments("upbit_orders_open", arguments)?;
         let page = params.page.unwrap_or(1);
         let limit = params.limit.unwrap_or(100);
         match self
@@ -443,7 +443,7 @@ impl LabMcpService {
         if let Err(error) = self.require_trading_read(&context) {
             return self.trading_permission_error(error);
         }
-        let params: UpbitClosedOrdersParams = parse_arguments(arguments)?;
+        let params: UpbitClosedOrdersParams = parse_arguments("upbit_orders_closed", arguments)?;
         let page = params.page.unwrap_or(1);
         let explicit_snapshot_paging = params.page.is_some()
             || params.snapshot_end_time_utc.is_some()
@@ -566,7 +566,7 @@ impl LabMcpService {
         if let Err(error) = self.require_private_exchange_access() {
             return tool_error(&error);
         }
-        let params: UpbitOrderTestParams = parse_arguments(arguments)?;
+        let params: UpbitOrderTestParams = parse_arguments("upbit_order_test", arguments)?;
         let req = UpbitTestOrderRequest {
             market: params.market,
             side: params.side,
@@ -599,7 +599,8 @@ impl LabMcpService {
         if let Err(error) = self.require_private_exchange_access() {
             return tool_error(&error);
         }
-        let params: UpbitOrderReconcileParams = parse_arguments(arguments)?;
+        let params: UpbitOrderReconcileParams =
+            parse_arguments("upbit_order_reconcile", arguments)?;
         let expected_volume = params
             .expected_volume
             .parse::<rust_decimal::Decimal>()

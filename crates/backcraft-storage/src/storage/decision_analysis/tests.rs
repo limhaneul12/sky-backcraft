@@ -138,7 +138,8 @@ fn saved_source_journeys_share_fences_complete_counts_and_read_only_store_state(
     let paper_page_query = DecisionAnalysisQuery::Decisions {
         selection: paper_selection.clone(),
         page: DecisionAnalysisPageRequest {
-            offset: 0,
+            cursor: None,
+            offset: Some(0),
             limit: 1,
         },
         filter: Some(backcraft_contracts::DecisionAnalysisDecisionFilter {
@@ -292,7 +293,8 @@ fn saved_source_journeys_share_fences_complete_counts_and_read_only_store_state(
     let automation_list_query = DecisionAnalysisQuery::Decisions {
         selection: selection(&automation_snapshot),
         page: DecisionAnalysisPageRequest {
-            offset: 0,
+            cursor: None,
+            offset: Some(0),
             limit: 10,
         },
         filter: None,
@@ -614,7 +616,8 @@ fn paper_prefix_fence_ignores_later_event_appends() -> Result<(), LabError> {
     let page_query = DecisionAnalysisQuery::Decisions {
         selection: old_selection,
         page: DecisionAnalysisPageRequest {
-            offset: 0,
+            cursor: None,
+            offset: Some(0),
             limit: 10,
         },
         filter: None,
@@ -731,7 +734,8 @@ fn source_family_fence_and_saved_policy_filter_fail_closed() -> Result<(), LabEr
     let wrong_fence_query = DecisionAnalysisQuery::Decisions {
         selection: wrong_fence,
         page: DecisionAnalysisPageRequest {
-            offset: 0,
+            cursor: None,
+            offset: Some(0),
             limit: 10,
         },
         filter: None,

@@ -839,22 +839,22 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             (
                 "policy_query",
                 serde_json::json!({"action": "list", "after_policy_id": null, "limit": 0}),
-                "history limit must be in 1..=100",
+                "page limit out of range: limit is 0, allowed 1..=100",
             ),
             (
                 "research_suite",
                 serde_json::json!({"action": "list", "offset": 0, "limit": 0}),
-                "research page limit must be in 1..=100",
+                "page limit out of range: limit is 0, allowed 1..=100",
             ),
             (
                 "collection_schedule",
                 serde_json::json!({"action": "list", "offset": 0, "limit": 101}),
-                "research page limit must be in 1..=100",
+                "page limit out of range: limit is 101, allowed 1..=100",
             ),
             (
                 "storage_maintenance",
                 serde_json::json!({"action": "retention_candidates", "cutoff": "2024-01-01T00:00:00Z", "keep_recent": 1, "offset": 0, "limit": 0}),
-                "research page limit must be in 1..=100",
+                "page limit out of range: limit is 0, allowed 1..=100",
             ),
         ] {
             let mut request = CallToolRequestParams::default();

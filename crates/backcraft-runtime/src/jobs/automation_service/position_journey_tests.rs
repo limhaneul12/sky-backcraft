@@ -1062,8 +1062,9 @@ fn a_paused_session_stays_resumable_and_ignores_a_dip_that_recovered_while_pause
     desk.runtime
         .block_on(desk.service.automation_session_query(
             crate::contracts::AutomationSessionQuery::Decisions {
+                cursor: None,
                 session_id: desk.session_id.clone(),
-                offset: 0,
+                offset: Some(0),
                 limit: 100,
             },
         ))?;

@@ -1623,6 +1623,22 @@ impl FeedCache {
         }
     }
 
+    /// The newest WebSocket bar of a live, unrecovered subscription, still flagged incomplete.
+    pub fn forming_candle(
+        &self,
+        subscription: &PublicMarketSubscription,
+    ) -> Option<crate::contracts::CandleRecord> {
+        let cache = self.subscriptions.get(&subscription_key(subscription))?;
+        if !cache.stream_live || cache.recovery_required {
+            return None;
+        }
+        cache
+            .current
+            .as_ref()
+            .map(|pending| pending.frame.candle.clone())
+            .filter(|candle| !candle.completed)
+    }
+
     pub fn latest_ws_orderbook(&self, market: &MarketId) -> Option<OrderbookSnapshot> {
         self.orderbooks
             .get(&market.code())

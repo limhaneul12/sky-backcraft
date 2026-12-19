@@ -109,6 +109,8 @@ mod limits;
 pub use limits::*;
 pub mod error_hint;
 pub use error_hint::*;
+pub mod envelope;
+pub use envelope::*;
 
 /// Domain error taxonomy per F02. Transport failures stay distinct from
 /// economic outcomes; unknown values must surface as errors, never as zero.

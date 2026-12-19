@@ -233,13 +233,16 @@ pub struct ResultQuery {
     pub section: LedgerSection,
     pub range: Option<super::UtcRange>,
     pub cursor: Option<QueryCursor>,
+    /// Page size; 50 when omitted.
+    #[serde(default = "super::default_page_limit")]
     pub limit: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Page<T> {
-    pub records: Vec<T>,
+    #[serde(alias = "records")]
+    pub items: Vec<T>,
     pub returned_count: u64,
     pub total_count: u64,
     pub next_cursor: Option<QueryCursor>,

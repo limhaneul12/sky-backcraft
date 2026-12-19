@@ -80,17 +80,22 @@ struct EpisodeRow {
 /// fold applies it there: after those fills and before any recorded later,
 /// whatever their venue trade times. Stable sorting retains economic order
 /// within each span and leaves per-order fee allocations unchanged.
-fn releases_after_fills_recorded_before_them(rows: &mut [EpisodeRow]) {
+/// `recorded` gives a row's `(is_release, recorded_at)`.
+pub(super) fn releases_after_fills_recorded_before_them<T>(
+    rows: &mut [T],
+    recorded: impl Fn(&T) -> (bool, UtcTimestamp),
+) {
     let mut releases = rows
         .iter()
-        .filter(|row| row.side == "RELEASE")
-        .map(|row| row.recorded_at)
+        .map(&recorded)
+        .filter_map(|(is_release, at)| is_release.then_some(at))
         .collect::<Vec<_>>();
     if !releases.is_empty() {
         releases.sort_unstable();
         rows.sort_by_key(|row| {
-            let span = releases.partition_point(|release| *release < row.recorded_at);
-            (span, row.side == "RELEASE")
+            let (is_release, at) = recorded(row);
+            let span = releases.partition_point(|release| *release < at);
+            (span, is_release)
         });
     }
 }
@@ -175,7 +180,9 @@ pub(super) fn account_market_episode(
         });
     }
     allocate_episode_fees(&mut rows)?;
-    releases_after_fills_recorded_before_them(&mut rows);
+    releases_after_fills_recorded_before_them(&mut rows, |row| {
+        (row.side == "RELEASE", row.recorded_at)
+    });
     let mut quantity = Decimal::ZERO;
     let mut cost_basis = Decimal::ZERO;
     let mut allocated_entry_fee = Decimal::ZERO;

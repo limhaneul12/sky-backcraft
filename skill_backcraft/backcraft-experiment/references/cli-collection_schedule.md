@@ -14,7 +14,7 @@ Not in the public MCP list. Run with `backcraft call collection_schedule --reque
 |---|---|---|
 | `create` | `request` | new schedule. See table below |
 | `get` | `schedule_id` | current state |
-| `list` | `offset`, `limit` | list; continue with `next_offset` |
+| `list` | `limit` (optional, default 50), `cursor` | list in `items`; send `next_cursor` back as `cursor` until it is `null` |
 | `pause` / `resume` | `schedule_id` | read the response's `mutation_outcome` (`APPLIED`/`NOT_APPLIED`) |
 | `freshness` | `schedule_id` | optional `probe_source` (default `false`): `true` queries real Upbit to distinguish source delay from collector delay |
 

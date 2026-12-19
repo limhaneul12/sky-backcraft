@@ -169,7 +169,8 @@ impl LabMcpService {
         arguments: JsonObject,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
-        let input: DecisionAnalysisToolInput = parse_arguments(arguments)?;
+        let input: DecisionAnalysisToolInput =
+            parse_arguments("decision_analysis_query", arguments)?;
         let (query, detail) = input.into_query();
         query.validate().map_err(|error| invalid_params(&error))?;
         if query.requires_trading_read()
@@ -201,7 +202,7 @@ impl LabMcpService {
         &self,
         arguments: JsonObject,
     ) -> Result<CallToolResult, McpError> {
-        let write: PaperSessionWrite = parse_arguments(arguments)?;
+        let write: PaperSessionWrite = parse_arguments("paper_session_write", arguments)?;
         if self.exposure.public_no_auth() {
             return tool_error(&LabError::Conflict(
                 "paper session mutation is disabled when public_no_auth is enabled; authenticated local, desktop, or bearer access required".into(),

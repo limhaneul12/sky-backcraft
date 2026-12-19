@@ -88,6 +88,16 @@ Next step: keep `receipt.session_id` and `receipt.sequence`. Right after start `
 `"freshness":"LIVE"` and `sequence` 1. Later fills and P&L depend on real prices, so this
 document carries no results (request accepted by the server; actual fill results are not evidence for this document).
 
+Reading a running session:
+
+- A decision bar is evaluated when the following bar completes, so a signal appears one bar after the bar it
+  belongs to, and its fill is at that following bar's open. An `h4` session records nothing for up to four hours.
+- `drawdown_amount` and `drawdown_fraction` are the drawdown from the peak at the latest mark, not the session's
+  maximum drawdown. Compute a maximum from the mark history.
+- `d1` has no WebSocket candle on Upbit and is read over REST only. A `d1` session started on 2026-12-19 had no
+  heartbeat and no event during its first day; whether it evaluates at the next 00:00 UTC bar was not observed.
+  Check `event_count` after the first daily close before relying on a `d1` session.
+
 ## Example 2. `pause` → `resume` → `stop`
 
 ```json

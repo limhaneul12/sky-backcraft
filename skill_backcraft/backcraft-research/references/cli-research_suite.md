@@ -102,12 +102,12 @@ echo '{"action":"comparisons","suite_id":"suite-1c0866f9e9ba4cd9061fe0a0a04566b1
   | backcraft call research_suite --request -
 ```
 
-Actual response (abridged): `"total_count":12,"next_offset":1`, `records[0]`:
+Actual response (abridged): `"returned_count":1,"total_count":12,"next_cursor":1`, `items[0]`:
 `{"phase":"selection","fold_index":0,"scenario_index":0,"range":{...},"costs":{...},"comparison":{"market":"KRW-ETH","run_id":"run-32b6509e…","policy_ref":{...},"status":"COMPLETED","initial_equity":"10000000","final_equity":"10019640.07004045454900000000","net_pnl":"19640.07004045454900000000","cumulative_fees":"4997.50124264345100000000","net_return":{"value":0.0019640070040454205,"null_reason":null},"max_drawdown":{"value":0.009259259246871454,"null_reason":null},"turnover":{"value":0.9991940552490611,"null_reason":null},"closed_episodes":0,"semantic_digest":"…","causal_input_digest":"…"}}`
 
-`cases` (`limit` 2) gives `records[]` with `id` (`suite-case-…`), `phase`, `fold_index`, `scenario_index`,
-`plan_id`, `run_id`, `job_id`, `status` and returns `next_offset` 2. Keep reading until `next_offset` is
-`null`. Do not extrapolate the whole set from one page.
+`cases` (`limit` 2) gives `items[]` with `id` (`suite-case-…`), `phase`, `fold_index`, `scenario_index`,
+`plan_id`, `run_id`, `job_id`, `status` and returns `next_cursor` 2. Send it back as `cursor` and keep reading until
+`next_cursor` is `null`. Do not extrapolate the whole set from one page.
 
 Next: read per-run detail through MCP `result_query` (`summary`, `diagnostic_digest`). If several candidates
 were tried, pass the cumulative trial count (`trial_count`) to `diagnostic_digest` and check `dsr`/`overfit_risk`.

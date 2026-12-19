@@ -200,6 +200,7 @@ pub(super) enum DecisionAnalysisToolInput {
     },
     Decisions {
         selection: crate::contracts::DecisionAnalysisSelection,
+        #[serde(default)]
         page: crate::contracts::DecisionAnalysisPageRequest,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         filter: Option<crate::contracts::DecisionAnalysisDecisionFilter>,

@@ -85,6 +85,9 @@ pub struct AutomationDecisionPage {
     pub items: Vec<AutomationDecisionSummary>,
     pub returned_count: u64,
     pub total_count: u64,
+    /// Send back unchanged as `cursor` for the next page; null at the last page.
+    pub next_cursor: Option<u32>,
+    /// Deprecated: the same value as `next_cursor`.
     pub next_offset: Option<u32>,
 }
 

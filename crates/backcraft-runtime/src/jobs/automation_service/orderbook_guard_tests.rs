@@ -1055,6 +1055,7 @@ async fn run_live_market_buy_case(
         .await?;
     let ledger = service
         .automation_session_query(AutomationSessionQuery::Ledger {
+            cursor: None,
             session_id: session_id.clone(),
             after_sequence: None,
             limit: 20,
@@ -1062,6 +1063,7 @@ async fn run_live_market_buy_case(
         .await?;
     let events = service
         .automation_session_query(AutomationSessionQuery::Events {
+            cursor: None,
             session_id,
             after_sequence: None,
             limit: 50,
@@ -1414,6 +1416,7 @@ async fn live_protective_sell_exit_admitted_even_when_spread_exceeds_guard_limit
         .await?;
     let ledger = service
         .automation_session_query(AutomationSessionQuery::Ledger {
+            cursor: None,
             session_id,
             after_sequence: None,
             limit: 20,
@@ -1547,6 +1550,7 @@ async fn assert_second_order_filled_ask(
         .await?;
     let ledger = service
         .automation_session_query(AutomationSessionQuery::Ledger {
+            cursor: None,
             session_id,
             after_sequence: None,
             limit: 20,

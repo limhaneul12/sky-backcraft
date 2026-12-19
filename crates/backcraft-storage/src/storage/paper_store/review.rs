@@ -77,6 +77,7 @@ impl Store {
             u64_to_i64(cutoff)?,
             limit,
             backcraft_contracts::MAX_PAPER_REVIEW_EVENT_BYTES,
+            OversizedEvent::Refuse,
         )?;
         if page.total_count != cutoff {
             return Err(LabError::DataCorrupt(
@@ -95,6 +96,15 @@ impl Store {
     }
 }
 
+/// What a page does with a first event that alone exceeds the byte budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OversizedEvent {
+    /// Fail the read; the fixed-prefix review keeps every page inside its budget.
+    Refuse,
+    /// Return that event as a page of one so a cursor walk can always advance.
+    ReturnAlone,
+}
+
 pub(super) fn load_event_page(
     connection: &rusqlite::Connection,
     session_id: &PaperSessionId,
@@ -102,6 +112,7 @@ pub(super) fn load_event_page(
     cutoff: i64,
     limit: u32,
     max_bytes: usize,
+    oversized: OversizedEvent,
 ) -> Result<PaperSessionEventPage, LabError> {
     if !(1..=MAX_EVENT_LIST_LIMIT).contains(&limit) {
         return Err(LabError::InvalidConfig(format!(
@@ -144,7 +155,8 @@ pub(super) fn load_event_page(
             usize::try_from(size)
                 .map_err(|_| LabError::DataCorrupt("negative paper event size".into()))?,
         );
-        if next_bytes > max_bytes {
+        if next_bytes > max_bytes && !(items.is_empty() && oversized == OversizedEvent::ReturnAlone)
+        {
             // Only an event that alone exceeds the budget fails; otherwise the
             // page ends here and the cursor resumes at this event.
             if items.is_empty() {
@@ -214,6 +226,17 @@ mod tests {
             account_marks: Vec::new(),
             episodes: Vec::new(),
         };
+        let page = |after, cutoff, limit, budget| {
+            load_event_page(
+                &connection,
+                &session_id,
+                after,
+                cutoff,
+                limit,
+                budget,
+                OversizedEvent::Refuse,
+            )
+        };
         let json = serde_json::to_string(&event)?;
         connection.execute(
             "INSERT INTO paper_session_events VALUES(?1,1,?2)",
@@ -221,7 +244,7 @@ mod tests {
         )?;
         // A single event larger than the whole budget still fails.
         assert!(matches!(
-            load_event_page(&connection, &session_id, None, 1, 1, 1),
+            page(None, 1, 1, 1),
             Err(LabError::ResourceLimit(_))
         ));
         event.sequence = 2;
@@ -232,11 +255,11 @@ mod tests {
         )?;
         // A budget that fits one event cuts the page there and returns a cursor.
         let budget = json.len() + second.len() - 1;
-        let cut = load_event_page(&connection, &session_id, None, 2, 2, budget)?;
+        let cut = page(None, 2, 2, budget)?;
         assert_eq!((cut.returned_count, cut.total_count), (1, 2));
         assert_eq!(cut.items[0].sequence, 1);
         assert_eq!(cut.next_cursor.expect("byte cut cursor").sequence, 1);
-        let rest = load_event_page(&connection, &session_id, Some(1), 2, 2, budget)?;
+        let rest = page(Some(1), 2, 2, budget)?;
         assert_eq!((rest.returned_count, rest.total_count), (1, 2));
         assert_eq!(rest.items[0].sequence, 2);
         assert!(rest.next_cursor.is_none());
@@ -244,18 +267,96 @@ mod tests {
             "UPDATE paper_session_events SET event_json=?2 WHERE session_id=?1 AND sequence=2",
             params![session_id.as_str(), "not a decodable event".repeat(100)],
         )?;
-        let first = load_event_page(&connection, &session_id, None, 2, 1, 1024)?;
+        let first = page(None, 2, 1, 1024)?;
         assert_eq!(first.next_cursor.expect("lookahead").sequence, 1);
         assert_eq!(first.items.len(), 1);
-        assert!(load_event_page(&connection, &session_id, Some(1), 2, 1, 1024).is_err());
+        assert!(page(Some(1), 2, 1, 1024).is_err());
         connection.execute(
             "UPDATE paper_session_events SET sequence=3 WHERE sequence=1",
             [],
         )?;
         assert!(matches!(
-            load_event_page(&connection, &session_id, Some(2), 3, 1, 1024),
+            page(Some(2), 3, 1, 1024),
             Err(LabError::DataCorrupt(_))
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn listed_events_are_cut_by_bytes_and_the_cursor_walk_visits_each_event_once()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use backcraft_contracts::{CandleInterval, MAX_PAPER_REVIEW_EVENT_BYTES, UtcTimestamp};
+        use backcraft_paper::paper::test_support::{
+            PaperFeedTestRoot, paper_start_write_for_interval,
+        };
+
+        let root = PaperFeedTestRoot::new()?;
+        let mut store = crate::storage::Store::open(&root.0)?;
+        let now = UtcTimestamp::parse_rfc3339("2025-01-02T00:00:00Z")?;
+        store
+            .seed_builtin_policies_once(&backcraft_contracts::builtin_policy_definitions()?, now)?;
+        let policy = store
+            .paper_start_options()?
+            .policy_options
+            .into_iter()
+            .find(|policy| policy.reference.policy_id.as_str() == "builtin-buy-and-hold")
+            .ok_or("builtin policy")?
+            .reference;
+        let write =
+            paper_start_write_for_interval("event-budget", policy, CandleInterval::H1, "KRW-BTC")?;
+        let session_id = store.paper_write(&write, now)?.session.session_id;
+        let first_sequence = store.paper_list_events(&session_id, None, 100)?.total_count + 1;
+        // Twelve events of 60 KiB fill two budgets per limit-25 page; the last alone exceeds it.
+        let sizes = [60 * 1024; 12]
+            .into_iter()
+            .chain([MAX_PAPER_REVIEW_EVENT_BYTES + 1])
+            .collect::<Vec<_>>();
+        for (offset, size) in (0_u64..).zip(sizes) {
+            let sequence = first_sequence + offset;
+            let event = PaperSessionEvent {
+                preparation: None,
+                sequence,
+                kind: backcraft_contracts::PaperEventKind::CandleProcessed,
+                market: None,
+                candle: None,
+                source_event_at: None,
+                finalized_at: None,
+                control: None,
+                provider_recovery: None,
+                signals: Vec::new(),
+                orders: Vec::new(),
+                order_events: Vec::new(),
+                fills: Vec::new(),
+                account_marks: Vec::new(),
+                episodes: Vec::new(),
+            };
+            let json = serde_json::to_string(&event)?;
+            // Trailing whitespace keeps the stored event valid JSON at the wanted size.
+            let padded = format!("{json}{}", " ".repeat(size - json.len()));
+            store.connection.execute(
+                "INSERT INTO paper_session_events(session_id,sequence,market,kind,occurred_at_utc,event_json) \
+                 VALUES (?1,?2,NULL,'CANDLE_PROCESSED',?3,?4)",
+                params![session_id.as_str(), u64_to_i64(sequence)?, now.to_rfc3339(), padded],
+            )?;
+        }
+
+        let mut seen = Vec::new();
+        let mut cursor = None;
+        let mut pages = 0;
+        loop {
+            let page = store.paper_list_events(&session_id, cursor, 25)?;
+            pages += 1;
+            assert!(page.returned_count >= 1, "every page advances");
+            seen.extend(page.items.iter().map(|event| event.sequence));
+            match page.next_cursor {
+                Some(next) => cursor = Some(next.sequence),
+                None => break,
+            }
+        }
+        let total = store.paper_list_events(&session_id, None, 1)?.total_count;
+        assert_eq!(seen, (1..=total).collect::<Vec<_>>());
+        // 60 KiB events fit two to a 128 KiB page, and the oversized one comes alone.
+        assert!(pages >= 7, "pages: {pages}");
         Ok(())
     }
 }

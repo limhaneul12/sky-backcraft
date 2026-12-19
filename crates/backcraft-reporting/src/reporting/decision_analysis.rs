@@ -358,7 +358,8 @@ fn decisions_page(
             .count(),
     )?;
     let total_count = len_u64(matched.len())?;
-    let start = usize::try_from(page_request.offset).map_err(|_| {
+    let offset = page_request.start()?;
+    let start = usize::try_from(offset).map_err(|_| {
         LabError::InvalidConfig("decision page offset exceeds platform range".into())
     })?;
     let limit = usize::try_from(page_request.limit).map_err(|_| {
@@ -374,10 +375,9 @@ fn decisions_page(
         Vec::new()
     };
     let returned_count = len_u32(items.len())?;
-    let next_offset = if u64::from(page_request.offset) + u64::from(returned_count) < total_count {
+    let next_offset = if u64::from(offset) + u64::from(returned_count) < total_count {
         Some(
-            page_request
-                .offset
+            offset
                 .checked_add(returned_count)
                 .ok_or_else(|| LabError::ResourceLimit("decision page offset overflow".into()))?,
         )
@@ -385,12 +385,13 @@ fn decisions_page(
         None
     };
     Ok(DecisionAnalysisPage {
-        offset: page_request.offset,
+        offset,
         limit: page_request.limit,
         returned_count,
         total_count,
         in_period_count,
         unplaced_count,
+        next_cursor: next_offset,
         next_offset,
         items,
     })

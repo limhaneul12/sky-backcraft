@@ -516,11 +516,11 @@ fn cli_commands_drive_a_running_server_through_the_loopback_endpoint() -> TestRe
     )?;
     assert_eq!(invalid.status.code(), Some(1));
     assert!(invalid.stdout.is_empty(), "{}", text(&invalid.stdout));
-    assert!(
-        single_json_line(&invalid.stderr)?
-            .to_string()
-            .contains("policy_query")
-    );
+    let refusal = single_json_line(&invalid.stderr)?;
+    assert_eq!(refusal["tool"], "policy_query", "{refusal}");
+    assert_eq!(refusal["code"], -32602, "{refusal}");
+    assert!(refusal["error"].is_string(), "{refusal}");
+    assert_eq!(refusal["hint"]["error_code"], "CONTRACT_PARSE", "{refusal}");
 
     // A moved authoring tool runs end to end through the CLI lane.
     let created = cli(

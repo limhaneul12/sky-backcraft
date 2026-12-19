@@ -358,6 +358,58 @@ pub fn build_trade_episodes(
     episodes::build_report(&prepared)
 }
 
+/// One sale's realized P&L, net of its allocated fee, at its stored trade time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RealizedStep {
+    pub at_utc: UtcTimestamp,
+    pub realized_krw: Decimal,
+}
+
+/// A session's performance report, its fills in execution order and, only when the report's
+/// realized P&L is available, the per-sale steps that sum to exactly that value.
+#[derive(Debug, Clone)]
+pub struct SessionRealizedSteps {
+    pub report: AutomationPerformanceReport,
+    pub steps: Vec<RealizedStep>,
+    pub fills: Vec<backcraft_contracts::AutomationReviewFill>,
+}
+
+/// Split the review's realized P&L into per-sale steps with the review's own fold and fees.
+/// # Errors
+/// As [`build_performance`]; `AccountingInvariant` if the steps do not sum to the report.
+pub fn build_realized_steps(
+    snapshot: &AutomationReviewSnapshot,
+) -> Result<SessionRealizedSteps, LabError> {
+    let prepared = prepare(snapshot)?;
+    let report = performance(&prepared)?;
+    let mut steps = Vec::new();
+    if let Some(total) = report.realized_pnl_krw.value {
+        let (allocated, _, _) = accounting::allocate_fees(&prepared.snapshot, &mut Vec::new())?;
+        accounting::fold_fills(&prepared.snapshot, &allocated, |row, realized_krw| {
+            steps.push(RealizedStep {
+                at_utc: row.stored_trade_time_utc,
+                realized_krw,
+            });
+        })?;
+        let sum = steps
+            .iter()
+            .try_fold(Decimal::ZERO, |sum, step| {
+                sum.checked_add(step.realized_krw)
+            })
+            .ok_or_else(overflow)?;
+        if sum != total.get() {
+            return Err(LabError::AccountingInvariant(
+                "realized steps diverged from the session review".into(),
+            ));
+        }
+    }
+    Ok(SessionRealizedSteps {
+        report,
+        steps,
+        fills: prepared.snapshot.fills,
+    })
+}
+
 fn performance(prepared: &PreparedReview) -> Result<AutomationPerformanceReport, LabError> {
     let s = &prepared.snapshot;
     let result = accounting::calculate(s)?;

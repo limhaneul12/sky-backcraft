@@ -12,7 +12,7 @@ use crate::contracts::{
     CandleInterval, CandleObservation, CollectRequest, ContentHash, DatasetId, DatasetManifest,
     DatasetStatus, HistoryQuery, JobControl, JobId, JobPayload, JobSubmission, LabError,
     MarketDataOrigin, MarketId, PlanRequest, PolicyQuery, PolicyWrite, ProbeCount, RunRequest,
-    UtcRange,
+    UtcRange, page_cursor,
 };
 use rmcp::{
     ErrorData as McpError,
@@ -64,7 +64,12 @@ pub enum DatasetQueryAction {
 pub struct DatasetQueryParams {
     pub action: DatasetQueryAction,
     pub dataset_id: Option<DatasetId>,
+    /// The previous answer's `next_cursor`, unchanged; absent for the first page.
+    pub cursor: Option<u64>,
+    /// Deprecated name of `cursor`; send one of them, not both.
     pub offset: Option<u64>,
+    /// Page size; 50 when omitted.
+    #[serde(default = "crate::contracts::default_page_limit")]
     pub limit: u32,
 }
 
@@ -88,14 +93,18 @@ pub struct JobControlParams {
 #[serde(tag = "result", rename_all = "snake_case")]
 enum DatasetQueryResult {
     List {
-        dataset_ids: Vec<DatasetId>,
+        items: Vec<DatasetId>,
         returned_count: u64,
+        total_count: u64,
+        next_cursor: Option<u64>,
     },
     Snapshot {
         manifest: Box<DatasetSummary>,
-        observations: Vec<CandleObservation>,
+        items: Vec<CandleObservation>,
         returned_count: u64,
         total_count: u64,
+        next_cursor: Option<u64>,
+        /// Deprecated: the same value as `next_cursor`.
         next_offset: Option<u64>,
         truncated_reason: Option<String>,
     },
@@ -136,7 +145,7 @@ impl LabMcpService {
         )
     )]
     async fn probe_upbit(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        let params: ProbeParams = parse_arguments(arguments)?;
+        let params: ProbeParams = parse_arguments("probe_upbit", arguments)?;
         let market =
             MarketId::parse_upbit(&params.market).map_err(|error| invalid_params(&error))?;
         let interval =
@@ -169,7 +178,7 @@ impl LabMcpService {
         )
     )]
     async fn collect_data(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        let request: CollectRequest = parse_arguments(arguments)?;
+        let request: CollectRequest = parse_arguments("collect_data", arguments)?;
         if self.exposure.public_no_auth() {
             return tool_error(&LabError::Conflict(
                 "data collection submission is disabled when public_no_auth is enabled; authenticated local or bearer access required".into(),
@@ -197,30 +206,40 @@ impl LabMcpService {
         )
     )]
     async fn dataset_query(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        let params: DatasetQueryParams = parse_arguments(arguments)?;
+        let params: DatasetQueryParams = parse_arguments("dataset_query", arguments)?;
         validate_page_limit(params.limit).map_err(|error| invalid_params(&error))?;
+        let offset = page_cursor(params.cursor, params.offset, "offset")
+            .map_err(|error| invalid_params(&error))?
+            .unwrap_or(0);
         let result = match params.action {
             DatasetQueryAction::List => {
-                if params.dataset_id.is_some() || params.offset.is_some() {
+                if params.dataset_id.is_some() {
                     return Err(invalid_params(&LabError::InvalidConfig(
-                        "dataset list does not accept dataset_id or offset".into(),
+                        "dataset list does not accept dataset_id".into(),
                     )));
                 }
                 let limit = params.limit;
                 self.database
                     .call("mcp_list_datasets", move |store| {
-                        let ids = store.list_datasets(usize::try_from(limit).map_err(|_| {
-                            LabError::ResourceLimit(
-                                "dataset limit exceeds platform capacity".into(),
-                            )
-                        })?)?;
-                        Ok(DatasetQueryResult::List {
-                            returned_count: u64::try_from(ids.len()).map_err(|_| {
+                        let (ids, total_count) = store.list_datasets(
+                            offset,
+                            usize::try_from(limit).map_err(|_| {
                                 LabError::ResourceLimit(
-                                    "dataset result count exceeds platform capacity".into(),
+                                    "dataset limit exceeds platform capacity".into(),
                                 )
                             })?,
-                            dataset_ids: ids,
+                        )?;
+                        let returned_count = u64::try_from(ids.len()).map_err(|_| {
+                            LabError::ResourceLimit(
+                                "dataset result count exceeds platform capacity".into(),
+                            )
+                        })?;
+                        let next = offset.saturating_add(returned_count);
+                        Ok(DatasetQueryResult::List {
+                            items: ids,
+                            returned_count,
+                            total_count,
+                            next_cursor: (next < total_count).then_some(next),
                         })
                     })
                     .await
@@ -231,7 +250,6 @@ impl LabMcpService {
                         "dataset get requires dataset_id".into(),
                     ))
                 })?;
-                let offset = params.offset.unwrap_or(0);
                 let limit = params.limit;
                 self.database
                     .call("mcp_get_dataset", move |store| {
@@ -258,7 +276,8 @@ impl LabMcpService {
         )
     )]
     async fn portfolio_backtest(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        let action: crate::contracts::PortfolioAction = parse_arguments(arguments)?;
+        let action: crate::contracts::PortfolioAction =
+            parse_arguments("portfolio_backtest", arguments)?;
         match action {
             crate::contracts::PortfolioAction::Create { request } => {
                 if self.exposure.public_no_auth() {
@@ -287,22 +306,39 @@ impl LabMcpService {
             crate::contracts::PortfolioAction::Facts {
                 run_id,
                 kind,
+                cursor,
                 offset,
                 limit,
-            } => result_or_error(
-                self.database
-                    .call("portfolio_facts", move |store| {
-                        store.portfolio_facts(&run_id, kind, offset, limit)
-                    })
-                    .await,
-            ),
-            crate::contracts::PortfolioAction::List { offset, limit } => result_or_error(
-                self.database
-                    .call("portfolio_list", move |store| {
-                        store.list_portfolio_runs(offset, limit)
-                    })
-                    .await,
-            ),
+            } => {
+                validate_portfolio_page_limit(limit).map_err(|error| invalid_params(&error))?;
+                let offset = page_cursor(cursor, offset, "offset")
+                    .map_err(|error| invalid_params(&error))?
+                    .unwrap_or(0);
+                result_or_error(
+                    self.database
+                        .call("portfolio_facts", move |store| {
+                            store.portfolio_facts(&run_id, kind, offset, limit)
+                        })
+                        .await,
+                )
+            }
+            crate::contracts::PortfolioAction::List {
+                cursor,
+                offset,
+                limit,
+            } => {
+                validate_portfolio_page_limit(limit).map_err(|error| invalid_params(&error))?;
+                let offset = page_cursor(cursor, offset, "offset")
+                    .map_err(|error| invalid_params(&error))?
+                    .unwrap_or(0);
+                result_or_error(
+                    self.database
+                        .call("portfolio_list", move |store| {
+                            store.list_portfolio_runs(offset, limit)
+                        })
+                        .await,
+                )
+            }
         }
     }
 
@@ -321,7 +357,7 @@ impl LabMcpService {
         &self,
         arguments: JsonObject,
     ) -> Result<CallToolResult, McpError> {
-        let write: PolicyWrite = parse_arguments(arguments)?;
+        let write: PolicyWrite = parse_arguments("policy_write", arguments)?;
         if self.exposure.public_no_auth()
             && !matches!(
                 &write,
@@ -408,30 +444,35 @@ impl LabMcpService {
         )
     )]
     async fn policy_query(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        let query: PolicyQuery = parse_arguments(arguments)?;
+        let query: PolicyQuery = parse_arguments("policy_query", arguments)?;
         validate_policy_query(&query).map_err(|error| invalid_params(&error))?;
         let result = self
             .database
             .call("mcp_policy_query", move |store| match query {
                 PolicyQuery::List {
+                    cursor,
                     after_policy_id,
                     limit,
-                } => serde_json::to_value(store.list_policies(after_policy_id.as_ref(), limit)?)
-                    .map_err(Into::into),
+                } => {
+                    let cursor = page_cursor(cursor, after_policy_id, "after_policy_id")?;
+                    serde_json::to_value(store.list_policies(cursor.as_ref(), limit)?)
+                        .map_err(Into::into)
+                }
                 PolicyQuery::Get { reference } => store
                     .load_policy_revision(&reference)?
                     .ok_or_else(|| LabError::InvalidConfig("unknown policy revision".into()))
                     .and_then(|revision| serde_json::to_value(revision).map_err(Into::into)),
                 PolicyQuery::History {
                     policy_id,
+                    cursor,
                     before_revision_number,
                     limit,
-                } => serde_json::to_value(store.policy_history(
-                    &policy_id,
-                    before_revision_number,
-                    limit,
-                )?)
-                .map_err(Into::into),
+                } => {
+                    let cursor =
+                        page_cursor(cursor, before_revision_number, "before_revision_number")?;
+                    serde_json::to_value(store.policy_history(&policy_id, cursor, limit)?)
+                        .map_err(Into::into)
+                }
                 PolicyQuery::Runs {
                     reference,
                     cursor,
@@ -455,7 +496,7 @@ impl LabMcpService {
         )
     )]
     async fn history_query(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        let query: HistoryQuery = parse_arguments(arguments)?;
+        let query: HistoryQuery = parse_arguments("history_query", arguments)?;
         validate_history_query(&query).map_err(|error| invalid_params(&error))?;
         let result = self
             .database
@@ -485,7 +526,7 @@ impl LabMcpService {
         )
     )]
     async fn plan_backtest(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        let request: PlanRequest = parse_arguments(arguments)?;
+        let request: PlanRequest = parse_arguments("plan_backtest", arguments)?;
         if self.exposure.public_no_auth() {
             return tool_error(&LabError::Conflict(
                 "backtest planning is disabled when public_no_auth is enabled; authenticated local or bearer access required".into(),
@@ -519,7 +560,8 @@ impl LabMcpService {
         )
     )]
     async fn preflight_backtest(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        let spec: crate::contracts::ExperimentSpec = parse_arguments(arguments)?;
+        let spec: crate::contracts::ExperimentSpec =
+            parse_arguments("preflight_backtest", arguments)?;
         result_or_error(backcraft_research::planning::preflight_experiment_spec(
             &spec,
         ))
@@ -537,7 +579,7 @@ impl LabMcpService {
         )
     )]
     async fn run_backtests(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        let request: RunRequest = parse_arguments(arguments)?;
+        let request: RunRequest = parse_arguments("run_backtests", arguments)?;
         if self.exposure.public_no_auth() {
             return tool_error(&LabError::Conflict(
                 "backtest job submission is disabled when public_no_auth is enabled; authenticated local or bearer access required".into(),
@@ -562,7 +604,7 @@ impl LabMcpService {
         )
     )]
     async fn job_control(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        let params: JobControlParams = parse_arguments(arguments)?;
+        let params: JobControlParams = parse_arguments("job_control", arguments)?;
         if self.exposure.public_no_auth()
             && matches!(
                 params.action,
@@ -593,7 +635,8 @@ impl LabMcpService {
         annotations(title = "Research Suite", read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = false)
     )]
     async fn research_suite(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        let action: crate::contracts::ResearchSuiteAction = parse_arguments(arguments)?;
+        let action: crate::contracts::ResearchSuiteAction =
+            parse_arguments("research_suite", arguments)?;
         if self.exposure.public_no_auth()
             && matches!(
                 &action,
@@ -627,7 +670,8 @@ impl LabMcpService {
         annotations(title = "Collection Schedule", read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = true)
     )]
     async fn collection_schedule(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        let action: crate::contracts::CollectionScheduleAction = parse_arguments(arguments)?;
+        let action: crate::contracts::CollectionScheduleAction =
+            parse_arguments("collection_schedule", arguments)?;
         if self.exposure.public_no_auth()
             && matches!(
                 &action,
@@ -653,14 +697,13 @@ impl LabMcpService {
     }
 }
 
+/// Portfolio fact and run pages share the projection page cap.
+pub(super) fn validate_portfolio_page_limit(limit: u32) -> Result<(), LabError> {
+    crate::contracts::validate_page_limit(limit, crate::contracts::MAX_PORTFOLIO_PROJECTION_PAGE)
+}
+
 fn validate_page_limit(limit: u32) -> Result<(), LabError> {
-    if limit == 0 || limit > MAX_DATASET_PAGE_RECORDS {
-        Err(LabError::InvalidConfig(format!(
-            "dataset limit must be in 1..={MAX_DATASET_PAGE_RECORDS}"
-        )))
-    } else {
-        Ok(())
-    }
+    crate::contracts::validate_page_limit(limit, MAX_DATASET_PAGE_RECORDS)
 }
 
 fn validate_policy_query(query: &PolicyQuery) -> Result<(), LabError> {
@@ -710,8 +753,9 @@ fn dataset_page(
         })?,
         truncated_reason: next_offset
             .is_some()
-            .then(|| "page limit reached; continue with next_offset".into()),
-        observations,
+            .then(|| "page limit reached; continue with next_cursor".into()),
+        items: observations,
+        next_cursor: next_offset,
         next_offset,
     })
 }

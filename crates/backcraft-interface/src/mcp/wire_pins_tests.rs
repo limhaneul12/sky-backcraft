@@ -78,7 +78,10 @@ const METADATA_URL: &str = "https://skybackcraft.store/.well-known/oauth-protect
 /// Re-pinned for description text only: `automation_session_write` names the
 /// `LIVE_MARKET_HELD_BY_STOPPED_SESSION` start refusal and says a new session never takes over
 /// an older session's position.
-const MCP_SURFACE_DIGEST: &str = "f373f887d3840d44ac79af879b74dee8e2a5a2a6bb7a589dafbdd08c059e5911";
+/// Re-pinned for tool envelope 1.0: list actions take an optional `limit` (default 50) and a
+/// `cursor` beside their legacy paging input, `decision_analysis_query` defaults `page`, and the
+/// `dataset_query`/`policy_query` example drops the `offset` neither list accepted.
+const MCP_SURFACE_DIGEST: &str = "6f161f6191b7810e0fca1f42bff874aa82c00db1bccf0c9b1e0fe63e17357f75";
 
 /// Method and path of every desktop API route, with the status the route and
 /// the other method answer to a request without a valid body.
