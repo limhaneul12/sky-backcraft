@@ -82,7 +82,7 @@ export function deriveMode(input: ModeInput): ModeView {
       detail: input.causeKo ?? `${running.map((s) => `${s.market} ${s.decision_interval}`).join(' · ')} 세션 ${running.length}개가 실행 중입니다.`,
     };
   }
-  return { tone: 'idle', title: 'AI 대기 중입니다', detail: '실행 중인 세션이 없습니다.' };
+  return { tone: 'idle', title: 'AI 대기 중입니다', detail: '실행 중인 실거래 세션이 없습니다.' };
 }
 
 export interface OwnerItem {

@@ -19,7 +19,7 @@ const NAV_ITEMS: Array<{
   icon: typeof Gauge;
   dividerBefore?: boolean;
 }> = [
-  { id: 'now', label: '지금', icon: Gauge },
+  { id: 'now', label: '홈', icon: Gauge },
   { id: 'activity', label: '활동', icon: Activity },
   { id: 'account', label: '계좌', icon: Wallet },
   { id: 'research', label: '연구', icon: FlaskConical },

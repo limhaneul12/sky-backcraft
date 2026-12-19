@@ -6,7 +6,8 @@ import { liveStatus, nextAction } from '@/lib/liveops/liveStatus.fixture';
  * server and never writes: every method it does not know rejects, so an unfinished screen shows its
  * real error state instead of a made-up one.
  */
-export type FixtureScene = 'running' | 'estop';
+/** `idle` is what the owner usually opens: no live session, send switch off, one paper session running. */
+export type FixtureScene = 'running' | 'estop' | 'idle';
 
 const NOW = Date.parse('2026-12-17T14:52:00Z');
 const iso = (offsetMin: number) => new Date(NOW + offsetMin * 60_000).toISOString();
@@ -34,13 +35,14 @@ function session(id: string, state: string, startMin: number, endMin: number, fi
 
 export function makeFixtureClient(scene: FixtureScene): McpDesktopClient {
   const estop = scene === 'estop';
+  const idle = scene === 'idle';
   const sessions = [
-    ...(estop ? [] : [session('automation-7d3f5305', 'RUNNING', -108, 12)]),
+    ...(estop || idle ? [] : [session('automation-7d3f5305', 'RUNNING', -108, 12)]),
     ...[1, 2, 3, 4, 5].map((n) => session(`automation-old-${n}`, 'STOPPED', -2000 - n * 200, -1900 - n * 200)),
   ];
   const trading = {
     exchange_read_mode: 'LIVE_READ',
-    live_trading_enabled: !estop,
+    live_trading_enabled: !estop && !idle,
     state: estop ? 'EMERGENCY_STOP_ACTIVE' : 'RUNNING',
     sequence: estop ? 14 : 11,
     observed_at_utc: iso(0),
@@ -50,7 +52,7 @@ export function makeFixtureClient(scene: FixtureScene): McpDesktopClient {
   const send = {
     boot_epoch: 'boot-fixture',
     live_order_control_available: true,
-    live_trading_enabled: !estop,
+    live_trading_enabled: !estop && !idle,
     sequence: 1,
     observed_at_utc: iso(0),
     exchange_read_mode: 'LIVE_READ',
@@ -136,7 +138,7 @@ export function makeFixtureClient(scene: FixtureScene): McpDesktopClient {
     liveOrderControl: () => send,
     portfolioOverview: () => ({
       as_of_utc: iso(0),
-      live: book(estop ? 0 : 1, 0, 0),
+      live: book(estop || idle ? 0 : 1, 0, 0),
       paper: book(1, 3, 2),
       partial: false,
       roster_truncated: false,
@@ -169,6 +171,47 @@ export function makeFixtureClient(scene: FixtureScene): McpDesktopClient {
       orders: [],
       fills: [],
     }),
+    // Synthetic: six KST days of a paper book, the newest one stopping at the fixture's "now".
+    fetchPnlWaveform: () => {
+      // Shaped like the real book: flat while out of the market, moving only while a position is held.
+      const plan: Array<{ date: number; holds: Array<[number, number, number]> }> = [
+        { date: 12, holds: [] },
+        { date: 13, holds: [[290, 420, -120], [610, 760, 260]] },
+        { date: 14, holds: [[95, 300, -310], [820, 1010, 190], [1180, 1300, 240]] },
+        { date: 15, holds: [] },
+        { date: 16, holds: [[250, 390, -119], [790, 930, 337]] },
+        { date: 17, holds: [[1210, 1350, 86]] },
+      ];
+      const days = plan.map(({ date, holds }, d) => {
+        const until = d === plan.length - 1 ? 287 : 288;
+        let settled = 0;
+        const points = Array.from({ length: until }, (_, i) => {
+          const minute = i * 5;
+          let pnl = settled;
+          for (const [from, to, result] of holds) {
+            if (minute >= from && minute < to) {
+              const t = (minute - from) / (to - from);
+              pnl = settled + result * t + Math.sin(t * 19 + d) * 70 * Math.sin(t * Math.PI) + Math.sin(t * 47) * 24;
+            } else if (minute === to - (to % 5) || (minute < to + 5 && minute >= to)) {
+              settled += result;
+              pnl = settled;
+            }
+          }
+          return { minute, pnl_krw: pnl.toFixed(3) };
+        });
+        const fill = (minute: number, side: 'BUY' | 'SELL', price: string) => ({
+          minute, side, price, quantity: '0.0004', market: 'KRW-BTC', session_id: 'paper-session-fixture',
+          time_utc: new Date(Date.parse(`2026-12-${date}T00:00:00+09:00`) + minute * 60_000).toISOString(),
+        });
+        return {
+          day_kst: `2026-12-${date}`,
+          pnl_krw: points[points.length - 1]!.pnl_krw,
+          points,
+          fills: holds.flatMap(([from, to]) => [fill(from, 'BUY', String(98_000_000 + from * 400)), fill(to, 'SELL', String(98_000_000 + to * 420))]),
+        };
+      });
+      return { book: 'PAPER', bucket_minutes: 5, days, session_count: 1, latest_equity_krw: '45420.212', note_ko: null, as_of_utc: iso(0) };
+    },
     fetchSessionChart: () => {
       const candles = Array.from({ length: 110 }, (_, i) => {
         const base = 98_000_000 + Math.sin(i / 9) * 450_000 + i * 8_000;

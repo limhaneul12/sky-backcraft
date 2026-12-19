@@ -3,18 +3,49 @@
 /* Type scale. Tailwind v4 turns each pair into a `text-*` utility. Sizes are the only
    sizes the application uses: nothing below 12px, Korean body text at 13px or more. */
 @theme {
-  --text-caption: 12px;
-  --text-caption--line-height: 16px;
-  --text-body: 13px;
-  --text-body--line-height: 20px;
-  --text-section: 14px;
-  --text-section--line-height: 20px;
-  --text-title: 20px;
-  --text-title--line-height: 28px;
-  --text-display: 28px;
-  --text-display--line-height: 36px;
-  --text-num-lg: 20px;
-  --text-num-lg--line-height: 28px;
+  --text-caption: 13px;
+  --text-caption--line-height: 18px;
+  --text-body: 14px;
+  --text-body--line-height: 22px;
+  --text-section: 16px;
+  --text-section--line-height: 22px;
+  --text-title: 22px;
+  --text-title--line-height: 30px;
+  --text-display: 34px;
+  --text-display--line-height: 40px;
+  --text-num-lg: 22px;
+  --text-num-lg--line-height: 30px;
+  /* the one hero figure of a screen */
+  --text-figure: 60px;
+  --text-figure--line-height: 64px;
+  /* catalogue sleeve: square corners everywhere except the round status dots */
+  --radius-xs: 0px;
+  --radius-sm: 0px;
+  --radius-md: 0px;
+  --radius-lg: 0px;
+  --radius-xl: 0px;
+  --radius-2xl: 0px;
+  --font-figure: "Archivo", -apple-system, "Apple SD Gothic Neo", sans-serif;
+}
+
+/* Archivo (variable weight and width, OFL): figures and Latin codes. Korean text stays on the platform face. */
+@font-face {
+  font-family: "Archivo";
+  font-style: normal;
+  font-weight: 100 900;
+  font-stretch: 62% 125%;
+  font-display: swap;
+  src: url("/fonts/archivo-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Archivo";
+  font-style: normal;
+  font-weight: 100 900;
+  font-stretch: 62% 125%;
+  font-display: swap;
+  src: url("/fonts/archivo-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1E00-1E9F, U+20A0-20AB, U+20AD-20C4, U+2113;
 }
 
 /* Colour tokens. Foreground/background pairs are pinned by lib/tokens.contrast.test.ts,
@@ -22,26 +53,26 @@
 :root,
 :root[data-theme="dark"] {
   /* surfaces */
-  --background: #141517;
-  --sidebar: #181a1e;
-  --content: #1a1c20;
-  --card: #1f2227;
-  --elevated: #252930;
+  --background: #0b0b0c;
+  --sidebar: #0b0b0c;
+  --content: #0b0b0c;
+  --card: #0b0b0c;
+  --elevated: #18181a;
   /* decorative dividers only (1.2:1 by design) and the stronger step used for frames */
-  --border: #2c313a;
+  --border: #2a2a2b;
   --hairline: var(--border);
-  --border-strong: #3c424f;
+  --border-strong: #45454a;
   /* boundary of every input, select, checkbox and segmented control (>= 3:1) */
-  --border-control: #707a8a;
+  --border-control: #7c7c78;
   /* text */
-  --foreground: #ebedf0;
-  --muted-foreground: #969da8;
-  --meta: #8a919d;
+  --foreground: #f2f2ee;
+  --muted-foreground: #a3a39d;
+  --meta: #8f8f89;
   --subtle-foreground: var(--meta);
   /* action */
-  --primary: #4f8ff7;
-  --primary-foreground: #0c121d;
-  --focus: #4f8ff7;
+  --primary: #f2f2ee;
+  --primary-foreground: #0b0b0c;
+  --focus: #6ea8ff;
   /* state: hue is never the only carrier, every state also has a shape and a label */
   --ok: #4cc38a;
   --warn: #e5a93c;
@@ -52,11 +83,11 @@
   --success: var(--ok);
   --warning: var(--warn);
   /* 14% state surfaces for rows and panels */
-  --ok-tint: #253935;
-  --warn-tint: #383229;
-  --err-tint: #3c2c31;
-  --info-tint: #263144;
-  --unknown-tint: #302b44;
+  --ok-tint: #10231a;
+  --warn-tint: #2a2110;
+  --err-tint: #2c1517;
+  --info-tint: #121d31;
+  --unknown-tint: #1f1933;
   /* solid fills: one fault headline, the E-STOP button, the live-sending chip */
   --fault-solid: #c92a2a;
   --estop: #b32417;
@@ -67,19 +98,20 @@
   --dir-down: #6ea8ff;
   --pnl-pos: #7ad9a3;
   --pnl-neg: #ffaba1;
-  --chart-1: #4f8ff7;
-  --chart-2: #a87ffb;
+  --chart-1: #f2f2ee;
+  --chart-2: #27c3d9;
   --chart-3: #4cc38a;
   --chart-4: #e5a93c;
   --chart-5: #ef6b6b;
+  --book-paper: #27c3d9;
   --authority-live-bg: var(--live-solid);
   --authority-live-edge: var(--live-edge);
   --authority-estop-bg: var(--estop);
   --authority-foreground: #ffffff;
   /* shape and depth */
-  --radius-control: 4px;
-  --radius-panel: 6px;
-  --radius-modal: 10px;
+  --radius-control: 0px;
+  --radius-panel: 0px;
+  --radius-modal: 0px;
   --shadow-modal: 0 12px 32px rgba(0, 0, 0, 0.45);
   --row-dense: 32px;
   --row-comfortable: 40px;
@@ -91,42 +123,43 @@
 }
 
 :root[data-theme="light"] {
-  --background: #f5f6f8;
-  --sidebar: #eceef2;
-  --content: #f8f9fb;
-  --card: #ffffff;
-  --elevated: #f1f3f6;
-  --border: #d8dce3;
+  --background: #f2f2ee;
+  --sidebar: #f2f2ee;
+  --content: #f2f2ee;
+  --card: #f2f2ee;
+  --elevated: #fbfbf8;
+  --border: #d3d3cc;
   --hairline: var(--border);
-  --border-strong: #bcc3cf;
-  --border-control: #737c8a;
-  --foreground: #17191d;
-  --muted-foreground: #4f5664;
-  --meta: #5f6775;
+  --border-strong: #b0b0a8;
+  --border-control: #73736d;
+  --foreground: #0b0b0c;
+  --muted-foreground: #4c4c48;
+  --meta: #5e5e59;
   --subtle-foreground: var(--meta);
-  --primary: #2563eb;
-  --primary-foreground: #ffffff;
-  --focus: #2563eb;
+  --primary: #0b0b0c;
+  --primary-foreground: #f2f2ee;
+  --focus: #1d4ed8;
   --ok: #146e42;
   --warn: #8a5200;
   --error: #b32417;
   --error-text: #b32417;
   --info-text: #1d4ed8;
   --unknown: #6d3fd1;
-  --ok-tint: #e8f0ec;
-  --warn-tint: #f3eee6;
-  --err-tint: #f7e9e8;
-  --info-tint: #e9effd;
-  --unknown-tint: #efe9fb;
+  --ok-tint: #dfeae0;
+  --warn-tint: #efe6d2;
+  --err-tint: #f1dcd8;
+  --info-tint: #dde4f3;
+  --unknown-tint: #e6def3;
   --dir-up: #c62828;
   --dir-down: #1d4ed8;
   --pnl-pos: #146e42;
   --pnl-neg: #b32417;
-  --chart-1: #2563eb;
-  --chart-2: #7c3aed;
+  --chart-1: #0b0b0c;
+  --chart-2: #0a7c8c;
   --chart-3: #146e42;
   --chart-4: #b45309;
   --chart-5: #b32417;
+  --book-paper: #0a7c8c;
   --shadow-modal: 0 8px 24px rgba(23, 25, 29, 0.14);
   color-scheme: light;
 }
@@ -143,7 +176,7 @@ body,
   margin: 0;
   padding: 0;
   overflow: hidden;
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Pretendard", "Apple SD Gothic Neo", "Segoe UI", sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", "Segoe UI", sans-serif;
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   background: var(--background);
   color: var(--foreground);
@@ -162,7 +195,7 @@ select {
 
 .num {
   font-variant-numeric: tabular-nums;
-  font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-figure);
 }
 
 .scroll-thin::-webkit-scrollbar {
@@ -252,7 +285,7 @@ select {
 
 .num-lg {
   font-variant-numeric: tabular-nums;
-  font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-figure);
   font-size: var(--text-num-lg);
   line-height: var(--text-num-lg--line-height);
   font-weight: 600;
@@ -410,4 +443,18 @@ summary:focus-visible,
   background: color-mix(in srgb, var(--dir-down) 10%, transparent);
   color: var(--dir-down);
   border: 1px solid color-mix(in srgb, var(--dir-down) 35%, transparent);
+}
+
+/* Tailwind's bare `rounded` is a fixed 4px that no theme variable reaches. */
+.rounded {
+  border-radius: 0;
+}
+
+.figure {
+  font-family: var(--font-figure);
+  font-variant-numeric: tabular-nums;
+  /* the sleeve lettering: extended and medium */
+  font-stretch: 125%;
+  font-weight: 500;
+  letter-spacing: -0.02em;
 }

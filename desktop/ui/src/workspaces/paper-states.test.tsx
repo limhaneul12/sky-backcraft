@@ -84,6 +84,46 @@ describe('Paper session chart', () => {
   });
 });
 
+describe('Paper session handed over from 홈', () => {
+  function Handover() {
+    const { setFocusedSessionId } = useWorkbench();
+    return <button type="button" onClick={() => setFocusedSessionId('paper-2')}>handover</button>;
+  }
+
+  it('opens the chart of the session it was given, not the first one', async () => {
+    const charted: string[] = [];
+    const session = (id: string) => ({
+      session: { session_id: id, sequence: 1, state: 'STOPPED', mode: 'SIMULATED', policy_ref: { policy_id: 'p', revision_id: 'v1' }, started_at: '2026-12-12T01:00:00Z', markets: [], last_evaluated_at: null },
+      market_views: [], strategy_name: '모의 전략', state_label_ko: '종료',
+    });
+    const client = new McpDesktopClient({
+      baseUrl: 'http://127.0.0.1:49999', token: 'a'.repeat(64),
+      fetchFn: async (url, init) => {
+        if (String(url).endsWith('/desktop/ui/paper-overview')) {
+          return json({ sessions: [session('paper-1'), session('paper-2')], active_count: 0, stopped_count: 2, ws_banner: { headline_ko: '연결 대기', tone: 'muted' } });
+        }
+        if (String(url).endsWith('/desktop/ui/session-chart')) {
+          const id = (JSON.parse(String(init?.body)) as { session_id: string }).session_id;
+          charted.push(id);
+          return json({ kind: 'PAPER', session_id: id, market: 'KRW-BTC', interval: 'MIN_1', candles: [], markers: [], candles_note_ko: null, as_of_utc: '2026-12-12T02:00:00Z' });
+        }
+        return json({}, 404);
+      },
+    });
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <WorkbenchProvider initialClient={client} initialTransportMode="TAURI_CONNECTED" initialWorkspace="research" disableAutoBootstrap>
+          <Handover />
+          <PaperArenaWorkspace />
+        </WorkbenchProvider>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(charted).toContain('paper-1'));
+    fireEvent.click(screen.getByText('handover'));
+    await waitFor(() => expect(charted).toContain('paper-2'));
+  });
+});
+
 describe('PaperArenaWorkspace read states', () => {
   it('a failed overview says so with retry; it never sits on "조회 중" and never says no sessions', async () => {
     let calls = 0;

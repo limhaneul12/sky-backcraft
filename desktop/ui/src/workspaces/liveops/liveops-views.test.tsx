@@ -29,7 +29,7 @@ import { liveStatus, nextAction } from '@/lib/liveops/liveStatus.fixture';
 function renderInShell(node: React.ReactNode) {
   return render(
     <QueryClientProvider client={new QueryClient()}>
-      <WorkbenchProvider disableAutoBootstrap>{node}</WorkbenchProvider>
+      <WorkbenchProvider initialBalanceMasked disableAutoBootstrap>{node}</WorkbenchProvider>
     </QueryClientProvider>,
   );
 }
@@ -487,7 +487,7 @@ describe('LiveOpsWorkspace — 1-trip /desktop/ui/live-ops-bundle binding & lazy
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={queryClient}>
-        <WorkbenchProvider
+        <WorkbenchProvider initialBalanceMasked
           initialClient={client}
           initialTransportMode="TAURI_CONNECTED"
           initialWorkspace="activity"
@@ -524,7 +524,7 @@ describe('LiveOpsWorkspace — 1-trip /desktop/ui/live-ops-bundle binding & lazy
   function renderLive(client: McpDesktopClient) {
     return render(
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-        <WorkbenchProvider
+        <WorkbenchProvider initialBalanceMasked
           initialClient={client}
           initialTransportMode="TAURI_CONNECTED"
           initialWorkspace="activity"
@@ -877,7 +877,7 @@ describe('LiveOpsWorkspace — 1-trip /desktop/ui/live-ops-bundle binding & lazy
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={queryClient}>
-        <WorkbenchProvider
+        <WorkbenchProvider initialBalanceMasked
           initialClient={client}
           initialTransportMode="TAURI_CONNECTED"
           initialWorkspace="activity"
@@ -1079,7 +1079,7 @@ describe('LiveOpsWorkspace — daily debrief Alexandria receipt verification', (
 
     render(
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-        <WorkbenchProvider
+        <WorkbenchProvider initialBalanceMasked
           initialClient={client}
           initialTransportMode="TAURI_CONNECTED"
           initialWorkspace="activity"
@@ -1351,7 +1351,7 @@ describe('LiveOpsWorkspace — account feed restart step', () => {
     }
     render(
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-        <WorkbenchProvider initialClient={client} initialTransportMode="TAURI_CONNECTED" initialWorkspace="activity" disableAutoBootstrap>
+        <WorkbenchProvider initialBalanceMasked initialClient={client} initialTransportMode="TAURI_CONNECTED" initialWorkspace="activity" disableAutoBootstrap>
           <LiveOpsWorkspace />
           <Where />
         </WorkbenchProvider>

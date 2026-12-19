@@ -351,7 +351,7 @@ describe('4-tab observer shell & inspector defaults', () => {
 
     const nav = screen.getByRole('navigation', { name: '워크스페이스 탐색' });
     const labels = Array.from(nav.querySelectorAll('button')).map((b) => b.textContent ?? '');
-    expect(labels[0]).toContain('지금');
+    expect(labels[0]).toContain('홈');
     await waitFor(() => expect(nav.querySelectorAll('button')[0]).toHaveTextContent('◆1'));
   });
 });

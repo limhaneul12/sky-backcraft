@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useWorkbench } from '@/state/workbench';
 import { Tabs, TabPanel, type TabItem } from '@/components/ui/Tabs';
 import { StrategyBacktestWorkspace } from '@/workspaces/StrategyBacktestWorkspace';
 import { PaperArenaWorkspace } from '@/workspaces/PaperArenaWorkspace';
@@ -12,7 +13,9 @@ const TABS: ReadonlyArray<TabItem<ResearchTab>> = [
 
 /** 연구: what AI researched and what simulated trading did. Read-only for the owner. */
 export function ResearchWorkspace() {
-  const [tab, setTab] = useState<ResearchTab>('strategy');
+  // A session handed over from 홈 is a paper session, so the paper tab opens first.
+  const { focusedSessionId } = useWorkbench();
+  const [tab, setTab] = useState<ResearchTab>(focusedSessionId ? 'paper' : 'strategy');
   return (
     <section aria-label="연구" className="flex-1 min-h-0 flex flex-col overflow-hidden">
       <div className="shrink-0 px-4 pt-2 border-b border-[var(--border)] bg-[var(--sidebar)]">

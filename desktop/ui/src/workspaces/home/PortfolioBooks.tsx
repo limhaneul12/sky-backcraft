@@ -39,7 +39,7 @@ export function PortfolioBooks() {
   });
   const data = query.data;
 
-  if (!client) return <OfflineGuardBanner workspaceTitle="지금" />;
+  if (!client) return <OfflineGuardBanner workspaceTitle="홈" />;
 
   const status = deriveQueryStatus({
     isPending: query.isPending,

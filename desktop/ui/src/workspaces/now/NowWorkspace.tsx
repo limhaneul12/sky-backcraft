@@ -4,6 +4,7 @@ import { OfflineGuardBanner } from '@/components/ui/Primitives';
 import { useControlSnapshot } from '@/components/GlobalAuthorityBanner';
 import { useNow } from '@/components/ui/RelativeTime';
 import { formatClock } from '@/lib/decimal';
+import type { PortfolioOverview } from '@/lib/contracts';
 import type { AckLiveView } from '@/lib/liveops/accountFlowAck';
 import { controlAvailability, type ControlAction } from '@/lib/liveops/tradingControl';
 import { liveOpsBundleQuery, sessionListQuery } from '@/lib/liveops/queries';
@@ -14,15 +15,33 @@ import { TradingControlBlock, useTradingControlRead } from '@/workspaces/liveops
 import type { ControlTarget } from '@/workspaces/liveops/liveWorkspaceHelpers';
 import { useState } from 'react';
 import { deriveMode, deriveOwnerItems, isActiveSession, type ModeTone } from './mode';
+import { NowHero } from './NowHero';
 import { SessionTable } from './SessionTable';
 
-const TONE_CLASS: Record<ModeTone, { box: string; dot: string; glyph: string }> = {
-  ok: { box: 'border-[var(--ok)]/60 bg-[var(--ok-tint)]', dot: 'text-[var(--ok)]', glyph: '●' },
-  idle: { box: 'border-[var(--border-strong)] bg-[var(--card)]', dot: 'text-[var(--muted-foreground)]', glyph: '○' },
-  warn: { box: 'border-[var(--warn)]/70 bg-[var(--warn-tint)]', dot: 'text-[var(--warn)]', glyph: '▲' },
-  fault: { box: 'border-[var(--error)]/80 bg-[var(--err-tint)]', dot: 'text-[var(--error-text)]', glyph: '■' },
-  unknown: { box: 'border-[var(--unknown)]/60 bg-[var(--unknown-tint)]', dot: 'text-[var(--unknown)]', glyph: '◇' },
+const TONE_CLASS: Record<ModeTone, { box: string; dot: string }> = {
+  // Calm states sit on the ground; only a state that needs the owner gets a tinted band.
+  ok: { box: '', dot: 'text-[var(--ok)]' },
+  idle: { box: '', dot: 'text-[var(--muted-foreground)]' },
+  warn: { box: 'bg-[var(--warn-tint)]', dot: 'text-[var(--warn)]' },
+  fault: { box: 'bg-[var(--err-tint)]', dot: 'text-[var(--error-text)]' },
+  unknown: { box: 'bg-[var(--unknown-tint)]', dot: 'text-[var(--unknown)]' },
 };
+
+/** The state's shape, drawn rather than typed so it does not change with the platform font. */
+function ModeMark({ tone }: { tone: ModeTone }) {
+  const shape = {
+    ok: <circle cx="10" cy="10" r="7" fill="currentColor" />,
+    idle: <circle cx="10" cy="10" r="6.25" fill="none" stroke="currentColor" strokeWidth="1.5" />,
+    warn: <path d="M10 3 18 17H2Z" fill="currentColor" />,
+    fault: <rect x="3" y="3" width="14" height="14" fill="currentColor" />,
+    unknown: <path d="M10 2.5 17.5 10 10 17.5 2.5 10Z" fill="none" stroke="currentColor" strokeWidth="1.5" />,
+  }[tone];
+  return (
+    <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" className={`shrink-0 ${TONE_CLASS[tone].dot}`}>
+      {shape}
+    </svg>
+  );
+}
 
 /**
  * 지금: is it safe, is anything waiting on the owner, what is running. Everything here is read
@@ -59,7 +78,7 @@ export function NowWorkspace() {
   );
   const status = watched ? (bundle.data?.live_status ?? null) : null;
 
-  if (!client) return <OfflineGuardBanner workspaceTitle="지금" />;
+  if (!client) return <OfflineGuardBanner workspaceTitle="홈" />;
 
   const tradingState = controlRead.status?.state ?? null;
   const mode = deriveMode({
@@ -78,6 +97,9 @@ export function NowWorkspace() {
     nextAction: status?.next_action ?? null,
   });
   const tone = TONE_CLASS[mode.tone];
+  // Read-only peek at the overview the money view fetches (same key, no second request).
+  const paperRunning =
+    queryClient.getQueryData<PortfolioOverview>(['portfolio-overview', client.getBaseUrl()])?.paper.sessions_running ?? 0;
 
   const openControlDialog = (action: ControlAction) => {
     const { status: st, receivedAtMs, view } = controlRead;
@@ -97,27 +119,39 @@ export function NowWorkspace() {
   };
 
   return (
-    <section aria-label="지금" className="flex-1 min-h-0 flex flex-col overflow-hidden bg-[var(--content)] text-body">
-      <div className="flex-1 min-h-0 overflow-y-auto scroll-thin p-4 space-y-3">
+    <section aria-label="홈" className="flex-1 min-h-0 flex flex-col overflow-hidden bg-[var(--content)] text-body">
+      <div className="flex-1 min-h-0 overflow-y-auto scroll-thin">
         <div
           role="status"
           data-testid="now-mode"
           data-tone={mode.tone}
-          className={`rounded-md border px-4 py-3 flex items-center gap-3 ${tone.box}`}
+          className={`border-b border-[var(--border)] px-6 py-4 flex items-center gap-4 ${tone.box}`}
         >
-          <span aria-hidden="true" className={`text-title ${tone.dot}`}>
-            {tone.glyph}
-          </span>
+          <ModeMark tone={mode.tone} />
           <div className="min-w-0">
-            <h1 className="text-title font-semibold">{mode.title}</h1>
-            <p className="text-caption text-[var(--muted-foreground)]">{mode.detail}</p>
+            <h1 className="text-display font-semibold tracking-[-0.02em]">{mode.title}</h1>
+            <p className="text-body text-[var(--muted-foreground)]">
+              {mode.detail}
+              {paperRunning > 0 ? ` 모의 세션 ${paperRunning}개가 실행 중입니다.` : ''}
+            </p>
           </div>
-          <span className="ml-auto text-caption text-[var(--muted-foreground)] num">
-            {formatClock(new Date(nowMs).toISOString(), { zone: true })}
-          </span>
+          <div className="ml-auto flex items-center gap-4 shrink-0">
+            {items.length > 0 ? (
+              <a href="#owner-items" className="text-body font-semibold underline underline-offset-4">
+                내가 할 일 {items.length}건
+              </a>
+            ) : null}
+            <span className="text-body text-[var(--muted-foreground)] num">
+              {formatClock(new Date(nowMs).toISOString(), { zone: true })}
+            </span>
+          </div>
         </div>
 
-        <section aria-label="내가 할 일" className="rounded-md border border-[var(--border)] bg-[var(--card)]">
+        <NowHero />
+
+        <div className="p-6 space-y-4">
+
+        <section id="owner-items" aria-label="내가 할 일" className="rounded-md border border-[var(--border)] bg-[var(--card)]">
           <div className="px-3.5 py-2 border-b border-[var(--border)] flex items-center gap-2">
             <h2 className="text-section font-semibold">내가 할 일</h2>
             <span className="text-caption text-[var(--muted-foreground)]">
@@ -171,7 +205,12 @@ export function NowWorkspace() {
           <TradingControlBlock read={controlRead} onOpen={openControlDialog} />
         </section>
 
-        <PortfolioBooks />
+        <details>
+          <summary className="cursor-pointer text-section font-semibold py-1">장부 자세히</summary>
+          <div className="mt-3">
+            <PortfolioBooks />
+          </div>
+        </details>
 
         <SessionTable
           sessions={liveSessions}
@@ -181,6 +220,7 @@ export function NowWorkspace() {
             setWorkspace('activity');
           }}
         />
+        </div>
       </div>
 
       <LiveOperatorModals

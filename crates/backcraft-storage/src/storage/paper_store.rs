@@ -31,6 +31,7 @@ const MAX_SESSION_LIST_LIMIT: u32 = 50;
 const MAX_EVENT_LIST_LIMIT: u32 = 100;
 
 mod decision_preparation;
+mod pnl_waveform;
 mod provider_recovery;
 mod review;
 mod review_audit;
@@ -39,6 +40,7 @@ mod review_decision;
 mod session_chart;
 pub(crate) mod shadow;
 
+pub use pnl_waveform::PaperPnlWaveformSource;
 pub use session_chart::PaperSessionChartSource;
 
 /// Market/interval polling requirement for an active `RUNNING` paper session.

@@ -71,6 +71,8 @@ pub mod portfolio_overview;
 pub use portfolio_overview::*;
 pub mod session_chart;
 pub use session_chart::*;
+pub mod pnl_waveform;
+pub use pnl_waveform::*;
 pub mod regime;
 pub use regime::*;
 pub mod maintenance;

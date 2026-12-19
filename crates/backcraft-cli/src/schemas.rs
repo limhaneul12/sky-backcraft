@@ -420,6 +420,18 @@ pub(super) fn run_schemas(args: &[String]) -> Result<(), LabError> {
             ))?,
         ),
         (
+            "pnl-waveform-request",
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::PnlWaveformRequest
+            ))?,
+        ),
+        (
+            "pnl-waveform-response",
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::PnlWaveformResponse
+            ))?,
+        ),
+        (
             "automation-review-snapshot",
             schema_json(&schemars::schema_for!(
                 backcraft_cli::contracts::AutomationReviewSnapshot

@@ -1,56 +1,63 @@
 ---
 name: Sky Backcraft v3 Quant Observer Workstation
-description: A calm, dark-first Tauri v2 + React 19 / TypeScript macOS workstation designed as a pure read-first observer and fail-closed safety switchboard for AI-authored strategies, real-time WS+REST paper trading, and LIVE Upbit operations.
+description: A Tauri v2 + React 19 / TypeScript macOS supervisor desk drawn as a record-catalogue sleeve (matte ground, hairline ink, square corners) for AI-authored strategies, real-time WS+REST paper trading, and LIVE Upbit operations. Read-first and fail-closed.
 colors:
-  background: "light-dark(#f5f6f8, #141517)"
-  sidebar: "light-dark(#eceef2, #181a1e)"
-  surface: "light-dark(#f8f9fb, #1a1c20)"
-  card: "light-dark(#ffffff, #1f2227)"
-  elevated: "light-dark(#f1f3f6, #252930)"
-  hairline: "light-dark(#d8dce3, #2c313a)"
-  border-control: "light-dark(#737c8a, #707a8a)"
-  text-primary: "light-dark(#17191d, #ebedf0)"
-  text-secondary: "light-dark(#4f5664, #969da8)"
-  meta: "light-dark(#5f6775, #8a919d)"
-  accent: "light-dark(#2563eb, #4f8ff7)"
+  background: "light-dark(#f2f2ee, #0b0b0c)"
+  sidebar: "light-dark(#f2f2ee, #0b0b0c)"
+  surface: "light-dark(#f2f2ee, #0b0b0c)"
+  card: "light-dark(#f2f2ee, #0b0b0c)"
+  elevated: "light-dark(#fbfbf8, #18181a)"
+  hairline: "light-dark(#d3d3cc, #2a2a2b)"
+  border-control: "light-dark(#73736d, #7c7c78)"
+  text-primary: "light-dark(#0b0b0c, #f2f2ee)"
+  text-secondary: "light-dark(#4c4c48, #a3a39d)"
+  meta: "light-dark(#5e5e59, #8f8f89)"
+  accent: "light-dark(#0b0b0c, #f2f2ee)"
   ok: "light-dark(#146e42, #4cc38a)"
   warn: "light-dark(#8a5200, #e5a93c)"
   error: "light-dark(#b32417, #ef6b6b)"
   unknown: "light-dark(#6d3fd1, #a87ffb)"
   direction-up: "light-dark(#c62828, #ff6b6b)"
   direction-down: "light-dark(#1d4ed8, #6ea8ff)"
+  book-paper: "light-dark(#0a7c8c, #27c3d9)"
 typography:
   sans:
-    fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Pretendard", "Apple SD Gothic Neo", "Segoe UI", sans-serif'
-    fontSize: "13px"
-    lineHeight: "20px"
+    fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", "Segoe UI", sans-serif'
+    fontSize: "14px"
+    lineHeight: "22px"
     fontWeight: 400
   title:
-    fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Pretendard", "Apple SD Gothic Neo", "Segoe UI", sans-serif'
-    fontSize: "20px"
-    lineHeight: "28px"
+    fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", "Segoe UI", sans-serif'
+    fontSize: "22px"
+    lineHeight: "30px"
     fontWeight: 600
   caption:
-    fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Pretendard", "Apple SD Gothic Neo", "Segoe UI", sans-serif'
-    fontSize: "12px"
-    lineHeight: "16px"
+    fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", "Segoe UI", sans-serif'
+    fontSize: "13px"
+    lineHeight: "18px"
     fontWeight: 400
   numeric:
-    fontFamily: 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace'
-    fontSize: "13px"
-    lineHeight: "20px"
+    fontFamily: '"Archivo", -apple-system, "Apple SD Gothic Neo", sans-serif'
+    fontSize: "14px"
+    lineHeight: "22px"
     fontWeight: 500
     fontFeature: "tabular-nums"
   numeric-large:
-    fontFamily: 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace'
-    fontSize: "20px"
-    lineHeight: "28px"
+    fontFamily: '"Archivo", -apple-system, "Apple SD Gothic Neo", sans-serif'
+    fontSize: "22px"
+    lineHeight: "30px"
     fontWeight: 600
     fontFeature: "tabular-nums"
+  figure:
+    fontFamily: '"Archivo", -apple-system, "Apple SD Gothic Neo", sans-serif'
+    fontSize: "60px"
+    lineHeight: "64px"
+    fontWeight: 500
+    fontFeature: "tabular-nums"
 rounded:
-  control: "4px"
-  panel: "6px"
-  modal: "10px"
+  control: "0px"
+  panel: "0px"
+  modal: "0px"
 spacing:
   xs: "4px"
   sm: "8px"
@@ -167,7 +174,7 @@ The Tauri v2 main window opens at **1440×900** with a **1200×780** minimum siz
 1. **Top Authority & Safety Rail**:
    - Workspace context label, `⌘K` Command Palette trigger, dark/light theme toggle, then the status chips in order of risk: default-ON Balance Privacy Mask (`••••••`) toggle, realtime connection chip, global **`LIVE SEND`** modal switch (default OFF) and **`E-STOP`** modal trigger, and the **`⌘I`** toggle for the on-demand detail inspector.
    - A full-width strip sits under the rail only when something changes or fails: for the first 60 seconds after live sending turns on (a one-time announcement; afterwards the chip alone carries the armed state), for an emergency-stop latch, for expired authentication and for a stale control read. The normal armed state is therefore quiet and a real fault is the loudest thing on screen. When the last known state of live sending is ON and the control read fails or goes stale, the chip keeps the ON identity with its age ("실주문 전송 켜짐 · 마지막 확인 N초 전 · 조회 실패") and the strip returns in the Fault register saying the state is unverified and was last known ON; a switch that was never read stays "미확인" and is never shown as OFF.
-2. **Left Activity Bar (6 Workspaces, supervisor desk)**: `지금` (`now`), `활동` (`activity`), `계좌` (`account`), `연구` (`research`), then after a divider `연결` (`connection`) and `설정` (`settings`). Collapsible (`176px` / `56px`); icons are `lucide-react`. The only badge is `◆N` on `지금` for LIVE sessions that need reconciliation. The old per-count footer and SQLite quota bar are gone.
+2. **Left Activity Bar (6 Workspaces, supervisor desk)**: `홈` (`now`), `활동` (`activity`), `계좌` (`account`), `연구` (`research`), then after a divider `연결` (`connection`) and `설정` (`settings`). Collapsible (`176px` / `56px`); icons are `lucide-react`. The only badge is `◆N` on `지금` for LIVE sessions that need reconciliation. The old per-count footer and SQLite quota bar are gone.
 3. **Center Observer Canvas**:
    - Dedicated to the active tab with clean split panes, high-legibility KPIs, synchronized charts, and 1-click safe cleanup controls.
 4. **On-Demand Raw Detail Inspector (`상세 원문 보기`, `⌘I`)**:
@@ -219,6 +226,22 @@ A fail-closed block is not a fault: it is the system working, so it is shown as 
 - **Provenance** travels with every result: `EvidenceLine` is one caption of run, model, policy and revision plus the observed and received clocks in KST.
 - **Confirmation tiers**: reads need none; reversible actions (pause, resume) act inline; irreversible local actions (delete a paper session, prune and compact storage, revoke every grant, delete a schedule) use `ConfirmDialog`, which states what, how many and that it cannot be undone, names its button for the outcome ("세션 3건 삭제"), focuses cancel first and cancels on Escape; market-affecting actions (live sending, E-STOP, stopping a live session) keep their server-snapshot dialogs. The E-STOP dialog is the one irreversible action with no undo in this version: it opens with the consequence as the first thing read (cannot be undone, all LIVE trading on this data stays stopped including exits and stop-losses, the app does not exit positions), lists the held LIVE positions from the session list (unreadable or unknown ones are said so, never shown as none), takes no typed input, puts initial focus on cancel and needs one explicit confirm. **T3** is above T2 and is used once, for acknowledging an external deposit or withdrawal on a LIVE account (see Live ops): an action that changes the loss reference the safety limits are measured from and cannot be undone.
 
+## Catalogue Sleeve (decision 2026-12-19)
+
+The owner chose this look from a five-way decision page after rejecting the first supervisor-desk build as ugly: no graph, flat grey boxes, dead space, small text. It replaces the visual values of **Colors**, **Typography** and **Shapes** above wherever they differ; the status language, the safety conventions and the Supervisor Desk rule below are unchanged. `desktop/ui/src/index.css` is the source of truth for every value.
+
+- **World**: a record-catalogue sleeve. Matte ground, one plot in hairline ink, every figure coded and labelled. It lends type, palette, density and one signature move; layout, navigation and controls stay standard.
+- **Ground and ink**: dark is `#0b0b0c` ground with `#f2f2ee` ink; light is the designed inversion, `#f2f2ee` paper with `#0b0b0c` ink, not an automatic flip. `--background`, `--sidebar`, `--content` and `--card` are the same colour: regions are separated by a 1px hairline (`--border`), never by a grey fill. Only `--elevated` (menus, tooltips, modals) is a step lighter.
+- **No decorative chroma**: `--primary` is the ink itself. Colour appears only where it already means something: red up and blue down (`--dir-*`), state colours, amber for live sending, red for the emergency stop, and `--book-paper` (cyan) as the paper book's code next to `--live-edge` (amber) for the live book. A colour block always has a text label beside it.
+- **Corners**: square. Every radius token and Tailwind radius is 0; only status dots stay round.
+- **Type**: the scale is one step larger than before: caption 13/18, body 14/22, section 16/22, title 22/30, display 34/40, and `text-figure` 60/64 for the one hero figure of a screen. 13px is the floor for metadata; Korean sentences and labels on the home screen are 14px or more. Figures and Latin codes use the self-hosted Archivo (`public/fonts`, variable weight and width, OFL): `.num` at normal width, `.figure` extended to 125% at weight 500 for the hero figure, which steps down in size as the amount gets longer; Korean text stays on the platform face and is never wide-tracked.
+- **Amounts are visible on open** (owner decision). The rail toggle still masks every KRW amount; tests that exercise masking start from `initialBalanceMasked`.
+- **Home (`홈`, workspace id `now`)** is the main dashboard. Order: the mode line as the page heading (tinted only when the owner is needed, with a link to the owner items when there are any); the money view; then the frozen human-zone blocks (내가 할 일, 실거래 승인), the two books and the session table.
+- **Money view** (`NowHero`): three ruled columns. Left: today's paper profit and loss as the hero figure, the window total, paper equity, then the paper and live books as two labelled lists. Live and paper are never added together. Centre: the day curves. Right: the AI's last six fills (side, market, KRW amount moved, time and unit price) with a button that opens that paper session's candle chart in 연구 > 모의투자. The curve read refreshes once per 5-minute bucket. A book with no closed trade and no running session is one sentence, and the detailed books sit behind "장부 자세히".
+- **Day curves** (`PnlWaveform`, the signature move, home only): one line per KST day from `POST /desktop/ui/pnl-waveform`, oldest at the top, newest at the bottom in full-weight ink. All days share one vertical scale and reach at most 0.85 of a row toward a neighbour, so a day never ends on another day's rule. Nothing is filled, so a loss hanging under its baseline is never hidden by another day. Rows are the days that have data: a missing day has no row, and a day without fills is labelled "거래 없음" and draws only its rule. Each row prints its date and result as text (the table view), fills sit on the curve as red buy and blue sell dots, and hover gives day, time and value.
+- **Session screens keep the real chart** (owner instruction): live and paper sessions show candles with buy and sell markers, never the day curves.
+- **Not built yet**: a live-account equity figure for the idle state (no read exists without a private Upbit call) and a cross-session feed of AI decisions with reasons.
+
 ## Supervisor Desk (decision 2026-12-18)
 
 The desk replaces the per-feature workspaces. A person does four things: know, release, check, stop. The AI runs the account and the strategy lifecycle over MCP/CLI; the screens read.
@@ -228,7 +251,7 @@ The desk replaces the per-feature workspaces. A person does four things: know, r
 **Human zone (the only buttons)**: emergency stop and its **clear**, the live-send switch, trading-control resume/pause, account-feed restart, account sync (`계좌 동기화`), position release, owned-order cancel, outflow acknowledgement, and everything in `설정` (Upbit key, data root, AI connection revoke, storage backup/prune/compact, resource delete, collection schedule pause/resume, paper stop-all). Removed from the UI because the AI does them: LIVE session start/stop/pause/resume, paper session start/stop, order reconcile, inflow acknowledgement.
 
 **Screens**
-- `지금`: one mode sentence (`mode.ts`, pure), the owner's to-do list (server `next_action.who`, E-stop clear, send switch off while running), `실거래 승인` (send switch and trading control), the two P&L books, sessions (active first, ended folded).
+- `홈` (was `지금`): one mode sentence (`mode.ts`, pure), the owner's to-do list (server `next_action.who`, E-stop clear, send switch off while running), `실거래 승인` (send switch and trading control), the two P&L books, sessions (active first, ended folded).
 - `활동`: server status band, session chart with BUY/SELL markers (`POST /desktop/ui/session-chart`), "AI가 한 일" timeline (identical decisions fold into `판단 유지 × N`), orders, collapsed daily review. Evidence opens in the `⌘I` inspector.
 - `계좌`: cash, capital and limits, holdings (unknown is "확인 중", never 0), external flows, sync, position release.
 - `연구`: `전략 · 백테스트` and `모의투자` tabs, read-only, paper chart with fill markers and trade stats.
@@ -271,7 +294,7 @@ The sections below (`Home`, `The Other Workspaces`) describe the earlier layout;
 ### 3. `실투자` (`live`)
 
 - **`LIVE`-Only Upbit Real-Account Observer & Switchboard** — `MOCK` filters/rosters, manual session creation wizards, and manual baseline input forms are completely removed.
-- **Real Upbit Account Surface**: balances (KRW & coins, average buy price, masked as `••••••` by default), open orders, closed orders, and reconciliation trigger.
+- **Real Upbit Account Surface**: balances (KRW & coins, average buy price, masked as `••••••` when the privacy mask is on), open orders, closed orders, and reconciliation trigger.
 - **`LIVE` Session Monitor & Debrief**: active/paused/stopped `LIVE` sessions, 4-card operational gate strip (33-bar market regime, risk & `ENTRY_QUOTA` usage gauges, UTC `00:00:00Z` day-baseline status, Private WS readiness), KST daily debrief (separating session-attributed PnL from total account equity movement, late-received fills, and Alexandria receipt status), plain-Korean decision reasoning (`decision_analysis_query`), owned open-order cancel, and session `일시정지 / 재개 / 종료`.
 
 - **Status band (server-computed)**: the first thing under the session header answers "what state is this and what do I do now" in one card, and the sentence is the server's, not the desktop's: the bundle's `live_status` (the same `LiveStatusProjection` the AI reads through the `live_status` tool) carries the state, a plain-Korean headline and cause, an `alert` flag, the one next action and who can take it, and the desktop derives none of it. The title is `headline_ko`, the cause is `cause_ko`. There is **one primary button at most**, labelled by the server, mapped to an existing, separately confirmed flow (`RELEASE` the position-release dialog, whose quantity is the target session's own roster value because the sentence carries no amounts; `ACK` the account-flow acknowledgement, with its typed-amount confirmation unchanged; `REFRESH` a bundle re-read; `RESTART_ACCOUNT_FEED` only navigates to the 웹소켓 workspace, where the existing "계좌 연결 재시작" button with its fences and cooldown lives, and the band never sends the restart itself; `RESUME` the session-resume confirmation); `NONE` shows no button. A step the server does not enable stays visible and disabled with its `disabled_reason_ko` beside it; a step the server enables but this screen cannot open from what it has read (no roster quantity, no fresh acknowledgement offer, a different session) is disabled with a plain reason instead of a dead button. A caption "누가 할 수 있나요" names who can act: `NONE` 지금 할 일 없음, `AI` AI가 합니다, `AI_OR_OWNER` AI 또는 직접, `OWNER_DESKTOP` 직접 · 데스크톱에서만. Tone follows the state from one small table in the component (Attention register, never a solid fill) and a server `alert` (a held position nothing protects) is always the error tone and `role="alert"`; no raw wire code is ever printed in the band. A small client-only overlay may replace the band, in the same card, for what only this screen can know and without asking the server: the bundle is still loading or missing, the last read failed or went stale, the sign-in expired, the top chip and this screen disagree about live sending (which only withholds a calm RUNNING), or the shell has latched an emergency stop the server status does not yet say. Unknown reads offer a refresh and never a calm word.

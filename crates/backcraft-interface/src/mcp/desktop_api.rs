@@ -191,6 +191,7 @@ fn build_router(state: DesktopApiState) -> Router {
         .route("/desktop/ui/market-catalog", post(market_catalog))
         .route("/desktop/ui/portfolio-overview", get(portfolio_overview))
         .route("/desktop/ui/session-chart", post(session_chart))
+        .route("/desktop/ui/pnl-waveform", post(pnl_waveform))
         .route("/desktop/ui/datasets-catalog", get(datasets_catalog))
         .route("/desktop/ui/storage-prune", post(storage_prune))
         .route("/desktop/ui/resource-delete", post(resource_delete))
@@ -401,6 +402,29 @@ async fn session_chart(State(state): State<DesktopApiState>, body: Bytes) -> Res
     };
     match jobs.session_chart(request).await {
         Ok(chart) => json_response(StatusCode::OK, &chart),
+        Err(error) => lab_error_response(&error),
+    }
+}
+
+/// `POST /desktop/ui/pnl-waveform`: the paper book's intraday P&L per KST day.
+async fn pnl_waveform(State(state): State<DesktopApiState>, body: Bytes) -> Response {
+    let request: crate::contracts::PnlWaveformRequest = match serde_json::from_slice(&body) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "INVALID_REQUEST",
+                &format!("invalid pnl-waveform payload: {error}"),
+            );
+        }
+    };
+    let Some(jobs) = &state.jobs else {
+        return lab_error_response(&LabError::BlockedEvidence(
+            "PNL_WAVEFORM_UNAVAILABLE: service has no active job runtime".into(),
+        ));
+    };
+    match jobs.pnl_waveform(request).await {
+        Ok(waveform) => json_response(StatusCode::OK, &waveform),
         Err(error) => lab_error_response(&error),
     }
 }

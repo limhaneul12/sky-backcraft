@@ -270,7 +270,7 @@ export function ResearchMultiPaneChart({
       background: { type: ColorType.Solid, color: bg },
       textColor: text,
       fontSize: 12,
-      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+      fontFamily: 'Archivo, -apple-system, "Apple SD Gothic Neo", sans-serif',
     };
     // The same price-scale width on every pane keeps the shared time axis aligned.
     const commonPriceScale = { borderColor: border, minimumWidth: 96 };

@@ -118,6 +118,8 @@ export interface WorkbenchProviderProps {
   initialTransportMode?: TransportMode;
   initialWorkspace?: WorkspaceId;
   initialRealtimeStatus?: RealtimeStatus | null;
+  /** Start with KRW amounts hidden. Off by default (owner decision 2026-12-19). */
+  initialBalanceMasked?: boolean;
   disableAutoBootstrap?: boolean;
   /** Optional dependency injection hooks for deterministic lifecycle unit tests. */
   bootstrapLoader?: () => Promise<DesktopBootstrapDto>;
@@ -131,6 +133,7 @@ export function WorkbenchProvider({
   initialTransportMode,
   initialWorkspace = 'now',
   initialRealtimeStatus = null,
+  initialBalanceMasked = false,
   disableAutoBootstrap = false,
   bootstrapLoader,
   sseFetchFn,
@@ -148,9 +151,12 @@ export function WorkbenchProvider({
   const [client, setClient] = useState<McpDesktopClient | null>(initialClient);
 
   const [workspace, setWorkspace] = useState<WorkspaceId>(initialWorkspace);
-  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
-  // Strict Privacy Invariant: balance privacy masking defaults to ON.
-  const [balanceMasked, setBalanceMasked] = useState<boolean>(true);
+  // Dark unless the host page already asked for light (the fixtures page does, for captures).
+  const [theme, setTheme] = useState<'dark' | 'light'>(() =>
+    typeof document !== 'undefined' && document.documentElement.dataset.theme === 'light' ? 'light' : 'dark',
+  );
+  // Owner decision 2026-12-19: amounts are visible on open; the rail toggle still masks them.
+  const [balanceMasked, setBalanceMasked] = useState<boolean>(initialBalanceMasked);
 
   // The rail starts expanded at every window width; only an explicit toggle changes it, and
   // that choice is remembered.

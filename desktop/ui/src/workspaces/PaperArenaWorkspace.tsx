@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import type { PaperMarketOverviewDto, PaperSessionOverviewDto } from '@/lib/contracts';
 import { useWorkbench } from '@/state/workbench';
@@ -16,8 +16,15 @@ import { usePaperOverview } from './paper/usePaperOverview';
 
 /** 모의투자: what the simulated sessions did. Read only; the AI starts and stops sessions. */
 export function PaperArenaWorkspace() {
-  const { client, setWorkspace, inspectEvidence, pushToast } = useWorkbench();
+  const { client, setWorkspace, inspectEvidence, pushToast, focusedSessionId, setFocusedSessionId } = useWorkbench();
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+  // 홈 sends the session of the newest paper fill here; take it once, as 활동 does for live sessions.
+  useEffect(() => {
+    if (focusedSessionId) {
+      setSelectedSessionId(focusedSessionId);
+      setFocusedSessionId(null);
+    }
+  }, [focusedSessionId, setFocusedSessionId]);
 
   const overviewQuery = usePaperOverview(client);
 

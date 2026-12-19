@@ -146,7 +146,7 @@ function createMockDesktopClient(
 }
 
 describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
-  it('exposes explicit OFFLINE / DISCONNECTED state outside Tauri and defaults balance privacy masking ON', () => {
+  it('exposes explicit OFFLINE / DISCONNECTED state outside Tauri and shows amounts by default', () => {
     render(
       <App
         queryClient={createTestQueryClient()}
@@ -156,8 +156,8 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
 
     expect(screen.getByText('서버 연결 끊김')).toBeInTheDocument();
     expect(screen.getByText('DESKTOP TRANSPORT OFFLINE')).toBeInTheDocument();
-    // Privacy masking defaults ON and inspector defaults closed
-    expect(screen.getByText('금액 숨김')).toBeInTheDocument();
+    // Amounts are visible on open (owner decision 2026-12-19) and the inspector starts closed
+    expect(screen.getByText('금액 표시')).toBeInTheDocument();
     expect(document.querySelector('aside[aria-label="상세 원문 보기"]')).toBeNull();
   });
 
@@ -1854,8 +1854,7 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
       ]);
       expect(chartMarkerCalls.length).toBeGreaterThan(0);
 
-      // Reveal privacy mask to verify backend net_pnl
-      fireEvent.click(screen.getByText('금액 숨김'));
+      // Amounts are visible by default: the backend net_pnl prints as is
       expect(screen.getByText('+₩450,000.00')).toBeInTheDocument();
 
       // Server-side CSV export in 1 call

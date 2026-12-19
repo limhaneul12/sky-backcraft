@@ -2,8 +2,8 @@
 // Do not edit manually.
 
 export const SCHEMA_MANIFEST = {
-  schemaCount: 124,
-  combinedSha256: "fdc4b25de6c3fee23454faf299e9a6606c9ff66aa932f9886246dd23ada5b0a1",
+  schemaCount: 126,
+  combinedSha256: "efabe13079d0faffc8ee90d9da6373df7b4b895dfadc626036e7dd4b06235db1",
   requiredPresent: true,
   files: {
     "automation-operational-dashboard.json": "5ce5850d2fb03f8d4470d4da32a1fbc1a6317e09c22e11aded48d53444fc20c1",
