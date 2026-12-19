@@ -8,6 +8,7 @@ import { TelemetryFooter } from '@/components/TelemetryFooter';
 import { CommandPaletteModal } from '@/components/CommandPaletteModal';
 import { LiveSendModal } from '@/components/LiveSendModal';
 import { EmergencyStopModal } from '@/components/EmergencyStopModal';
+import { WorkspaceErrorBoundary } from '@/components/WorkspaceErrorBoundary';
 import { NowWorkspace } from '@/workspaces/now/NowWorkspace';
 import { AccountWorkspace } from '@/workspaces/account/AccountWorkspace';
 import { ResearchWorkspace } from '@/workspaces/research/ResearchWorkspace';
@@ -64,12 +65,15 @@ function ShellShortcuts() {
 const WorkspaceViewport = memo(function WorkspaceViewport({ workspace }: { workspace: WorkspaceId }) {
   return (
     <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
-      {workspace === 'now' ? <NowWorkspace /> : null}
-      {workspace === 'activity' ? <ActivityWorkspace /> : null}
-      {workspace === 'account' ? <AccountWorkspace /> : null}
-      {workspace === 'research' ? <ResearchWorkspace /> : null}
-      {workspace === 'connection' ? <ConnectionWorkspace /> : null}
-      {workspace === 'settings' ? <SettingsWorkspace /> : null}
+      {/* Keyed by workspace: leaving the failed screen clears the error. */}
+      <WorkspaceErrorBoundary key={workspace}>
+        {workspace === 'now' ? <NowWorkspace /> : null}
+        {workspace === 'activity' ? <ActivityWorkspace /> : null}
+        {workspace === 'account' ? <AccountWorkspace /> : null}
+        {workspace === 'research' ? <ResearchWorkspace /> : null}
+        {workspace === 'connection' ? <ConnectionWorkspace /> : null}
+        {workspace === 'settings' ? <SettingsWorkspace /> : null}
+      </WorkspaceErrorBoundary>
     </main>
   );
 });

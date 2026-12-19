@@ -290,6 +290,9 @@ export function ResearchMultiPaneChart({
     };
 
     const charts: IChartApi[] = [];
+    // Panes that hold at least one point. The library throws ("Value is null") when a visible
+    // time range is set on a pane without points, so only these share the time window.
+    const ranged: IChartApi[] = [];
     // Every plotted timestamp, so all panes can share one padded time window.
     const allTimes: number[] = [];
     const parsedEma20 = showEma ? memoEma20 : [];
@@ -386,6 +389,7 @@ export function ResearchMultiPaneChart({
 
       priceChart.timeScale().fitContent();
       charts.push(priceChart);
+      ranged.push(priceChart);
     }
 
     // 2. Equity Curve Pane (absent in price-only mode)
@@ -436,6 +440,7 @@ export function ResearchMultiPaneChart({
       }
       priceChart.timeScale().fitContent();
       charts.push(priceChart);
+      ranged.push(priceChart);
     }
 
     for (const point of [...uniqueEq, ...uniqueDd, ...uniqueMarks]) allTimes.push(Number(point.time));
@@ -446,6 +451,7 @@ export function ResearchMultiPaneChart({
       }
       eqChart.timeScale().fitContent();
       charts.push(eqChart);
+      if (uniqueEq.length > 0) ranged.push(eqChart);
     }
 
     // 3. Drawdown (%) Pane (absent in price-only mode)
@@ -474,6 +480,7 @@ export function ResearchMultiPaneChart({
       ddSeries.setData(uniqueDd);
       ddChart.timeScale().fitContent();
       charts.push(ddChart);
+      if (uniqueDd.length > 0) ranged.push(ddChart);
     }
 
     // One shared window by timestamp (not by bar index, which differs between panes), padded a
@@ -491,7 +498,7 @@ export function ResearchMultiPaneChart({
         typeof time === 'number' && (time < windowFrom + margin || time > windowTo - margin)
           ? ''
           : formatKstTick(time, tickMarkType);
-      for (const chart of charts) {
+      for (const chart of ranged) {
         chart.applyOptions({ timeScale: { tickMarkFormatter: edgeSafeTick } });
         chart.timeScale().setVisibleRange?.({ from: (first - pad) as UTCTimestamp, to: (last + pad) as UTCTimestamp });
       }
@@ -499,11 +506,11 @@ export function ResearchMultiPaneChart({
 
     // Synchronize the visible time range across all panes
     let syncing = false;
-    charts.forEach((source) => {
+    ranged.forEach((source) => {
       source.timeScale().subscribeVisibleTimeRangeChange?.((range) => {
         if (syncing || !range) return;
         syncing = true;
-        for (const target of charts) {
+        for (const target of ranged) {
           if (target !== source) {
             target.timeScale().setVisibleRange?.(range);
           }

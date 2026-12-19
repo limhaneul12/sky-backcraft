@@ -58,6 +58,7 @@ export function PaperSessionChart({ client, sessionId, running }: PaperSessionCh
       <div className="space-y-2">
         {chart.candles.length > 0 ? (
           <ResearchMultiPaneChart
+            priceOnly
             candles={chart.candles}
             equityPoints={[]}
             markers={markers}
