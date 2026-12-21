@@ -1,4 +1,5 @@
 use super::*;
+use crate::storage::test_support::TempRoot;
 use backcraft_contracts::{
     AccountMark, AccountState, AssetQuantity, BasisPoints, CandleInterval, CandleObservation,
     CandleRecord, CapitalMode, CostPolicy, CounterfactualAnalysisRequest,
@@ -12,35 +13,6 @@ use backcraft_contracts::{
     TickBand, UtcRange, UtcTimestamp, Weight, builtin_policy_definitions, observation_digest,
 };
 use rust_decimal::Decimal;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-struct TempRoot(PathBuf);
-
-impl TempRoot {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "sky-backcraft-counterfactual-review-{}-{}",
-            std::process::id(),
-            TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).expect("create isolated test root");
-        Self(path)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempRoot {
-    fn drop(&mut self) {
-        let _ignored = fs::remove_dir_all(&self.0);
-    }
-}
 
 fn time(hour: u32) -> UtcTimestamp {
     UtcTimestamp::parse_rfc3339(&format!("2024-01-01T{hour:02}:00:00Z")).expect("fixture time")
@@ -141,8 +113,8 @@ fn build_store_fixture() -> Result<
     ),
     LabError,
 > {
-    let root = TempRoot::new();
-    let mut store = crate::storage::Store::open(root.path())?;
+    let root = TempRoot::new("counterfactual-review");
+    let mut store = crate::storage::Store::open(&root)?;
     store.seed_builtin_policies_once(&builtin_policy_definitions()?, time(4))?;
     let source_policy = store
         .paper_start_options()?

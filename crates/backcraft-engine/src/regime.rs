@@ -121,12 +121,6 @@ impl RegimeClassifier {
         }
     }
 
-    /// Completed bars observed so far.
-    #[must_use]
-    pub fn observed_bars(&self) -> u64 {
-        self.decision_bars
-    }
-
     fn sma(values: &VecDeque<f64>, length: usize) -> Option<f64> {
         if values.len() < length {
             return None;

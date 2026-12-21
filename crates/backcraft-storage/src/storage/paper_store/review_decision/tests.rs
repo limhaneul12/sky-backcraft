@@ -1,4 +1,5 @@
 use super::*;
+use crate::storage::test_support::time;
 use backcraft_contracts::{
     AssetQuantity, BasisPoints, EpisodeId, EventContext, FillId, FillRecord, FillTiming, MarketId,
     ModelId, ObservationId, OrderId, OrderRecord, OrderStatus, PaperEventKind, PaperSessionEvent,
@@ -11,10 +12,6 @@ use rust_decimal::Decimal;
 
 fn dec(value: &str) -> Decimal {
     value.parse().expect("fixture decimal")
-}
-
-fn time(value: &str) -> UtcTimestamp {
-    UtcTimestamp::parse_rfc3339(value).expect("fixture timestamp")
 }
 
 fn signal() -> SignalRecord {

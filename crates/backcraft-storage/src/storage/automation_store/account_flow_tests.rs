@@ -4,6 +4,7 @@ use super::tests::{
     seed_live_automation_session,
 };
 use super::*;
+use crate::storage::test_support::TempRoot;
 use backcraft_contracts::{
     ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION, AutomationAccountAssetDelta,
     AutomationAccountFlowAffectedSession, AutomationAccountFlowSessionPreview,
@@ -12,18 +13,8 @@ use backcraft_contracts::{
     AutomationUnexplainedAccountFlow, RefusalReasonCode, SignedAmount,
 };
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-static ROOT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 const POLICY: LiveExecutionPolicy = LiveExecutionPolicy::OperatorEnabled;
-
-struct TempRoot(PathBuf);
-
-impl Drop for TempRoot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 /// One LIVE account whose activation reference was captured at `start`.
 struct Fixture {
@@ -83,13 +74,7 @@ impl Fixture {
 
     /// A RUNNING LIVE session whose account has never been read.
     fn without_reference(name: &str, btc_mark: Option<i64>) -> Result<Self, LabError> {
-        let root = std::env::temp_dir().join(format!(
-            "sky-backcraft-account-flow-{name}-{}-{}",
-            std::process::id(),
-            ROOT_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&root).map_err(|error| LabError::Internal(error.to_string()))?;
-        let root = TempRoot(root);
+        let root = TempRoot::new(&format!("account-flow-{name}"));
         let mut store = Store::open(&root.0)?;
         let account = format!("live:upbit:{}", "a".repeat(64));
         let start = UtcTimestamp::parse_rfc3339("2026-10-15T12:00:00Z")?;

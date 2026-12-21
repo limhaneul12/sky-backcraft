@@ -1,4 +1,5 @@
 use super::*;
+use crate::storage::test_support::{TempRoot, time};
 use crate::storage::{RawObjectInput, Store};
 use backcraft_contracts::{
     AssetQuantity, BasisPoints, CandleRecord, CostPolicy, ExecutionPolicy, MarketDataOrigin,
@@ -8,34 +9,6 @@ use backcraft_contracts::{
 };
 use chrono::Duration;
 use rust_decimal::Decimal;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static TEST_ROOT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-struct TestRoot(PathBuf);
-
-impl TestRoot {
-    fn new(label: &str) -> Result<Self, std::io::Error> {
-        let path = std::env::temp_dir().join(format!(
-            "sky-backcraft-paper-shadow-{label}-{}-{}",
-            std::process::id(),
-            TEST_ROOT_SEQUENCE.fetch_add(1, Ordering::Relaxed),
-        ));
-        std::fs::create_dir(&path)?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for TestRoot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn time(value: &str) -> UtcTimestamp {
-    UtcTimestamp::parse_rfc3339(value).expect("valid test timestamp")
-}
 
 fn observation(index: i64, raw_object_id: &RawObjectId) -> Result<CandleObservation, LabError> {
     let open = time("2026-10-01T00:00:00Z");
@@ -162,15 +135,15 @@ fn start_saved_session(
         .last()
         .map(|bar| bar.candle.close_time_utc)
         .ok_or_else(|| LabError::Internal("test bar fixture is empty".into()))?;
-    let session =
-        store.step_paper_session_bars(&session_id, &market, &bars, &BTreeMap::new(), cutoff)?;
+    store.reconcile_running_paper_sessions(&[(raw.object, bars.clone())], cutoff)?;
+    let session = store.paper_get_session(&session_id, cutoff)?.session;
     Ok((session, baseline, bars))
 }
 
 #[test]
 fn saved_paper_shadow_fences_are_read_only_and_replay_uses_virtual_fills()
 -> Result<(), Box<dyn std::error::Error>> {
-    let root = TestRoot::new("read-only-fence")?;
+    let root = TempRoot::new("read-only-fence");
     let mut store = Store::open(&root.0)?;
     let (session, baseline_ref, bars) = start_saved_session(&mut store)?;
     let cutoff = bars

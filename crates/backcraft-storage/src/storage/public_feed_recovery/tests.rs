@@ -1,39 +1,12 @@
 use super::*;
 use crate::storage::RawObjectInput;
+use crate::storage::test_support::{TempRoot, time};
 use backcraft_contracts::{
     CandleInterval, CandleObservation, MarketDataOrigin, MarketId, ObservationId, PriceKrw,
     UtcTimestamp, observation_digest,
 };
 use backcraft_market::upbit_candles::decode_candles;
 use rust_decimal::Decimal;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
-
-struct TempRoot(PathBuf);
-
-impl TempRoot {
-    fn new() -> Self {
-        let sequence = NEXT_ROOT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "sky-backcraft-provider-absence-{}-{sequence}",
-            std::process::id()
-        ));
-        std::fs::create_dir(&path).expect("create isolated recovery store");
-        Self(path)
-    }
-}
-
-impl Drop for TempRoot {
-    fn drop(&mut self) {
-        let _ignored = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn time(at: &str) -> UtcTimestamp {
-    UtcTimestamp::parse_rfc3339(at).expect("fixture UTC instant")
-}
 
 fn candle_json(opens: &[chrono::DateTime<chrono::Utc>]) -> Vec<u8> {
     let rows = opens
@@ -120,7 +93,7 @@ fn candle_opens_from(start: &str, count: usize) -> Vec<chrono::DateTime<chrono::
 
 #[test]
 fn exact_provider_absence_needs_two_verified_independent_reads_and_stays_durable() {
-    let root = TempRoot::new();
+    let root = TempRoot::new("provider-absence");
     let mut store = Store::open(&root.0).expect("open isolated recovery store");
     let interval = CandleInterval::M5;
     let market = MarketId::parse_upbit("KRW-BTC").expect("fixture market");
@@ -192,7 +165,7 @@ fn exact_provider_absence_needs_two_verified_independent_reads_and_stays_durable
 
 #[test]
 fn late_inner_candle_conflicts_with_a_previously_confirmed_absence_span() {
-    let root = TempRoot::new();
+    let root = TempRoot::new("provider-absence");
     let mut store = Store::open(&root.0).expect("open isolated recovery store");
     let market = MarketId::parse_upbit("KRW-BTC").expect("fixture market");
     let interval = CandleInterval::M5;
@@ -243,7 +216,7 @@ fn late_inner_candle_conflicts_with_a_previously_confirmed_absence_span() {
 
 #[test]
 fn late_inner_candle_before_confirmation_cannot_confirm_the_old_pending_gap() {
-    let root = TempRoot::new();
+    let root = TempRoot::new("provider-absence");
     let mut store = Store::open(&root.0).expect("open isolated recovery store");
     let market = MarketId::parse_upbit("KRW-BTC").expect("fixture market");
     let interval = CandleInterval::M5;
@@ -301,7 +274,7 @@ fn late_inner_candle_before_confirmation_cannot_confirm_the_old_pending_gap() {
 
 #[test]
 fn observation_economics_must_decode_from_the_same_verified_raw_page() {
-    let root = TempRoot::new();
+    let root = TempRoot::new("provider-absence");
     let mut store = Store::open(&root.0).expect("open isolated recovery store");
     let market = MarketId::parse_upbit("KRW-BTC").expect("fixture market");
     let interval = CandleInterval::M5;
@@ -336,7 +309,7 @@ fn observation_economics_must_decode_from_the_same_verified_raw_page() {
     reason = "one deterministic three-page journey proves restart, page overlap, and the hard historical boundary"
 )]
 fn backwards_cursor_survives_restart_and_reaches_an_accepted_boundary_older_than_latest_page() {
-    let root = TempRoot::new();
+    let root = TempRoot::new("provider-absence");
     let market = MarketId::parse_upbit("KRW-BTC").expect("fixture market");
     let interval = CandleInterval::M5;
     let accepted_open = time("2024-12-31T00:00:00Z");
@@ -508,7 +481,7 @@ fn backwards_cursor_survives_restart_and_reaches_an_accepted_boundary_older_than
 
 #[test]
 fn confirmed_source_tip_is_durable_without_an_active_paper_consumer() {
-    let root = TempRoot::new();
+    let root = TempRoot::new("provider-absence");
     let market = MarketId::parse_upbit("KRW-BTC").expect("fixture market");
     let interval = CandleInterval::M5;
     let fetched_at = time("2025-01-01T00:10:01Z");
@@ -582,7 +555,7 @@ fn confirmed_source_tip_is_durable_without_an_active_paper_consumer() {
 #[test]
 #[allow(clippy::too_many_lines)]
 fn legacy_same_tip_recovery_repairs_the_full_admitted_window_after_restart() {
-    let root = TempRoot::new();
+    let root = TempRoot::new("provider-absence");
     let market = MarketId::parse_upbit("KRW-BTC").expect("fixture market");
     let interval = CandleInterval::M5;
     let first_at = time("2025-01-01T06:00:02Z");
@@ -714,7 +687,7 @@ fn legacy_same_tip_recovery_repairs_the_full_admitted_window_after_restart() {
 
 #[test]
 fn canonical_window_survives_more_historical_raw_origins_than_a_recovery_page_budget() {
-    let root = TempRoot::new();
+    let root = TempRoot::new("provider-absence");
     let mut store = Store::open(&root.0).expect("isolated canonical window");
     let market = MarketId::parse_upbit("KRW-BTC").expect("market");
     let interval = CandleInterval::M5;
@@ -766,7 +739,7 @@ fn canonical_window_survives_more_historical_raw_origins_than_a_recovery_page_bu
 #[test]
 #[allow(clippy::too_many_lines)]
 fn archived_new_tip_waits_for_confirmation_without_repair_publication_or_watermark_loss() {
-    let root = TempRoot::new();
+    let root = TempRoot::new("provider-absence");
     let market = MarketId::parse_upbit("KRW-BTC").expect("market");
     let interval = CandleInterval::M5;
     let first_at = time("2025-01-01T01:00:01Z");
@@ -889,7 +862,7 @@ fn archived_new_tip_waits_for_confirmation_without_repair_publication_or_waterma
 #[test]
 fn endpoint_revision_restarts_pending_reads_but_preserves_confirmed_absence() {
     for already_confirmed in [false, true] {
-        let root = TempRoot::new();
+        let root = TempRoot::new("provider-absence");
         let mut store = Store::open(&root.0).expect("isolated revision store");
         let market = MarketId::parse_upbit("KRW-BTC").expect("fixture market");
         let interval = CandleInterval::M5;
@@ -976,7 +949,7 @@ fn endpoint_revision_restarts_pending_reads_but_preserves_confirmed_absence() {
 
 #[test]
 fn submillisecond_first_read_cannot_round_up_the_independence_window() {
-    let root = TempRoot::new();
+    let root = TempRoot::new("provider-absence");
     let mut store = Store::open(&root.0).expect("precision fixture store");
     let market = MarketId::parse_upbit("KRW-BTC").expect("fixture market");
     let interval = CandleInterval::M5;

@@ -6,7 +6,6 @@ use super::{ContentHash, LabError, MarketId, UtcTimestamp, Weight};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub const CLASSIFIER_REVISION: &str = "rule-v1-ohlcv-sma-slope-vol";
 pub const MAX_CLASSIFIER_LOOKBACK: usize = 5_000;
 pub const MAX_REGIME_HYSTERESIS_BARS: u32 = 5_000;
 

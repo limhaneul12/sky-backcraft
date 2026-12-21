@@ -96,3 +96,48 @@ pub fn seed_fixture_dataset(store: &mut Store, dataset: &DatasetSnapshot) {
     insert_dataset_rows(&transaction, dataset, &prepared, None).expect("persist fixture dataset");
     transaction.commit().expect("commit fixture dataset");
 }
+
+#[cfg(test)]
+static TEMP_ROOT_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A fresh `sky-backcraft-<label>-…` directory under the system temp dir,
+/// removed on drop, so a panicking test still cleans up.
+#[cfg(test)]
+pub(crate) struct TempRoot(pub(crate) std::path::PathBuf);
+
+#[cfg(test)]
+impl TempRoot {
+    pub(crate) fn new(label: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "sky-backcraft-{label}-{}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock after Unix epoch")
+                .as_nanos(),
+            TEMP_ROOT_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&path).expect("create isolated test root");
+        Self(path)
+    }
+}
+
+#[cfg(test)]
+impl AsRef<std::path::Path> for TempRoot {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+impl Drop for TempRoot {
+    fn drop(&mut self) {
+        let _ignored = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Parse an RFC 3339 fixture instant.
+#[cfg(test)]
+pub(crate) fn time(text: &str) -> backcraft_contracts::UtcTimestamp {
+    backcraft_contracts::UtcTimestamp::parse_rfc3339(text).expect("valid fixture time")
+}

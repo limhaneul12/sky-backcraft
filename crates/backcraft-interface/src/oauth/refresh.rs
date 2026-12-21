@@ -42,7 +42,7 @@ pub(super) async fn refresh_token(
     let (Some(refresh_token), Some(client_id), Some(resource)) = (
         params.get("refresh_token"),
         params.get("client_id"),
-        params.get("resource"),
+        resolve_refresh_resource(state, params),
     ) else {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
     };
@@ -126,6 +126,17 @@ pub(super) async fn refresh_token(
             "refresh_token": next_refresh
         }),
     )
+}
+
+fn resolve_refresh_resource<'a>(
+    state: &'a OAuthState,
+    params: &'a HashMap<String, String>,
+) -> Option<&'a str> {
+    match params.get("resource") {
+        Some(explicit) if explicit.is_empty() => None,
+        Some(explicit) => Some(explicit.as_str()),
+        None => Some(state.inner.resource.as_str()),
+    }
 }
 
 fn rotate_in_memory_refresh(
@@ -424,5 +435,114 @@ mod tests {
                 .refresh_tokens
                 .contains_key(&token_sha256_hex("refresh"))
         );
+    }
+
+    async fn response_json(
+        response: Response,
+    ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024).await?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    #[tokio::test]
+    async fn refresh_token_defaults_omitted_resource_and_rejects_empty_or_mismatched_resource()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let state = OAuthState::new("https://skybackcraft.store", "owner-code-123456".into())?;
+        let now = Instant::now();
+        {
+            let mut grants = state
+                .inner
+                .grants
+                .lock()
+                .map_err(|_| "grants lock poisoned")?;
+            grants.clients.insert("agy-client".into(), test_client(0));
+            grants.refresh_tokens.insert(
+                token_sha256_hex("refresh-init"),
+                test_access("agy-client", now + REFRESH_TOKEN_TTL),
+            );
+        }
+
+        // Omitting `resource` (as golang.org/x/oauth2 does on refresh) defaults to the server resource.
+        let omitted_params =
+            parse_form("grant_type=refresh_token&client_id=agy-client&refresh_token=refresh-init")
+                .map_err(|()| "parse omitted form")?;
+        let omitted_resp = refresh_token(&state, &omitted_params).await;
+        assert_eq!(omitted_resp.status(), StatusCode::OK);
+        let body = response_json(omitted_resp).await?;
+        let access_token = body["access_token"]
+            .as_str()
+            .filter(|val| !val.is_empty())
+            .ok_or("missing access_token")?;
+        let next_refresh = body["refresh_token"]
+            .as_str()
+            .filter(|val| !val.is_empty())
+            .ok_or("missing refresh_token")?
+            .to_owned();
+        {
+            let grants = state
+                .inner
+                .grants
+                .lock()
+                .map_err(|_| "grants lock poisoned")?;
+            assert!(
+                grants
+                    .tokens
+                    .get(&token_sha256_hex(access_token))
+                    .is_some_and(|token| token.resource == state.inner.resource)
+            );
+            assert!(
+                !grants
+                    .refresh_tokens
+                    .contains_key(&token_sha256_hex("refresh-init"))
+            );
+            assert!(
+                grants
+                    .refresh_tokens
+                    .contains_key(&token_sha256_hex(&next_refresh))
+            );
+        }
+
+        // Explicit empty `resource=` must fail with invalid_request without consuming the refresh grant.
+        let empty_params = parse_form(&format!(
+            "grant_type=refresh_token&client_id=agy-client&refresh_token={next_refresh}&resource="
+        ))
+        .map_err(|()| "parse empty form")?;
+        let empty_resp = refresh_token(&state, &empty_params).await;
+        assert_eq!(empty_resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response_json(empty_resp).await?["error"], "invalid_request");
+        {
+            let grants = state
+                .inner
+                .grants
+                .lock()
+                .map_err(|_| "grants lock poisoned")?;
+            assert!(
+                grants
+                    .refresh_tokens
+                    .contains_key(&token_sha256_hex(&next_refresh))
+            );
+        }
+
+        // Explicit mismatched `resource` must fail with invalid_grant and consume the refresh grant.
+        let wrong_params = parse_form(&format!(
+            "grant_type=refresh_token&client_id=agy-client&refresh_token={next_refresh}&resource=https://wrong.example/mcp"
+        ))
+        .map_err(|()| "parse wrong form")?;
+        let wrong_resp = refresh_token(&state, &wrong_params).await;
+        assert_eq!(wrong_resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response_json(wrong_resp).await?["error"], "invalid_grant");
+        {
+            let grants = state
+                .inner
+                .grants
+                .lock()
+                .map_err(|_| "grants lock poisoned")?;
+            assert!(
+                !grants
+                    .refresh_tokens
+                    .contains_key(&token_sha256_hex(&next_refresh))
+            );
+        }
+        Ok(())
     }
 }

@@ -408,35 +408,6 @@ impl Store {
             .map(Some)
     }
 
-    /// Load one persisted model ledger.
-    ///
-    /// # Errors
-    /// Returns an error for incomplete/corrupt state or SQLite failure.
-    pub fn load_model(
-        &self,
-        run_id: &RunId,
-        model_id: &ModelId,
-    ) -> Result<Option<ModelLedger>, LabError> {
-        let Some(row) = query_terminal_model_row(self, run_id, model_id)? else {
-            return Ok(None);
-        };
-        if read_run_ledger_state(self, run_id)? == RunLedgerState::Compacted {
-            let mut facts = StreamedModelFacts::default();
-            if !self.visit_run_ledger_lines_borrowed(run_id, |line| {
-                if line.model_id.as_ref() == model_id.as_str() {
-                    facts.observe(&line);
-                }
-            })? {
-                return Err(LabError::DataCorrupt(
-                    "compacted run has no ledger chunks".into(),
-                ));
-            }
-            load_streamed_model_from_row(self, run_id, model_id, row, facts).map(Some)
-        } else {
-            load_model_from_row(self, run_id, model_id, row, &RunLedgerSource::Detail).map(Some)
-        }
-    }
-
     /// Load durable run header/status details.
     ///
     /// # Errors

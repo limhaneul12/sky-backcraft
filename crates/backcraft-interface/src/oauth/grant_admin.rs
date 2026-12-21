@@ -157,19 +157,6 @@ impl OAuthState {
         })
     }
 
-    /// Immediately revoke active access tokens, refresh tokens, pending approvals,
-    /// authorization codes, and durable SQLite refresh grants for one client or all clients.
-    ///
-    /// # Errors
-    /// Reports poisoned locks or priority SQLite revocation failures.
-    pub async fn revoke_oauth_grants(
-        &self,
-        client_id: Option<&str>,
-    ) -> Result<OAuthRevokeOutcome, crate::contracts::LabError> {
-        self.revoke_oauth_grants_with_options(client_id, false)
-            .await
-    }
-
     /// Immediately revoke grants and optionally delete unpinned DCR client registrations
     /// from both memory and SQLite.
     ///

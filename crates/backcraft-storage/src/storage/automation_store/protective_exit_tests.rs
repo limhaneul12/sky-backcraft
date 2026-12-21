@@ -11,22 +11,12 @@ use super::tests::{
     seed_live_automation_session,
 };
 use super::*;
+use crate::storage::test_support::TempRoot;
 use backcraft_contracts::AutomationSessionId;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-static ROOT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 const POLICY: LiveExecutionPolicy = LiveExecutionPolicy::OperatorEnabled;
 /// The stop bar closes at 13:00, one hour after the fixture start.
 const STOP_BAR: i64 = 3_600;
-
-struct TempRoot(PathBuf);
-
-impl Drop for TempRoot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn coin(currency: &str, amount: i64) -> UpbitAccountBalance {
     UpbitAccountBalance {
@@ -90,13 +80,7 @@ impl Desk {
     /// Each `owner` coin is marked once, at the activation read, by a STOPPED
     /// session of its market; no later mark arrives.
     fn holding_beside(name: &str, owner: &[UpbitAccountBalance]) -> Result<Self, LabError> {
-        let root = std::env::temp_dir().join(format!(
-            "sky-backcraft-protective-exit-{name}-{}-{}",
-            std::process::id(),
-            ROOT_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&root).map_err(|error| LabError::Internal(error.to_string()))?;
-        let root = TempRoot(root);
+        let root = TempRoot::new(&format!("protective-exit-{name}"));
         let mut store = Store::open(&root.0)?;
         let account = format!("live:upbit:{}", "a".repeat(64));
         let start = UtcTimestamp::parse_rfc3339("2026-10-15T12:00:00Z")?;

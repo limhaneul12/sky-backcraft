@@ -1,4 +1,5 @@
 use super::*;
+use crate::storage::test_support::{TempRoot, time};
 use backcraft_contracts::{
     AssetQuantity, BasisPoints, CandleInterval, CausalExecutionPolicy, CostPolicy, CostSweep,
     EvidenceUnavailablePolicy, ExecutionPolicy, ExperimentSpec, FrozenPolicyRevision, MarketId,
@@ -8,34 +9,10 @@ use backcraft_contracts::{
     StrategySpec, TerminalPolicy, TickBand, Weight,
 };
 use rust_decimal::Decimal;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-struct TestRoot(PathBuf);
-
-impl TestRoot {
-    fn new(label: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "sky-backcraft-suite-store-{label}-{}-{}",
-            std::process::id(),
-            TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&path).expect("create test root");
-        Self(path)
-    }
-}
-
-impl Drop for TestRoot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 #[test]
 fn v9_upgrade_and_backup_restore_preserve_suite_state() {
-    let root = TestRoot::new("upgrade-source");
+    let root = TempRoot::new("upgrade-source");
     let store = Store::open(&root.0).expect("open store");
     store
         .connection
@@ -94,7 +71,7 @@ fn v9_upgrade_and_backup_restore_preserve_suite_state() {
 
 #[test]
 fn terminal_failure_blocks_until_explicit_resume_marks_retry_pending() {
-    let root = TestRoot::new("explicit-retry");
+    let root = TempRoot::new("explicit-retry");
     let mut store = Store::open(&root.0).expect("open store");
     let (frozen, cases) = suite_fixture("explicit-retry");
     store
@@ -157,7 +134,7 @@ fn terminal_failure_blocks_until_explicit_resume_marks_retry_pending() {
 
 #[test]
 fn queue_full_rolls_back_child_job_and_case_link() {
-    let root = TestRoot::new("queue-full");
+    let root = TempRoot::new("queue-full");
     let mut store = Store::open(&root.0).expect("open store");
     let (frozen, cases) = suite_fixture("queue-full");
     store
@@ -222,7 +199,7 @@ fn queue_full_rolls_back_child_job_and_case_link() {
 
 #[test]
 fn missing_raw_rejects_managed_admission_without_queue_or_case_pin() {
-    let root = TestRoot::new("missing-managed-raw");
+    let root = TempRoot::new("missing-managed-raw");
     let mut store = Store::open(&root.0).expect("isolated store");
     let (frozen, cases) = suite_fixture("missing-managed-raw");
     store
@@ -269,7 +246,7 @@ fn missing_raw_rejects_managed_admission_without_queue_or_case_pin() {
 
 #[test]
 fn pause_resume_retry_repins_once_and_admission_readback_is_idempotent() {
-    let root = TestRoot::new("pause-retry");
+    let root = TempRoot::new("pause-retry");
     let mut store = Store::open(&root.0).expect("open store");
     let (frozen, cases) = suite_fixture("pause-retry");
     store
@@ -525,8 +502,4 @@ fn collect_submission(seed: &str) -> JobSubmission {
             },
         },
     }
-}
-
-fn time(value: &str) -> UtcTimestamp {
-    UtcTimestamp::parse_rfc3339(value).expect("timestamp")
 }

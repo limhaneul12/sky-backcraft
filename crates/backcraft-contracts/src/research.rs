@@ -341,17 +341,6 @@ pub struct SuiteSummary {
     pub assumptions_provenance: Option<ResearchAssumptionsProvenance>,
 }
 
-/// Overfitting-defense and cross-scenario stability metrics computed from
-/// completed suite comparison rows.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SuiteStabilityMetrics {
-    pub winner_consistency_ratio: MetricValue,
-    pub oos_retention_ratio: MetricValue,
-    pub oos_return_std_dev: MetricValue,
-    pub cost_drag_per_bps: MetricValue,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ResearchPage<T> {

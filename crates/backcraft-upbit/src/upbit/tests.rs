@@ -29,7 +29,6 @@ async fn test_preview_all_order_types() {
     )
     .unwrap();
     assert_eq!(limit_buy.calculated_notional_krw, Decimal::new(900_000, 0));
-    assert!(limit_buy.verify_digest().is_ok());
 
     // 2. Market Buy ('price' type, requires price as KRW total, volume must be None)
     let market_buy = OrderPreview::build(

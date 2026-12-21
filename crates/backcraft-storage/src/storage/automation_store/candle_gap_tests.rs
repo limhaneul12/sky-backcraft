@@ -5,36 +5,9 @@ use super::tests::{
 };
 use super::*;
 use crate::storage::RawObjectInput;
+use crate::storage::test_support::{TempRoot, time};
 use backcraft_contracts::{CandleInterval, MarketDataOrigin, RawObjectRef};
 use backcraft_engine::automation::AutomationProofRecheck;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static TEST_ROOT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-struct TestRoot(PathBuf);
-
-impl TestRoot {
-    fn new(label: &str) -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "sky-backcraft-automation-candle-gap-{label}-{}-{}",
-            std::process::id(),
-            TEST_ROOT_SEQUENCE.fetch_add(1, Ordering::Relaxed),
-        ));
-        std::fs::create_dir(&root).expect("create isolated automation candle-gap test root");
-        Self(root)
-    }
-}
-
-impl Drop for TestRoot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn time(value: &str) -> UtcTimestamp {
-    UtcTimestamp::parse_rfc3339(value).expect("fixture UTC instant")
-}
 
 /// One H1 public REST page (newest first, as Upbit returns it) for KRW-BTC.
 fn publish_h1_page(
@@ -183,7 +156,7 @@ fn durable_counts(
 
 #[test]
 fn confirmed_provider_absence_steps_the_cursor_and_records_its_proof() -> Result<(), LabError> {
-    let root = TestRoot::new("confirmed");
+    let root = TempRoot::new("confirmed");
     let mut store = Store::open(&root.0)?;
     let session_id = seed_session_with_first_candle(&mut store, "gap-confirmed")?;
     confirm_one_hour_absence(&mut store)?;
@@ -242,7 +215,7 @@ fn confirmed_provider_absence_steps_the_cursor_and_records_its_proof() -> Result
 
 #[test]
 fn warmup_candle_path_accepts_the_same_confirmed_absence() -> Result<(), LabError> {
-    let root = TestRoot::new("warmup");
+    let root = TempRoot::new("warmup");
     let mut store = Store::open(&root.0)?;
     let session_id = seed_running_automation_session(
         &mut store,
@@ -278,7 +251,7 @@ fn warmup_candle_path_accepts_the_same_confirmed_absence() -> Result<(), LabErro
 
 #[test]
 fn pending_provider_absence_waits_without_mutation_until_confirmed() -> Result<(), LabError> {
-    let root = TestRoot::new("pending");
+    let root = TempRoot::new("pending");
     let mut store = Store::open(&root.0)?;
     let session_id = seed_session_with_first_candle(&mut store, "gap-pending")?;
     let opens = ["2026-10-14T00:00:00Z", "2026-10-14T02:00:00Z"];
@@ -319,7 +292,7 @@ fn pending_provider_absence_waits_without_mutation_until_confirmed() -> Result<(
 
 #[test]
 fn contradicted_absence_keeps_fail_closed_gap_recovery() -> Result<(), LabError> {
-    let root = TestRoot::new("contradicted");
+    let root = TempRoot::new("contradicted");
     let mut store = Store::open(&root.0)?;
     let session_id = seed_session_with_first_candle(&mut store, "gap-contradicted")?;
     confirm_one_hour_absence(&mut store)?;
@@ -355,7 +328,7 @@ fn contradicted_absence_keeps_fail_closed_gap_recovery() -> Result<(), LabError>
 
 #[test]
 fn later_contradiction_of_a_consumed_absence_blocks_the_next_candle() -> Result<(), LabError> {
-    let root = TestRoot::new("consumed-contradicted");
+    let root = TempRoot::new("consumed-contradicted");
     let mut store = Store::open(&root.0)?;
     let session_id = seed_session_with_first_candle(&mut store, "gap-consumed")?;
     confirm_one_hour_absence(&mut store)?;
@@ -402,7 +375,7 @@ fn later_contradiction_of_a_consumed_absence_blocks_the_next_candle() -> Result<
 
 #[test]
 fn restart_replay_steps_across_the_same_confirmed_absence() -> Result<(), LabError> {
-    let root = TestRoot::new("restart");
+    let root = TempRoot::new("restart");
     let mut store = Store::open(&root.0)?;
     let session_id = seed_session_with_first_candle(&mut store, "gap-restart")?;
     confirm_one_hour_absence(&mut store)?;
@@ -433,7 +406,7 @@ fn restart_replay_steps_across_the_same_confirmed_absence() -> Result<(), LabErr
 
 #[test]
 fn runtime_recovery_mark_rejudges_evidence_in_its_own_transaction() -> Result<(), LabError> {
-    let root = TestRoot::new("atomic-mark");
+    let root = TempRoot::new("atomic-mark");
     let mut store = Store::open(&root.0)?;
     let session_id = seed_session_with_first_candle(&mut store, "gap-atomic")?;
     let post_gap = completed_test_observation("2026-10-14T02:00:00Z", "2026-10-14T03:00:00Z")?;
@@ -473,7 +446,7 @@ fn runtime_recovery_mark_rejudges_evidence_in_its_own_transaction() -> Result<()
 /// supply a fresh mark.
 #[test]
 fn a_gap_under_an_account_flow_fence_is_told_once() -> Result<(), LabError> {
-    let root = TestRoot::new("flow-fence-gap");
+    let root = TempRoot::new("flow-fence-gap");
     let mut store = Store::open(&root.0)?;
     let session_id = seed_session_with_first_candle(&mut store, "gap-flow-fence")?;
     store
@@ -537,7 +510,7 @@ fn recovery_reason(
 
 #[test]
 fn corrupt_absence_evidence_enters_recovery_naming_the_cause() -> Result<(), LabError> {
-    let root = TestRoot::new("corrupt");
+    let root = TempRoot::new("corrupt");
     let mut store = Store::open(&root.0)?;
     let session_id = seed_session_with_first_candle(&mut store, "gap-corrupt")?;
     confirm_one_hour_absence(&mut store)?;
@@ -560,7 +533,7 @@ fn corrupt_absence_evidence_enters_recovery_naming_the_cause() -> Result<(), Lab
 
 #[test]
 fn a_consumed_proof_record_changed_since_stops_the_next_candle() -> Result<(), LabError> {
-    let root = TestRoot::new("consumed-corrupt");
+    let root = TempRoot::new("consumed-corrupt");
     let mut store = Store::open(&root.0)?;
     let session_id = seed_session_with_first_candle(&mut store, "gap-consumed-corrupt")?;
     confirm_one_hour_absence(&mut store)?;
@@ -592,7 +565,7 @@ fn a_consumed_proof_record_changed_since_stops_the_next_candle() -> Result<(), L
 
 #[test]
 fn future_dated_absence_evidence_enters_recovery_naming_the_cause() -> Result<(), LabError> {
-    let root = TestRoot::new("future");
+    let root = TempRoot::new("future");
     let mut store = Store::open(&root.0)?;
     let session_id = seed_session_with_first_candle(&mut store, "gap-future")?;
     confirm_one_hour_absence(&mut store)?;
@@ -613,7 +586,7 @@ fn future_dated_absence_evidence_enters_recovery_naming_the_cause() -> Result<()
 
 #[test]
 fn consumed_proofs_over_the_session_bound_enter_recovery() -> Result<(), LabError> {
-    let root = TestRoot::new("over-limit");
+    let root = TempRoot::new("over-limit");
     let mut store = Store::open(&root.0)?;
     let session_id = seed_session_with_first_candle(&mut store, "gap-over-limit")?;
     let next: i64 = store
@@ -660,7 +633,7 @@ fn consumed_proofs_over_the_session_bound_enter_recovery() -> Result<(), LabErro
 
 #[test]
 fn the_tick_check_fails_a_running_session_closed_on_a_late_contradiction() -> Result<(), LabError> {
-    let root = TestRoot::new("tick-contradiction");
+    let root = TempRoot::new("tick-contradiction");
     let mut store = Store::open(&root.0)?;
     let session_id = seed_session_with_first_candle(&mut store, "gap-tick")?;
     confirm_one_hour_absence(&mut store)?;
@@ -745,7 +718,7 @@ fn still_waiting(
 #[test]
 fn a_confirmation_wait_that_outlasts_the_feed_age_limit_enters_recovery() -> Result<(), LabError> {
     // max_feed_age_seconds is 60; the wait begins at 03:00:02.
-    let root = TestRoot::new("wait-timeout");
+    let root = TempRoot::new("wait-timeout");
     let mut store = Store::open(&root.0)?;
     let session_id = seed_session_with_first_candle(&mut store, "gap-wait-timeout")?;
     begin_confirmation_wait(
@@ -779,7 +752,7 @@ fn a_stale_gap_seen_first_long_after_its_close_waits_and_steps_once_confirmed()
 -> Result<(), LabError> {
     // The post-gap candle closed at 03:00; the session first sees the gap two
     // hours later (restart, sleep or a stalled feed).
-    let root = TestRoot::new("stale-wait");
+    let root = TempRoot::new("stale-wait");
     let mut store = Store::open(&root.0)?;
     let session_id = seed_session_with_first_candle(&mut store, "gap-stale-wait")?;
     begin_confirmation_wait(
@@ -811,7 +784,7 @@ fn a_stale_gap_seen_first_long_after_its_close_waits_and_steps_once_confirmed()
 
 #[test]
 fn a_restart_keeps_the_durable_start_of_a_confirmation_wait() -> Result<(), LabError> {
-    let root = TestRoot::new("wait-restart");
+    let root = TempRoot::new("wait-restart");
     let mut store = Store::open(&root.0)?;
     let session_id = seed_session_with_first_candle(&mut store, "gap-wait-restart")?;
     begin_confirmation_wait(
@@ -844,7 +817,7 @@ fn a_restart_keeps_the_durable_start_of_a_confirmation_wait() -> Result<(), LabE
 
 #[test]
 fn a_session_scans_only_new_events_and_still_sees_a_later_consumed_proof() -> Result<(), LabError> {
-    let root = TestRoot::new("incremental-scan");
+    let root = TempRoot::new("incremental-scan");
     let mut store = Store::open(&root.0)?;
     let session_id = seed_session_with_first_candle(&mut store, "gap-incremental")?;
     // Scanned once with no consumed proof ...
@@ -891,7 +864,7 @@ fn a_session_scans_only_new_events_and_still_sees_a_later_consumed_proof() -> Re
 
 #[test]
 fn the_tick_check_sees_a_consumed_proof_record_changed_since() -> Result<(), LabError> {
-    let root = TestRoot::new("tick-corrupt");
+    let root = TempRoot::new("tick-corrupt");
     let mut store = Store::open(&root.0)?;
     let session_id = seed_session_with_first_candle(&mut store, "gap-tick-corrupt")?;
     confirm_one_hour_absence(&mut store)?;

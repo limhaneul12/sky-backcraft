@@ -6,32 +6,10 @@ use super::tests::{
     seed_live_automation_session, seed_running_automation_session,
 };
 use super::*;
+use crate::storage::test_support::TempRoot;
 use backcraft_engine::automation::AutomationProofRecheck;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-static TEST_ROOT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 const ACCOUNT: &str = "mock:upbit-default";
-
-struct TestRoot(PathBuf);
-
-impl TestRoot {
-    fn new(label: &str) -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "sky-backcraft-automation-exit-risk-{label}-{}-{}",
-            std::process::id(),
-            TEST_ROOT_SEQUENCE.fetch_add(1, Ordering::Relaxed),
-        ));
-        std::fs::create_dir(&root).expect("create isolated automation exit-risk test root");
-        Self(root)
-    }
-}
-
-impl Drop for TestRoot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn at(hour: u32, second: i64) -> UtcTimestamp {
     let top = UtcTimestamp::parse_rfc3339(&format!("2026-10-14T{hour:02}:00:00Z"))
@@ -59,14 +37,14 @@ fn rules(observed_at: UtcTimestamp) -> VerifiedMarketRules {
 
 /// MOCK account with a 10,000,000 KRW legacy day baseline and a 1,000 KRW mark.
 struct Desk {
-    _root: TestRoot,
+    _root: TempRoot,
     store: Store,
     session_id: backcraft_contracts::AutomationSessionId,
 }
 
 impl Desk {
     fn open(label: &str, risk: &AutomationRiskPolicy) -> Result<Self, LabError> {
-        let root = TestRoot::new(label);
+        let root = TempRoot::new(label);
         let mut store = Store::open(&root.0)?;
         let start = at(0, 0);
         store.automation_seed_mock_venue(start)?;
@@ -956,7 +934,7 @@ fn live_rules(observed_at: UtcTimestamp) -> VerifiedMarketRules {
 /// LIVE account holding 10 BTC and 100,000 KRW, with an active trading grant.
 /// No order reaches a venue: admission and the send claim are storage only.
 struct LiveDesk {
-    _root: TestRoot,
+    _root: TempRoot,
     store: Store,
     session_id: backcraft_contracts::AutomationSessionId,
     identity: String,
@@ -971,7 +949,7 @@ impl LiveDesk {
         activation_loss_limit: Option<i64>,
         snapshot_policy: LiveExecutionPolicy,
     ) -> Result<Self, LabError> {
-        let root = TestRoot::new(label);
+        let root = TempRoot::new(label);
         let mut store = Store::open(&root.0)?;
         let identity = format!("live:upbit:{}", "c".repeat(64));
         let start = at(0, 0);

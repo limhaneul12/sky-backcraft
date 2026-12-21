@@ -74,8 +74,6 @@ pub enum PreviewError {
     },
     #[error("Preview expired at {expired_at}")]
     Expired { expired_at: DateTime<Utc> },
-    #[error("Digest mismatch: expected '{expected}', got '{actual}'")]
-    DigestMismatch { expected: String, actual: String },
     #[error("Orderbook liquidity guard rejected order ({code:?}): {detail}")]
     OrderbookLiquidityRejected {
         code: OrderbookGuardViolationCode,
@@ -292,42 +290,6 @@ impl OrderPreview {
             effective_tick_size_krw: liquidity_outcome.effective_tick_size_krw,
             investment_warning: liquidity_outcome.investment_warning,
         })
-    }
-
-    /// Check if this preview has expired relative to reference time.
-    #[must_use]
-    pub fn is_expired(&self, now: DateTime<Utc>) -> bool {
-        now > self.valid_until_utc
-    }
-
-    /// Re-verify that digest matches the contents.
-    ///
-    /// # Errors
-    /// Returns `PreviewError::DigestMismatch` if corrupted.
-    pub fn verify_digest(&self) -> Result<(), PreviewError> {
-        let expected = compute_preview_digest(&DigestParams {
-            market: &self.market,
-            side: &self.side,
-            ord_type: &self.ord_type,
-            price: self.price,
-            volume: self.volume,
-            notional: self.calculated_notional_krw,
-            fee: self.estimated_fee_krw,
-            valid_until: self.valid_until_utc,
-            orderbook_source: self.orderbook_source,
-            observed_spread_bps: self.observed_spread_bps,
-            liquidity_estimate: self.liquidity_estimate.as_ref(),
-            effective_tick_size_krw: self.effective_tick_size_krw,
-            investment_warning: self.investment_warning,
-        });
-        if self.preview_digest == expected {
-            Ok(())
-        } else {
-            Err(PreviewError::DigestMismatch {
-                expected,
-                actual: self.preview_digest.clone(),
-            })
-        }
     }
 }
 

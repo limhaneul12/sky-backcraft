@@ -290,29 +290,6 @@ async fn cli_exposure_cannot_call_private_tools_or_read_automation_analysis()
     Ok(())
 }
 
-#[test]
-fn authoring_tools_are_removed_from_public_exposures_only() {
-    let mut constant = CLI_ONLY_TOOL_NAMES.to_vec();
-    constant.sort_unstable();
-    assert_eq!(constant, AUTHORING_TOOLS);
-    for exposure in PUBLIC_EXPOSURES {
-        let names = exposed_names(exposure);
-        for tool in AUTHORING_TOOLS {
-            assert!(!names.contains(*tool), "{exposure:?} still routes {tool}");
-        }
-        // Both publish the CLI endpoint, so the research tools are CLI-only too.
-        assert!(!names.contains("lab_status"), "{exposure:?}");
-        assert!(!names.contains("decision_analysis_query"), "{exposure:?}");
-    }
-    for exposure in [McpExposure::Desktop, McpExposure::Cli] {
-        let names = exposed_names(exposure);
-        for tool in AUTHORING_TOOLS {
-            assert!(names.contains(*tool), "{exposure:?} must keep {tool}");
-        }
-        assert!(names.contains("decision_analysis_query"));
-    }
-}
-
 /// Over the MCP protocol: each public exposure neither lists nor routes the
 /// authoring tools (rmcp's `tool not found`) and its instructions point at
 /// `backcraft call`; Desktop and Cli list them and dispatch to their handlers.
@@ -323,6 +300,9 @@ fn authoring_tools_are_removed_from_public_exposures_only() {
 )]
 async fn authoring_tools_are_unlisted_and_unroutable_on_public_exposures()
 -> Result<(), Box<dyn std::error::Error>> {
+    let mut constant = CLI_ONLY_TOOL_NAMES.to_vec();
+    constant.sort_unstable();
+    assert_eq!(constant, AUTHORING_TOOLS);
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();

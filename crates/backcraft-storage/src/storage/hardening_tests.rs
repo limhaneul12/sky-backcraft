@@ -1,34 +1,10 @@
 use super::{NewOAuthRefreshGrantRecord, Store};
+use crate::storage::test_support::TempRoot;
 use rusqlite::params;
-use std::fs;
-use std::path::PathBuf;
-
-struct HardeningTempRoot(PathBuf);
-
-impl HardeningTempRoot {
-    fn new(label: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "sky-backcraft-storage-hardening-{label}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("system clock")
-                .as_nanos()
-        ));
-        fs::create_dir_all(&path).expect("create storage hardening root");
-        Self(path)
-    }
-}
-
-impl Drop for HardeningTempRoot {
-    fn drop(&mut self) {
-        let _ignored = fs::remove_dir_all(&self.0);
-    }
-}
 
 #[test]
 fn sqlite_enforces_full_synchronous_and_5s_busy_timeout() {
-    let root = HardeningTempRoot::new("pragmas");
+    let root = TempRoot::new("pragmas");
     let store = Store::open(&root.0).expect("open store");
     let synchronous: i64 = store
         .connection
@@ -45,7 +21,7 @@ fn sqlite_enforces_full_synchronous_and_5s_busy_timeout() {
 
 #[test]
 fn oauth_startup_downgrade_list_and_revoke_operate_atomically() {
-    let root = HardeningTempRoot::new("oauth-grants");
+    let root = TempRoot::new("oauth-grants");
     let mut store = Store::open(&root.0).expect("open store");
     let issuer = "https://skybackcraft.store";
     let now = 1_000_i64;
@@ -149,7 +125,7 @@ fn run_chart_bundle_and_section_records_match_fixture_on_detail_and_sealed_paths
         ValidationStatus,
     };
     let time = |text: &str| UtcTimestamp::parse_rfc3339(text).expect("valid fixture time");
-    let root = HardeningTempRoot::new("chart-bundle");
+    let root = TempRoot::new("chart-bundle");
     let mut store = Store::open(&root.0).expect("open store");
     let mut expected = backcraft_reporting::reporting::test_support::multi_market_fixture();
     materialize_storage_fixture_inputs(&store, &mut expected);

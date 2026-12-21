@@ -42,26 +42,10 @@ pub fn build_git_revision() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BUILD_IDENTITY, UPBIT_PUBLIC_USER_AGENT};
+    use super::UPBIT_PUBLIC_USER_AGENT;
 
     #[test]
     fn upbit_public_user_agent_is_pinned() {
         assert_eq!(UPBIT_PUBLIC_USER_AGENT, "spot-lab/0.1.0");
-    }
-
-    /// Every build-identity reader goes through `BUILD_IDENTITY`; each field
-    /// must stay bound to the `build.rs` variable it was read from directly.
-    #[test]
-    fn build_identity_fields_come_from_their_build_variables() {
-        assert_eq!(BUILD_IDENTITY.git_revision, env!("BACKCRAFT_GIT_REVISION"));
-        assert_eq!(
-            BUILD_IDENTITY.source_sha256,
-            env!("BACKCRAFT_SOURCE_SHA256")
-        );
-        assert_eq!(
-            BUILD_IDENTITY.lockfile_sha256,
-            env!("BACKCRAFT_LOCK_SHA256")
-        );
-        assert_eq!(BUILD_IDENTITY.toolchain, env!("BACKCRAFT_TOOLCHAIN"));
     }
 }

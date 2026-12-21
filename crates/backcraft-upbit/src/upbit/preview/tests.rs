@@ -60,7 +60,6 @@ fn test_preview_valid_limit_bid() {
     assert_eq!(preview.status, "PREVIEW_VALIDATED");
     assert_eq!(preview.calculated_notional_krw, Decimal::new(950_000, 0));
     assert!(preview.balance_verified);
-    assert!(preview.verify_digest().is_ok());
 }
 
 #[test]
@@ -128,7 +127,6 @@ fn test_preview_stop_distance_risk_sizing_derives_fee_inclusive_volume() {
     );
     let realized_loss_if_stopped = expected_volume * Decimal::new(1_099_500, 0);
     assert!(realized_loss_if_stopped <= Decimal::new(50_000, 0));
-    assert!(preview.verify_digest().is_ok());
 }
 
 #[test]
@@ -277,17 +275,6 @@ fn test_preview_build_with_liquidity_computes_exact_vwap_and_tamper_checked_dige
         est.estimated_slippage_vs_top_bps.map(QuoteAmount::get),
         Some(Decimal::from_str_exact("4.9975")?)
     );
-    buy_preview.verify_digest()?;
-
-    // JSON round-trip preserves verify_digest(), and tampering invalidates it.
-    let roundtrip: OrderPreview = serde_json::from_str(&serde_json::to_string(&buy_preview)?)?;
-    roundtrip.verify_digest()?;
-    let mut tampered = roundtrip;
-    tampered.observed_spread_bps = Some(QuoteAmount::new(Decimal::new(99, 0))?);
-    assert!(matches!(
-        tampered.verify_digest(),
-        Err(PreviewError::DigestMismatch { .. })
-    ));
 
     // 2. Limit buy ("bid", "limit") preserves limit notional (400,800) while recording VWAP.
     //    Prices >= 100,000 KRW require 100 KRW tick alignment.
@@ -318,7 +305,6 @@ fn test_preview_build_with_liquidity_computes_exact_vwap_and_tamper_checked_dige
             .map(backcraft_contracts::PriceKrw::get),
         Some(Decimal::new(100_100, 0))
     );
-    limit_preview.verify_digest()?;
 
     // Inactive context with no orderbook yields identical digest to build().
     let plain = OrderPreview::build(limit_req.clone(), eval_at)?;
@@ -367,7 +353,6 @@ fn test_preview_build_with_liquidity_market_sell_uses_depth_derived_notional()
         Decimal::from_str_exact("499.25")?
     );
     assert!(sell_preview.balance_verified);
-    sell_preview.verify_digest()?;
     Ok(())
 }
 
@@ -578,15 +563,6 @@ fn test_preview_authoritative_instrument_tick_size_validation()
     )?;
     assert_eq!(ok_preview.effective_tick_size_krw, Some(special_tick));
     assert_eq!(ok_preview.investment_warning, Some(false));
-    ok_preview.verify_digest()?;
-
-    // Tampering with effective_tick_size_krw or investment_warning invalidates digest.
-    let mut tampered_tick = ok_preview;
-    tampered_tick.effective_tick_size_krw = Some(PriceKrw::new(Decimal::ONE)?);
-    assert!(matches!(
-        tampered_tick.verify_digest(),
-        Err(PreviewError::DigestMismatch { .. })
-    ));
 
     // Coarser instrument_tick_size=10 rejects 105 even though generic table=1 would accept 105.
     let coarse_tick = PriceKrw::new(Decimal::new(10, 0))?;
@@ -640,7 +616,6 @@ fn test_preview_investment_warning_blocks_bid_but_allows_ask()
         eval_at,
     )?;
     assert_eq!(allowed_bid.investment_warning, Some(true));
-    allowed_bid.verify_digest()?;
 
     let warning_sell = OrderPreviewRequest {
         volume: Some(Decimal::new(100_000, 0)),
@@ -656,6 +631,5 @@ fn test_preview_investment_warning_blocks_bid_but_allows_ask()
         eval_at,
     )?;
     assert_eq!(sell_preview.investment_warning, Some(true));
-    sell_preview.verify_digest()?;
     Ok(())
 }

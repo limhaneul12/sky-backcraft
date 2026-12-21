@@ -1,32 +1,11 @@
 use super::*;
+use crate::storage::test_support::TempRoot;
 use backcraft_contracts::{
     AutomationSessionMode, AutomationSessionWrite, CandleInterval, ContentHash, PolicyDeleteEffect,
     PolicyDeleteItemRequest, PolicyDeleteItemStatus, PolicyDeletePreviewEcho, PolicyDeleteReadback,
     PolicyDeleteRequestState, PolicyDeleteWriteErrorCode, PolicyDeleteWriteRequest, PolicyId,
     PolicyRevision, PolicyWrite, RequestId, UtcTimestamp, builtin_policy_definitions,
 };
-use std::path::PathBuf;
-use std::sync::atomic::Ordering;
-
-struct PolicyDeleteRoot(PathBuf);
-
-impl PolicyDeleteRoot {
-    fn new(label: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "sky-backcraft-policy-delete-{label}-{}-{}",
-            std::process::id(),
-            super::super::TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&path).expect("create policy-delete test root");
-        Self(path)
-    }
-}
-
-impl Drop for PolicyDeleteRoot {
-    fn drop(&mut self) {
-        let _ignored = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn now() -> UtcTimestamp {
     UtcTimestamp::now()
@@ -411,7 +390,7 @@ fn assert_row_exists(store: &Store, table: &str, key_column: &str, id: &str) {
 
 #[test]
 fn policy_delete_success_is_scoped_idempotent_and_keeps_opaque_receipt() {
-    let root = PolicyDeleteRoot::new("success");
+    let root = TempRoot::new("success");
     let mut store = Store::open(&root.0).expect("open synthetic Store");
     let policy = create_user_policy(&mut store, "policy-delete-user-1", "Unique mock policy");
     let policy_id = policy.snapshot.reference.policy_id.clone();
@@ -509,7 +488,7 @@ fn policy_delete_success_is_scoped_idempotent_and_keeps_opaque_receipt() {
 
 #[test]
 fn policy_delete_partial_batch_blocks_builtin_and_live_automation_reference() {
-    let root = PolicyDeleteRoot::new("partial-protected");
+    let root = TempRoot::new("partial-protected");
     let mut store = Store::open(&root.0).expect("open synthetic Store");
     let user = create_user_policy(&mut store, "policy-delete-user-2", "Referenced mock policy");
     let user_id = user.snapshot.reference.policy_id.clone();
@@ -595,7 +574,7 @@ fn policy_delete_partial_batch_blocks_builtin_and_live_automation_reference() {
 
 #[test]
 fn policy_delete_changed_reference_missing_echo_and_expiry_are_no_effect() {
-    let root = PolicyDeleteRoot::new("stale");
+    let root = TempRoot::new("stale");
     let mut store = Store::open(&root.0).expect("open synthetic Store");
     let referenced = create_user_policy(&mut store, "policy-delete-user-3", "Changed scope policy");
     let referenced_id = referenced.snapshot.reference.policy_id.clone();
@@ -661,7 +640,7 @@ fn policy_delete_changed_reference_missing_echo_and_expiry_are_no_effect() {
 
 #[test]
 fn policy_delete_keeps_real_plan_run_ledger_job_evidence_suite_and_schedule_graph() {
-    let root = PolicyDeleteRoot::new("historical-graph");
+    let root = TempRoot::new("historical-graph");
     let mut store = Store::open(&root.0).expect("open synthetic Store");
     let policy = create_user_policy(
         &mut store,
@@ -716,7 +695,7 @@ fn policy_delete_keeps_real_plan_run_ledger_job_evidence_suite_and_schedule_grap
 
 #[test]
 fn policy_delete_blocks_active_job_reference_with_no_effect() {
-    let root = PolicyDeleteRoot::new("active-job-graph");
+    let root = TempRoot::new("active-job-graph");
     let mut store = Store::open(&root.0).expect("open synthetic Store");
     let policy = create_user_policy(&mut store, "policy-delete-active-user", "Active job policy");
     let policy_id = policy.snapshot.reference.policy_id.clone();
@@ -742,7 +721,7 @@ fn policy_delete_blocks_active_job_reference_with_no_effect() {
 
 #[test]
 fn policy_delete_blocks_paper_references_in_every_persisted_state() {
-    let root = PolicyDeleteRoot::new("paper-states");
+    let root = TempRoot::new("paper-states");
     let mut store = Store::open(&root.0).expect("open synthetic Store");
     let policy = create_user_policy(&mut store, "policy-delete-paper-user", "Paper state policy");
     let policy_id = policy.snapshot.reference.policy_id.clone();
@@ -801,7 +780,7 @@ fn policy_delete_blocks_paper_references_in_every_persisted_state() {
 
 #[test]
 fn policy_delete_receipt_abort_rolls_back_rows_and_startup_recovers_pending() {
-    let root = PolicyDeleteRoot::new("receipt-abort");
+    let root = TempRoot::new("receipt-abort");
     let mut store = Store::open(&root.0).expect("open synthetic Store");
     let policy = create_user_policy(
         &mut store,
@@ -864,7 +843,7 @@ fn policy_delete_receipt_abort_rolls_back_rows_and_startup_recovers_pending() {
 
 #[test]
 fn policy_delete_two_request_ids_race_without_replaying_and_startup_interrupts_pending() {
-    let root = PolicyDeleteRoot::new("readback");
+    let root = TempRoot::new("readback");
     let mut store = Store::open(&root.0).expect("open synthetic Store");
     let policy = create_user_policy(&mut store, "policy-delete-user-6", "Race policy");
     let policy_id = policy.snapshot.reference.policy_id.clone();
@@ -950,7 +929,7 @@ fn policy_delete_two_request_ids_race_without_replaying_and_startup_interrupts_p
 
 #[test]
 fn unknown_persisted_policy_origin_is_blocked_without_migration_backfill() {
-    let root = PolicyDeleteRoot::new("unknown-origin");
+    let root = TempRoot::new("unknown-origin");
     let mut store = Store::open(&root.0).expect("open synthetic Store");
     let policy = create_user_policy(&mut store, "policy-delete-user-9", "Legacy-origin policy");
     let policy_id = policy.snapshot.reference.policy_id.clone();
@@ -989,7 +968,7 @@ fn unknown_persisted_policy_origin_is_blocked_without_migration_backfill() {
 
 #[test]
 fn policy_delete_101_item_reuse_is_rejected_before_existing_request_lookup() {
-    let root = PolicyDeleteRoot::new("batch-limit");
+    let root = TempRoot::new("batch-limit");
     let mut store = Store::open(&root.0).expect("open synthetic Store");
     let policy = create_user_policy(
         &mut store,
@@ -1043,7 +1022,7 @@ fn policy_delete_101_item_reuse_is_rejected_before_existing_request_lookup() {
 
 #[test]
 fn policy_delete_whole_request_rejection_has_no_receipt_or_effect() {
-    let root = PolicyDeleteRoot::new("whole-request-rejection");
+    let root = TempRoot::new("whole-request-rejection");
     let mut store = Store::open(&root.0).expect("open synthetic Store");
     let policy = create_user_policy(&mut store, "policy-delete-user-8", "Confirmation policy");
     let policy_id = policy.snapshot.reference.policy_id.clone();

@@ -10,6 +10,7 @@ mod realtime;
 mod run_summary_warning;
 #[path = "stale_plan_verdict_tests.rs"]
 mod stale_plan_verdict;
+use crate::storage::test_support::{TempRoot, time};
 use backcraft_contracts::{
     AdmissionStatus, AssetQuantity, AttemptState, BasisPoints, CandleInterval, CandleObservation,
     CandleRecord, CollectRequest, CollectionPage, ContentHash, CostPolicy, DatasetId,
@@ -27,33 +28,7 @@ use backcraft_contracts::{
 use rusqlite::params;
 use rust_decimal::Decimal;
 use std::fs;
-use std::path::PathBuf;
 use std::str::FromStr;
-use std::sync::atomic::Ordering;
-
-struct TempRoot(PathBuf);
-
-impl TempRoot {
-    fn new(label: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "sky-backcraft-{label}-{}-{}",
-            std::process::id(),
-            TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).expect("create test root");
-        Self(path)
-    }
-}
-
-impl Drop for TempRoot {
-    fn drop(&mut self) {
-        let _ignored = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn time(text: &str) -> UtcTimestamp {
-    UtcTimestamp::parse_rfc3339(text).expect("valid fixture time")
-}
 
 fn publish(store: &Store, body: &[u8], fetched: UtcTimestamp) -> PublishedRaw {
     store

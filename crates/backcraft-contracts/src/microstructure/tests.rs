@@ -399,7 +399,7 @@ fn trade_tape_summary_handles_zero_sell_volume_without_coercion() -> Result<(), 
 }
 
 #[test]
-fn query_defaults_validation_and_schema_generation() -> Result<(), LabError> {
+fn query_defaults_and_validation() -> Result<(), LabError> {
     let query: MarketMicrostructureQuery = serde_json::from_str("{}")?;
     assert_eq!(query.market.code(), "KRW-BTC");
     assert_eq!(query.source, MicrostructureSourcePreference::RealtimeOrRest);
@@ -423,9 +423,5 @@ fn query_defaults_validation_and_schema_generation() -> Result<(), LabError> {
         ..MarketMicrostructureQuery::default()
     };
     assert!(invalid_both.validate().is_err());
-
-    // Verify JSON schemas generate cleanly without panics.
-    let _query_schema = schemars::schema_for!(MarketMicrostructureQuery);
-    let _snapshot_schema = schemars::schema_for!(MarketMicrostructureSnapshot);
     Ok(())
 }

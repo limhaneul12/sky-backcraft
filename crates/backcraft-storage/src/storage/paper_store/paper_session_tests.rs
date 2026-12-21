@@ -14,15 +14,14 @@ use backcraft_contracts::{
     PolicyIndicatorKind, PolicyRevisionId, PolicyRule, PolicyTarget, PolicyWrite, StrategyKind,
 };
 use backcraft_paper::paper::test_support::{
-    PaperFeedTestRoot, btc_regime_filter_revision, btc_sources, candle_obs, candle_obs_at,
-    constant_bars, contiguous_bars, dec, h1_history, mtf_checkpoint, mtf_rules_revision,
-    mtf_start_write, paper_economic_snapshot, paper_start_write_for_interval, policy_value,
+    PaperFeedTestRoot, btc_regime_filter_revision, candle_obs, candle_obs_at, constant_bars,
+    contiguous_bars, dec, h1_history, mtf_checkpoint, mtf_rules_revision, mtf_start_write,
+    paper_economic_snapshot, paper_start_write_for_interval, policy_value,
     rules_revision_with_indicators, simple_rules, source_ref_indicator, test_require,
     test_require_eq, ts, zero_cost_policy,
 };
 use backcraft_paper::paper::{PaperSourceCursor, shadow};
 use rust_decimal::Decimal;
-use std::collections::BTreeMap;
 
 #[test]
 #[expect(
@@ -80,7 +79,12 @@ fn engine_recorded_buy_trace_survives_store_and_passive_decision_readback()
             .expect("three fixture bars")
             .candle
             .close_time_utc;
-        store.step_paper_session_bars(id, &market, &bars, &BTreeMap::new(), now)?;
+        reconcile_bars(
+            &mut store,
+            bars,
+            now,
+            &format!("engine-recorded-buy-{cash}"),
+        )?;
         let before = store.paper_review_events(id, None, None, 100)?;
         let event = before
             .page
@@ -183,7 +187,9 @@ fn saved_preparation_deduplicates_without_advancing_evaluator_and_then_becomes_r
 -> Result<(), Box<dyn std::error::Error>> {
     let root = PaperFeedTestRoot::new()?;
     let mut store = crate::storage::Store::open(&root.0)?;
-    let started = ts("2025-01-05T12:00:30Z");
+    // The first decision bar closes at 13:00, an H1 boundary whose source bar
+    // has not arrived; the H1 EMA is warmed from the two bars before the start.
+    let started = ts("2025-01-05T12:55:30Z");
     let definition = rules_revision_with_indicators(
         "preparation-policy",
         "preparation-revision",
@@ -224,24 +230,28 @@ fn saved_preparation_deduplicates_without_advancing_evaluator_and_then_becomes_r
         started,
     )?;
     let id = &created.session.session_id;
+    let prestart_sources = constant_bars(
+        "preparation-source",
+        ts("2025-01-05T10:00:00Z"),
+        2,
+        CandleInterval::H1,
+        "100",
+    );
+    reconcile_bars(&mut store, prestart_sources, started, "preparation-warmup")?;
+    let warmed = store.paper_get_session(id, started)?.session;
     let before = store.paper_checkpoint_digests_for_test(id)?;
     let bar = candle_obs(
         "preparation",
         "KRW-BTC",
         CandleInterval::M5,
-        "2025-01-05T12:00:00Z",
+        "2025-01-05T12:55:00Z",
         "100",
         "100",
     );
-    let now = ts("2025-01-05T12:06:00Z");
-    let waiting = store.step_paper_session_bars(
-        id,
-        &market,
-        std::slice::from_ref(&bar),
-        &BTreeMap::new(),
-        now,
-    )?;
-    assert_eq!(waiting.last_evaluated_at, created.session.last_evaluated_at);
+    let now = ts("2025-01-05T13:01:00Z");
+    reconcile_bars(&mut store, vec![bar.clone()], now, "preparation-decision")?;
+    let waiting = store.paper_get_session(id, now)?.session;
+    assert_eq!(waiting.last_evaluated_at, warmed.last_evaluated_at);
     assert!(waiting.markets[0].last_finalized_candle_at.is_none());
     assert_eq!(
         waiting.markets[0].quantity,
@@ -260,27 +270,19 @@ fn saved_preparation_deduplicates_without_advancing_evaluator_and_then_becomes_r
             .map(|fact| fact.status),
         Some(backcraft_contracts::DecisionPreparationStatus::AwaitingPolicySources)
     );
-    let repeated = store.step_paper_session_bars(
-        id,
-        &market,
-        std::slice::from_ref(&bar),
-        &BTreeMap::new(),
-        now,
-    )?;
+    store.reconcile_running_paper_sessions(&[], now)?;
+    let repeated = store.paper_get_session(id, now)?.session;
     assert_eq!(repeated.sequence, waiting.sequence);
     assert_eq!(store.paper_checkpoint_digests_for_test(id)?, before);
-    let sources = btc_sources([(
+    let sources = constant_bars(
+        "preparation-source-late",
+        ts("2025-01-05T12:00:00Z"),
+        1,
         CandleInterval::H1,
-        constant_bars(
-            "preparation-source",
-            ts("2025-01-05T10:00:00Z"),
-            2,
-            CandleInterval::H1,
-            "100",
-        ),
-    )]);
-    let ready =
-        store.step_paper_session_bars(id, &market, std::slice::from_ref(&bar), &sources, now)?;
+        "100",
+    );
+    reconcile_bars(&mut store, sources, now, "preparation-source")?;
+    let ready = store.paper_get_session(id, now)?.session;
     assert_eq!(
         ready.markets[0].last_finalized_candle_at,
         Some(bar.candle.close_time_utc)
@@ -334,20 +336,26 @@ fn paper_review_pins_pages_without_changing_saved_facts() -> Result<(), Box<dyn 
         let created = store.paper_write(&write, now)?;
         let session_id = &created.session.session_id;
         let market = MarketId::parse_upbit("KRW-ADA")?;
-        let bars = (0..3)
+        // Hours before 0 are pre-start history a warm-up policy decides from.
+        let bars = (-99..3)
             .map(|hour| {
+                let (open, close) = if hour < 0 {
+                    ("100", "100")
+                } else {
+                    ("100", "110")
+                };
                 candle_obs_at(
                     "review",
                     "KRW-ADA",
                     CandleInterval::H1,
                     UtcTimestamp(now.0 + chrono::Duration::hours(hour)),
-                    "100",
-                    "110",
+                    open,
+                    close,
                 )
             })
             .collect::<Vec<_>>();
         let later = bars.last().expect("bars").candle.close_time_utc;
-        store.step_paper_session_bars(session_id, &market, &bars, &BTreeMap::new(), later)?;
+        reconcile_bars(&mut store, bars, later, &format!("review-{index}"))?;
         let before = paper_store_test_snapshot(&store, session_id, later)?;
         let first = store.paper_review_events(session_id, None, None, 1)?;
         let repeated = store.paper_review_events(session_id, None, None, 1)?;
@@ -673,21 +681,16 @@ fn assert_provider_absence_restores_same_session(
     let first_at = ts("2025-01-02T11:05:01Z");
     let (first_raw, first_rows) = provider_absence_page(&mut store, first_at)?;
     assert_eq!(first_rows[0].candle.open_time_utc, started_at);
-    store.step_paper_session_bars(
-        &session_id,
-        &market,
-        &first_rows[..1],
-        &BTreeMap::new(),
+    store.reconcile_running_paper_sessions(
+        &[(first_raw.clone(), first_rows[..1].to_vec())],
         first_at,
     )?;
     if initially_halted {
-        let halted = store.step_paper_session_bars(
-            &session_id,
-            &market,
-            &first_rows[1..],
-            &BTreeMap::new(),
+        store.reconcile_running_paper_sessions(
+            &[(first_raw.clone(), first_rows[1..].to_vec())],
             first_at,
         )?;
+        let halted = store.paper_get_session(&session_id, first_at)?.session;
         assert_eq!(halted.recovery_cause, Some(PaperRecoveryCause::FeedGap));
     }
     let before = paper_store_test_snapshot(&store, &session_id, first_at)?;
@@ -794,8 +797,8 @@ fn assert_provider_absence_restores_same_session(
         let open = ts(open);
         let fetched =
             UtcTimestamp(open.0 + CandleInterval::M5.duration() + chrono::Duration::seconds(1));
-        let (_, rows) = provider_page_at_opens(&mut reopened, &[open], fetched)?;
-        reopened.step_paper_session_bars(&session_id, &market, &rows, &BTreeMap::new(), fetched)?;
+        let page = provider_page_at_opens(&mut reopened, &[open], fetched)?;
+        reopened.reconcile_running_paper_sessions(&[page], fetched)?;
     }
     let live = paper_store_test_snapshot(&reopened, &session_id, ts("2025-01-02T11:15:01Z"))?;
     assert_eq!(live.view.state, PaperSessionState::Running);
@@ -837,6 +840,24 @@ fn synthetic_store_batch(
         bar.raw_object_ids = vec![published.object.id.clone()];
     }
     Ok((published.object, bars))
+}
+
+/// Feed bars the way the shipped poller does: one owner batch, then reconcile
+/// passes until the bounded per-pass catch-up has drained.
+fn reconcile_bars(
+    store: &mut crate::storage::Store,
+    bars: Vec<CandleObservation>,
+    now: UtcTimestamp,
+    label: &str,
+) -> Result<(), LabError> {
+    let mut batches = vec![synthetic_store_batch(store, bars, now, label)?];
+    for _ in 0..64 {
+        if store.reconcile_running_paper_sessions(&batches, now)? == 0 {
+            return Ok(());
+        }
+        batches.clear();
+    }
+    Err(LabError::Internal("paper reconcile did not drain".into()))
 }
 
 fn multi_market_start_write(
@@ -1453,28 +1474,32 @@ fn paper_store_lifecycle_cas_idempotency_pause_resume_stop_and_delete_protection
         ));
 
         let session_id = created.session.session_id.clone();
-        let btc = MarketId::parse_upbit("KRW-BTC")?;
-
-        // Step bars until a buy signal creates a pending order or fill.
-        let bars = (0..35_i64)
-            .map(|idx| {
-                let open_dt = start_now.0 + chrono::Duration::hours(idx);
-                let open_str = open_dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-                let p = (100 + idx * 5).to_string();
-                let next_p = (100 + (idx + 1) * 5).to_string();
-                candle_obs(
-                    &format!("btc-bar-{idx}"),
-                    "KRW-BTC",
-                    CandleInterval::H1,
-                    &open_str,
-                    &p,
-                    &next_p,
-                )
-            })
-            .collect::<Vec<_>>();
+        // S1 decides only after 99 pre-start bars ending at the start; then
+        // step bars until a buy signal creates a pending order or fill.
+        let mut bars = constant_bars(
+            "btc-prestart",
+            UtcTimestamp(start_now.0 - chrono::Duration::hours(99)),
+            99,
+            CandleInterval::H1,
+            "100",
+        );
+        bars.extend((0..35_i64).map(|idx| {
+            let open_dt = start_now.0 + chrono::Duration::hours(idx);
+            let open_str = open_dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            let p = (100 + idx * 5).to_string();
+            let next_p = (100 + (idx + 1) * 5).to_string();
+            candle_obs(
+                &format!("btc-bar-{idx}"),
+                "KRW-BTC",
+                CandleInterval::H1,
+                &open_str,
+                &p,
+                &next_p,
+            )
+        }));
         let step_now = bars.last().expect("last bar").candle.close_time_utc;
-        let stepped =
-            store.step_paper_session_bars(&session_id, &btc, &bars, &BTreeMap::new(), step_now)?;
+        reconcile_bars(&mut store, bars, step_now, "lifecycle-btc")?;
+        let stepped = store.paper_get_session(&session_id, step_now)?.session;
         assert_eq!(stepped.state, PaperSessionState::Running);
         assert!(stepped.sequence > 0);
 
@@ -1525,7 +1550,8 @@ fn paper_store_lifecycle_cas_idempotency_pause_resume_stop_and_delete_protection
         assert_eq!(halted.session.state, PaperSessionState::Stopped);
         assert_eq!(halted.session.sequence, resumed.session.sequence + 1);
 
-        let events_page = store.paper_list_events(&session_id, None, 100)?;
+        // The lifecycle events follow the stepped bar events.
+        let events_page = store.paper_list_events(&session_id, Some(stepped.sequence), 100)?;
         assert!(!events_page.items.is_empty());
         assert!(
             events_page
@@ -3910,13 +3936,7 @@ fn closed_by_rule_session(
         &["100", "100", "100", "80", "80", "80", "80", "80"],
     );
     let now = bars.last().expect("fixture bars").candle.close_time_utc;
-    store.step_paper_session_bars(
-        &id,
-        &MarketId::parse_upbit("KRW-BTC")?,
-        &bars,
-        &BTreeMap::new(),
-        now,
-    )?;
+    reconcile_bars(store, bars, now, "exit-rule")?;
     Ok(id)
 }
 
@@ -4020,13 +4040,7 @@ fn review_cursor_alone_continues_the_fenced_view_after_an_append()
     // New events land after the fence was taken.
     let bars = h1_history("exit-rule-late", ts("2025-01-02T08:00:00Z"), &["80", "80"]);
     let now = bars.last().expect("late bars").candle.close_time_utc;
-    store.step_paper_session_bars(
-        &id,
-        &MarketId::parse_upbit("KRW-BTC")?,
-        &bars,
-        &BTreeMap::new(),
-        now,
-    )?;
+    reconcile_bars(&mut store, bars, now, "exit-rule-late")?;
     assert!(
         store
             .paper_review_events(&id, None, None, 1)?
@@ -4122,13 +4136,7 @@ fn review_exits_resolve_across_thousands_of_events() -> Result<(), Box<dyn std::
     let prices = cycle.repeat(400);
     let bars = h1_history("exit-many", started, &prices);
     let now = bars.last().expect("fixture bars").candle.close_time_utc;
-    store.step_paper_session_bars(
-        &id,
-        &MarketId::parse_upbit("KRW-BTC")?,
-        &bars,
-        &BTreeMap::new(),
-        now,
-    )?;
+    reconcile_bars(&mut store, bars, now, "exit-many")?;
     let fence = store
         .paper_review_events(&id, None, None, 1)?
         .as_of_sequence;

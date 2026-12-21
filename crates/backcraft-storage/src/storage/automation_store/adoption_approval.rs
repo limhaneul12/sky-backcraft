@@ -668,17 +668,6 @@ impl Store {
         load_approval_in_tx(&self.connection, approval_id)
     }
 
-    /// Load the strategy adoption approval currently bound to a session, if any.
-    ///
-    /// # Errors
-    /// Propagates SQLite or digest corruption failures.
-    pub fn automation_session_approval(
-        &self,
-        session_id: &AutomationSessionId,
-    ) -> Result<Option<AutomationAdoptionApproval>, LabError> {
-        load_session_approval_in_tx(&self.connection, session_id)
-    }
-
     /// Read the durable adoption enforcement policy for `(account_identity, mode)`.
     ///
     /// # Errors

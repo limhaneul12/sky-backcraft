@@ -21,6 +21,7 @@ use super::super::tests::{
     bind_test_allocation, completed_market_observation, insert_test_candle, own_test_coins,
 };
 use super::super::*;
+use crate::storage::test_support::TempRoot;
 use backcraft_contracts::{
     AssetQuantity, AutomationAdoptionApprovalInput, AutomationAdoptionAuditKind,
     AutomationAdoptionEnforcementMode, AutomationAdoptionWrite, AutomationAdoptionWriteOutcome,
@@ -39,30 +40,6 @@ use backcraft_upbit::upbit::control::{ControlDecisionContext, TradingControlActi
 use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
 use backcraft_upbit::upbit::live_order_control::LiveOrderControlAction;
 use rust_decimal::Decimal;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static TEST_ROOT_SEQ: AtomicU64 = AtomicU64::new(0);
-
-struct TempRoot(PathBuf);
-
-impl TempRoot {
-    fn new(label: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "sky-backcraft-adoption-gate-{label}-{}-{}",
-            std::process::id(),
-            TEST_ROOT_SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&path).expect("create isolated adoption-gate test root");
-        Self(path)
-    }
-}
-
-impl Drop for TempRoot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn ts(rfc3339: &str) -> UtcTimestamp {
     UtcTimestamp::parse_rfc3339(rfc3339).expect("valid fixture timestamp")
@@ -957,7 +934,6 @@ fn enforce_live_policy_refuses_unapproved_start_and_legacy_session_observes_befo
         )
         .expect_err("mismatched bind must be refused");
     assert!(bind_wrong_err.to_string().contains("market"));
-    assert_eq!(store.automation_session_approval(&session_id)?, None);
 
     // 4. Observe-first check against matching approval reports matched=true while STILL unbound.
     let check_ok = store.automation_approval_check(&session_id, Some(&matching_id), now)?;

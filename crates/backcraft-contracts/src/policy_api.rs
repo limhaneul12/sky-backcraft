@@ -99,18 +99,6 @@ pub struct PolicyCompilePreviewReport {
     pub static_warnings: Vec<PolicyStaticWarning>,
 }
 
-/// Pure compile-and-lint preview request for a compact policy DSL specification.
-///
-/// Kept as a standalone DTO until CLI/MCP `PolicyWrite::CompilePreview` routing
-/// is wired in `main.rs` and `mcp.rs`.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct PolicyCompilePreviewRequest {
-    pub spec: CompactPolicySpec,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub decision_interval: Option<CandleInterval>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PolicyWrite {

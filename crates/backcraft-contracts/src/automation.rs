@@ -1481,19 +1481,6 @@ pub struct AutomationAccountRiskProjection {
     pub capital_allocation: Option<Box<crate::AutomationCapitalAllocationProjection>>,
 }
 
-/// Origin and isolation boundary of an account asset holding.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum AssetOwnershipSource {
-    /// Assets held by the user prior to session start or acquired outside this automation session.
-    /// Invariant: NEVER liquidated by automation, NEVER causes manual account divergence,
-    /// and EXCLUDED from strategy target weight rebalancing.
-    UserHeld,
-
-    /// Assets explicitly acquired by fills executed by this automation session.
-    StrategyAcquired { session_id: AutomationSessionId },
-}
-
 /// Comprehensive status report produced when stopping an automation session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

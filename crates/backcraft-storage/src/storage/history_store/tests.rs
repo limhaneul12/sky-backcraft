@@ -1,32 +1,11 @@
 use super::job_kind;
 use crate::storage::Store;
+use crate::storage::test_support::{TempRoot, time};
 use backcraft_contracts::{
     ArbitrationPolicy, JobPayload, JobStatus, JobSubmission, LabError, PortfolioAssetSpec,
     PortfolioRiskPolicy, PortfolioRunRequest, PortfolioSpec, RequestId, ResolvedPlan, Weight,
 };
 use rust_decimal::Decimal;
-use std::path::PathBuf;
-
-struct HistoryTestRoot(PathBuf);
-
-impl HistoryTestRoot {
-    fn new() -> Self {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("system clock after Unix epoch")
-            .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("backcraft-history-{}-{nonce}", std::process::id()));
-        std::fs::create_dir(&path).expect("create history fixture root");
-        Self(path)
-    }
-}
-
-impl Drop for HistoryTestRoot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn portfolio_submission(seed: &str, plan: &ResolvedPlan) -> Result<JobSubmission, LabError> {
     let request_id = RequestId::new(format!("history-{seed}"))?;
@@ -57,14 +36,10 @@ fn portfolio_submission(seed: &str, plan: &ResolvedPlan) -> Result<JobSubmission
     })
 }
 
-fn time(value: &str) -> backcraft_contracts::UtcTimestamp {
-    backcraft_contracts::UtcTimestamp::parse_rfc3339(value).expect("fixture timestamp")
-}
-
 #[test]
 fn job_history_projects_portfolio_jobs_and_preserves_cursor_bounds()
 -> Result<(), Box<dyn std::error::Error>> {
-    let root = HistoryTestRoot::new();
+    let root = TempRoot::new("history");
     let mut store = Store::open(&root.0)?;
     let plan = crate::storage::tests::save_portfolio_plan_fixture(&mut store)?;
     let older = store.submit_job(

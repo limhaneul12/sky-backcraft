@@ -1,5 +1,6 @@
 use super::*;
 use crate::storage::RawObjectInput;
+use crate::storage::test_support::{TempRoot, time};
 use backcraft_contracts::{
     AdmissionStatus, ArbitrationPolicy, ArtifactId, ArtifactRef, AssetQuantity, AttemptState,
     BasisPoints, CandleInterval, CandleObservation, CandleRecord, CapitalMode, CollectRequest,
@@ -15,43 +16,11 @@ use backcraft_contracts::{
 };
 use rusqlite::params;
 use rust_decimal::Decimal;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static INPUT_LIFETIME_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-struct InputLifetimeRoot(PathBuf);
-
-impl InputLifetimeRoot {
-    fn new() -> Self {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("system clock after Unix epoch")
-            .as_nanos();
-        let sequence = INPUT_LIFETIME_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "sky-backcraft-input-lifetime-{}-{nonce}-{sequence}",
-            std::process::id(),
-        ));
-        std::fs::create_dir(&root).expect("create isolated input-lifetime root");
-        Self(root)
-    }
-}
-
-impl Drop for InputLifetimeRoot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 struct InputPlan {
     dataset_id: DatasetId,
     plan_id: PlanId,
     input_digest: backcraft_contracts::ContentHash,
-}
-
-fn time(value: &str) -> UtcTimestamp {
-    UtcTimestamp::parse_rfc3339(value).expect("fixture timestamp")
 }
 
 fn frozen_plan(store: &mut Store, suffix: &str) -> InputPlan {
@@ -493,7 +462,7 @@ fn active_job_blocker(preview: &DeletePreview) -> bool {
 
 #[test]
 fn queued_backtest_input_blocks_dataset_cascade() {
-    let root = InputLifetimeRoot::new();
+    let root = TempRoot::new("input-lifetime");
     let mut store = Store::open(&root.0).expect("open isolated Store");
     let input = frozen_plan(&mut store, "queued");
     let job = submit_backtest(&mut store, &input, "queued");
@@ -549,7 +518,7 @@ fn queued_backtest_input_blocks_dataset_cascade() {
 
 #[test]
 fn missing_raw_queued_attempt_fails_and_later_valid_job_is_claimed() {
-    let root = InputLifetimeRoot::new();
+    let root = TempRoot::new("input-lifetime");
     let mut store = Store::open(&root.0).expect("open isolated Store");
     let unavailable_input = frozen_plan(&mut store, "unavailable");
     let unavailable_job = submit_backtest_at(
@@ -603,7 +572,7 @@ fn missing_raw_queued_attempt_fails_and_later_valid_job_is_claimed() {
 
 #[test]
 fn blocked_data_backtest_input_remains_pinnable_and_protected() {
-    let root = InputLifetimeRoot::new();
+    let root = TempRoot::new("input-lifetime");
     let mut store = Store::open(&root.0).expect("open isolated Store");
     let input = frozen_blocked_plan(&mut store, "blocked-data");
     let dataset = store
@@ -649,7 +618,7 @@ fn blocked_data_backtest_input_remains_pinnable_and_protected() {
 
 #[test]
 fn queued_portfolio_backtest_input_blocks_dataset_cascade() {
-    let root = InputLifetimeRoot::new();
+    let root = TempRoot::new("input-lifetime");
     let mut store = Store::open(&root.0).expect("open isolated Store");
     let input = frozen_portfolio_plan(&mut store, "portfolio");
     let _job = submit_portfolio_backtest(&mut store, &input, "portfolio");
@@ -671,7 +640,7 @@ fn queued_portfolio_backtest_input_blocks_dataset_cascade() {
 
 #[test]
 fn verify_job_holds_every_artifact_in_its_package() {
-    let root = InputLifetimeRoot::new();
+    let root = TempRoot::new("input-lifetime");
     let mut store = Store::open(&root.0).expect("open isolated Store");
     let artifacts = insert_verification_package(&mut store, "siblings-é");
     let request_id = RequestId::new("input-lifetime-verify-siblings").expect("request ID");
@@ -704,7 +673,7 @@ fn verify_job_holds_every_artifact_in_its_package() {
 
 #[test]
 fn export_job_holds_run_bundle_inputs_for_direct_and_dataset_cascade_deletes() {
-    let root = InputLifetimeRoot::new();
+    let root = TempRoot::new("input-lifetime");
     let mut store = Store::open(&root.0).expect("open isolated Store");
     let input = frozen_plan(&mut store, "export");
     let producer = submit_backtest(&mut store, &input, "export-producer");
@@ -760,7 +729,7 @@ fn export_job_holds_run_bundle_inputs_for_direct_and_dataset_cascade_deletes() {
 
 #[test]
 fn running_cancel_request_keeps_backtest_input_blocked() {
-    let root = InputLifetimeRoot::new();
+    let root = TempRoot::new("input-lifetime");
     let mut store = Store::open(&root.0).expect("open isolated Store");
     let input = frozen_plan(&mut store, "cancel");
     let job = submit_backtest(&mut store, &input, "cancel");
@@ -800,7 +769,7 @@ fn running_cancel_request_keeps_backtest_input_blocked() {
 
 #[test]
 fn input_hold_survives_terminal_publication_until_runner_release() {
-    let root = InputLifetimeRoot::new();
+    let root = TempRoot::new("input-lifetime");
     let mut store = Store::open(&root.0).expect("open isolated Store");
     let input = frozen_plan(&mut store, "post-terminal");
     let job = submit_backtest(&mut store, &input, "post-terminal");
@@ -881,7 +850,7 @@ fn input_hold_survives_terminal_publication_until_runner_release() {
 
 #[test]
 fn submit_rejects_missing_plan_without_queue_mutation() {
-    let root = InputLifetimeRoot::new();
+    let root = TempRoot::new("input-lifetime");
     let mut store = Store::open(&root.0).expect("open isolated Store");
     let request_id = RequestId::new("missing-plan-submit").expect("job request ID");
     let submission = JobSubmission {
@@ -915,7 +884,7 @@ fn submit_rejects_missing_plan_without_queue_mutation() {
 
 #[test]
 fn retry_rejects_deleted_inputs_but_idempotent_submit_reads_back_terminal_job() {
-    let root = InputLifetimeRoot::new();
+    let root = TempRoot::new("input-lifetime");
     let mut store = Store::open(&root.0).expect("open isolated Store");
     let input = frozen_plan(&mut store, "retry");
     let job = submit_backtest(&mut store, &input, "retry");
@@ -972,7 +941,7 @@ fn retry_rejects_deleted_inputs_but_idempotent_submit_reads_back_terminal_job() 
 
 #[test]
 fn dataset_preview_is_rechecked_after_a_consumer_is_submitted() {
-    let root = InputLifetimeRoot::new();
+    let root = TempRoot::new("input-lifetime");
     let mut store = Store::open(&root.0).expect("open isolated Store");
     let input = frozen_plan(&mut store, "preview-race");
     let preview = store
@@ -1002,7 +971,7 @@ fn dataset_preview_is_rechecked_after_a_consumer_is_submitted() {
 /// candidate; without an index on the probed column each probe is a full scan.
 #[test]
 fn shared_reference_pruning_probes_indexes_instead_of_scanning() {
-    let root = InputLifetimeRoot::new();
+    let root = TempRoot::new("input-lifetime");
     let store = Store::open(&root.0).expect("open store");
     store.init_scope_tables().expect("create scope tables");
     for sql in [PRUNE_SHARED_OBSERVATIONS_SQL, PRUNE_SHARED_RAWS_SQL] {

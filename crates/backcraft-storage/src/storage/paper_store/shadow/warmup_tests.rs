@@ -2,6 +2,7 @@
 //! as a live session running that candidate over the same published bars.
 
 use super::*;
+use crate::storage::test_support::{TempRoot, time};
 use crate::storage::{RawObjectInput, Store};
 use backcraft_contracts::{
     AssetQuantity, BasisPoints, BoolExpr, CandleRecord, CompareOp, CostPolicy, ExecutionPolicy,
@@ -13,34 +14,6 @@ use backcraft_contracts::{
 };
 use chrono::Duration;
 use rust_decimal::Decimal;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static ROOT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-struct TestRoot(PathBuf);
-
-impl TestRoot {
-    fn new(label: &str) -> Result<Self, std::io::Error> {
-        let path = std::env::temp_dir().join(format!(
-            "sky-backcraft-shadow-warmup-{label}-{}-{}",
-            std::process::id(),
-            ROOT_SEQUENCE.fetch_add(1, Ordering::Relaxed),
-        ));
-        std::fs::create_dir(&path)?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for TestRoot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn time(value: &str) -> UtcTimestamp {
-    UtcTimestamp::parse_rfc3339(value).expect("valid test timestamp")
-}
 
 fn after(at: UtcTimestamp, duration: Duration) -> UtcTimestamp {
     UtcTimestamp(at.0 + duration)
@@ -259,7 +232,7 @@ impl From<Batch> for Step {
 /// A `BuyAndHold` baseline session and a live session running the candidate, both started at
 /// `started_at` and reconciled through the same published batches.
 struct LivePair {
-    _root: TestRoot,
+    _root: TempRoot,
     store: Store,
     baseline: PaperSessionView,
     baseline_ref: PolicyRevisionRef,
@@ -311,7 +284,7 @@ fn live_pair_steps(
     candidate: PolicyDefinition,
     steps: Vec<Step>,
 ) -> Result<LivePair, Box<dyn std::error::Error>> {
-    let root = TestRoot::new(label)?;
+    let root = TempRoot::new(label);
     let mut store = Store::open(&root.0)?;
     let seeded_at = time("2026-09-30T00:00:00Z");
     store.seed_builtin_policies_once(

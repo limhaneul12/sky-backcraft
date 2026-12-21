@@ -6,6 +6,7 @@
 //! provider or use the user's live research root.
 
 use super::*;
+use crate::storage::test_support::TempRoot;
 use crate::storage::{RawObjectInput, Store as TestStore};
 use backcraft_contracts::{
     AssetQuantity, BasisPoints, CostPolicy, ExecutionPolicy, MarketDataOrigin, MarketId,
@@ -15,35 +16,6 @@ use backcraft_contracts::{
     observation_digest,
 };
 use rust_decimal::Decimal;
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static NEXT_TEST_ROOT: AtomicU64 = AtomicU64::new(0);
-
-struct RecoveryTestRoot(PathBuf);
-
-impl RecoveryTestRoot {
-    fn new() -> std::io::Result<Self> {
-        let serial = NEXT_TEST_ROOT.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "sky-backcraft-provider-recovery-{}-{serial}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("system clock after Unix epoch")
-                .as_nanos()
-        ));
-        std::fs::create_dir(&root)?;
-        Ok(Self(root))
-    }
-}
-
-impl Drop for RecoveryTestRoot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn test_time(value: &str) -> UtcTimestamp {
     UtcTimestamp::parse_rfc3339(value).expect("valid deterministic fixture timestamp")
@@ -242,7 +214,7 @@ fn assert_no_recovery_trades(events: &[PaperSessionEvent]) {
 )]
 fn large_provider_gap_continues_same_session_after_restart_and_rechecks_consumed_proof()
 -> Result<(), Box<dyn std::error::Error>> {
-    let root = RecoveryTestRoot::new()?;
+    let root = TempRoot::new("provider-recovery");
     let mut store = TestStore::open(&root.0)?;
     let started_at = test_time("2025-01-02T10:00:00Z");
     let (session_id, policy_ref) = start_session(
@@ -261,11 +233,8 @@ fn large_provider_gap_continues_same_session_after_restart_and_rechecks_consumed
     let second_read_at = test_time("2025-01-02T11:05:02Z");
     let (first_raw, first_rows) =
         publish_page(&mut store, &market, interval, &anchor_opens, first_read_at)?;
-    store.step_paper_session_bars(
-        &session_id,
-        &market,
-        &first_rows[..1],
-        &BTreeMap::new(),
+    store.reconcile_running_paper_sessions(
+        &[(first_raw.clone(), first_rows[..1].to_vec())],
         first_read_at,
     )?;
     let original_events = event_json_prefix(&store, &session_id)?;
@@ -424,16 +393,11 @@ fn large_provider_gap_continues_same_session_after_restart_and_rechecks_consumed
     // A fresh, contiguous candle takes the ordinary RUNNING path in the same session.
     let next_open = recovery_target;
     let next_fetched = fetched_after_close(next_open, interval);
-    let (next_raw, next_rows) =
-        publish_page(&mut reopened, &market, interval, &[next_open], next_fetched)?;
-    let _ = next_raw;
-    let ordinary = reopened.step_paper_session_bars(
-        &session_id,
-        &market,
-        &next_rows,
-        &BTreeMap::new(),
-        next_fetched,
-    )?;
+    let next_page = publish_page(&mut reopened, &market, interval, &[next_open], next_fetched)?;
+    reopened.reconcile_running_paper_sessions(&[next_page], next_fetched)?;
+    let ordinary = reopened
+        .paper_get_session(&session_id, next_fetched)?
+        .session;
     assert_eq!(ordinary.session_id, session_id);
     assert_eq!(ordinary.policy_ref, policy_ref);
     assert_eq!(ordinary.state, PaperSessionState::Running);
@@ -479,17 +443,9 @@ fn large_provider_gap_continues_same_session_after_restart_and_rechecks_consumed
     );
     let held_events = parsed_events(&held_json[ordinary_event_json.len()..])?;
     assert!(held_events.iter().all(|event| event.fills.is_empty()));
+    // The held session takes no further tick from the shipped poller.
     let before_rejected_tick = event_json_prefix(&reopened, &session_id)?;
-    assert!(matches!(
-        reopened.step_paper_session_bars(
-            &session_id,
-            &market,
-            &late_rows,
-            &BTreeMap::new(),
-            late_fetched,
-        ),
-        Err(LabError::Conflict(_))
-    ));
+    reopened.reconcile_running_paper_sessions(&[(late_raw, late_rows)], late_fetched)?;
     assert_eq!(
         event_json_prefix(&reopened, &session_id)?,
         before_rejected_tick
@@ -504,7 +460,7 @@ fn large_provider_gap_continues_same_session_after_restart_and_rechecks_consumed
 )]
 fn multi_market_recovery_waits_for_all_proofs_and_rolls_back_event_failure_atomically()
 -> Result<(), Box<dyn std::error::Error>> {
-    let root = RecoveryTestRoot::new()?;
+    let root = TempRoot::new("provider-recovery");
     let mut store = TestStore::open(&root.0)?;
     let started_at = test_time("2025-02-03T10:00:00Z");
     let (session_id, policy_ref) = start_session(
@@ -526,15 +482,13 @@ fn multi_market_recovery_waits_for_all_proofs_and_rolls_back_event_failure_atomi
         publish_page(&mut store, &btc, interval, &anchor_opens, first_read_at)?;
     let (xrp_first_raw, xrp_first_rows) =
         publish_page(&mut store, &xrp, interval, &anchor_opens, first_read_at)?;
-    for (market, rows) in [(&btc, &btc_first_rows), (&xrp, &xrp_first_rows)] {
-        store.step_paper_session_bars(
-            &session_id,
-            market,
-            &rows[..1],
-            &BTreeMap::new(),
-            first_read_at,
-        )?;
-    }
+    store.reconcile_running_paper_sessions(
+        &[
+            (btc_first_raw.clone(), btc_first_rows[..1].to_vec()),
+            (xrp_first_raw.clone(), xrp_first_rows[..1].to_vec()),
+        ],
+        first_read_at,
+    )?;
     let original_events = event_json_prefix(&store, &session_id)?;
     let original_session = store.paper_get_session(&session_id, first_read_at)?.session;
     let original_checkpoints = store.paper_checkpoint_digests_for_test(&session_id)?;
@@ -721,7 +675,7 @@ fn mtf_recovery_checkpoint(
 )]
 fn h1_provider_recovery_clips_to_loaded_m5_sources_then_completes_at_h1_boundary()
 -> Result<(), Box<dyn std::error::Error>> {
-    let root = RecoveryTestRoot::new()?;
+    let root = TempRoot::new("provider-recovery");
     let mut store = TestStore::open(&root.0)?;
     let started_at = test_time("2025-01-01T10:00:00Z");
     let market = MarketId::parse_upbit("KRW-BTC")?;
@@ -774,21 +728,22 @@ fn h1_provider_recovery_clips_to_loaded_m5_sources_then_completes_at_h1_boundary
     };
     let session_id = store.paper_write(&start, started_at)?.session.session_id;
 
-    // Give the original checkpoint one real completed H1 candle and its 12 real
-    // M5 source bars, then omit only the following H1 candle from the proof pages.
+    // Give the original checkpoint one real completed H1 candle, its 12 real M5
+    // source bars and the two pre-start M5 bars the SMA warms from, then omit
+    // only the following H1 candle from the proof pages.
     let h1_pre_open = started_at;
     let h1_pre_close = UtcTimestamp(h1_pre_open.0 + decision_interval.duration());
-    let warm_m5_opens = (0..12)
+    let warm_m5_opens = (-2..12)
         .map(|index| UtcTimestamp(h1_pre_open.0 + chrono::Duration::minutes(5 * i64::from(index))))
         .collect::<Vec<_>>();
-    let (_decision_input, initial_decisions) = publish_page(
+    let initial_decisions = publish_page(
         &mut store,
         &market,
         decision_interval,
         &[h1_pre_open],
         fetched_after_close(h1_pre_open, decision_interval),
     )?;
-    let (_source_input, initial_sources) = publish_page(
+    let initial_sources = publish_page(
         &mut store,
         &market,
         source_interval,
@@ -798,13 +753,8 @@ fn h1_provider_recovery_clips_to_loaded_m5_sources_then_completes_at_h1_boundary
             source_interval,
         ),
     )?;
-    let warm_sources =
-        BTreeMap::from([((market.clone(), source_interval), initial_sources.clone())]);
-    store.step_paper_session_bars(
-        &session_id,
-        &market,
-        &initial_decisions,
-        &warm_sources,
+    store.reconcile_running_paper_sessions(
+        &[initial_decisions, initial_sources],
         UtcTimestamp(h1_pre_close.0 + chrono::Duration::seconds(1)),
     )?;
     let original_session = store
@@ -1058,7 +1008,7 @@ fn h1_provider_recovery_clips_to_loaded_m5_sources_then_completes_at_h1_boundary
 )]
 fn provider_recovery_releases_virtual_reservation_before_catchup_marks()
 -> Result<(), Box<dyn std::error::Error>> {
-    let root = RecoveryTestRoot::new()?;
+    let root = TempRoot::new("provider-recovery");
     let mut store = TestStore::open(&root.0)?;
     let market = MarketId::parse_upbit("KRW-BTC")?;
     let started = test_time("2025-01-02T09:50:00Z");
@@ -1081,20 +1031,14 @@ fn provider_recovery_releases_virtual_reservation_before_catchup_marks()
         test_time("2025-01-02T09:55:00Z"),
         test_time("2025-01-02T10:00:00Z"),
     ];
-    let (_, rows) = publish_page(
+    let page = publish_page(
         &mut store,
         &market,
         CandleInterval::M5,
         &pre_opens,
         test_time("2025-01-02T10:05:01Z"),
     )?;
-    store.step_paper_session_bars(
-        &sid,
-        &market,
-        &rows,
-        &BTreeMap::new(),
-        test_time("2025-01-02T10:05:01Z"),
-    )?;
+    store.reconcile_running_paper_sessions(&[page], test_time("2025-01-02T10:05:01Z"))?;
     let before = store
         .paper_get_session(&sid, test_time("2025-01-02T10:05:01Z"))?
         .session;
@@ -1221,8 +1165,8 @@ fn start_provider_readback_test_session(
     let now = fetched_after_close(started_at, interval);
     let (session_id, _) = start_session(store, request_id, started_at, &["KRW-BTC"])?;
     let market = MarketId::parse_upbit("KRW-BTC")?;
-    let (_raw, rows) = publish_page(store, &market, interval, &[started_at], now)?;
-    store.step_paper_session_bars(&session_id, &market, &rows, &BTreeMap::new(), now)?;
+    let page = publish_page(store, &market, interval, &[started_at], now)?;
+    store.reconcile_running_paper_sessions(&[page], now)?;
     Ok((session_id, market, now))
 }
 
@@ -1297,7 +1241,7 @@ fn provider_readback_test_proof(
 
 #[test]
 fn provider_readback_rejects_dangling_proof() -> Result<(), Box<dyn std::error::Error>> {
-    let root = RecoveryTestRoot::new()?;
+    let root = TempRoot::new("provider-recovery");
     let mut store = TestStore::open(&root.0)?;
     let (session_id, _market, now) =
         start_provider_readback_test_session(&mut store, "readback-dangling-provider-proof")?;
@@ -1315,7 +1259,7 @@ fn provider_readback_rejects_dangling_proof() -> Result<(), Box<dyn std::error::
 
 #[test]
 fn provider_readback_rejects_tampered_raw_witness() -> Result<(), Box<dyn std::error::Error>> {
-    let root = RecoveryTestRoot::new()?;
+    let root = TempRoot::new("provider-recovery");
     let mut store = TestStore::open(&root.0)?;
     let (session_id, market, now) =
         start_provider_readback_test_session(&mut store, "readback-tampered-provider-witness")?;
@@ -1351,7 +1295,7 @@ fn provider_readback_span_for_test(
 }
 
 fn corrupt_decode_memo_test_raw(
-    root: &RecoveryTestRoot,
+    root: &TempRoot,
     raw: &RawObjectRef,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let path = root.0.join(&raw.relative_path).join("body.json.gz");
@@ -1376,7 +1320,7 @@ fn assert_fresh_decode_memo_raw_error(error: backcraft_contracts::LabError) {
 #[test]
 fn provider_absence_decode_memo_rechecks_cached_raw_file() -> Result<(), Box<dyn std::error::Error>>
 {
-    let root = RecoveryTestRoot::new()?;
+    let root = TempRoot::new("provider-recovery");
     let mut store = TestStore::open(&root.0)?;
     let market = MarketId::parse_upbit("KRW-BTC")?;
     let (proof_id, raw) =
@@ -1418,7 +1362,7 @@ fn provider_absence_decode_memo_rechecks_cached_raw_file() -> Result<(), Box<dyn
 #[test]
 fn provider_absence_decode_memo_validates_third_and_fourth_raw_witnesses()
 -> Result<(), Box<dyn std::error::Error>> {
-    let root = RecoveryTestRoot::new()?;
+    let root = TempRoot::new("provider-recovery");
     let mut store = TestStore::open(&root.0)?;
     let market = MarketId::parse_upbit("KRW-BTC")?;
     let (first_proof_id, _first_raw) =
@@ -1589,7 +1533,7 @@ fn update_provider_coverage_test_event(
 #[test]
 fn provider_proof_index_preserves_legacy_coverage_shapes_and_uses_bundled_plan()
 -> Result<(), Box<dyn std::error::Error>> {
-    let root = RecoveryTestRoot::new()?;
+    let root = TempRoot::new("provider-recovery");
     let mut store = TestStore::open(&root.0)?;
     let (session_id, _market, now) =
         start_provider_readback_test_session(&mut store, "provider-proof-index-query")?;
@@ -1806,7 +1750,7 @@ fn five_minute_opens(first: UtcTimestamp, count: i64) -> Vec<UtcTimestamp> {
 )]
 fn source_market_gap_holds_external_session_until_proof_and_source_catch_up()
 -> Result<(), Box<dyn std::error::Error>> {
-    let root = RecoveryTestRoot::new()?;
+    let root = TempRoot::new("provider-recovery");
     let mut store = TestStore::open(&root.0)?;
     let xrp = MarketId::parse_upbit("KRW-XRP")?;
     let btc = MarketId::parse_upbit("KRW-BTC")?;

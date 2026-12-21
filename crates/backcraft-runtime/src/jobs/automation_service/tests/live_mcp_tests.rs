@@ -484,100 +484,76 @@ fn synthetic_order_detail(order: &SyntheticOrder, partial: bool) -> VenueOrderDe
     }
 }
 
+/// A Live service over the synthetic venue `venue_state`; `upbit` serves public
+/// candles (`None`: an unreachable loopback).
 fn live_service(
     database: DatabaseHandle,
     root: PathBuf,
     venue_state: Arc<Mutex<SyntheticVenueState>>,
     risk_guard: backcraft_upbit::upbit::risk::RiskGuard,
+    upbit: Option<backcraft_market::market_data::UpbitClient>,
 ) -> TestResult<JobService> {
-    live_service_with_upbit(
-        database,
-        root,
-        venue_state,
-        risk_guard,
-        backcraft_market::market_data::UpbitClient::synthetic_local("http://127.0.0.1:1")?,
-    )
-}
-
-/// As [`live_service`], with `upbit` serving public candles.
-fn live_service_with_upbit(
-    database: DatabaseHandle,
-    root: PathBuf,
-    venue_state: Arc<Mutex<SyntheticVenueState>>,
-    risk_guard: backcraft_upbit::upbit::risk::RiskGuard,
-    upbit: backcraft_market::market_data::UpbitClient,
-) -> TestResult<JobService> {
-    let mock_venue = crate::jobs::mock_venue::PersistentMockVenue::new(database.clone());
-    let adapter: Arc<dyn VenueAdapter> = Arc::new(SyntheticLiveVenue::new(venue_state));
-    let mut service = make_service_with_live_override(database, upbit, mock_venue, root, adapter);
-    let inner =
-        Arc::get_mut(&mut service.inner).expect("test service is unique before its first clone");
-    inner.automation_live_venue = UpbitPrivateClient::loopback_fixture(
+    let private = UpbitPrivateClient::loopback_fixture(
         "http://127.0.0.1:1",
         LiveExecutionPolicy::OperatorEnabled,
     )?;
-    inner.risk_guard = risk_guard;
-    Ok(service)
+    let adapter = Arc::new(SyntheticLiveVenue::new(venue_state));
+    live_service_over(database, root, upbit, adapter, private, risk_guard)
 }
 
+/// A Live service with `private` as its automation live venue, over the synthetic
+/// venue `venue_state` reporting that client's account.
 fn live_service_with_private_client(
     database: DatabaseHandle,
     root: PathBuf,
     venue_state: Arc<Mutex<SyntheticVenueState>>,
     risk_guard: backcraft_upbit::upbit::risk::RiskGuard,
-    private_client: UpbitPrivateClient,
+    private: UpbitPrivateClient,
 ) -> TestResult<JobService> {
-    let account_identity = private_client.account_identity();
-    let mock_venue = crate::jobs::mock_venue::PersistentMockVenue::new(database.clone());
-    let adapter: Arc<dyn VenueAdapter> = Arc::new(SyntheticLiveVenue::for_account(
+    let account_identity = private.account_identity();
+    let adapter = Arc::new(SyntheticLiveVenue::for_account(
         venue_state,
         &account_identity,
     ));
-    let mut service = make_service_with_live_override(
-        database,
-        backcraft_market::market_data::UpbitClient::synthetic_local("http://127.0.0.1:1")?,
-        mock_venue,
-        root,
-        adapter,
-    );
-    let inner = Arc::get_mut(&mut service.inner)
-        .expect("test service remains unique while its private client is installed");
-    inner.automation_live_venue = private_client;
-    inner.risk_guard = risk_guard;
-    Ok(service)
+    live_service_over(database, root, None, adapter, private, risk_guard)
 }
 
-fn live_service_with_adapter_and_gate(
+/// A Live service over `adapter` whose mock private client shares `gate`.
+fn live_service_with_gate(
     database: DatabaseHandle,
     root: PathBuf,
+    upbit: Option<backcraft_market::market_data::UpbitClient>,
     adapter: Arc<dyn VenueAdapter>,
     risk_guard: backcraft_upbit::upbit::risk::RiskGuard,
     gate: LiveOrderSendGate,
 ) -> TestResult<JobService> {
-    let upbit = backcraft_market::market_data::UpbitClient::synthetic_local("http://127.0.0.1:1")?;
-    Ok(live_service_with_client_adapter_and_gate(
-        database, root, upbit, adapter, risk_guard, gate,
-    ))
+    let private = UpbitPrivateClient::new_mock_with_policy_and_send_gate(
+        LiveExecutionPolicy::OperatorEnabled,
+        gate,
+    );
+    live_service_over(database, root, upbit, adapter, private, risk_guard)
 }
 
-fn live_service_with_client_adapter_and_gate(
+/// A Live service over `adapter`, with `private` as its automation live venue.
+fn live_service_over(
     database: DatabaseHandle,
     root: PathBuf,
-    upbit: backcraft_market::market_data::UpbitClient,
+    upbit: Option<backcraft_market::market_data::UpbitClient>,
     adapter: Arc<dyn VenueAdapter>,
+    private: UpbitPrivateClient,
     risk_guard: backcraft_upbit::upbit::risk::RiskGuard,
-    gate: LiveOrderSendGate,
-) -> JobService {
+) -> TestResult<JobService> {
+    let upbit = match upbit {
+        Some(upbit) => upbit,
+        None => backcraft_market::market_data::UpbitClient::synthetic_local("http://127.0.0.1:1")?,
+    };
     let mock_venue = crate::jobs::mock_venue::PersistentMockVenue::new(database.clone());
     let mut service = make_service_with_live_override(database, upbit, mock_venue, root, adapter);
     let inner =
         Arc::get_mut(&mut service.inner).expect("test service is unique before its first clone");
-    inner.automation_live_venue = UpbitPrivateClient::new_mock_with_policy_and_send_gate(
-        LiveExecutionPolicy::OperatorEnabled,
-        gate,
-    );
+    inner.automation_live_venue = private;
     inner.risk_guard = risk_guard;
-    service
+    Ok(service)
 }
 
 #[derive(Clone)]
@@ -813,75 +789,40 @@ async fn create_policy(
     Ok(response.snapshot)
 }
 
-async fn start_live_session_fixture(
-    database: &DatabaseHandle,
-    policy: &FrozenPolicyRevision,
-    started_at: UtcTimestamp,
-) -> TestResult<(AutomationSessionId, AutomationSessionWrite)> {
-    start_live_session_fixture_for_account(database, policy, started_at, LIVE_ACCOUNT_ID).await
-}
-
-async fn start_live_session_fixture_for_account(
-    database: &DatabaseHandle,
-    policy: &FrozenPolicyRevision,
-    started_at: UtcTimestamp,
-    account_identity: &str,
-) -> TestResult<(AutomationSessionId, AutomationSessionWrite)> {
-    start_live_session_fixture_with_risk(
-        database,
-        policy,
-        started_at,
-        account_identity,
-        live_risk()?,
-    )
-    .await
-}
-
-async fn start_live_session_fixture_with_risk(
-    database: &DatabaseHandle,
-    policy: &FrozenPolicyRevision,
-    started_at: UtcTimestamp,
-    account_identity: &str,
+/// What a Live session start varies; [`LiveStart::new`] is the synthetic
+/// fixture's start on `LIVE_ACCOUNT_ID` and `MARKET`.
+struct LiveStart<'a> {
+    account: &'a str,
     risk: crate::contracts::AutomationRiskPolicy,
-) -> TestResult<(AutomationSessionId, AutomationSessionWrite)> {
-    start_live_session_request(
-        database,
-        policy,
-        started_at,
-        account_identity,
-        risk,
-        "synthetic-live-session-start",
-    )
-    .await
+    request_id: &'a str,
+    market: &'a str,
 }
 
-async fn start_live_session_request(
+impl LiveStart<'_> {
+    fn new(risk: crate::contracts::AutomationRiskPolicy) -> Self {
+        Self {
+            account: LIVE_ACCOUNT_ID,
+            risk,
+            request_id: "synthetic-live-session-start",
+            market: MARKET,
+        }
+    }
+}
+
+async fn start_live_session(
     database: &DatabaseHandle,
     policy: &FrozenPolicyRevision,
     started_at: UtcTimestamp,
-    account_identity: &str,
-    risk: crate::contracts::AutomationRiskPolicy,
-    request_id: &str,
+    live: LiveStart<'_>,
 ) -> TestResult<(AutomationSessionId, AutomationSessionWrite)> {
-    let at = (started_at, account_identity);
-    start_live_session_on(database, policy, at, risk, request_id, MARKET).await
-}
-
-async fn start_live_session_on(
-    database: &DatabaseHandle,
-    policy: &FrozenPolicyRevision,
-    (started_at, account_identity): (UtcTimestamp, &str),
-    risk: crate::contracts::AutomationRiskPolicy,
-    request_id: &str,
-    market: &str,
-) -> TestResult<(AutomationSessionId, AutomationSessionWrite)> {
+    let account_identity = live.account;
     let start = AutomationSessionWrite::Start {
-        request_id: RequestId::new(request_id)?,
+        request_id: RequestId::new(live.request_id)?,
         policy_ref: policy.reference.clone(),
-        market: MarketId::parse_upbit(market)?,
+        market: MarketId::parse_upbit(live.market)?,
         decision_interval: CandleInterval::M1,
         mode: AutomationSessionMode::Live,
-        risk,
+        risk: live.risk,
         active_from: None,
         active_until: None,
         approval_id: None,
@@ -1202,9 +1143,16 @@ async fn seed_live_session_with_baseline_for_account(
 ) -> TestResult<(AutomationSessionId, FrozenPolicyRevision, UtcTimestamp)> {
     let started_at = UtcTimestamp(close_time.0 - chrono::Duration::seconds(30));
     let policy = create_policy(database, started_at).await?;
-    let (session_id, _) =
-        start_live_session_fixture_for_account(database, &policy, started_at, account_identity)
-            .await?;
+    let (session_id, _) = start_live_session(
+        database,
+        &policy,
+        started_at,
+        LiveStart {
+            account: account_identity,
+            ..LiveStart::new(live_risk()?)
+        },
+    )
+    .await?;
 
     service
         .refresh_account(AutomationSessionMode::Live, account_identity)
@@ -1296,6 +1244,7 @@ async fn pending_intent_records_private_readiness_deferral_without_re_evaluation
         root.0.clone(),
         Arc::clone(&venue_state),
         risk_guard,
+        None,
     )?;
     let (session_id, intent_id) = seed_pending_live_intent(&database, &service).await?;
     let id = session_id.clone();
@@ -1442,6 +1391,7 @@ async fn private_account_not_ready_releases_claimed_live_order_without_venue_eff
         root.0.clone(),
         Arc::clone(&venue_state),
         risk_guard,
+        None,
     )?;
 
     let close_time = first_post_start_close(UtcTimestamp::now()).1;
@@ -1520,6 +1470,7 @@ async fn a_paused_session_never_places_a_strategy_order() -> TestResult {
         root.0.clone(),
         Arc::clone(&venue_state),
         risk_guard,
+        None,
     )?;
     let close_time = first_post_start_close(UtcTimestamp::now()).1;
     let (session_id, policy, _) =
@@ -1670,10 +1621,8 @@ async fn duplicate_private_trade_is_durably_deduplicated_without_creating_manual
         database.clone(),
         root.0.clone(),
         Arc::clone(&venue_state),
-        backcraft_upbit::upbit::risk::RiskGuard::new(
-            backcraft_upbit::upbit::risk::RiskConfig::default(),
-        )
-        .0,
+        RiskGuard::new(RiskConfig::default()).0,
+        None,
     )?;
     let generation = service
         .inner
@@ -2283,13 +2232,19 @@ async fn run_initial_live_journey(
     let risk_guard_control = std::sync::Arc::new(risk_guard_control);
     let control =
         start_live_control(database.clone(), std::sync::Arc::clone(&risk_guard_control)).await?;
-    let service = live_service(database.clone(), root, venue_state.clone(), risk_guard)?;
+    let service = live_service(
+        database.clone(),
+        root,
+        venue_state.clone(),
+        risk_guard,
+        None,
+    )?;
 
     let close_time = first_post_start_close(UtcTimestamp::now()).1;
     let started_at = UtcTimestamp(close_time.0 - chrono::Duration::seconds(30));
     let policy = create_policy(&database, started_at).await?;
     let (session_id, start_write) =
-        start_live_session_fixture(&database, &policy, started_at).await?;
+        start_live_session(&database, &policy, started_at, LiveStart::new(live_risk()?)).await?;
     let start_replay = service
         .automation_session_write(start_write.clone())
         .await?;
@@ -2528,6 +2483,7 @@ fn synthetic_live_service_lifecycle_books_partial_fills_and_uses_activation_loss
             root.0.clone(),
             venue_state.clone(),
             risk_guard,
+            None,
         )?;
         let view = read_session(&service, &session_id).await?;
         assert_eq!(view.state, AutomationSessionState::Stopped);
@@ -2583,9 +2539,10 @@ async fn live_order_disable_rejects_pending_live_intent_and_preserves_mock_reser
 
     let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
     let adapter: Arc<dyn VenueAdapter> = Arc::new(SyntheticLiveVenue::new(venue_state));
-    let service = live_service_with_adapter_and_gate(
+    let service = live_service_with_gate(
         database.clone(),
         root.0.clone(),
+        None,
         adapter,
         risk_guard,
         gate,
@@ -2680,9 +2637,10 @@ async fn old_live_intent_cannot_be_reserved_after_disable_then_enable() -> TestR
         entered: Arc::clone(&entered),
         release: Arc::clone(&release),
     });
-    let service = Arc::new(live_service_with_adapter_and_gate(
+    let service = Arc::new(live_service_with_gate(
         database.clone(),
         root.0.clone(),
+        None,
         adapter,
         risk_guard,
         gate,
@@ -2832,14 +2790,14 @@ async fn disable_then_enable_during_live_decision_account_read_rejects_old_decis
         release: Arc::clone(&release),
     };
     let adapter: Arc<dyn VenueAdapter> = Arc::new(blocking_venue.clone());
-    let service = Arc::new(live_service_with_client_adapter_and_gate(
+    let service = Arc::new(live_service_with_gate(
         database.clone(),
         root.0.clone(),
-        upbit,
+        Some(upbit),
         adapter,
         risk_guard,
         gate,
-    ));
+    )?);
     let (session_id, _policy, _) =
         seed_live_session_with_baseline(&database, &service, close_time).await?;
 
@@ -2944,10 +2902,12 @@ async fn acknowledged_external_deposit_reads_the_venue_and_leaves_sessions_pause
         root.0.clone(),
         Arc::clone(&venue_state),
         risk_guard,
+        None,
     )?;
     let started_at = UtcTimestamp::now();
     let policy = create_policy(&database, started_at).await?;
-    let (session_id, _) = start_live_session_fixture(&database, &policy, started_at).await?;
+    let (session_id, _) =
+        start_live_session(&database, &policy, started_at, LiveStart::new(live_risk()?)).await?;
     service
         .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
         .await?;
@@ -3064,10 +3024,12 @@ async fn a_divergent_read_with_only_stopped_sessions_succeeds_and_stays_visible(
         root.0.clone(),
         Arc::clone(&venue_state),
         risk_guard,
+        None,
     )?;
     let started_at = UtcTimestamp::now();
     let policy = create_policy(&database, started_at).await?;
-    let (session_id, _) = start_live_session_fixture(&database, &policy, started_at).await?;
+    let (session_id, _) =
+        start_live_session(&database, &policy, started_at, LiveStart::new(live_risk()?)).await?;
     service
         .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
         .await?;
@@ -3137,13 +3099,21 @@ async fn acknowledgement_refuses_a_venue_for_another_account() -> TestResult {
         root.0.clone(),
         Arc::clone(&venue_state),
         risk_guard,
+        None,
     )?;
     let started_at = UtcTimestamp::now();
     let policy = create_policy(&database, started_at).await?;
     let other_account = format!("live:upbit:{}", "c".repeat(64));
-    let (session_id, _) =
-        start_live_session_fixture_for_account(&database, &policy, started_at, &other_account)
-            .await?;
+    let (session_id, _) = start_live_session(
+        &database,
+        &policy,
+        started_at,
+        LiveStart {
+            account: &other_account,
+            ..LiveStart::new(live_risk()?)
+        },
+    )
+    .await?;
     let session = read_session(&service, &session_id).await?;
     let refused = service
         .automation_session_write(service_acknowledgement(
@@ -3193,10 +3163,12 @@ async fn acknowledgement_retries_the_same_request_after_a_failed_venue_read() ->
         root.0.clone(),
         Arc::clone(&venue_state),
         risk_guard,
+        None,
     )?;
     let started_at = UtcTimestamp::now();
     let policy = create_policy(&database, started_at).await?;
-    let (session_id, _) = start_live_session_fixture(&database, &policy, started_at).await?;
+    let (session_id, _) =
+        start_live_session(&database, &policy, started_at, LiveStart::new(live_risk()?)).await?;
     service
         .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
         .await?;
@@ -3408,11 +3380,13 @@ async fn live_order_in_flight() -> TestResult<LiveOrderInFlight> {
         root.0.clone(),
         venue_state.clone(),
         risk_guard,
+        None,
     )?;
     let close_time = first_post_start_close(UtcTimestamp::now()).1;
     let started_at = UtcTimestamp(close_time.0 - chrono::Duration::seconds(30));
     let policy = create_policy(&database, started_at).await?;
-    let (session_id, _) = start_live_session_fixture(&database, &policy, started_at).await?;
+    let (session_id, _) =
+        start_live_session(&database, &policy, started_at, LiveStart::new(live_risk()?)).await?;
     service
         .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
         .await?;
@@ -3864,19 +3838,20 @@ async fn a_bar_skipped_after_an_own_fill_in_the_same_second_is_redone_and_its_st
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .venue_order_at = Some(UtcTimestamp(entry_close.0 + chrono::Duration::seconds(30)));
-    let service = live_service_with_upbit(
+    let service = live_service(
         database.clone(),
         root.0.clone(),
         venue_state.clone(),
         risk_guard,
-        backcraft_market::market_data::UpbitClient::synthetic_local(&format!("http://{address}"))?,
+        Some(backcraft_market::market_data::UpbitClient::synthetic_local(
+            &format!("http://{address}"),
+        )?),
     )?;
     let policy = create_policy(&database, started_at).await?;
     let mut risk = live_risk()?;
     risk.hard_stop_loss_bps = Some(300);
     let (session_id, _) =
-        start_live_session_fixture_with_risk(&database, &policy, started_at, LIVE_ACCOUNT_ID, risk)
-            .await?;
+        start_live_session(&database, &policy, started_at, LiveStart::new(risk)).await?;
     {
         let _baseline_read = crate::jobs::automation_service::pinned_read_and_reconcile_clock::pin(
             UtcTimestamp(entry_close.0 + chrono::Duration::seconds(10)),
@@ -3970,10 +3945,12 @@ async fn acknowledgement_refuses_a_venue_that_serves_another_mode() -> TestResul
         root.0.clone(),
         venue_state.clone(),
         risk_guard,
+        None,
     )?;
     let started_at = UtcTimestamp::now();
     let policy = create_policy(&database, started_at).await?;
-    let (session_id, _) = start_live_session_fixture(&database, &policy, started_at).await?;
+    let (session_id, _) =
+        start_live_session(&database, &policy, started_at, LiveStart::new(live_risk()?)).await?;
     service
         .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
         .await?;
@@ -4126,12 +4103,14 @@ async fn a_new_session_after_a_hand_sale_and_release_recovers_through_an_acknowl
         state.quote_free = Decimal::from(350_000);
         state.fixed_fill_volume = Some(Decimal::new(2, 3));
     }
-    let service = live_service_with_upbit(
+    let service = live_service(
         database.clone(),
         root.0.clone(),
         venue_state.clone(),
         risk_guard,
-        backcraft_market::market_data::UpbitClient::synthetic_local(&format!("http://{address}"))?,
+        Some(backcraft_market::market_data::UpbitClient::synthetic_local(
+            &format!("http://{address}"),
+        )?),
     )?;
     let write = crate::contracts::PolicyWrite::Create {
         request_id: RequestId::new("single-session-policy")?,
@@ -4163,13 +4142,14 @@ async fn a_new_session_after_a_hand_sale_and_release_recovers_through_an_acknowl
     };
 
     // Session A buys 0.002 BTC at 100,000,000 (fee 100) from 350,000 KRW.
-    let (first, _) = start_live_session_request(
+    let (first, _) = start_live_session(
         &database,
         &policy,
         UtcTimestamp(minutes(2).0 - chrono::Duration::seconds(30)),
-        LIVE_ACCOUNT_ID,
-        risk.clone(),
-        "single-session-first",
+        LiveStart {
+            request_id: "single-session-first",
+            ..LiveStart::new(risk.clone())
+        },
     )
     .await?;
     service
@@ -4257,13 +4237,14 @@ async fn a_new_session_after_a_hand_sale_and_release_recovers_through_an_acknowl
     assert_eq!(released.quantity.get(), Decimal::new(2, 3));
 
     // Session B starts on the same market; its first read fences it.
-    let (second, _) = start_live_session_request(
+    let (second, _) = start_live_session(
         &database,
         &policy,
         UtcTimestamp(minutes(1).0 - chrono::Duration::seconds(30)),
-        LIVE_ACCOUNT_ID,
-        risk,
-        "single-session-second",
+        LiveStart {
+            request_id: "single-session-second",
+            ..LiveStart::new(risk)
+        },
     )
     .await?;
     past_the_recorded_second().await;
@@ -4406,6 +4387,7 @@ async fn a_live_start_waits_for_a_stopped_holders_release_on_its_market() -> Tes
         root.0.clone(),
         Arc::clone(&venue_state),
         risk_guard,
+        None,
     )?;
     let close = first_post_start_close(UtcTimestamp(
         UtcTimestamp::now().0 - chrono::Duration::seconds(5),
@@ -4428,13 +4410,14 @@ async fn a_live_start_waits_for_a_stopped_holders_release_on_its_market() -> Tes
     let started_at = UtcTimestamp(close.0 - chrono::Duration::seconds(30));
 
     // The holder buys 0.002 BTC and is stopped holding it.
-    let (holder, _) = start_live_session_request(
+    let (holder, _) = start_live_session(
         &database,
         &policy,
         started_at,
-        LIVE_ACCOUNT_ID,
-        risk.clone(),
-        "stopped-holder-start",
+        LiveStart {
+            request_id: "stopped-holder-start",
+            ..LiveStart::new(risk.clone())
+        },
     )
     .await?;
     service
@@ -4466,13 +4449,14 @@ async fn a_live_start_waits_for_a_stopped_holders_release_on_its_market() -> Tes
     assert_eq!(stopped.session.state, AutomationSessionState::Stopped);
 
     // A new LIVE session on the same market is refused with the cause.
-    let refused = start_live_session_request(
+    let refused = start_live_session(
         &database,
         &policy,
         started_at,
-        LIVE_ACCOUNT_ID,
-        risk.clone(),
-        "stopped-holder-refused-start",
+        LiveStart {
+            request_id: "stopped-holder-refused-start",
+            ..LiveStart::new(risk.clone())
+        },
     )
     .await;
     let message = refused
@@ -4499,13 +4483,14 @@ async fn a_live_start_waits_for_a_stopped_holders_release_on_its_market() -> Tes
         )
         .await?;
     assert_eq!(released.quantity.get(), Decimal::new(2, 3));
-    let (accepted, _) = start_live_session_request(
+    let (accepted, _) = start_live_session(
         &database,
         &policy,
         started_at,
-        LIVE_ACCOUNT_ID,
-        risk,
-        "stopped-holder-accepted-start",
+        LiveStart {
+            request_id: "stopped-holder-accepted-start",
+            ..LiveStart::new(risk)
+        },
     )
     .await?;
     assert_eq!(
@@ -4548,6 +4533,7 @@ async fn a_deposit_does_not_change_an_allocated_sessions_size() -> TestResult {
         root.0.clone(),
         Arc::clone(&venue_state),
         risk_guard,
+        None,
     )?;
     let close = first_post_start_close(UtcTimestamp(
         UtcTimestamp::now().0 - chrono::Duration::seconds(5),
@@ -4567,13 +4553,14 @@ async fn a_deposit_does_not_change_an_allocated_sessions_size() -> TestResult {
     let mut risk = live_risk()?;
     risk.max_order_notional_krw = QuoteAmount::new(Decimal::from(300_000))?;
     risk.max_asset_exposure_krw = QuoteAmount::new(Decimal::from(300_000))?;
-    let (session_id, _) = start_live_session_request(
+    let (session_id, _) = start_live_session(
         &database,
         &policy,
         UtcTimestamp(close.0 - chrono::Duration::seconds(30)),
-        LIVE_ACCOUNT_ID,
-        risk,
-        "allocated-size-start",
+        LiveStart {
+            request_id: "allocated-size-start",
+            ..LiveStart::new(risk)
+        },
     )
     .await?;
     let session = session_id.clone();
@@ -4711,12 +4698,14 @@ async fn an_order_readback_fence_saves_new_bars_and_clears_once_the_order_is_rea
             .await
     });
     let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
-    let service = live_service_with_upbit(
+    let service = live_service(
         database.clone(),
         root.0.clone(),
         venue_state,
         risk_guard,
-        backcraft_market::market_data::UpbitClient::synthetic_local(&format!("http://{address}"))?,
+        Some(backcraft_market::market_data::UpbitClient::synthetic_local(
+            &format!("http://{address}"),
+        )?),
     )?;
 
     // The decision bar stays fresh for the admission only, so the mark is stale
@@ -4727,8 +4716,7 @@ async fn an_order_readback_fence_saves_new_bars_and_clears_once_the_order_is_rea
     let started_at = UtcTimestamp(close_time.0 - chrono::Duration::seconds(30));
     let policy = create_policy(&database, started_at).await?;
     let (session_id, _) =
-        start_live_session_fixture_with_risk(&database, &policy, started_at, LIVE_ACCOUNT_ID, risk)
-            .await?;
+        start_live_session(&database, &policy, started_at, LiveStart::new(risk)).await?;
     service
         .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
         .await?;
@@ -4793,6 +4781,7 @@ async fn a_live_start_is_admitted_while_private_recovery_is_closed_and_never_rep
         root.0.clone(),
         Arc::new(Mutex::new(SyntheticVenueState::new())),
         risk_guard,
+        None,
     )?;
     let fence = service
         .inner
@@ -4897,12 +4886,16 @@ impl ProtectionLiveFixture {
         );
         let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
         let adapter: Arc<dyn VenueAdapter> = Arc::new(SyntheticLiveVenue::new(venue_state.clone()));
-        let mut service = live_service_with_adapter_and_gate(
+        let mut service = live_service_over(
             database.clone(),
             root.0.clone(),
+            None,
             adapter,
+            UpbitPrivateClient::new_mock_with_policy_and_send_gate(
+                LiveExecutionPolicy::OperatorEnabled,
+                gate.clone(),
+            ),
             risk_guard,
-            gate.clone(),
         )?;
         Arc::get_mut(&mut service.inner)
             .expect("unique test service")
@@ -4919,14 +4912,8 @@ impl ProtectionLiveFixture {
         risk.hard_stop_loss_bps = Some(500);
         risk.max_balance_age_seconds = max_balance_age_seconds;
         risk.max_orders_per_interval = 4;
-        let (session_id, _) = start_live_session_fixture_with_risk(
-            &database,
-            &policy,
-            started_at,
-            LIVE_ACCOUNT_ID,
-            risk,
-        )
-        .await?;
+        let (session_id, _) =
+            start_live_session(&database, &policy, started_at, LiveStart::new(risk)).await?;
         service
             .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
             .await?;
@@ -5312,16 +5299,19 @@ impl FencedHoldFixture {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .venue_order_at = Some(UtcTimestamp(entry_close.0 + chrono::Duration::seconds(30)));
         let adapter: Arc<dyn VenueAdapter> = Arc::new(SyntheticLiveVenue::new(venue_state.clone()));
-        let mut service = live_service_with_client_adapter_and_gate(
+        let mut service = live_service_over(
             database.clone(),
             root.0.clone(),
-            backcraft_market::market_data::UpbitClient::synthetic_local(&format!(
-                "http://{address}"
-            ))?,
+            Some(backcraft_market::market_data::UpbitClient::synthetic_local(
+                &format!("http://{address}"),
+            )?),
             adapter,
+            UpbitPrivateClient::new_mock_with_policy_and_send_gate(
+                LiveExecutionPolicy::OperatorEnabled,
+                gate.clone(),
+            ),
             risk_guard,
-            gate.clone(),
-        );
+        )?;
         Arc::get_mut(&mut service.inner)
             .expect("unique test service")
             .automation_live_venue = UpbitPrivateClient::loopback_fixture_with_send_gate(
@@ -5333,14 +5323,8 @@ impl FencedHoldFixture {
         let mut risk = live_risk()?;
         risk.hard_stop_loss_bps = Some(300);
         risk.max_orders_per_interval = 4;
-        let (session_id, _) = start_live_session_fixture_with_risk(
-            &database,
-            &policy,
-            started_at,
-            LIVE_ACCOUNT_ID,
-            risk,
-        )
-        .await?;
+        let (session_id, _) =
+            start_live_session(&database, &policy, started_at, LiveStart::new(risk)).await?;
         {
             let _baseline_read =
                 crate::jobs::automation_service::pinned_read_and_reconcile_clock::pin(
@@ -5770,13 +5754,15 @@ async fn only_a_live_pause_or_the_flow_fence_is_in_the_protective_scope() -> Tes
 async fn a_deposit_seen_by_a_paused_holders_stop_leaves_a_running_sibling_running() -> TestResult {
     let fx = FencedHoldFixture::start_with(HoldShape::Paused).await?;
     // One active session per account market: the sibling trades KRW-ETH.
-    let (sibling, _) = start_live_session_on(
+    let (sibling, _) = start_live_session(
         &fx.database,
         &fx.policy,
-        (UtcTimestamp::now(), LIVE_ACCOUNT_ID),
-        read_session(&fx.service, &fx.session_id).await?.risk,
-        "fenced-sibling-start",
-        "KRW-ETH",
+        UtcTimestamp::now(),
+        LiveStart {
+            request_id: "fenced-sibling-start",
+            market: "KRW-ETH",
+            ..LiveStart::new(read_session(&fx.service, &fx.session_id).await?.risk)
+        },
     )
     .await?;
     fx.venue_state
@@ -5916,6 +5902,7 @@ async fn an_owner_account_refresh_reads_a_stopped_live_session_once_per_interval
         root.0.clone(),
         Arc::clone(&venue_state),
         risk_guard,
+        None,
     )?;
     let now = UtcTimestamp::now();
     let write = crate::contracts::PolicyWrite::Create {
@@ -5929,13 +5916,14 @@ async fn an_owner_account_refresh_reads_a_stopped_live_session_once_per_interval
         })
         .await?
         .snapshot;
-    let (session, _) = start_live_session_request(
+    let (session, _) = start_live_session(
         &database,
         &policy,
         UtcTimestamp(now.0 - chrono::Duration::minutes(5)),
-        LIVE_ACCOUNT_ID,
-        live_risk()?,
-        "owner-refresh-start",
+        LiveStart {
+            request_id: "owner-refresh-start",
+            ..LiveStart::new(live_risk()?)
+        },
     )
     .await?;
     // The store keeps whole seconds.

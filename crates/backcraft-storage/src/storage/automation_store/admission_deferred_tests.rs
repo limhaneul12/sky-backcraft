@@ -3,45 +3,22 @@ use super::tests::{
     seed_running_automation_session,
 };
 use super::*;
+use crate::storage::test_support::TempRoot;
 use backcraft_contracts::{
     AdmissionDeferredFact, AdmissionDeferredPhase, AdmissionDeferredReason,
     AdmissionDeferredTarget, AutomationIntentId, AutomationSessionId, CandleInterval,
     DecisionPreparation, DecisionPreparationStatus, LabError, MarketId, ObservationId,
     UtcTimestamp,
 };
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static TEST_ROOT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 type MutationSnapshot = (i64, String, Option<String>, String, String, String, String);
-
-struct TestRoot(PathBuf);
-
-impl TestRoot {
-    fn new(label: &str) -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "sky-backcraft-admission-deferred-{label}-{}-{}",
-            std::process::id(),
-            TEST_ROOT_SEQUENCE.fetch_add(1, Ordering::Relaxed),
-        ));
-        std::fs::create_dir(&root).expect("create isolated automation admission test root");
-        Self(root)
-    }
-}
-
-impl Drop for TestRoot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn time(value: &str) -> Result<UtcTimestamp, LabError> {
     UtcTimestamp::parse_rfc3339(value)
 }
 
 fn running_store(
-    root: &TestRoot,
+    root: &TempRoot,
     session_name: &str,
     market: &str,
 ) -> Result<(Store, AutomationSessionId), LabError> {
@@ -195,7 +172,7 @@ fn latest_deferred_fact(
 #[test]
 fn pending_deferral_links_original_fact_deduplicates_consecutive_and_preserves_state()
 -> Result<(), LabError> {
-    let root = TestRoot::new("pending");
+    let root = TempRoot::new("pending");
     let (mut store, session_id) = running_store(&root, "pending-deferral", "KRW-BTC")?;
     let (intent_id, observation) = pending_intent(&mut store, &session_id, "pending")?;
     let target = AdmissionDeferredTarget::PendingIntent(intent_id.clone());
@@ -303,7 +280,7 @@ fn pending_deferral_links_original_fact_deduplicates_consecutive_and_preserves_s
 #[test]
 fn preparation_and_admission_deferrals_interleave_and_deduplicate_by_latest_variant()
 -> Result<(), LabError> {
-    let root = TestRoot::new("interleaved");
+    let root = TempRoot::new("interleaved");
     let (mut store, session_id) = running_store(&root, "interleaved-deferral", "KRW-BTC")?;
     let (intent_id, _) = pending_intent(&mut store, &session_id, "interleaved")?;
     let before = mutation_snapshot(&store, &session_id)?;
@@ -354,7 +331,7 @@ fn preparation_and_admission_deferrals_interleave_and_deduplicate_by_latest_vari
 )]
 fn reserved_and_claimed_order_deferrals_link_without_changing_effect_state() -> Result<(), LabError>
 {
-    let root = TestRoot::new("orders");
+    let root = TempRoot::new("orders");
     let (mut store, session_id) = running_store(&root, "order-deferral", "KRW-BTC")?;
     let now = time("2026-10-14T02:00:00Z")?;
     let reserved = seed_reserved_test_order(&mut store, &session_id, "reserved", now)?;

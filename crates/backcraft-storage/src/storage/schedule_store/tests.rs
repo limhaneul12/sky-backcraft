@@ -1,4 +1,5 @@
 use super::*;
+use crate::storage::test_support::{TempRoot, time};
 use backcraft_contracts::{
     CandleInterval, CollectionScheduleRequest, DeleteBlockerClass, DeleteResource, FreshnessState,
     JobSubmission, MarketId, ScheduleFailureClass, ScheduleRecoveryState, ScheduleRetryPolicy,
@@ -6,34 +7,6 @@ use backcraft_contracts::{
 };
 use backcraft_engine::scheduling::{ScheduleTick, create_schedule, schedule_tick};
 use rusqlite::params;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static TEST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-struct TempRoot(PathBuf);
-
-impl TempRoot {
-    fn new(label: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "sky-backcraft-schedule-{label}-{}-{}",
-            std::process::id(),
-            TEST_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&path).expect("create schedule test root");
-        Self(path)
-    }
-}
-
-impl Drop for TempRoot {
-    fn drop(&mut self) {
-        let _ignored = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn time(value: &str) -> UtcTimestamp {
-    UtcTimestamp::parse_rfc3339(value).expect("valid fixture time")
-}
 
 fn request(id: &str) -> CollectionScheduleRequest {
     CollectionScheduleRequest {

@@ -25,6 +25,7 @@
 use super::tests::{completed_market_observation, insert_test_candle};
 use super::*;
 use crate::storage::owner::DatabaseOwner;
+use crate::storage::test_support::TempRoot;
 use backcraft_contracts::{
     ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW_CONFIRMATION, AssetQuantity,
     AutomationAccountCapitalSummaryView, AutomationAdoptionApprovalInput, AutomationAdoptionWrite,
@@ -45,31 +46,7 @@ use backcraft_upbit::upbit::control::{ControlDecisionContext, TradingControlActi
 use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
 use backcraft_upbit::upbit::live_order_control::LiveOrderControlAction;
 use rust_decimal::Decimal;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Barrier};
-
-static TEST_ROOT_SEQ: AtomicU64 = AtomicU64::new(0);
-
-struct TempRoot(PathBuf);
-
-impl TempRoot {
-    fn new(label: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "sky-backcraft-capital-ledger-{label}-{}-{}",
-            std::process::id(),
-            TEST_ROOT_SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&path).expect("create isolated capital-ledger test root");
-        Self(path)
-    }
-}
-
-impl Drop for TempRoot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn ts(rfc3339: &str) -> UtcTimestamp {
     UtcTimestamp::parse_rfc3339(rfc3339).expect("valid fixture timestamp")

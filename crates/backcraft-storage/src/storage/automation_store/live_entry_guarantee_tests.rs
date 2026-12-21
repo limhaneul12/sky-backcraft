@@ -9,29 +9,13 @@ use super::tests::{
     seed_live_automation_session, test_frozen_policy,
 };
 use super::*;
+use crate::storage::test_support::TempRoot;
 use backcraft_contracts::{AutomationRequestReadbackState, AutomationSessionId};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-static ROOT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 const POLICY: LiveExecutionPolicy = LiveExecutionPolicy::OperatorEnabled;
 
-struct TempRoot(PathBuf);
-
-impl Drop for TempRoot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn open(name: &str) -> Result<(Store, TempRoot), LabError> {
-    let root = std::env::temp_dir().join(format!(
-        "sky-backcraft-live-entry-guarantee-{name}-{}-{}",
-        std::process::id(),
-        ROOT_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir(&root).map_err(|error| LabError::Internal(error.to_string()))?;
-    let root = TempRoot(root);
+    let root = TempRoot::new(&format!("live-entry-guarantee-{name}"));
     Ok((Store::open(&root.0)?, root))
 }
 

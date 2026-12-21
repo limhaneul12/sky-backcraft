@@ -2212,7 +2212,9 @@ async fn oauth_list_and_immediate_revoke_purges_memory_and_sqlite_grants() -> Te
     assert_eq!(snapshot.total_persisted_refresh_grants, 2);
 
     // Revoke client_a only: immediate invalidation in memory and SQLite, while client_b remains valid.
-    let outcome_a = state.revoke_oauth_grants(Some(client_a)).await?;
+    let outcome_a = state
+        .revoke_oauth_grants_with_options(Some(client_a), false)
+        .await?;
     assert_eq!(outcome_a.revoked_access_tokens, 1);
     assert_eq!(outcome_a.revoked_refresh_tokens, 1);
     assert_eq!(outcome_a.revoked_persisted_refresh_grants, 1);
@@ -2238,7 +2240,7 @@ async fn oauth_list_and_immediate_revoke_purges_memory_and_sqlite_grants() -> Te
     );
 
     // Revoke all remaining grants.
-    let outcome_all = state.revoke_oauth_grants(None).await?;
+    let outcome_all = state.revoke_oauth_grants_with_options(None, false).await?;
     assert_eq!(outcome_all.revoked_access_tokens, 1);
     assert_eq!(outcome_all.revoked_refresh_tokens, 1);
     assert_eq!(outcome_all.revoked_persisted_refresh_grants, 1);
@@ -2304,7 +2306,8 @@ async fn revoke_during_code_exchange_persist_leaves_no_usable_grant() -> TestRes
         ))),
     ));
     assert!((&mut exchange).now_or_never().is_none());
-    let mut revoke = Box::pin(state.revoke_oauth_grants(Some("revoke-race-client")));
+    let mut revoke =
+        Box::pin(state.revoke_oauth_grants_with_options(Some("revoke-race-client"), false));
     assert!((&mut revoke).now_or_never().is_none());
     release_tx.send(())?;
     blocker.await??;
@@ -2392,7 +2395,7 @@ async fn revoke_during_restart_refresh_rotation_leaves_no_usable_token() -> Test
     assert!((&mut barrier).now_or_never().is_none());
     barrier_rx.recv_timeout(Duration::from_secs(5))?;
     state
-        .revoke_oauth_grants(Some("refresh-race-client"))
+        .revoke_oauth_grants_with_options(Some("refresh-race-client"), false)
         .await?;
     barrier.await?;
 

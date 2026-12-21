@@ -1,4 +1,5 @@
 use super::*;
+use crate::storage::test_support::time;
 use backcraft_contracts::{
     DatasetId, DeleteBlockerClass, DeleteEntryKind, DeleteResource, HardDeleteRequest, PlanId,
     RequestId, ScheduleId, SuiteId,
@@ -26,10 +27,6 @@ impl Drop for TempRoot {
             let _ignored = fs::remove_dir_all(backup_root);
         }
     }
-}
-
-fn time(text: &str) -> UtcTimestamp {
-    UtcTimestamp::parse_rfc3339(text).expect("valid fixture time")
 }
 
 fn insert_job(store: &Store, id: &str, created_at: UtcTimestamp, status: &str) {

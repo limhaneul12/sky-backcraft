@@ -1,16 +1,8 @@
 use super::MIGRATIONS;
 use crate::storage::Store;
+use crate::storage::test_support::TempRoot;
 use backcraft_contracts::ContentHash;
 use rusqlite::{Connection, params};
-use std::path::PathBuf;
-
-struct TempRoot(PathBuf);
-
-impl Drop for TempRoot {
-    fn drop(&mut self) {
-        let _ignored = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 type RequestRow = (
     String,
@@ -87,11 +79,7 @@ fn schema_27(path: &std::path::Path) -> Connection {
 
 #[test]
 fn account_flow_migration_preserves_every_schema_27_request_row() {
-    let root = TempRoot(std::env::temp_dir().join(format!(
-        "sky-backcraft-account-flow-migration-{}",
-        std::process::id()
-    )));
-    std::fs::create_dir(&root.0).expect("create migration fixture root");
+    let root = TempRoot::new("account-flow-migration");
     let connection = schema_27(&root.0.join("lab.sqlite"));
     connection
         .execute(

@@ -1,39 +1,11 @@
 use super::*;
+use crate::storage::test_support::TempRoot;
 use backcraft_contracts::{
     DecisionAnalysisPageRequest, DecisionAnalysisQuery, DecisionAnalysisResponse,
     DecisionAnalysisSelection, DecisionAnalysisSource, DecisionAnalysisSourceSnapshot,
     DecisionAnalysisTotals,
 };
 use rusqlite::params;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static TEST_ROOT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-struct TestRoot(PathBuf);
-
-impl TestRoot {
-    fn new() -> Result<Self, LabError> {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|error| LabError::Internal(format!("system clock: {error}")))?
-            .as_nanos();
-        let sequence = TEST_ROOT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "backcraft-decision-analysis-{}-{nonce}-{sequence}",
-            std::process::id(),
-        ));
-        std::fs::create_dir(&root)
-            .map_err(|error| LabError::Internal(format!("create test root: {error}")))?;
-        Ok(Self(root))
-    }
-}
-
-impl Drop for TestRoot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn overview(
     store: &mut Store,
@@ -67,7 +39,7 @@ fn selection(source_snapshot: &DecisionAnalysisSourceSnapshot) -> DecisionAnalys
 )]
 fn saved_source_journeys_share_fences_complete_counts_and_read_only_store_state()
 -> Result<(), LabError> {
-    let root = TestRoot::new()?;
+    let root = TempRoot::new("decision-analysis");
     let mut store = Store::open(&root.0)?;
     let fixture = store.seed_decision_analysis_fixture()?;
     store
@@ -434,7 +406,7 @@ fn saved_source_journeys_share_fences_complete_counts_and_read_only_store_state(
 
 #[test]
 fn persisted_policy_warmup_with_linked_order_is_rejected() -> Result<(), LabError> {
-    let root = TestRoot::new()?;
+    let root = TempRoot::new("decision-analysis");
     let mut store = Store::open(&root.0)?;
     let fixture = store.seed_decision_analysis_fixture()?;
     let session_id = match &fixture.automation_population.source {
@@ -461,7 +433,7 @@ fn persisted_policy_warmup_with_linked_order_is_rejected() -> Result<(), LabErro
 
 #[test]
 fn warmup_uses_its_saved_event_clock_when_logical_time_precedes_period() -> Result<(), LabError> {
-    let root = TestRoot::new()?;
+    let root = TempRoot::new("decision-analysis");
     let mut store = Store::open(&root.0)?;
     let fixture = store.seed_decision_analysis_fixture()?;
     let session_id = match &fixture.automation_population.source {
@@ -521,7 +493,7 @@ fn warmup_uses_its_saved_event_clock_when_logical_time_precedes_period() -> Resu
     reason = "one fixed-prefix append regression proves later event facts do not retarget a saved paper selection"
 )]
 fn paper_prefix_fence_ignores_later_event_appends() -> Result<(), LabError> {
-    let root = TestRoot::new()?;
+    let root = TempRoot::new("decision-analysis");
     let mut store = Store::open(&root.0)?;
     let fixture = store.seed_decision_analysis_fixture()?;
     let (before_snapshot, before_totals) = overview(&mut store, &fixture.paper_population)?;
@@ -659,7 +631,7 @@ fn paper_raw_event_bytes_admit_the_exact_ceiling_and_reject_the_next_byte() -> R
 
 #[test]
 fn automation_order_change_invalidates_the_saved_analysis_fence() -> Result<(), LabError> {
-    let root = TestRoot::new()?;
+    let root = TempRoot::new("decision-analysis");
     let mut store = Store::open(&root.0)?;
     let fixture = store.seed_decision_analysis_fixture()?;
     let (source_snapshot, _) = overview(&mut store, &fixture.automation_population)?;
@@ -727,7 +699,7 @@ fn automation_order_change_invalidates_the_saved_analysis_fence() -> Result<(), 
 
 #[test]
 fn source_family_fence_and_saved_policy_filter_fail_closed() -> Result<(), LabError> {
-    let root = TestRoot::new()?;
+    let root = TempRoot::new("decision-analysis");
     let mut store = Store::open(&root.0)?;
     let fixture = store.seed_decision_analysis_fixture()?;
     let (paper_snapshot, _) = overview(&mut store, &fixture.paper_population)?;
@@ -768,7 +740,7 @@ fn source_family_fence_and_saved_policy_filter_fail_closed() -> Result<(), LabEr
 
 #[test]
 fn contradictory_saved_observation_market_evidence_fails_closed() -> Result<(), LabError> {
-    let root = TestRoot::new()?;
+    let root = TempRoot::new("decision-analysis");
     let mut store = Store::open(&root.0)?;
     let fixture = store.seed_decision_analysis_fixture()?;
     let btc = backcraft_contracts::MarketId::parse_upbit("KRW-BTC")?;
@@ -840,7 +812,7 @@ fn contradictory_saved_observation_market_evidence_fails_closed() -> Result<(), 
 #[test]
 fn selected_comparison_keeps_independent_live_source_fence_and_stale_side() -> Result<(), LabError>
 {
-    let root = TestRoot::new()?;
+    let root = TempRoot::new("decision-analysis");
     let mut store = Store::open(&root.0)?;
     let selected_fixture = store.seed_decision_analysis_fixture()?;
     let compared_fixture = store.seed_decision_analysis_fixture_with_namespace("compared")?;

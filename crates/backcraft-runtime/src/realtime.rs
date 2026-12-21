@@ -135,20 +135,6 @@ impl PublicMarketFeedConfig {
         Ok(self)
     }
 
-    /// Bound the active union size. Upbit accepts at most 200 codes per type.
-    ///
-    /// # Errors
-    /// Rejects zero or values above the reviewed provider limit.
-    pub fn with_max_subscriptions(mut self, limit: usize) -> Result<Self, LabError> {
-        if !(1..=MAX_ALLOWED_SUBSCRIPTIONS).contains(&limit) {
-            return Err(LabError::InvalidConfig(format!(
-                "public feed subscriptions must be in 1..={MAX_ALLOWED_SUBSCRIPTIONS}"
-            )));
-        }
-        self.max_subscriptions = limit;
-        Ok(self)
-    }
-
     /// Bound a single provider message before JSON decoding.
     ///
     /// # Errors
@@ -160,20 +146,6 @@ impl PublicMarketFeedConfig {
             )));
         }
         self.max_message_bytes = limit;
-        Ok(self)
-    }
-
-    /// Bound the latest candle history retained per active market/timeframe.
-    ///
-    /// # Errors
-    /// Rejects zero or values above the reviewed in-memory cache limit.
-    pub fn with_cached_bars_per_subscription(mut self, limit: usize) -> Result<Self, LabError> {
-        if !(1..=MAX_CACHED_BARS_PER_SUBSCRIPTION).contains(&limit) {
-            return Err(LabError::InvalidConfig(format!(
-                "public feed cache must be in 1..={MAX_CACHED_BARS_PER_SUBSCRIPTION} bars"
-            )));
-        }
-        self.cached_bars_per_subscription = limit;
         Ok(self)
     }
 

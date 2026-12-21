@@ -326,7 +326,8 @@ fn paper_journey(store: &mut Store) -> Result<(), LabError> {
         }],
     };
     let session_id = store.paper_write(&start, started)?.session.session_id;
-    let bars = (0..35_i64)
+    // S1 decides only after 99 pre-start bars that close by the start.
+    let bars = (-99..35_i64)
         .map(|index| {
             let open = (started.0 + chrono::Duration::hours(index))
                 .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
@@ -335,8 +336,8 @@ fn paper_journey(store: &mut Store) -> Result<(), LabError> {
                 "KRW-BTC",
                 CandleInterval::H1,
                 &open,
-                &(100 + index * 5).to_string(),
-                &(100 + (index + 1) * 5).to_string(),
+                &(100 + index.max(0) * 5).to_string(),
+                &(100 + (index + 1).max(0) * 5).to_string(),
             )
         })
         .collect::<Vec<_>>();
@@ -344,13 +345,29 @@ fn paper_journey(store: &mut Store) -> Result<(), LabError> {
         .last()
         .map(|bar| bar.candle.close_time_utc)
         .ok_or_else(|| LabError::Internal("no paper bars".into()))?;
-    let stepped = store.step_paper_session_bars(
-        &session_id,
-        &MarketId::parse_upbit("KRW-BTC")?,
-        &bars,
-        &std::collections::BTreeMap::new(),
-        stepped_at,
-    )?;
+    // The committed fixture predates this owner-batch feed; it stepped the bars
+    // without storing them. The fixture is never regenerated, so this only
+    // keeps the journey on the shipped reconcile path.
+    let raw = store
+        .publish_raw(RawObjectInput {
+            source_url: "http://127.0.0.1/journey-paper-bars".into(),
+            fetched_at: stepped_at,
+            persisted_at: stepped_at,
+            http_status: 200,
+            remaining_req: None,
+            origin: crate::contracts::MarketDataOrigin::SyntheticTestOnly,
+            body: b"JOURNEY_FIXTURE paper bars".to_vec(),
+        })?
+        .object;
+    let bars = bars
+        .into_iter()
+        .map(|mut bar| {
+            bar.raw_object_ids = vec![raw.id.clone()];
+            bar
+        })
+        .collect();
+    store.reconcile_running_paper_sessions(&[(raw, bars)], stepped_at)?;
+    let stepped = store.paper_get_session(&session_id, stepped_at)?.session;
     store.paper_write(
         &PaperSessionWrite::Pause {
             request_id: RequestId::new("journey-paper-pause")?,

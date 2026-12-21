@@ -1,30 +1,8 @@
 use super::*;
-use std::fs;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use crate::storage::test_support::TempRoot;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
-
-static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-struct TempRoot(PathBuf);
-
-impl TempRoot {
-    fn new(label: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "sky-backcraft-database-{label}-{}-{}",
-            std::process::id(),
-            TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).expect("create database test root");
-        Self(path)
-    }
-}
-
-impl Drop for TempRoot {
-    fn drop(&mut self) {
-        let _ignored = fs::remove_dir_all(&self.0);
-    }
-}
 
 #[test]
 fn process_lock_is_exclusive_and_released_after_joined_shutdown() {
