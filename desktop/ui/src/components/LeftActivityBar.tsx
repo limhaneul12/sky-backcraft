@@ -1,30 +1,32 @@
 import { useQuery } from '@tanstack/react-query';
 import {
-  BarChart3,
-  LayoutDashboard,
+  Activity,
+  ChartCandlestick,
+  FlaskConical,
+  Gauge,
   PanelLeftClose,
   PanelLeftOpen,
-  Play,
-  Radio,
+  Plug,
   Settings2,
-  ShieldCheck,
+  Wallet,
 } from 'lucide-react';
-import { formatBytes, ratioPercent } from '@/lib/decimal';
 import { sessionListQuery } from '@/lib/liveops/queries';
 import { useWorkbench, type WorkspaceId } from '@/state/workbench';
 
+/** One surface per question the supervisor asks. Owner actions live inside them, not in nav. */
 const NAV_ITEMS: Array<{
   id: WorkspaceId;
   label: string;
-  icon: typeof BarChart3;
+  icon: typeof Gauge;
   dividerBefore?: boolean;
 }> = [
-  { id: 'home', label: '홈', icon: LayoutDashboard },
-  { id: 'strategy', label: '전략 · 백테스트', icon: BarChart3 },
-  { id: 'paper', label: '모의투자', icon: Play },
-  { id: 'live', label: '실투자', icon: ShieldCheck },
-  { id: 'system', label: '서버 · 시스템', icon: Settings2, dividerBefore: true },
-  { id: 'websocket', label: '웹소켓', icon: Radio },
+  { id: 'now', label: '홈', icon: Gauge },
+  { id: 'activity', label: '실거래', icon: Activity },
+  { id: 'paper', label: '모의투자', icon: ChartCandlestick },
+  { id: 'research', label: '연구', icon: FlaskConical },
+  { id: 'account', label: '계좌', icon: Wallet },
+  { id: 'connection', label: '연결', icon: Plug, dividerBefore: true },
+  { id: 'settings', label: '설정', icon: Settings2 },
 ];
 
 export function LeftActivityBar() {
@@ -32,61 +34,23 @@ export function LeftActivityBar() {
   const expanded = railMode === 'expanded';
 
   const automationQuery = useQuery(sessionListQuery(client));
-
-  const paperQuery = useQuery({
-    queryKey: ['paper-sessions-summary', client?.getBaseUrl()],
-    queryFn: ({ signal }) => {
-      if (!client) throw new Error('Desktop client unavailable');
-      return client.paperSessionQuery({ action: 'list', after_session_id: null, limit: 50 }, signal);
-    },
-    enabled: Boolean(client),
-    refetchInterval: 25_000,
-    retry: false,
-  });
-
-  const storageQuery = useQuery({
-    queryKey: ['storage-usage', client?.getBaseUrl()],
-    queryFn: ({ signal }) => {
-      if (!client) throw new Error('Desktop client unavailable');
-      return client.storageMaintenanceUsage(signal);
-    },
-    enabled: Boolean(client),
-    refetchInterval: 60_000,
-    retry: false,
-  });
-
-  const sessions = (automationQuery.data?.items ?? []).filter((s) => s.mode === 'LIVE');
-  const liveActiveCount = sessions.filter(
-    (s) => s.state === 'RUNNING' || s.state === 'NEEDS_RECONCILIATION',
+  const needsReconCount = (automationQuery.data?.items ?? []).filter(
+    (s) => s.mode === 'LIVE' && s.state === 'NEEDS_RECONCILIATION',
   ).length;
-  const needsReconCount = sessions.filter((s) => s.state === 'NEEDS_RECONCILIATION').length;
-  const paperItems =
-    paperQuery.data && 'items' in paperQuery.data && Array.isArray(paperQuery.data.items)
-      ? paperQuery.data.items
-      : [];
-  const paperActiveCount = paperItems.filter((s) => s.state === 'RUNNING').length;
-
-  const sqliteEffective = storageQuery.data?.sqlite?.effective_db_bytes;
-  const sqliteLimit = storageQuery.data?.sqlite?.limit_bytes ?? 8 * 1024 * 1024 * 1024;
-  const storagePct = ratioPercent(sqliteEffective ?? null, sqliteLimit) ?? 0;
 
   return (
     <aside
       data-rail={railMode}
       className={`${expanded ? 'w-44 px-2' : 'w-14 px-1.5'} shrink-0 bg-[var(--sidebar)] border-r border-[var(--border)] flex flex-col justify-between py-2 overflow-y-auto scroll-thin select-none`}
     >
-      <nav className="space-y-0.5" aria-label="워크스페이스 탐색">
+      <nav className="space-y-0.5" aria-label="화면 탐색">
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const active = workspace === item.id;
           const badge =
-            item.id === 'paper' && paperActiveCount > 0
-              ? { text: String(paperActiveCount), title: `모의투자 실행 ${paperActiveCount}건` }
-              : item.id === 'live' && needsReconCount > 0
-                ? { text: `◆${needsReconCount}`, title: `실투자 대조 필요 ${needsReconCount}건` }
-                : item.id === 'live' && liveActiveCount > 0
-                  ? { text: String(liveActiveCount), title: `실투자 세션 활성 ${liveActiveCount}건` }
-                  : null;
+            item.id === 'now' && needsReconCount > 0
+              ? { text: `◆${needsReconCount}`, title: `실거래 대조 필요 ${needsReconCount}건` }
+              : null;
           return (
             <div key={item.id}>
               {item.dividerBefore ? <div className="my-2 border-t border-[var(--border)]" /> : null}
@@ -120,46 +84,6 @@ export function LeftActivityBar() {
       </nav>
 
       <div className="mt-3 space-y-2">
-        {expanded ? (
-          <div className="pt-3 border-t border-[var(--border)] px-1 space-y-1.5 text-caption text-[var(--muted-foreground)]">
-            <div className="flex items-center justify-between">
-              <span>실투자 (LIVE)</span>
-              <span className="num">{client ? `${liveActiveCount} 활성` : '—'}</span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span>모의투자</span>
-              <span className="num">{client ? `${paperActiveCount} 활성` : '—'}</span>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setWorkspace('system')}
-              className="w-full text-left pt-1.5 border-t border-[var(--border)] hover:text-[var(--foreground)] transition-colors"
-            >
-              <div className="mb-1">
-                <span>SQLite 쿼터</span>
-                <span className="block num">
-                  {sqliteEffective !== undefined
-                    ? `${formatBytes(sqliteEffective)} / ${formatBytes(sqliteLimit)}`
-                    : '—'}
-                </span>
-              </div>
-              <div className="h-1.5 rounded-full bg-[var(--background)] overflow-hidden border border-[var(--border)]">
-                <div
-                  className={`h-full transition-all ${
-                    storagePct >= 85
-                      ? 'bg-[var(--error)]'
-                      : storagePct >= 65
-                        ? 'bg-[var(--warning)]'
-                        : 'bg-[var(--primary)]'
-                  }`}
-                  style={{ width: `${storagePct}%` }}
-                />
-              </div>
-            </button>
-          </div>
-        ) : null}
-
         <button
           type="button"
           onClick={toggleRail}

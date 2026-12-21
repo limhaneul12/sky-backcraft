@@ -166,7 +166,13 @@ pub struct PolicySweepResult {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PolicyQuery {
     List {
+        /// The previous answer's `next_cursor`, unchanged; absent for the first page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<PolicyId>,
+        /// Deprecated name of `cursor`; send one of them, not both.
         after_policy_id: Option<PolicyId>,
+        /// Page size; 50 when omitted.
+        #[serde(default = "super::default_page_limit")]
         limit: u32,
     },
     Get {
@@ -174,12 +180,20 @@ pub enum PolicyQuery {
     },
     History {
         policy_id: PolicyId,
+        /// The previous answer's `next_cursor`, unchanged; absent for the first page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<u32>,
+        /// Deprecated name of `cursor`; send one of them, not both.
         before_revision_number: Option<u32>,
+        /// Page size; 50 when omitted.
+        #[serde(default = "super::default_page_limit")]
         limit: u32,
     },
     Runs {
         reference: PolicyRevisionRef,
         cursor: Option<RunHistoryCursor>,
+        /// Page size; 50 when omitted.
+        #[serde(default = "super::default_page_limit")]
         limit: u32,
     },
 }
@@ -235,10 +249,14 @@ pub struct JobHistoryCursor {
 pub enum HistoryQuery {
     Runs {
         cursor: Option<RunHistoryCursor>,
+        /// Page size; 50 when omitted.
+        #[serde(default = "super::default_page_limit")]
         limit: u32,
     },
     Jobs {
         cursor: Option<JobHistoryCursor>,
+        /// Page size; 50 when omitted.
+        #[serde(default = "super::default_page_limit")]
         limit: u32,
     },
 }

@@ -10,9 +10,9 @@ use super::tool_result::{
 };
 use crate::contracts::{
     CandleInterval, CandleObservation, CollectRequest, ContentHash, DatasetId, DatasetManifest,
-    DatasetStatus, HistoryQuery, JobControl, JobId, JobPayload, JobSubmission, LabError,
-    MarketDataOrigin, MarketId, PlanRequest, PolicyQuery, PolicyWrite, ProbeCount, RunRequest,
-    UtcRange,
+    DatasetStatus, HistoryQuery, JobControl, JobPayload, JobSubmission, LabError, MarketDataOrigin,
+    MarketId, PlanRequest, PolicyQuery, PolicyWrite, ProbeCount, QualityKind, QualitySeverity,
+    RunRequest, UtcRange, UtcTimestamp, page_cursor,
 };
 use rmcp::{
     ErrorData as McpError,
@@ -56,6 +56,8 @@ pub struct ProbeParams {
 pub enum DatasetQueryAction {
     List,
     Get,
+    /// Aggregate the manifest's quality issues by UTC date, market, kind and severity.
+    QualitySummary,
 }
 
 /// Explicit dataset action with a bounded page and no path input.
@@ -64,42 +66,69 @@ pub enum DatasetQueryAction {
 pub struct DatasetQueryParams {
     pub action: DatasetQueryAction,
     pub dataset_id: Option<DatasetId>,
+    /// The previous answer's `next_cursor`, unchanged; absent for the first page.
+    pub cursor: Option<u64>,
+    /// Deprecated name of `cursor`; send one of them, not both.
     pub offset: Option<u64>,
+    /// Page size; 50 when omitted.
+    #[serde(default = "crate::contracts::default_page_limit")]
     pub limit: u32,
-}
-
-#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum JobControlAction {
-    Get,
-    Cancel,
-    Retry,
-}
-
-/// Explicit job action by opaque ID.
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct JobControlParams {
-    pub action: JobControlAction,
-    pub job_id: JobId,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 enum DatasetQueryResult {
     List {
-        dataset_ids: Vec<DatasetId>,
+        items: Vec<DatasetId>,
         returned_count: u64,
+        total_count: u64,
+        next_cursor: Option<u64>,
     },
     Snapshot {
         manifest: Box<DatasetSummary>,
-        observations: Vec<CandleObservation>,
+        items: Vec<CandleObservation>,
         returned_count: u64,
         total_count: u64,
+        next_cursor: Option<u64>,
+        /// Deprecated: the same value as `next_cursor`.
         next_offset: Option<u64>,
         truncated_reason: Option<String>,
     },
+    QualitySummary {
+        dataset_id: DatasetId,
+        rows: Vec<QualitySummaryRow>,
+        returned_count: u64,
+        /// Number of (date, market, kind, severity) groups.
+        total_count: u64,
+        total_quality_issues: u64,
+        next_cursor: Option<u64>,
+    },
 }
+
+/// One group of quality issues; an issue belongs to the UTC date of its `start`.
+#[derive(Debug, Serialize)]
+struct QualitySummaryRow {
+    date: String,
+    market: MarketId,
+    kind: QualityKind,
+    severity: QualitySeverity,
+    issue_count: u64,
+    /// Sum of the issues' own `count` (missing or affected bars).
+    affected_count: u64,
+    first_start: UtcTimestamp,
+    last_end: UtcTimestamp,
+}
+
+/// An embedded issue with its raw-object list bounded to the first ids plus the full count.
+#[derive(Debug, Serialize)]
+struct QualityIssueSummary {
+    #[serde(flatten)]
+    view: backcraft_engine::quality::QualityIssueView,
+    raw_object_id_count: u64,
+}
+
+/// Raw ids embedded per issue; the collector attaches every raw object of the market to each issue.
+const MAX_ISSUE_RAW_OBJECT_IDS: usize = 3;
 
 #[derive(Debug, Serialize)]
 struct DatasetSummary {
@@ -117,7 +146,7 @@ struct DatasetSummary {
     raw_object_count: u64,
     /// Present when part of this snapshot reused previously stored observations.
     reuse: Option<crate::contracts::CollectionReuse>,
-    quality_issues: Vec<backcraft_engine::quality::QualityIssueView>,
+    quality_issues: Vec<QualityIssueSummary>,
     total_quality_issues: u64,
     quality_truncated_reason: Option<String>,
 }
@@ -136,13 +165,12 @@ impl LabMcpService {
         )
     )]
     async fn probe_upbit(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        let params: ProbeParams = parse_arguments(arguments)?;
+        let params: ProbeParams = parse_arguments("probe_upbit", arguments)?;
         let market =
             MarketId::parse_upbit(&params.market).map_err(|error| invalid_params(&error))?;
         let interval =
             CandleInterval::parse_code(&params.interval).map_err(|error| invalid_params(&error))?;
-        let database =
-            (params.save_raw && !self.exposure.public_no_auth()).then_some(&self.database);
+        let database = params.save_raw.then_some(&self.database);
         match backcraft_runtime::ingest::fetch_completed_candles(
             &self.upbit,
             &market,
@@ -169,12 +197,7 @@ impl LabMcpService {
         )
     )]
     async fn collect_data(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        let request: CollectRequest = parse_arguments(arguments)?;
-        if self.exposure.public_no_auth() {
-            return tool_error(&LabError::Conflict(
-                "data collection submission is disabled when public_no_auth is enabled; authenticated local or bearer access required".into(),
-            ));
-        }
+        let request: CollectRequest = parse_arguments("collect_data", arguments)?;
         request
             .validate(crate::contracts::UtcTimestamp::now())
             .map_err(|error| invalid_params(&error))?;
@@ -186,7 +209,7 @@ impl LabMcpService {
     }
 
     #[tool(
-        description = "List dataset IDs or read one bounded immutable snapshot page",
+        description = "List dataset IDs, read one bounded immutable snapshot page, or quality_summary: page quality issues aggregated by UTC date, market, kind and severity",
         input_schema = rmcp::handler::server::common::schema_for_type::<DatasetQueryParams>(),
         annotations(
             title = "Dataset Query",
@@ -197,41 +220,46 @@ impl LabMcpService {
         )
     )]
     async fn dataset_query(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        let params: DatasetQueryParams = parse_arguments(arguments)?;
+        let params: DatasetQueryParams = parse_arguments("dataset_query", arguments)?;
         validate_page_limit(params.limit).map_err(|error| invalid_params(&error))?;
+        let offset = page_cursor(params.cursor, params.offset, "offset")
+            .map_err(|error| invalid_params(&error))?
+            .unwrap_or(0);
         let result = match params.action {
             DatasetQueryAction::List => {
-                if params.dataset_id.is_some() || params.offset.is_some() {
+                if params.dataset_id.is_some() {
                     return Err(invalid_params(&LabError::InvalidConfig(
-                        "dataset list does not accept dataset_id or offset".into(),
+                        "dataset list does not accept dataset_id".into(),
                     )));
                 }
                 let limit = params.limit;
                 self.database
                     .call("mcp_list_datasets", move |store| {
-                        let ids = store.list_datasets(usize::try_from(limit).map_err(|_| {
-                            LabError::ResourceLimit(
-                                "dataset limit exceeds platform capacity".into(),
-                            )
-                        })?)?;
-                        Ok(DatasetQueryResult::List {
-                            returned_count: u64::try_from(ids.len()).map_err(|_| {
+                        let (ids, total_count) = store.list_datasets(
+                            offset,
+                            usize::try_from(limit).map_err(|_| {
                                 LabError::ResourceLimit(
-                                    "dataset result count exceeds platform capacity".into(),
+                                    "dataset limit exceeds platform capacity".into(),
                                 )
                             })?,
-                            dataset_ids: ids,
+                        )?;
+                        let returned_count = u64::try_from(ids.len()).map_err(|_| {
+                            LabError::ResourceLimit(
+                                "dataset result count exceeds platform capacity".into(),
+                            )
+                        })?;
+                        let next = offset.saturating_add(returned_count);
+                        Ok(DatasetQueryResult::List {
+                            items: ids,
+                            returned_count,
+                            total_count,
+                            next_cursor: (next < total_count).then_some(next),
                         })
                     })
                     .await
             }
             DatasetQueryAction::Get => {
-                let dataset_id = params.dataset_id.ok_or_else(|| {
-                    invalid_params(&LabError::InvalidConfig(
-                        "dataset get requires dataset_id".into(),
-                    ))
-                })?;
-                let offset = params.offset.unwrap_or(0);
+                let dataset_id = required_dataset_id(params.dataset_id, "get")?;
                 let limit = params.limit;
                 self.database
                     .call("mcp_get_dataset", move |store| {
@@ -239,6 +267,18 @@ impl LabMcpService {
                             .load_dataset(&dataset_id)?
                             .ok_or_else(|| LabError::InvalidConfig("unknown dataset ID".into()))?;
                         dataset_page(snapshot, offset, limit)
+                    })
+                    .await
+            }
+            DatasetQueryAction::QualitySummary => {
+                let dataset_id = required_dataset_id(params.dataset_id, "quality_summary")?;
+                let limit = params.limit;
+                self.database
+                    .call("mcp_dataset_quality_summary", move |store| {
+                        let manifest = store
+                            .load_dataset_manifest(&dataset_id)?
+                            .ok_or_else(|| LabError::InvalidConfig("unknown dataset ID".into()))?;
+                        quality_summary_page(&manifest, offset, limit)
                     })
                     .await
             }
@@ -258,14 +298,10 @@ impl LabMcpService {
         )
     )]
     async fn portfolio_backtest(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        let action: crate::contracts::PortfolioAction = parse_arguments(arguments)?;
+        let action: crate::contracts::PortfolioAction =
+            parse_arguments("portfolio_backtest", arguments)?;
         match action {
             crate::contracts::PortfolioAction::Create { request } => {
-                if self.exposure.public_no_auth() {
-                    return tool_error(&LabError::Conflict(
-                        "portfolio backtest submission is disabled when public_no_auth is enabled; authenticated local or bearer access required".into(),
-                    ));
-                }
                 let submission = JobSubmission {
                     request_id: request.request_id.clone(),
                     payload: JobPayload::PortfolioBacktest { request },
@@ -287,22 +323,39 @@ impl LabMcpService {
             crate::contracts::PortfolioAction::Facts {
                 run_id,
                 kind,
+                cursor,
                 offset,
                 limit,
-            } => result_or_error(
-                self.database
-                    .call("portfolio_facts", move |store| {
-                        store.portfolio_facts(&run_id, kind, offset, limit)
-                    })
-                    .await,
-            ),
-            crate::contracts::PortfolioAction::List { offset, limit } => result_or_error(
-                self.database
-                    .call("portfolio_list", move |store| {
-                        store.list_portfolio_runs(offset, limit)
-                    })
-                    .await,
-            ),
+            } => {
+                validate_portfolio_page_limit(limit).map_err(|error| invalid_params(&error))?;
+                let offset = page_cursor(cursor, offset, "offset")
+                    .map_err(|error| invalid_params(&error))?
+                    .unwrap_or(0);
+                result_or_error(
+                    self.database
+                        .call("portfolio_facts", move |store| {
+                            store.portfolio_facts(&run_id, kind, offset, limit)
+                        })
+                        .await,
+                )
+            }
+            crate::contracts::PortfolioAction::List {
+                cursor,
+                offset,
+                limit,
+            } => {
+                validate_portfolio_page_limit(limit).map_err(|error| invalid_params(&error))?;
+                let offset = page_cursor(cursor, offset, "offset")
+                    .map_err(|error| invalid_params(&error))?
+                    .unwrap_or(0);
+                result_or_error(
+                    self.database
+                        .call("portfolio_list", move |store| {
+                            store.list_portfolio_runs(offset, limit)
+                        })
+                        .await,
+                )
+            }
         }
     }
 
@@ -321,17 +374,7 @@ impl LabMcpService {
         &self,
         arguments: JsonObject,
     ) -> Result<CallToolResult, McpError> {
-        let write: PolicyWrite = parse_arguments(arguments)?;
-        if self.exposure.public_no_auth()
-            && !matches!(
-                &write,
-                PolicyWrite::Preflight { .. } | PolicyWrite::CompilePreview { .. }
-            )
-        {
-            return tool_error(&LabError::Conflict(
-                "policy mutation is disabled when public_no_auth is enabled; authenticated local or bearer access required".into(),
-            ));
-        }
+        let write: PolicyWrite = parse_arguments("policy_write", arguments)?;
         match &write {
             PolicyWrite::Create { definition, .. } | PolicyWrite::Revise { definition, .. } => {
                 definition
@@ -408,30 +451,35 @@ impl LabMcpService {
         )
     )]
     async fn policy_query(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        let query: PolicyQuery = parse_arguments(arguments)?;
+        let query: PolicyQuery = parse_arguments("policy_query", arguments)?;
         validate_policy_query(&query).map_err(|error| invalid_params(&error))?;
         let result = self
             .database
             .call("mcp_policy_query", move |store| match query {
                 PolicyQuery::List {
+                    cursor,
                     after_policy_id,
                     limit,
-                } => serde_json::to_value(store.list_policies(after_policy_id.as_ref(), limit)?)
-                    .map_err(Into::into),
+                } => {
+                    let cursor = page_cursor(cursor, after_policy_id, "after_policy_id")?;
+                    serde_json::to_value(store.list_policies(cursor.as_ref(), limit)?)
+                        .map_err(Into::into)
+                }
                 PolicyQuery::Get { reference } => store
                     .load_policy_revision(&reference)?
                     .ok_or_else(|| LabError::InvalidConfig("unknown policy revision".into()))
                     .and_then(|revision| serde_json::to_value(revision).map_err(Into::into)),
                 PolicyQuery::History {
                     policy_id,
+                    cursor,
                     before_revision_number,
                     limit,
-                } => serde_json::to_value(store.policy_history(
-                    &policy_id,
-                    before_revision_number,
-                    limit,
-                )?)
-                .map_err(Into::into),
+                } => {
+                    let cursor =
+                        page_cursor(cursor, before_revision_number, "before_revision_number")?;
+                    serde_json::to_value(store.policy_history(&policy_id, cursor, limit)?)
+                        .map_err(Into::into)
+                }
                 PolicyQuery::Runs {
                     reference,
                     cursor,
@@ -455,7 +503,7 @@ impl LabMcpService {
         )
     )]
     async fn history_query(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        let query: HistoryQuery = parse_arguments(arguments)?;
+        let query: HistoryQuery = parse_arguments("history_query", arguments)?;
         validate_history_query(&query).map_err(|error| invalid_params(&error))?;
         let result = self
             .database
@@ -485,12 +533,7 @@ impl LabMcpService {
         )
     )]
     async fn plan_backtest(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        let request: PlanRequest = parse_arguments(arguments)?;
-        if self.exposure.public_no_auth() {
-            return tool_error(&LabError::Conflict(
-                "backtest planning is disabled when public_no_auth is enabled; authenticated local or bearer access required".into(),
-            ));
-        }
+        let request: PlanRequest = parse_arguments("plan_backtest", arguments)?;
         request
             .spec
             .validate()
@@ -519,7 +562,8 @@ impl LabMcpService {
         )
     )]
     async fn preflight_backtest(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        let spec: crate::contracts::ExperimentSpec = parse_arguments(arguments)?;
+        let spec: crate::contracts::ExperimentSpec =
+            parse_arguments("preflight_backtest", arguments)?;
         result_or_error(backcraft_research::planning::preflight_experiment_spec(
             &spec,
         ))
@@ -537,12 +581,7 @@ impl LabMcpService {
         )
     )]
     async fn run_backtests(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        let request: RunRequest = parse_arguments(arguments)?;
-        if self.exposure.public_no_auth() {
-            return tool_error(&LabError::Conflict(
-                "backtest job submission is disabled when public_no_auth is enabled; authenticated local or bearer access required".into(),
-            ));
-        }
+        let request: RunRequest = parse_arguments("run_backtests", arguments)?;
         let submission = JobSubmission {
             request_id: request.request_id.clone(),
             payload: JobPayload::Backtest { request },
@@ -552,7 +591,7 @@ impl LabMcpService {
 
     #[tool(
         description = "Get, request cancellation of, or retry one durable job by opaque ID",
-        input_schema = rmcp::handler::server::common::schema_for_type::<JobControlParams>(),
+        input_schema = tagged_schema::<JobControl>(),
         annotations(
             title = "Job Control",
             read_only_hint = false,
@@ -562,28 +601,7 @@ impl LabMcpService {
         )
     )]
     async fn job_control(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        let params: JobControlParams = parse_arguments(arguments)?;
-        if self.exposure.public_no_auth()
-            && matches!(
-                params.action,
-                JobControlAction::Cancel | JobControlAction::Retry
-            )
-        {
-            return tool_error(&LabError::Conflict(
-                "job mutations are disabled when public_no_auth is enabled; authenticated local or bearer access required".into(),
-            ));
-        }
-        let control = match params.action {
-            JobControlAction::Get => JobControl::Get {
-                job_id: params.job_id,
-            },
-            JobControlAction::Cancel => JobControl::Cancel {
-                job_id: params.job_id,
-            },
-            JobControlAction::Retry => JobControl::Retry {
-                job_id: params.job_id,
-            },
-        };
+        let control: JobControl = parse_arguments("job_control", arguments)?;
         public_job_result(self.jobs.control(control).await, &self.database).await
     }
 
@@ -593,19 +611,8 @@ impl LabMcpService {
         annotations(title = "Research Suite", read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = false)
     )]
     async fn research_suite(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        let action: crate::contracts::ResearchSuiteAction = parse_arguments(arguments)?;
-        if self.exposure.public_no_auth()
-            && matches!(
-                &action,
-                crate::contracts::ResearchSuiteAction::Create { .. }
-                    | crate::contracts::ResearchSuiteAction::Pause { .. }
-                    | crate::contracts::ResearchSuiteAction::Resume { .. }
-            )
-        {
-            return tool_error(&LabError::Conflict(
-                "research suite mutations are disabled when public_no_auth is enabled; authenticated local or bearer access required".into(),
-            ));
-        }
+        let action: crate::contracts::ResearchSuiteAction =
+            parse_arguments("research_suite", arguments)?;
         match &action {
             crate::contracts::ResearchSuiteAction::Create { request } => {
                 backcraft_research::research::expand_geometry(request)
@@ -627,19 +634,8 @@ impl LabMcpService {
         annotations(title = "Collection Schedule", read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = true)
     )]
     async fn collection_schedule(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        let action: crate::contracts::CollectionScheduleAction = parse_arguments(arguments)?;
-        if self.exposure.public_no_auth()
-            && matches!(
-                &action,
-                crate::contracts::CollectionScheduleAction::Create { .. }
-                    | crate::contracts::CollectionScheduleAction::Pause { .. }
-                    | crate::contracts::CollectionScheduleAction::Resume { .. }
-            )
-        {
-            return tool_error(&LabError::Conflict(
-                "schedule mutations are disabled when public_no_auth is enabled; authenticated local or bearer access required".into(),
-            ));
-        }
+        let action: crate::contracts::CollectionScheduleAction =
+            parse_arguments("collection_schedule", arguments)?;
         match &action {
             crate::contracts::CollectionScheduleAction::Create { request } => {
                 request.validate().map_err(|e| invalid_params(&e))?;
@@ -653,14 +649,21 @@ impl LabMcpService {
     }
 }
 
-fn validate_page_limit(limit: u32) -> Result<(), LabError> {
-    if limit == 0 || limit > MAX_DATASET_PAGE_RECORDS {
-        Err(LabError::InvalidConfig(format!(
-            "dataset limit must be in 1..={MAX_DATASET_PAGE_RECORDS}"
+/// Portfolio fact and run pages share the projection page cap.
+pub(super) fn validate_portfolio_page_limit(limit: u32) -> Result<(), LabError> {
+    crate::contracts::validate_page_limit(limit, crate::contracts::MAX_PORTFOLIO_PROJECTION_PAGE)
+}
+
+fn required_dataset_id(id: Option<DatasetId>, action: &str) -> Result<DatasetId, McpError> {
+    id.ok_or_else(|| {
+        invalid_params(&LabError::InvalidConfig(format!(
+            "dataset {action} requires dataset_id"
         )))
-    } else {
-        Ok(())
-    }
+    })
+}
+
+fn validate_page_limit(limit: u32) -> Result<(), LabError> {
+    crate::contracts::validate_page_limit(limit, MAX_DATASET_PAGE_RECORDS)
 }
 
 fn validate_policy_query(query: &PolicyQuery) -> Result<(), LabError> {
@@ -710,9 +713,69 @@ fn dataset_page(
         })?,
         truncated_reason: next_offset
             .is_some()
-            .then(|| "page limit reached; continue with next_offset".into()),
-        observations,
+            .then(|| "page limit reached; continue with next_cursor".into()),
+        items: observations,
+        next_cursor: next_offset,
         next_offset,
+    })
+}
+
+/// Group issues by (UTC date of start, market, kind, severity), ascending, and page the groups.
+fn quality_summary_page(
+    manifest: &DatasetManifest,
+    offset: u64,
+    limit: u32,
+) -> Result<DatasetQueryResult, LabError> {
+    let overflow =
+        || LabError::ResourceLimit("quality summary count exceeds platform capacity".into());
+    let mut groups: std::collections::BTreeMap<_, QualitySummaryRow> =
+        std::collections::BTreeMap::new();
+    for issue in &manifest.quality_issues {
+        let date = issue.start.0.date_naive().to_string();
+        let key = (
+            date.clone(),
+            issue.market.clone(),
+            issue.kind,
+            issue.severity,
+        );
+        let row = groups.entry(key).or_insert_with(|| QualitySummaryRow {
+            date,
+            market: issue.market.clone(),
+            kind: issue.kind,
+            severity: issue.severity,
+            issue_count: 0,
+            affected_count: 0,
+            first_start: issue.start,
+            last_end: issue.end,
+        });
+        row.issue_count += 1;
+        row.affected_count = row
+            .affected_count
+            .checked_add(issue.count)
+            .ok_or_else(overflow)?;
+        row.first_start = row.first_start.min(issue.start);
+        row.last_end = row.last_end.max(issue.end);
+    }
+    let total = groups.len();
+    let start = usize::try_from(offset).map_or(total, |offset| offset.min(total));
+    let rows: Vec<_> = groups
+        .into_values()
+        .skip(start)
+        .take(usize::try_from(limit).map_err(|_| overflow())?)
+        .collect();
+    let end = start + rows.len();
+    Ok(DatasetQueryResult::QualitySummary {
+        dataset_id: manifest.id.clone(),
+        returned_count: u64::try_from(rows.len()).map_err(|_| overflow())?,
+        total_count: u64::try_from(total).map_err(|_| overflow())?,
+        total_quality_issues: u64::try_from(manifest.quality_issues.len())
+            .map_err(|_| overflow())?,
+        next_cursor: if end < total {
+            Some(u64::try_from(end).map_err(|_| overflow())?)
+        } else {
+            None
+        },
+        rows,
     })
 }
 
@@ -750,9 +813,224 @@ fn dataset_summary(manifest: DatasetManifest) -> Result<DatasetSummary, LabError
         reuse: manifest.reuse,
         quality_issues: quality_issues
             .iter()
-            .map(backcraft_engine::quality::classify_issue)
-            .collect::<Result<_, _>>()?,
+            .map(|issue| {
+                let mut view = backcraft_engine::quality::classify_issue(issue)?;
+                view.issue.raw_object_ids.truncate(MAX_ISSUE_RAW_OBJECT_IDS);
+                Ok(QualityIssueSummary {
+                    view,
+                    raw_object_id_count: u64::try_from(issue.raw_object_ids.len()).map_err(
+                        |_| {
+                            LabError::ResourceLimit(
+                                "raw object id count exceeds platform capacity".into(),
+                            )
+                        },
+                    )?,
+                })
+            })
+            .collect::<Result<_, LabError>>()?,
         total_quality_issues,
         quality_truncated_reason,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contracts::{
+        CandleInterval, QualityIssue, QualityKind, QualitySeverity, RawObjectId, RequestId,
+        UtcTimestamp,
+    };
+
+    /// The tool parses `JobControl` directly; the former `{action, job_id}` params
+    /// shapes keep their meaning, and the shapes they refused stay refused.
+    #[test]
+    fn job_control_accepts_exactly_the_former_params_shapes() {
+        for (shape, accepted) in [
+            (
+                serde_json::json!({"action": "get", "job_id": "job-1"}),
+                true,
+            ),
+            (
+                serde_json::json!({"job_id": "job-1", "action": "cancel"}),
+                true,
+            ),
+            (
+                serde_json::json!({"action": "retry", "job_id": "job-1"}),
+                true,
+            ),
+            (
+                serde_json::json!({"action": "status", "job_id": "job-1"}),
+                false,
+            ),
+            (
+                serde_json::json!({"action": "Get", "job_id": "job-1"}),
+                false,
+            ),
+            (serde_json::json!({"action": "get"}), false),
+            (serde_json::json!({"job_id": "job-1"}), false),
+            (
+                serde_json::json!({"action": "get", "job_id": "job-1", "extra": 1}),
+                false,
+            ),
+            (serde_json::json!({"action": "get", "job_id": null}), false),
+            (serde_json::json!({"action": "get", "job_id": 7}), false),
+        ] {
+            let arguments = shape.as_object().cloned().expect("object shape");
+            let parsed = parse_arguments::<JobControl>("job_control", arguments);
+            assert_eq!(parsed.is_ok(), accepted, "{shape}");
+            if let Ok(control) = parsed {
+                assert_eq!(serde_json::to_value(control).expect("serialize"), shape);
+            }
+        }
+    }
+
+    fn time(text: &str) -> UtcTimestamp {
+        UtcTimestamp::parse_rfc3339(text).expect("fixture time")
+    }
+
+    fn issue(
+        kind: QualityKind,
+        start: &str,
+        end: &str,
+        count: u64,
+        raw_ids: usize,
+    ) -> QualityIssue {
+        QualityIssue {
+            kind,
+            severity: QualitySeverity::Warning,
+            market: MarketId::parse_upbit("KRW-BTC").expect("fixture market"),
+            start: time(start),
+            end: time(end),
+            count,
+            // Same shape the collector writes: every raw object of the market per issue.
+            raw_object_ids: (0..raw_ids)
+                .map(|index| {
+                    RawObjectId::from_seed(&format!("raw-{index}")) // "raw-" + 64 hex
+                })
+                .collect(),
+            detail: "fixture".into(),
+        }
+    }
+
+    fn manifest(quality_issues: Vec<QualityIssue>) -> DatasetManifest {
+        let digest = ContentHash::of_bytes(b"fixture");
+        DatasetManifest {
+            schema_version: "1".into(),
+            id: DatasetId::new("dataset-fixture").expect("fixture id"),
+            request: CollectRequest {
+                request_id: RequestId::new("request-fixture").expect("fixture id"),
+                markets: vec![MarketId::parse_upbit("KRW-BTC").expect("fixture market")],
+                range: UtcRange::new(time("2026-01-01T00:00:00Z"), time("2026-01-28T00:00:00Z"))
+                    .expect("fixture range"),
+                data_resolution: CandleInterval::M1,
+                warmup_bars: 0,
+                completed_only: true,
+            },
+            coverage: UtcRange::new(time("2026-01-01T00:00:00Z"), time("2026-01-28T00:00:00Z"))
+                .expect("fixture range"),
+            status: DatasetStatus::BlockedData,
+            row_count: 0,
+            normalizer_version: "fixture".into(),
+            gap_policy: "REJECT".into(),
+            semantic_digest: digest.clone(),
+            provenance_digest: digest,
+            origin: MarketDataOrigin::SyntheticTestOnly,
+            raw_objects: Vec::new(),
+            quality_issues,
+            reuse: None,
+        }
+    }
+
+    /// Live failure: 1,206 issues each carrying every raw id of the market overflowed the
+    /// 524,288-byte transport cap even at `limit=1`.
+    #[test]
+    fn get_summary_with_many_issues_and_raw_ids_stays_under_the_response_cap()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let issues = (0..1_206)
+            .map(|_| {
+                issue(
+                    QualityKind::UnknownSourceGap,
+                    "2026-01-02T00:00:00Z",
+                    "2026-01-02T00:05:00Z",
+                    5,
+                    200,
+                )
+            })
+            .collect();
+        let summary = serde_json::to_value(dataset_summary(manifest(issues))?)?;
+        let bytes = serde_json::to_vec(&summary)?.len();
+        assert!(
+            bytes < crate::transport::MAX_RESPONSE_BYTES / 2,
+            "summary is {bytes} bytes"
+        );
+        assert_eq!(summary["total_quality_issues"], 1_206);
+        assert_eq!(
+            summary["quality_issues"].as_array().map(Vec::len),
+            Some(100)
+        );
+        assert_eq!(summary["quality_issues"][0]["raw_object_id_count"], 200);
+        Ok(())
+    }
+
+    #[test]
+    fn quality_summary_groups_by_utc_date_market_kind_and_severity_and_pages()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let manifest = manifest(vec![
+            issue(
+                QualityKind::ZeroVolume,
+                "2026-01-02T23:58:00Z",
+                "2026-01-03T00:02:00Z",
+                4,
+                3,
+            ),
+            issue(
+                QualityKind::ZeroVolume,
+                "2026-01-02T01:00:00Z",
+                "2026-01-02T01:03:00Z",
+                3,
+                3,
+            ),
+            issue(
+                QualityKind::ZeroVolume,
+                "2026-01-02T05:00:00Z",
+                "2026-01-02T05:01:00Z",
+                1,
+                3,
+            ),
+            issue(
+                QualityKind::UnknownSourceGap,
+                "2026-01-02T07:00:00Z",
+                "2026-01-02T07:10:00Z",
+                10,
+                3,
+            ),
+            issue(
+                QualityKind::ZeroVolume,
+                "2026-01-03T09:00:00Z",
+                "2026-01-03T09:02:00Z",
+                2,
+                3,
+            ),
+        ]);
+        let first = serde_json::to_value(quality_summary_page(&manifest, 0, 2)?)?;
+        assert_eq!(first["total_quality_issues"], 5);
+        assert_eq!(first["total_count"], 3);
+        assert_eq!(first["returned_count"], 2);
+        assert_eq!(first["next_cursor"], 2);
+        let rows = first["rows"].as_array().expect("rows");
+        // Date ascending, then kind order; an issue is attributed to the UTC date of its start.
+        assert_eq!(rows[0]["date"], "2026-01-02");
+        assert_eq!(rows[0]["kind"], "UNKNOWN_SOURCE_GAP");
+        assert_eq!(rows[1]["date"], "2026-01-02");
+        assert_eq!(rows[1]["kind"], "ZERO_VOLUME");
+        assert_eq!(rows[1]["issue_count"], 3);
+        assert_eq!(rows[1]["affected_count"], 8);
+        assert_eq!(rows[1]["first_start"], "2026-01-02T01:00:00Z");
+        assert_eq!(rows[1]["last_end"], "2026-01-03T00:02:00Z");
+        let last = serde_json::to_value(quality_summary_page(&manifest, 2, 2)?)?;
+        assert_eq!(last["returned_count"], 1);
+        assert_eq!(last["rows"][0]["date"], "2026-01-03");
+        assert!(last["next_cursor"].is_null());
+        Ok(())
+    }
 }

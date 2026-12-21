@@ -1,0 +1,143 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "KstDailyDebriefRequest",
+  "description": "Exact offline inputs for one account's KST daily debrief.",
+  "type": "object",
+  "properties": {
+    "account_id": {
+      "type": "string"
+    },
+    "alexandria_storage_stage": {
+      "description": "A supplied status observation; building the request never writes to Alexandria.",
+      "$ref": "#/$defs/AlexandriaStorageStage"
+    },
+    "fills": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/DebriefFillTimestamp"
+      }
+    },
+    "intraday_fees_krw": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "intraday_gross_pnl_krw": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "kst_date": {
+      "type": "string"
+    },
+    "observed_closing_equity_krw": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "observed_cutoff_utc": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "opening_equity_krw": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "prior_cumulative_pnl_krw": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "query_error": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "schema_version": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "account_id",
+    "kst_date",
+    "fills",
+    "alexandria_storage_stage"
+  ],
+  "$defs": {
+    "AlexandriaStorageStage": {
+      "description": "Read-only Alexandria status vocabulary. Report construction performs no external writes.",
+      "type": "string",
+      "enum": [
+        "NOT_STORED",
+        "STORED",
+        "INDEXED",
+        "VERIFIED"
+      ]
+    },
+    "DebriefFillTimestamp": {
+      "description": "Economic trade time and later receipt time for a saved fill.",
+      "type": "object",
+      "properties": {
+        "received_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "trade_time_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "trade_time_utc",
+        "received_at_utc"
+      ]
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "SignedAmount": {
+      "description": "Signed exact decimal amount used for profit/loss and residuals.",
+      "type": "string"
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

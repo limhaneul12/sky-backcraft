@@ -1,0 +1,241 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PortfolioProjection",
+  "description": "Availability is explicit so old rows never acquire invented projections.",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/PortfolioContributions"
+        },
+        "status": {
+          "type": "string",
+          "const": "AVAILABLE"
+        }
+      },
+      "required": [
+        "status",
+        "data"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/PortfolioProjectionUnavailableReason"
+        },
+        "status": {
+          "type": "string",
+          "const": "UNAVAILABLE"
+        }
+      },
+      "required": [
+        "status",
+        "reason"
+      ]
+    }
+  ],
+  "$defs": {
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "PolicyRevisionRef": {
+      "type": "object",
+      "properties": {
+        "definition_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "policy_id": {
+          "type": "string"
+        },
+        "revision_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policy_id",
+        "revision_id",
+        "definition_digest"
+      ]
+    },
+    "PortfolioContributions": {
+      "description": "Reconciled attribution. Market and policy vectors are alternate views;\nonly market net `PnL` plus residual forms the additive reconciliation.",
+      "type": "object",
+      "properties": {
+        "cash_drag": {
+          "description": "Nominal no-yield cash has exactly zero `PnL`. No opportunity-cost\nbenchmark is fabricated.",
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "embedded_cost": {
+          "description": "Embedded execution-price cost; diagnostic only, never subtracted twice.",
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "fees": {
+          "description": "Negative fee contribution, exposed separately for review.",
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "market": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PortfolioMarketContribution"
+          }
+        },
+        "policy": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PortfolioPolicyContribution"
+          }
+        },
+        "portfolio_pnl": {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "residual": {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "tolerance": {
+          "description": "Absolute Decimal tolerance used by publication reconciliation.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "market",
+        "policy",
+        "fees",
+        "embedded_cost",
+        "cash_drag",
+        "portfolio_pnl",
+        "residual",
+        "tolerance"
+      ]
+    },
+    "PortfolioMarketContribution": {
+      "description": "Exact whole-run contribution for one market.",
+      "type": "object",
+      "properties": {
+        "fees": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "gross_pnl": {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "market": {
+          "type": "string"
+        },
+        "net_pnl": {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "strategy": {
+          "$ref": "#/$defs/StrategyKind"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "market",
+        "strategy",
+        "gross_pnl",
+        "fees",
+        "net_pnl"
+      ]
+    },
+    "PortfolioPolicyContribution": {
+      "description": "The same economic contribution projected through the frozen policy axis.",
+      "type": "object",
+      "properties": {
+        "fees": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "gross_pnl": {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "net_pnl": {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "source": {
+          "$ref": "#/$defs/PortfolioPolicySource"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "gross_pnl",
+        "fees",
+        "net_pnl"
+      ]
+    },
+    "PortfolioPolicySource": {
+      "description": "Frozen strategy source used by one portfolio asset.",
+      "type": "object",
+      "properties": {
+        "market": {
+          "type": "string"
+        },
+        "model_id": {
+          "type": "string"
+        },
+        "policy_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PolicyRevisionRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "strategy": {
+          "$ref": "#/$defs/StrategyKind"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "market",
+        "model_id",
+        "strategy"
+      ]
+    },
+    "PortfolioProjectionUnavailableReason": {
+      "description": "Why a durable projection cannot be returned for a known run.",
+      "oneOf": [
+        {
+          "description": "The run predates the projection migration. Its legacy facts remain\nqueryable, but missing research facts are never reconstructed.",
+          "type": "string",
+          "const": "LEGACY_PROJECTION_MISSING"
+        },
+        {
+          "description": "This run did not freeze a regime classifier/gate.",
+          "type": "string",
+          "const": "REGIME_NOT_CONFIGURED"
+        }
+      ]
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "SignedAmount": {
+      "description": "Signed exact decimal amount used for profit/loss and residuals.",
+      "type": "string"
+    },
+    "StrategyKind": {
+      "type": "string",
+      "enum": [
+        "S1",
+        "S2",
+        "S3",
+        "S4",
+        "S5",
+        "BUY_AND_HOLD",
+        "S1_COVERAGE_CONTROL",
+        "OTHER"
+      ]
+    }
+  }
+}

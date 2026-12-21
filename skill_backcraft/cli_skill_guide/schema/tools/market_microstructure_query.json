@@ -1,0 +1,93 @@
+{
+  "$defs": {
+    "AssetQuantity": {
+      "description": "Base asset quantity. Non-negative.",
+      "type": "string"
+    },
+    "MicrostructureSourcePreference": {
+      "description": "Caller source preference for querying market microstructure snapshots.",
+      "enum": [
+        "realtime_or_rest",
+        "realtime_only",
+        "rest_only"
+      ],
+      "type": "string"
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "TradeSide": {
+      "description": "Aggressor / book side using Upbit's wire convention (`ASK` = sell, `BID` = buy).",
+      "enum": [
+        "ASK",
+        "BID"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Request DTO for querying live or REST-fallback market microstructure data.",
+  "examples": [
+    {
+      "market": "KRW-BTC",
+      "orderbook_levels": 15,
+      "trade_limit": 20
+    }
+  ],
+  "properties": {
+    "estimate_notional_krw": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "estimate_side": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TradeSide"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "estimate_volume": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AssetQuantity"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "market": {
+      "default": "KRW-BTC",
+      "type": "string"
+    },
+    "orderbook_levels": {
+      "default": 15,
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "source": {
+      "$ref": "#/$defs/MicrostructureSourcePreference",
+      "default": "realtime_or_rest"
+    },
+    "trade_limit": {
+      "default": 50,
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "title": "MarketMicrostructureQuery",
+  "type": "object"
+}

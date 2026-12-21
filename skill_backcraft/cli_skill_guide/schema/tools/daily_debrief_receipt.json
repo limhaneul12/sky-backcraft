@@ -1,0 +1,194 @@
+{
+  "$defs": {
+    "AlexandriaSessionDigest": {
+      "additionalProperties": false,
+      "description": "Per-session source digest entry bound inside a composite Alexandria receipt.",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "source_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "source_digest_version": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DebriefSourceDigestVersion"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "session_id",
+        "source_digest"
+      ],
+      "type": "object"
+    },
+    "AutomationSessionMode": {
+      "enum": [
+        "MOCK",
+        "LIVE"
+      ],
+      "type": "string"
+    },
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "DebriefSourceDigestVersion": {
+      "description": "Version boundary for daily debrief and settlement `source_digest` calculations.\n\nMigration `0031` persisted `receipt_sequence` and `receipt_order_inferred` on fills,\nchanging the canonical fill projection for dates that contain fills. This version\nboundary lets readers distinguish pre-0031 historical receipts without rewriting them.",
+      "oneOf": [
+        {
+          "const": "PRE_V31_FILL_ORDER",
+          "description": "Legacy pre-migration-0031 fill projection (no `receipt_sequence` / `receipt_order_inferred`,\nsorted by `(stored_trade_time_utc, trade_uuid)`).",
+          "type": "string"
+        },
+        {
+          "const": "V31_RECEIPT_SEQUENCE",
+          "description": "Post-migration-0031 per-session fill projection ordered by `execution_order()`.",
+          "type": "string"
+        },
+        {
+          "const": "BOUNDED_V1",
+          "description": "Bounded streaming per-session KST-day projection for sessions exceeding snapshot caps.",
+          "type": "string"
+        },
+        {
+          "const": "ACCOUNT_COMPOSITE_V1",
+          "description": "Account-level composite settlement binding all sessions, equity observations, and external flows.",
+          "type": "string"
+        }
+      ]
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Operator-imported Alexandria receipt bound to one exact daily debrief or composite settlement.\n\nProvider flags are independent observations. `None` means the provider did not\nsupply that evidence; it must not be interpreted as `false` or inferred from\nanother flag. `source_digest` identifies the local debrief or composite settlement\nfacts, while `note_content_hash` identifies the bytes stored by Alexandria.",
+  "properties": {
+    "account_identity": {
+      "type": "string"
+    },
+    "canonical_identity_resolved": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "duplicate_safe": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "graph_linked": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "indexed": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "kst_date": {
+      "type": "string"
+    },
+    "logical_key": {
+      "type": "string"
+    },
+    "mode": {
+      "$ref": "#/$defs/AutomationSessionMode"
+    },
+    "note_content_hash": {
+      "$ref": "#/$defs/ContentHash"
+    },
+    "note_id": {
+      "type": "string"
+    },
+    "observed_at_utc": {
+      "$ref": "#/$defs/UtcTimestamp",
+      "description": "Time at which this receipt was read/imported into the local projection."
+    },
+    "provider_verified_at_utc": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "session_digests": {
+      "description": "Canonical ascending `(session_id, source_digest)` bindings covering every session\nof `(mode, account_identity, kst_date)` for composite settlement receipts.",
+      "items": {
+        "$ref": "#/$defs/AlexandriaSessionDigest"
+      },
+      "type": "array"
+    },
+    "source_digest": {
+      "$ref": "#/$defs/ContentHash"
+    },
+    "source_digest_version": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DebriefSourceDigestVersion"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "source_readable": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "supersedes_source_digest": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ContentHash"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Optional prior `source_digest` superseded when a late fill produces an amended revision."
+    },
+    "temporal_linked": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "vector_indexed": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "mode",
+    "account_identity",
+    "kst_date",
+    "logical_key",
+    "source_digest",
+    "note_id",
+    "note_content_hash",
+    "observed_at_utc"
+  ],
+  "title": "AlexandriaDebriefReceipt",
+  "type": "object"
+}

@@ -1,4 +1,4 @@
 interface:
   display_name: "Backcraft results analysis and receipt"
-  short_description: "Independent, shared-portfolio and regime results; PnL attribution checks; file receipt"
+  short_description: "Backtest, portfolio, regime, paper and LIVE results; recorded decisions; file receipt"
   default_prompt: "Use $backcraft-results to summarize a comparison of the specified runs and receive and verify the full export files."

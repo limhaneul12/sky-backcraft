@@ -23,11 +23,8 @@ mod tool_result;
 
 pub use access::McpExposure;
 pub use operator_approval::DesktopGateAttestation;
-pub use research_tools::{
-    DatasetQueryAction, DatasetQueryParams, JobControlAction, JobControlParams, ProbeParams,
-};
+pub use research_tools::{DatasetQueryAction, DatasetQueryParams, ProbeParams};
 pub use result_tools::{ExportReportParams, ResultQueryParams, VerifyRunParams};
-pub use schema::{decision_analysis_tool_input_schema, paper_review_tool_input_schema};
 pub use tool_profile::{
     McpToolSideEffectProfile, tool_minimal_invocation_example, tool_side_effect_profile,
 };
@@ -48,6 +45,7 @@ use rmcp::{
     tool_handler,
 };
 
+/// Tools whose every call checks the verified `trading:read` grant.
 const TRADING_READ_TOOL_NAMES: &[&str] = &[
     "upbit_account_balances",
     "upbit_order_chance",
@@ -55,10 +53,9 @@ const TRADING_READ_TOOL_NAMES: &[&str] = &[
     "upbit_orders_open",
     "upbit_orders_closed",
     "automation_session_query",
+    "live_status",
+    "portfolio_overview",
 ];
-/// Trading-read projections that the CLI lane lists for discovery; each call still
-/// checks the trading-read grant, so the CLI exposure is refused like any public one.
-const CLI_LISTED_TRADING_READ_TOOL_NAMES: &[&str] = &["live_status", "portfolio_overview"];
 const TRADING_CONTROL_TOOL_NAMES: &[&str] = &[
     "automation_adoption_write",
     "automation_capital_write",
@@ -66,47 +63,15 @@ const TRADING_CONTROL_TOOL_NAMES: &[&str] = &[
     "live_order_control",
     "trading_control",
 ];
-/// Explicit allow-list for the loopback CLI endpoint. It never names a private
-/// Upbit account, order or control tool; adding a tool here is a deliberate edit.
-/// The trading-read projections it lists refuse the CLI exposure at call time.
-const CLI_TOOL_NAMES: &[&str] = &[
-    "artifact_query",
-    "collect_data",
-    "collection_schedule",
-    "daily_debrief_receipt",
-    "dataset_query",
-    "decision_analysis_query",
-    "export_report",
-    "history_query",
-    "job_control",
-    "lab_status",
-    "live_status",
-    "market_catalog_query",
-    "market_microstructure_query",
-    "paper_review_query",
-    "paper_session_query",
-    "paper_session_write",
-    "plan_backtest",
-    "policy_delete_query",
-    "policy_delete_write",
-    "policy_query",
-    "policy_write",
-    "portfolio_backtest",
-    "portfolio_overview",
-    "preflight_backtest",
-    "probe_upbit",
-    "realtime_status",
-    "research_suite",
-    "resource_delete_preview",
-    "resource_hard_delete",
-    "result_query",
-    "run_backtests",
-    "storage_maintenance",
-    "verify_run",
-];
-/// Authoring and maintenance tools served only to the native desktop and the
-/// loopback CLI endpoint (`backcraft call`); every other exposure removes them
-/// from the router, so they are neither listed nor callable there.
+/// Shows the private feed only to a caller that holds `trading:read`.
+const PRIVATE_FEED_TOOL_NAME: &str = "realtime_status";
+/// Every exposure but the native desktop always refuses these, so no other lane
+/// lists them.
+const DESKTOP_ONLY_TOOL_NAMES: &[&str] = &["realtime_private_restart", "upbit_order_reconcile"];
+/// Authoring and maintenance tools the Local and OAuth lanes do not serve; the
+/// desktop and the CLI endpoint (`backcraft call`) do. The lanes derive from
+/// `access::serves`; tests pin this list against them.
+#[cfg(test)]
 const CLI_ONLY_TOOL_NAMES: &[&str] = &[
     "collection_schedule",
     "daily_debrief_receipt",
@@ -121,7 +86,7 @@ const CLI_ONLY_TOOL_NAMES: &[&str] = &[
     "resource_hard_delete",
     "storage_maintenance",
 ];
-const TRADING_ACCESS_DENIED_MESSAGE: &str = "private Upbit account, order and control tools require the native desktop capability or an explicitly scoped OAuth trading grant";
+use crate::contracts::TRADING_ACCESS_DENIED_MESSAGE;
 const DESKTOP_TOOL_NAMES: &[&str] = &[
     "artifact_query",
     "automation_adoption_write",
@@ -241,14 +206,7 @@ impl LabMcpService {
         controls: ExchangeControlServices,
     ) -> Self {
         let managed_send_gate_bound = upbit_exchange.live_order_send_gate().is_some();
-        let mut tool_router = Self::tool_router();
-        for (name, route) in &mut tool_router.map {
-            if let Some(example) = tool_minimal_invocation_example(name.as_ref()) {
-                let schema = std::sync::Arc::make_mut(&mut route.attr.input_schema);
-                schema.insert("examples".to_owned(), serde_json::json!([example]));
-            }
-        }
-        apply_tool_exposure_policy(exposure, &mut tool_router);
+        let tool_router = Self::exposed_tool_router(exposure, false);
         let (trading_control, live_order_control) = controls.into_parts();
         Self {
             tool_router,
@@ -284,10 +242,8 @@ impl LabMcpService {
     pub fn with_remote_trading_oauth(mut self, resource_metadata_url: String) -> Self {
         self.remote_trading_enabled = true;
         self.oauth_resource_metadata_url = Some(resource_metadata_url);
-        for name in TRADING_READ_TOOL_NAMES
-            .iter()
-            .chain(CLI_LISTED_TRADING_READ_TOOL_NAMES)
-        {
+        self.tool_router = Self::exposed_tool_router(self.exposure, true);
+        for name in TRADING_READ_TOOL_NAMES {
             if let Some(route) = self.tool_router.map.get_mut(*name) {
                 declare_oauth_tool_scopes(route, &["mcp", "trading:read"]);
             }
@@ -298,6 +254,32 @@ impl LabMcpService {
             }
         }
         self
+    }
+
+    /// The tools `exposure` serves, with their invocation examples; the OAuth lane
+    /// lists the trading-grant tools only when `remote_trading` is enabled.
+    fn exposed_tool_router(exposure: McpExposure, remote_trading: bool) -> ToolRouter<Self> {
+        let mut tool_router = Self::tool_router_with_examples();
+        apply_tool_exposure_policy(exposure, remote_trading, &mut tool_router);
+        tool_router
+    }
+
+    /// Every tool in the registry exactly as `tools/list` serves it, examples
+    /// included. Each lane lists a subset of these, with the same input schemas.
+    #[must_use]
+    pub fn tool_catalog() -> Vec<rmcp::model::Tool> {
+        Self::tool_router_with_examples().list_all()
+    }
+
+    fn tool_router_with_examples() -> ToolRouter<Self> {
+        let mut tool_router = Self::tool_router();
+        for (name, route) in &mut tool_router.map {
+            if let Some(example) = tool_minimal_invocation_example(name.as_ref()) {
+                let schema = std::sync::Arc::make_mut(&mut route.attr.input_schema);
+                schema.insert("examples".to_owned(), serde_json::json!([example]));
+            }
+        }
+        tool_router
     }
 
     /// Every tool this adapter implements, before an exposure policy removes any.
@@ -322,9 +304,13 @@ impl ServerHandler for LabMcpService {
             && self.remote_trading_enabled
             && self.managed_send_gate_bound
         {
-            "Upbit research with owner-consented private account/order reads, supported strategy lifecycle, trading admission, and shared live_order_control. Managed full-trading OAuth consent turns the shared live-order send gate ON after owner-code approval and PKCE; this does not start or resume a strategy, and an already-running strategy may submit real orders. Every tool call still checks the verified grant, and risk and emergency controls remain separate. Raw live execute/test/cancel, withdrawals, arbitrary SQL, caller URLs, paths, and code execution are unavailable."
+            "Owner-consented private account/order reads, supported strategy lifecycle, trading admission, and shared live_order_control. Managed full-trading OAuth consent turns the shared live-order send gate ON after owner-code approval and PKCE; this does not start or resume a strategy, and an already-running strategy may submit real orders. Every tool call still checks the verified grant, and risk and emergency controls remain separate. Raw live execute/test/cancel, withdrawals, arbitrary SQL, caller URLs, paths, and code execution are unavailable."
         } else if matches!(self.exposure, McpExposure::OAuth) && self.remote_trading_enabled {
-            "Upbit research with owner-consented private account/order reads, supported strategy lifecycle and trading admission. The managed OAuth live-order send gate is not configured on this server, so OAuth consent does not turn it ON. Every tool call still checks the verified grant, and risk and emergency controls remain separate. Raw live execute/test/cancel, withdrawals, arbitrary SQL, caller URLs, paths, and code execution are unavailable."
+            "Owner-consented private account/order reads, supported strategy lifecycle and trading admission. The managed OAuth live-order send gate is not configured on this server, so OAuth consent does not turn it ON. Every tool call still checks the verified grant, and risk and emergency controls remain separate. Raw live execute/test/cancel, withdrawals, arbitrary SQL, caller URLs, paths, and code execution are unavailable."
+        } else if matches!(self.exposure, McpExposure::OAuth) {
+            "Private trading lane without remote trading on this server: only realtime_status is listed, and it shows the private feed UNAVAILABLE. Raw live execute/test/cancel, withdrawals, arbitrary SQL, caller URLs, paths, and code execution are unavailable."
+        } else if matches!(self.exposure, McpExposure::Local) {
+            "Local MCP lane: only realtime_status is listed, and it shows the private feed UNAVAILABLE. Research runs through the local CLI lane. Private account/order/control tools, live order execution, arbitrary SQL, caller URLs, paths, and code execution are unavailable."
         } else {
             "Upbit public-data research lab. Private account/order/control tools and live order execution are unavailable on this exposure. Quant policies use immutable revisions; durable jobs are polled by ID. Arbitrary SQL, caller URLs, paths, and code execution are disabled."
         };
@@ -339,6 +325,8 @@ impl ServerHandler for LabMcpService {
 mod cli_exposure_tests;
 #[cfg(test)]
 mod closure_tests;
+#[cfg(test)]
+mod envelope_tests;
 #[cfg(test)]
 mod tests;
 

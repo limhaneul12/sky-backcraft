@@ -65,7 +65,13 @@ pub enum PaperMarketRuleScenario {
 pub enum PaperSessionQuery {
     StartOptions,
     List {
+        /// The previous answer's `next_cursor`, unchanged; absent for the first page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<PaperSessionCursor>,
+        /// Deprecated: `cursor.session_id`; send one of them, not both.
         after_session_id: Option<super::PaperSessionId>,
+        /// Page size; 50 when omitted.
+        #[serde(default = "super::default_page_limit")]
         limit: u32,
     },
     Get {
@@ -73,14 +79,29 @@ pub enum PaperSessionQuery {
     },
     Events {
         session_id: super::PaperSessionId,
+        /// The previous answer's `next_cursor`, unchanged; absent for the first page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<PaperEventCursor>,
+        /// Deprecated: `cursor.sequence`; send one of them, not both.
         after_sequence: Option<u64>,
+        /// Page size; 50 when omitted.
+        #[serde(default = "super::default_page_limit")]
         limit: u32,
     },
     /// Saved facts only: no feed polling, reconciliation or policy evaluation.
     ReviewEvents {
         session_id: super::PaperSessionId,
+        /// The previous answer's `next_cursor`, unchanged; absent for the first page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<PaperEventCursor>,
+        /// Deprecated: `cursor.sequence`; send one of them, not both.
         after_sequence: Option<u64>,
+        /// The fixed prefix; defaults to `cursor.as_of_sequence` so `next_cursor` alone
+        /// continues the same view. Pages are cut at 128 KiB, so fewer than `limit`
+        /// items with a `next_cursor` is normal.
         as_of_sequence: Option<u64>,
+        /// Page size; 50 when omitted.
+        #[serde(default = "super::default_page_limit")]
         limit: u32,
     },
     Request {
@@ -111,6 +132,8 @@ pub enum PaperSessionMode {
     Simulated,
 }
 
+/// Feed freshness of a market. `OFFLINE` also covers a session that has not
+/// finalized its first candle yet (`last_finalized_candle_at` is empty).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum PaperFreshness {
@@ -330,7 +353,9 @@ pub struct PaperMarketSnapshot {
     pub realized_pnl: super::SignedAmount,
     pub unrealized_pnl: Option<super::SignedAmount>,
     pub total_fees: QuoteAmount,
+    /// Current drawdown from the equity peak at the latest mark, not the maximum drawdown.
     pub drawdown_amount: Option<QuoteAmount>,
+    /// Current drawdown fraction from the equity peak at the latest mark, not the maximum drawdown.
     pub drawdown_fraction: Option<Weight>,
     pub signal_count: u64,
     pub fill_count: u64,
@@ -430,6 +455,31 @@ pub struct PaperSessionEvent {
 #[serde(deny_unknown_fields)]
 pub struct PaperEventCursor {
     pub sequence: u64,
+    /// Review fence: set by `review_events` so the cursor alone continues the
+    /// same fixed prefix. Absent on a plain event list cursor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub as_of_sequence: Option<u64>,
+}
+
+impl PaperEventCursor {
+    /// The review fence a request names: the cursor's own, or the explicit
+    /// `as_of_sequence`; the two may not disagree.
+    ///
+    /// # Errors
+    /// Rejects an explicit fence that differs from the cursor's.
+    pub fn review_fence(
+        cursor: Option<&Self>,
+        explicit: Option<u64>,
+    ) -> Result<Option<u64>, super::LabError> {
+        match (cursor.and_then(|cursor| cursor.as_of_sequence), explicit) {
+            (Some(fenced), Some(explicit)) if fenced != explicit => {
+                Err(super::LabError::InvalidConfig(format!(
+                    "as_of_sequence {explicit} differs from the cursor's {fenced}; send the cursor alone"
+                )))
+            }
+            (fenced, explicit) => Ok(explicit.or(fenced)),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -453,6 +503,24 @@ pub struct PaperSessionReviewPage {
     pub as_of_sequence: u64,
     pub after_sequence: u64,
     pub page: PaperSessionEventPage,
+    /// How each closed episode on this page ended, read from its closing signal
+    /// in the database so a page cut cannot separate an exit from its rule.
+    /// Episodes whose closing signal cannot be resolved are omitted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub episode_exits: Vec<PaperEpisodeExit>,
+}
+
+/// The strategy decision that closed one episode; derived, not a hashed fact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PaperEpisodeExit {
+    pub episode_id: super::EpisodeId,
+    pub closing_signal_id: Option<super::SignalId>,
+    pub strategy_exit_reasons: Vec<super::ReasonCode>,
+    /// The policy rule that fired the closing signal; absent for built-in
+    /// strategies, protection exits, the policy fallback and forced liquidation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy_exit_rule_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -517,5 +585,44 @@ impl PaperSessionWrite {
             Self::Resume { .. } => PaperSessionCommandAction::Resume,
             Self::Stop { .. } => PaperSessionCommandAction::Stop,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PaperEventCursor;
+
+    fn cursor(as_of_sequence: Option<u64>) -> PaperEventCursor {
+        PaperEventCursor {
+            sequence: 1,
+            as_of_sequence,
+        }
+    }
+
+    #[test]
+    fn cursor_fence_defaults_and_rejects_a_disagreeing_explicit_fence() {
+        let fenced = cursor(Some(7));
+        assert_eq!(
+            PaperEventCursor::review_fence(Some(&fenced), None).unwrap(),
+            Some(7)
+        );
+        assert_eq!(
+            PaperEventCursor::review_fence(Some(&fenced), Some(7)).unwrap(),
+            Some(7)
+        );
+        assert!(PaperEventCursor::review_fence(Some(&fenced), Some(8)).is_err());
+        assert_eq!(
+            PaperEventCursor::review_fence(Some(&cursor(None)), Some(3)).unwrap(),
+            Some(3)
+        );
+        assert_eq!(PaperEventCursor::review_fence(None, None).unwrap(), None);
+    }
+
+    #[test]
+    fn cursor_without_a_fence_serializes_as_before() {
+        let json = serde_json::to_string(&cursor(None)).unwrap();
+        assert_eq!(json, r#"{"sequence":1}"#);
+        let decoded: PaperEventCursor = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.as_of_sequence, None);
     }
 }

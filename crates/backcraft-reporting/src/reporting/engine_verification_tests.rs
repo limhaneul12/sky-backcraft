@@ -819,6 +819,66 @@ fn ambiguous_sl_tp_bar_respects_intrabar_path_policy_and_passes_verify_run() {
 }
 
 #[test]
+fn one_bar_latency_fill_valued_above_its_marks_keeps_recorded_peak_and_passes_verify_run() {
+    use backcraft_contracts::ValidationStatus;
+
+    // Decision at 00:00, one-bar latency: the buy fills at bar1.open = 100 in
+    // the 01:00 step, after that step's recorded mark, and the decision is then
+    // valued at bar0.close = 120. No recorded mark carries that value, so it
+    // must not raise the peak that later recorded marks report.
+    let (mut plan, mut dataset, admission, run_id, _) = buy_and_hold_fixture();
+    plan.spec.range =
+        UtcRange::new(time("2025-01-02T00:00:00Z"), time("2025-01-02T02:00:00Z")).expect("range");
+    plan.spec.market_rules.valid_range = plan.spec.range;
+    plan.spec.latency_ms = 3_600_000;
+    dataset.observations = vec![
+        ohlc_observation("prior", "2025-01-01T23:00:00Z", "100", "100", "100", "100"),
+        ohlc_observation("bar0", "2025-01-02T00:00:00Z", "100", "120", "100", "120"),
+        ohlc_observation("bar1", "2025-01-02T01:00:00Z", "100", "100", "100", "100"),
+    ];
+    dataset.manifest.request.range = plan.spec.range;
+    dataset.manifest.request.warmup_bars = 1;
+    dataset.manifest.coverage =
+        UtcRange::new(time("2025-01-01T23:00:00Z"), time("2025-01-02T02:00:00Z"))
+            .expect("coverage");
+    finalize_canonical_dataset(&mut dataset, "one-bar-latency-peak");
+    plan.spec.dataset_ids = vec![dataset.manifest.id.clone()];
+    plan.dataset_digests = vec![(
+        dataset.manifest.id.clone(),
+        dataset.manifest.semantic_digest.clone(),
+    )];
+    refresh_plan_digests(&mut plan);
+
+    let ledger = run_model(
+        &plan,
+        std::slice::from_ref(&dataset),
+        None,
+        &run_id,
+        &admission,
+        1,
+        &|| false,
+    )
+    .expect("one-bar latency run succeeds");
+    assert!(
+        ledger
+            .fills
+            .iter()
+            .any(|fill| fill.side == Side::Buy && fill.price.get() < decimal("120")),
+        "expected the delayed buy to fill below the decision-bar close: {:?}",
+        ledger.fills
+    );
+
+    let bundle = build_verified_bundle(plan, dataset, ledger, run_id);
+    let report = crate::reporting::verify_run(&bundle);
+    assert_eq!(
+        report.status,
+        ValidationStatus::Pass,
+        "verify_run failed: {:?}",
+        report.findings
+    );
+}
+
+#[test]
 fn gap_down_open_below_stop_fills_at_cost_adjusted_open_not_trigger() {
     use backcraft_contracts::{IntrabarPathPolicy, PositionProtectionPolicy, ValidationStatus};
 

@@ -825,6 +825,7 @@ fn frozen_policy_fills_through_mock_venue_and_restart_does_not_duplicate_it()
             .call("test_read_unknown_automation_ledger", move |store| {
                 store.automation_query(
                     AutomationSessionQuery::Ledger {
+                        cursor: None,
                         session_id: ledger_session,
                         after_sequence: None,
                         limit: 20,
@@ -885,6 +886,7 @@ fn frozen_policy_fills_through_mock_venue_and_restart_does_not_duplicate_it()
             .call("test_read_durable_send_claim", move |store| {
                 store.automation_query(
                     AutomationSessionQuery::Events {
+                        cursor: None,
                         session_id: claimed_session,
                         after_sequence: None,
                         limit: 100,
@@ -908,6 +910,7 @@ fn frozen_policy_fills_through_mock_venue_and_restart_does_not_duplicate_it()
             .call("test_read_event_tail", move |store| {
                 store.automation_query(
                     AutomationSessionQuery::Events {
+                        cursor: None,
                         session_id: tail_session,
                         after_sequence: None,
                         limit: 1,
@@ -971,6 +974,7 @@ fn frozen_policy_fills_through_mock_venue_and_restart_does_not_duplicate_it()
                 .call("test_read_unknown_after_404_ledger", move |store| {
                     store.automation_query(
                         AutomationSessionQuery::Ledger {
+                            cursor: None,
                             session_id: ledger_session,
                             after_sequence: None,
                             limit: 20,
@@ -1023,6 +1027,7 @@ fn frozen_policy_fills_through_mock_venue_and_restart_does_not_duplicate_it()
             .call("test_read_restarted_automation_ledger", move |store| {
                 store.automation_query(
                     AutomationSessionQuery::Ledger {
+                        cursor: None,
                         session_id: ledger_session,
                         after_sequence: None,
                         limit: 20,
@@ -1066,6 +1071,7 @@ fn frozen_policy_fills_through_mock_venue_and_restart_does_not_duplicate_it()
                 move |store| {
                     store.automation_query(
                         AutomationSessionQuery::Events {
+                            cursor: None,
                             session_id: event_session,
                             after_sequence: None,
                             limit: 100,
@@ -2236,6 +2242,7 @@ fn post_ack_is_validated_then_only_canonical_get_reconciles_fills()
             .call("test_read_post_ack_canonical_ledger", move |store| {
                 store.automation_query(
                     AutomationSessionQuery::Ledger {
+                        cursor: None,
                         session_id: ledger_session,
                         after_sequence: None,
                         limit: 20,
@@ -2368,6 +2375,7 @@ fn coordinator_reconciles_pending_cancel_each_cycle_without_repeating_delete()
             .call("test_read_cycle_cancel_ledger", move |store| {
                 store.automation_query(
                     AutomationSessionQuery::Ledger {
+                        cursor: None,
                         session_id: ledger_session,
                         after_sequence: None,
                         limit: 20,

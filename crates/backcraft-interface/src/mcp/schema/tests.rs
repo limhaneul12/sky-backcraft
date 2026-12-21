@@ -1,10 +1,10 @@
 use super::*;
-use crate::contracts::PaperReviewQuery;
+use crate::contracts::{DecisionAnalysisQuery, PaperReviewQuery};
 use crate::mcp::{LabMcpService, tool_minimal_invocation_example};
 
 #[test]
 fn decision_detail_selector_is_optional_and_limited_to_decision_action() {
-    let schema = decision_analysis_tool_input_schema();
+    let schema = tagged_schema::<DecisionAnalysisQuery>();
     let branches = schema["oneOf"]
         .as_array()
         .expect("decision analysis schema is a tagged union");
@@ -18,11 +18,22 @@ fn decision_detail_selector_is_optional_and_limited_to_decision_action() {
             .as_array()
             .is_some_and(|required| required.iter().any(|field| field == "detail"))
     );
+    // The schema no longer guards a field of another action; the call-time parse refuses it.
+    assert!(schema.get("not").is_none() && decision.get("not").is_none());
     let overview = tool_minimal_invocation_example("decision_analysis_query")
         .expect("decision example is available");
     let mut invalid_overview = overview;
     invalid_overview["detail"] = serde_json::json!("summary");
-    assert!(serde_json::from_value::<DecisionAnalysisToolInput>(invalid_overview).is_err());
+    let arguments = invalid_overview
+        .as_object()
+        .cloned()
+        .expect("decision example is an object");
+    let refused = crate::mcp::tool_result::parse_arguments::<DecisionAnalysisQuery>(
+        "decision_analysis_query",
+        arguments,
+    )
+    .expect_err("a decision-only field on overview is refused at call time");
+    assert_eq!(refused.code, rmcp::model::ErrorCode::INVALID_PARAMS);
 }
 
 /// Each action field typed as the union of the distinct schemas its branches give it.
@@ -58,9 +69,9 @@ fn expected_root_properties(
 fn tagged_schema_preserves_action_constraints_and_serde_closure()
 -> Result<(), Box<dyn std::error::Error>> {
     let original = serde_json::to_value(
-        rmcp::handler::server::common::schema_for_type::<PaperReviewToolInput>().as_ref(),
+        rmcp::handler::server::common::schema_for_type::<PaperReviewQuery>().as_ref(),
     )?;
-    let projected = serde_json::to_value(tagged_schema::<PaperReviewToolInput>().as_ref())?;
+    let projected = serde_json::to_value(tagged_schema::<PaperReviewQuery>().as_ref())?;
     let original_branches = original["oneOf"]
         .as_array()
         .expect("paper review input is an internally tagged enum");
@@ -70,10 +81,6 @@ fn tagged_schema_preserves_action_constraints_and_serde_closure()
     assert_eq!(projected_branches.len(), original_branches.len());
 
     let root_properties = expected_root_properties(original_branches);
-    let union_fields = root_properties
-        .keys()
-        .cloned()
-        .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(
         projected["properties"],
         serde_json::Value::Object(root_properties),
@@ -83,32 +90,16 @@ fn tagged_schema_preserves_action_constraints_and_serde_closure()
     assert!(projected["properties"].get("link_id").is_none());
 
     for (original_branch, projected_branch) in original_branches.iter().zip(projected_branches) {
-        let branch_fields = original_branch["properties"]
-            .as_object()
-            .expect("action branch properties remain available");
-        let branch_field_names = branch_fields
-            .keys()
-            .cloned()
-            .collect::<std::collections::BTreeSet<_>>();
-        let absent_guards = union_fields
-            .difference(&branch_field_names)
-            .map(|name| serde_json::json!({"required": [name]}))
-            .collect::<Vec<_>>();
-
+        // Only the branch closure moves to the root; no absent-field guard is added.
         let mut expected_branch = original_branch.clone();
-        let expected_object = expected_branch
-            .as_object_mut()
-            .expect("action branch is an object schema");
         assert_eq!(
-            expected_object.remove("additionalProperties"),
+            expected_branch
+                .as_object_mut()
+                .expect("action branch is an object schema")
+                .remove("additionalProperties"),
             Some(serde_json::Value::Bool(false))
         );
-        if !absent_guards.is_empty() {
-            expected_object.insert(
-                "not".to_owned(),
-                serde_json::json!({"anyOf": absent_guards}),
-            );
-        }
+        assert!(projected_branch.get("not").is_none());
         if let Some(selection) = original_branch["properties"].get("selection") {
             assert_eq!(selection["additionalProperties"], false);
         }
@@ -162,7 +153,23 @@ fn tagged_schema_preserves_action_constraints_and_serde_closure()
 #[test]
 fn tagged_schema_static_tool_catalog_keeps_root_compositions_host_extensible()
 -> Result<(), Box<dyn std::error::Error>> {
-    let tools = LabMcpService::tool_router().list_all();
+    let tools = LabMcpService::tool_catalog();
+    // Every lane serves the catalog's input schema unchanged: one schema per tool.
+    for (exposure, remote_trading) in [
+        (crate::mcp::McpExposure::Desktop, false),
+        (crate::mcp::McpExposure::Cli, false),
+        (crate::mcp::McpExposure::Local, false),
+        (crate::mcp::McpExposure::OAuth, false),
+        (crate::mcp::McpExposure::OAuth, true),
+    ] {
+        for served in LabMcpService::exposed_tool_router(exposure, remote_trading).list_all() {
+            let catalog = tools
+                .iter()
+                .find(|tool| tool.name == served.name)
+                .expect("every served tool is in the catalog");
+            assert_eq!(served.input_schema, catalog.input_schema, "{}", served.name);
+        }
+    }
     let mut composed_tools = 0;
     for tool in tools {
         let schema = serde_json::to_value(&tool.input_schema)?;
@@ -194,6 +201,11 @@ fn tagged_schema_static_tool_catalog_keeps_root_compositions_host_extensible()
                     branch.get("additionalProperties"),
                     Some(&serde_json::Value::Bool(false)),
                     "{} {composition} branch cannot close host-added root properties",
+                    tool.name
+                );
+                assert!(
+                    branch.get("not").is_none(),
+                    "{} {composition} branch carries no absent-field guard; serde refuses other actions' fields",
                     tool.name
                 );
                 if let Some(properties) =

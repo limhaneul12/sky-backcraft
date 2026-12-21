@@ -3843,3 +3843,322 @@ fn store_start_judges_the_source_pre_start_bound_independent_of_the_time_of_day(
     }
     Ok(())
 }
+
+/// A rules session that buys, then exits by rule `exit_net_stop` once the close
+/// falls under 90; returns its id after the exit fill is saved.
+fn closed_by_rule_session(
+    store: &mut crate::storage::Store,
+) -> Result<PaperSessionId, Box<dyn std::error::Error>> {
+    let started = ts("2025-01-02T00:00:00Z");
+    let mut definition = rules_revision_with_indicators(
+        "exit-rule-policy",
+        "exit-rule-policy-r1",
+        "exit_rule",
+        vec![source_ref_indicator(
+            "close",
+            PolicyIndicatorKind::Close,
+            None,
+            None,
+        )],
+    )
+    .definition;
+    let PolicyProgram::Rules { program } = &mut definition.program else {
+        unreachable!("fixture is a rules program");
+    };
+    let close_below = |rule: &str, limit: f64, weight: f64| PolicyRule {
+        id: rule.into(),
+        condition: BoolExpr::Compare {
+            comparison: if weight == 0.0 {
+                CompareOp::Lt
+            } else {
+                CompareOp::Gt
+            },
+            left: NumericExpr::Indicator { id: "close".into() },
+            right: NumericExpr::Constant { value: limit },
+        },
+        target: PolicyTarget::Weight {
+            value: NumericExpr::Constant { value: weight },
+        },
+    };
+    program.rules = vec![
+        close_below("exit_net_stop", 90.0, 0.0),
+        close_below("enter_trend", 0.0, 1.0),
+    ];
+    let policy_ref = store
+        .write_policy(
+            &PolicyWrite::Create {
+                request_id: RequestId::new("exit-rule-policy-create")?,
+                definition,
+            },
+            started,
+        )?
+        .snapshot
+        .reference;
+    let created = store.paper_write(
+        &paper_start_write_for_interval(
+            "exit-rule-session",
+            policy_ref,
+            CandleInterval::H1,
+            "KRW-BTC",
+        )?,
+        started,
+    )?;
+    let id = created.session.session_id;
+    let bars = h1_history(
+        "exit-rule",
+        started,
+        &["100", "100", "100", "80", "80", "80", "80", "80"],
+    );
+    let now = bars.last().expect("fixture bars").candle.close_time_utc;
+    store.step_paper_session_bars(
+        &id,
+        &MarketId::parse_upbit("KRW-BTC")?,
+        &bars,
+        &BTreeMap::new(),
+        now,
+    )?;
+    Ok(id)
+}
+
+#[test]
+fn review_page_names_the_exit_rule_of_each_closed_episode() -> Result<(), Box<dyn std::error::Error>>
+{
+    let root = PaperFeedTestRoot::new()?;
+    let mut store = crate::storage::Store::open(&root.0)?;
+    let id = closed_by_rule_session(&mut store)?;
+    let full = store.paper_review_events_with_exits(&id, None, None, 100)?;
+    let (close_event, episode) = full
+        .page
+        .items
+        .iter()
+        .find_map(|event| {
+            event
+                .episodes
+                .iter()
+                .find(|episode| episode.status == backcraft_contracts::EpisodeStatus::Closed)
+                .map(|episode| (event, episode))
+        })
+        .ok_or("fixture closes an episode")?;
+    // The core read stays exit-free for internal callers.
+    assert!(
+        store
+            .paper_review_events(&id, None, None, 100)?
+            .episode_exits
+            .is_empty()
+    );
+    assert_eq!(full.episode_exits.len(), 1);
+    assert_eq!(full.episode_exits[0].episode_id, episode.episode_id);
+    assert_eq!(
+        full.episode_exits[0].strategy_exit_rule_id.as_deref(),
+        Some("exit_net_stop")
+    );
+    // The engine saves a decision with its order and fills in one event, so a
+    // page cut cannot split them; prove the read does not lean on the page anyway.
+    let mut stripped = full.page.clone();
+    for event in &mut stripped.items {
+        event.signals.clear();
+        event.orders.clear();
+        event.order_events.clear();
+        event.fills.clear();
+    }
+    assert_eq!(
+        super::review::paper_episode_exits(&store.connection, &id, &stripped)?,
+        full.episode_exits
+    );
+    // A page without the closing event carries no exit.
+    let early =
+        store.paper_review_events_with_exits(&id, None, Some(close_event.sequence - 1), 100)?;
+    assert!(early.episode_exits.is_empty());
+    let single = store.paper_review_events_with_exits(
+        &id,
+        Some(close_event.sequence - 1),
+        Some(full.as_of_sequence),
+        1,
+    )?;
+    assert_eq!(single.episode_exits, full.episode_exits);
+    // A missing signal row omits the entry; the page itself still reads.
+    let signal_id = full.episode_exits[0]
+        .closing_signal_id
+        .clone()
+        .ok_or("closing signal")?;
+    let signal_event: String = store.connection.query_row(
+        "SELECT event_json FROM paper_session_events WHERE session_id=?1 AND sequence=?2",
+        rusqlite::params![id.as_str(), i64::try_from(close_event.sequence)?],
+        |row| row.get(0),
+    )?;
+    let mut event: serde_json::Value = serde_json::from_str(&signal_event)?;
+    event["signals"]
+        .as_array_mut()
+        .ok_or("signals")?
+        .retain(|signal| signal["signal_id"] != signal_id.as_str());
+    store.connection.execute(
+        "UPDATE paper_session_events SET event_json=?3 WHERE session_id=?1 AND sequence=?2",
+        rusqlite::params![
+            id.as_str(),
+            i64::try_from(close_event.sequence)?,
+            event.to_string()
+        ],
+    )?;
+    let degraded =
+        store.paper_review_events_with_exits(&id, None, Some(full.as_of_sequence), 100)?;
+    assert!(degraded.episode_exits.is_empty());
+    assert_eq!(degraded.page.items.len(), full.page.items.len());
+    store.close()?;
+    Ok(())
+}
+
+#[test]
+fn review_cursor_alone_continues_the_fenced_view_after_an_append()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = PaperFeedTestRoot::new()?;
+    let mut store = crate::storage::Store::open(&root.0)?;
+    let id = closed_by_rule_session(&mut store)?;
+    let fenced = store.paper_review_events(&id, None, None, 100)?;
+    let first = store.paper_review_events(&id, None, None, 2)?;
+    let cursor = first.page.next_cursor.clone().ok_or("cursor")?;
+    assert_eq!(cursor.as_of_sequence, Some(fenced.as_of_sequence));
+    // New events land after the fence was taken.
+    let bars = h1_history("exit-rule-late", ts("2025-01-02T08:00:00Z"), &["80", "80"]);
+    let now = bars.last().expect("late bars").candle.close_time_utc;
+    store.step_paper_session_bars(
+        &id,
+        &MarketId::parse_upbit("KRW-BTC")?,
+        &bars,
+        &BTreeMap::new(),
+        now,
+    )?;
+    assert!(
+        store
+            .paper_review_events(&id, None, None, 1)?
+            .as_of_sequence
+            > fenced.as_of_sequence
+    );
+    let mut seen = first
+        .page
+        .items
+        .iter()
+        .map(|e| e.sequence)
+        .collect::<Vec<_>>();
+    let mut next = Some(cursor);
+    while let Some(cursor) = next {
+        // Only what the cursor itself carries.
+        let page =
+            store.paper_review_events(&id, Some(cursor.sequence), cursor.as_of_sequence, 2)?;
+        assert_eq!(page.as_of_sequence, fenced.as_of_sequence);
+        seen.extend(page.page.items.iter().map(|e| e.sequence));
+        next = page.page.next_cursor;
+    }
+    assert_eq!(
+        seen,
+        fenced
+            .page
+            .items
+            .iter()
+            .map(|e| e.sequence)
+            .collect::<Vec<_>>()
+    );
+    store.close()?;
+    Ok(())
+}
+
+#[test]
+fn review_exits_resolve_across_thousands_of_events() -> Result<(), Box<dyn std::error::Error>> {
+    let root = PaperFeedTestRoot::new()?;
+    let mut store = crate::storage::Store::open(&root.0)?;
+    let started = ts("2025-01-02T00:00:00Z");
+    let mut definition = rules_revision_with_indicators(
+        "exit-many-policy",
+        "exit-many-policy-r1",
+        "exit_many",
+        vec![source_ref_indicator(
+            "close",
+            PolicyIndicatorKind::Close,
+            None,
+            None,
+        )],
+    )
+    .definition;
+    let PolicyProgram::Rules { program } = &mut definition.program else {
+        unreachable!("fixture is a rules program");
+    };
+    let rule = |id: &str, comparison, limit, weight| PolicyRule {
+        id: id.into(),
+        condition: BoolExpr::Compare {
+            comparison,
+            left: NumericExpr::Indicator { id: "close".into() },
+            right: NumericExpr::Constant { value: limit },
+        },
+        target: PolicyTarget::Weight {
+            value: NumericExpr::Constant { value: weight },
+        },
+    };
+    program.rules = vec![
+        rule("exit_net_stop", CompareOp::Lt, 90.0, 0.0),
+        rule("enter_trend", CompareOp::Gt, 0.0, 1.0),
+    ];
+    let policy_ref = store
+        .write_policy(
+            &PolicyWrite::Create {
+                request_id: RequestId::new("exit-many-policy-create")?,
+                definition,
+            },
+            started,
+        )?
+        .snapshot
+        .reference;
+    let id = store
+        .paper_write(
+            &paper_start_write_for_interval(
+                "exit-many-session",
+                policy_ref,
+                CandleInterval::H1,
+                "KRW-BTC",
+            )?,
+            started,
+        )?
+        .session
+        .session_id;
+    let cycle = ["100", "100", "100", "80", "80", "80", "80", "80"];
+    let prices = cycle.repeat(400);
+    let bars = h1_history("exit-many", started, &prices);
+    let now = bars.last().expect("fixture bars").candle.close_time_utc;
+    store.step_paper_session_bars(
+        &id,
+        &MarketId::parse_upbit("KRW-BTC")?,
+        &bars,
+        &BTreeMap::new(),
+        now,
+    )?;
+    let fence = store
+        .paper_review_events(&id, None, None, 1)?
+        .as_of_sequence;
+    assert!(fence >= 3000, "events: {fence}");
+    let (mut closed, mut exits, mut after) = (0_usize, 0_usize, None);
+    let clock = std::time::Instant::now();
+    loop {
+        let page = store.paper_review_events_with_exits(&id, after, Some(fence), 100)?;
+        let closed_here = page
+            .page
+            .items
+            .iter()
+            .flat_map(|event| &event.episodes)
+            .filter(|episode| episode.status == backcraft_contracts::EpisodeStatus::Closed)
+            .count();
+        assert_eq!(page.episode_exits.len(), closed_here);
+        assert!(page.episode_exits.iter().all(|exit| {
+            exit.closing_signal_id.is_some()
+                && exit.strategy_exit_rule_id.as_deref() == Some("exit_net_stop")
+        }));
+        closed += closed_here;
+        exits += page.episode_exits.len();
+        match page.page.next_cursor {
+            Some(next) => after = Some(next.sequence),
+            None => break,
+        }
+    }
+    eprintln!("exit walk over {fence} events: {:?}", clock.elapsed());
+    assert!(closed >= 100, "closed episodes: {closed}");
+    assert_eq!(closed, exits);
+    store.close()?;
+    Ok(())
+}

@@ -1,84 +1,88 @@
 import type { PaperSessionOverviewDto } from '@/lib/contracts';
-import { OverflowMenu, type OverflowMenuItem } from '@/components/ui/OverflowMenu';
 import { QueryState, type QueryStateStatus } from '@/components/ui/QueryState';
-import { StatusBadge } from '@/components/ui/Primitives';
-import { ROSTER_MENU_LABEL, toBadgeTone } from './paperModel';
+import { MoneyValue } from '@/components/ui/Primitives';
+import { RowBadge, SessionList, SessionRow, stateGlyph } from '../activity/SessionPicker';
+import { intervalLabel } from '../liveops/SessionHeader';
+import { paperAttentionReason, paperSessionGroup, paperStateBadge, paperUpdatedAtMs } from './paperModel';
 
 interface PaperRosterProps {
   entries: PaperSessionOverviewDto[];
-  /** False until the overview has loaded once: counts and the menu stay hidden. */
+  /** False until the overview has loaded once: the count stays hidden. */
   loaded: boolean;
   status: QueryStateStatus;
   activeSessionId: string | null;
-  activeCount: number;
-  stoppedCount: number;
-  menu: OverflowMenuItem[];
   onSelect: (sessionId: string) => void;
   onRetry: () => void;
 }
 
-export function PaperRoster({
-  entries,
-  loaded,
-  status,
-  activeSessionId,
-  activeCount,
-  stoppedCount,
-  menu,
-  onSelect,
-  onRetry,
-}: PaperRosterProps) {
+/**
+ * The row's one signed figure. A single-market session shows that market's realized P&L; with
+ * several markets there is no session total in the data, so the row says where the amounts are
+ * instead of adding independent virtual accounts together.
+ */
+function figureOf(entry: PaperSessionOverviewDto) {
+  const markets = entry.session.markets;
+  const only = markets.length === 1 ? markets[0]! : null;
+  if (!only) return <span className="text-[var(--muted-foreground)]">손익은 마켓별로 표시</span>;
   return (
-    <aside className="w-64 shrink-0 border-r border-[var(--border)] bg-[var(--content)] flex flex-col overflow-hidden">
-      <div className="h-9 px-3 border-b border-[var(--border)] flex items-center justify-between">
-        <span className="font-semibold">모의투자 세션</span>
-        <span className="num text-[var(--muted-foreground)]">{loaded ? `${entries.length}건` : '—'}</span>
-      </div>
-      <div className="flex-1 overflow-y-auto scroll-thin p-2 space-y-1.5">
-        {entries.length === 0 ? (
+    <>
+      <span className="text-[var(--muted-foreground)]">실현 </span>
+      <MoneyValue value={only.realized_pnl} signed colored unavailableText="산출 불가" />
+    </>
+  );
+}
+
+export function PaperRoster({ entries, loaded, status, activeSessionId, onSelect, onRetry }: PaperRosterProps) {
+  return (
+    <SessionList
+      title="모의투자 세션"
+      label="모의투자 세션"
+      items={entries}
+      idOf={(entry) => entry.session.session_id}
+      groupOf={(entry) => paperSessionGroup(entry.session)}
+      selectedId={activeSessionId}
+      countText={loaded ? undefined : status === 'error' ? '읽지 못함' : '읽는 중'}
+      runningLabel="진행 중"
+      noRunningText="지금 진행 중인 세션이 없습니다"
+      whenEmpty={
+        status === 'error' ? (
+          // The detail pane carries the one error block with its retry; the list only says it is unread.
+          <p className="px-1 text-caption text-[var(--muted-foreground)]">세션 목록을 읽지 못했습니다. 오른쪽 안내를 확인하십시오.</p>
+        ) : (
           <QueryState
             status={status === 'ready' ? 'empty' : status}
             subject="세션 목록"
             onRetry={onRetry}
             skeletonRows={2}
-            empty={{ title: '모의투자 세션 없음', description: '실행 중이거나 종료된 모의투자가 없습니다.' }}
+            empty={{
+              title: loaded ? '모의투자 세션 없음' : '세션 목록을 읽는 중입니다',
+              description: '실행 중이거나 종료된 모의투자가 없습니다. AI가 모의투자를 시작하면 여기에 올라옵니다.',
+            }}
           />
-        ) : (
-          entries.map((entry) => {
-            const s = entry.session;
-            return (
-              <button
-                key={s.session_id}
-                type="button"
-                data-selected={activeSessionId === s.session_id}
-                onClick={() => onSelect(s.session_id)}
-                className="session-card w-full text-left p-2.5 rounded border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] space-y-1"
-              >
-                <div className="flex items-center justify-between gap-1.5">
-                  <span className="font-semibold text-[var(--foreground)] truncate">{entry.strategy_name}</span>
-                  <StatusBadge tone={toBadgeTone(entry.state_tone)} mono={false}>
-                    {s.state === 'RECOVERY_REQUIRED' ? '복구 필요' : entry.state_label_ko}
-                  </StatusBadge>
-                </div>
-                <div className="text-caption text-[var(--meta)] truncate">
-                  {s.markets.map((m) => m.market).join(', ')} · {entry.interval_label_ko}
-                </div>
-                <div className="text-caption text-[var(--meta)] num truncate">
-                  {s.session_id.length > 22 ? `${s.session_id.slice(0, 22)}…` : s.session_id}
-                </div>
-              </button>
-            );
-          })
-        )}
-      </div>
-      {loaded ? (
-        <div className="shrink-0 h-10 px-2 border-t border-[var(--border)] flex items-center justify-between gap-2">
-          <span className="text-caption text-[var(--meta)] num">
-            진행 중 {activeCount} · 종료 {stoppedCount}
-          </span>
-          <OverflowMenu label={ROSTER_MENU_LABEL} items={menu} placement="up" />
-        </div>
-      ) : null}
-    </aside>
+        )
+      }
+      renderRow={(entry, selected, group) => {
+        const session = entry.session;
+        const names = session.markets.map((market) => market.market);
+        const first = names[0] ?? '마켓 없음';
+        const badge = paperStateBadge(session.state);
+        return (
+          <SessionRow
+            id={session.session_id}
+            selected={selected}
+            onSelect={onSelect}
+            title={[names.join(', '), intervalLabel(session.decision_interval), entry.strategy_name, `상태 ${session.state}`, session.session_id].join('\n')}
+            market={names.length > 1 ? `${first} 외 ${names.length - 1}개` : first}
+            interval={intervalLabel(session.decision_interval)}
+            badge={<RowBadge tone={badge.tone} glyph={stateGlyph(session.state)} label={badge.label} title={`서버 상태 ${session.state}`} />}
+            strategy={entry.strategy_name}
+            figure={figureOf(entry)}
+            fills={session.markets.reduce((sum, market) => sum + market.fill_count, 0)}
+            updatedAtMs={paperUpdatedAtMs(session)}
+            reason={group === 'attention' ? paperAttentionReason(session) : null}
+          />
+        );
+      }}
+    />
   );
 }

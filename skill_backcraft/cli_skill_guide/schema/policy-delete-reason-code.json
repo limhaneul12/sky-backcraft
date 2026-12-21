@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PolicyDeleteReasonCode",
+  "type": "string",
+  "enum": [
+    "BUILTIN_POLICY",
+    "UNKNOWN_ORIGIN",
+    "POLICY_NOT_FOUND",
+    "REFERENCED_HISTORICAL",
+    "REFERENCED_PAPER",
+    "REFERENCED_AUTOMATION",
+    "ACTIVE_JOB",
+    "OTHER_RESOURCE_SCOPE",
+    "PREVIEW_MISSING",
+    "PREVIEW_INCOMPLETE",
+    "PREVIEW_EXPIRED",
+    "SCOPE_CHANGED",
+    "TOKEN_MISMATCH",
+    "PROCESS_INTERRUPTED",
+    "STORAGE_FAILURE"
+  ]
+}

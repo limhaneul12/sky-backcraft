@@ -1,0 +1,270 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CollectionFreshness",
+  "type": "object",
+  "properties": {
+    "backfill_job_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "failure_class": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ScheduleFailureClass"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "interval": {
+      "$ref": "#/$defs/CandleInterval"
+    },
+    "last_probe_at": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "last_recovery_at": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "markets": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/MarketFreshness"
+      }
+    },
+    "next_recovery_at": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "observed_at": {
+      "$ref": "#/$defs/UtcTimestamp"
+    },
+    "pending_gap": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RangeInput"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "recovery_attempt_count": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "recovery_state": {
+      "$ref": "#/$defs/ScheduleRecoveryState"
+    },
+    "schedule_id": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schedule_id",
+    "observed_at",
+    "interval",
+    "markets",
+    "recovery_state",
+    "recovery_attempt_count"
+  ],
+  "$defs": {
+    "CandleInterval": {
+      "description": "Candle width of raw observation data. Batch A probes `H1`; `M1`/`M5` stay\nopt-in for fine execution research, per the three-resolution contract.",
+      "type": "string",
+      "enum": [
+        "m1",
+        "m5",
+        "m15",
+        "h1",
+        "h4",
+        "d1"
+      ]
+    },
+    "FreshnessMissingReason": {
+      "type": "string",
+      "enum": [
+        "never_collected",
+        "expected_boundary_missing"
+      ]
+    },
+    "FreshnessState": {
+      "description": "Classified freshness of one market boundary; `expected boundary missing`\nalone never implies a true gap.",
+      "type": "string",
+      "enum": [
+        "fresh",
+        "waiting_for_finalization",
+        "source_delay",
+        "collector_delay",
+        "true_gap",
+        "failed"
+      ]
+    },
+    "MarketFreshness": {
+      "type": "object",
+      "properties": {
+        "age_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "consecutive_missing": {
+          "description": "Consecutive absent historical boundaries immediately before `expected_end`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "expected_end": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "gap_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "latest_completed_end": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "market": {
+          "type": "string"
+        },
+        "missing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FreshnessMissingReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_probe": {
+          "description": "Present only when the freshness request asked for a live source probe.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceProbeResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/FreshnessState"
+        },
+        "state_reason": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "market",
+        "expected_end",
+        "gap_count",
+        "consecutive_missing",
+        "state",
+        "state_reason"
+      ]
+    },
+    "RangeInput": {
+      "type": "object",
+      "properties": {
+        "end": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "start": {
+          "$ref": "#/$defs/UtcTimestamp"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "start",
+        "end"
+      ]
+    },
+    "ScheduleFailureClass": {
+      "description": "Stable classification of the failure currently governing automatic\nschedule recovery. Absence means the schedule has no recovery failure.",
+      "type": "string",
+      "enum": [
+        "recoverable",
+        "operator_required"
+      ]
+    },
+    "ScheduleRecoveryState": {
+      "description": "Durable scheduler recovery lifecycle. This is independent from the owner\npause status: pausing stops/cancels work while preserving the exact recovery\ncheckpoint for a later resume.",
+      "type": "string",
+      "enum": [
+        "active",
+        "degraded",
+        "recovery_wait",
+        "probing",
+        "backfilling",
+        "verifying_freshness",
+        "operator_required"
+      ]
+    },
+    "SourceProbeResult": {
+      "description": "Result of an optional live source probe taken during freshness evaluation.",
+      "type": "object",
+      "properties": {
+        "attempted": {
+          "type": "boolean"
+        },
+        "note": {
+          "type": "string"
+        },
+        "source_has_boundary": {
+          "description": "Whether the source API exposed the expected boundary candle.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "attempted",
+        "note"
+      ]
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

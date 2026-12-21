@@ -25,8 +25,13 @@ import type {
   RunChartBundle,
   RunHistoryEntry,
   RunLedgerCsvResponse,
+  RunLedgerResult,
   RunResultSummary,
   StorageGrowthResult,
+  PnlWaveformRequest,
+  PnlWaveformResponse,
+  SessionChartRequest,
+  SessionChartResponse,
   StorageGrowthSample,
   StoragePruneOutcome,
   StorageUsage,
@@ -275,6 +280,14 @@ export class McpDesktopClient {
     });
   }
 
+  fetchSessionChart(body: SessionChartRequest, signal?: AbortSignal): Promise<SessionChartResponse> {
+    return this.desktopHttp<SessionChartResponse>('/desktop/ui/session-chart', { method: 'POST', body, signal });
+  }
+
+  fetchPnlWaveform(body: PnlWaveformRequest, signal?: AbortSignal): Promise<PnlWaveformResponse> {
+    return this.desktopHttp<PnlWaveformResponse>('/desktop/ui/pnl-waveform', { method: 'POST', body, signal });
+  }
+
   exportRunLedgerCsv(
     params: {
       run_id: string;
@@ -291,7 +304,8 @@ export class McpDesktopClient {
   }
 
   fetchPolicyDetail(
-    params: { policy_id: string; run_id?: string | null },
+    /** `revision_id` names an exact revision of `policy_id` and wins over `run_id`. */
+    params: { policy_id: string; run_id?: string | null; revision_id?: string | null },
     signal?: AbortSignal,
   ): Promise<PolicyRevision> {
     return this.desktopHttp<PolicyRevision>('/desktop/ui/policy-detail', {
@@ -531,7 +545,7 @@ export class McpDesktopClient {
     },
     signal?: AbortSignal,
   ) {
-    return this.callTool<Record<string, unknown>>(
+    return this.callTool<RunLedgerResult>(
       'result_query',
       {
         action: 'ledger',

@@ -40,7 +40,11 @@ pub enum PortfolioProjection<T> {
 #[serde(deny_unknown_fields)]
 pub struct PortfolioProjectionPage<T> {
     pub items: Vec<T>,
+    pub returned_count: u64,
     pub total_count: u64,
+    /// Send back unchanged as `cursor` for the next page; null at the last page.
+    pub next_cursor: Option<u64>,
+    /// Deprecated: the same value as `next_cursor`.
     pub next_offset: Option<u64>,
 }
 

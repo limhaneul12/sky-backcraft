@@ -293,11 +293,18 @@ fn empty_explanation(
     }
 }
 
+/// The engine's policy target passes through `f64`, so a fallback HOLD of a
+/// long-digit held weight comes back a few ULPs away from it.
+const HOLD_WEIGHT_TOLERANCE: Decimal = Decimal::from_parts(1, 0, 0, false, 12);
+
 fn action_from_weights(
     raw_target: Option<Weight>,
     actual_weight: Option<Weight>,
 ) -> RecordedDecisionAction {
     match raw_target.zip(actual_weight) {
+        Some((target, actual)) if (target.get() - actual.get()).abs() <= HOLD_WEIGHT_TOLERANCE => {
+            RecordedDecisionAction::Hold
+        }
         Some((target, actual)) if target.get() > actual.get() => RecordedDecisionAction::Buy,
         Some((target, actual)) if target.get() < actual.get() => RecordedDecisionAction::Sell,
         Some(_) => RecordedDecisionAction::Hold,

@@ -1,0 +1,1151 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "JobRecord",
+  "type": "object",
+  "properties": {
+    "attempts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/JobAttempt"
+      }
+    },
+    "id": {
+      "type": "string"
+    },
+    "normalized_input_digest": {
+      "$ref": "#/$defs/ContentHash"
+    },
+    "payload": {
+      "$ref": "#/$defs/JobPayload"
+    },
+    "request_id": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "request_id",
+    "normalized_input_digest",
+    "payload",
+    "attempts"
+  ],
+  "$defs": {
+    "ArbitrationPolicy": {
+      "description": "Deterministic arbitration of simultaneous capital demand.",
+      "oneOf": [
+        {
+          "description": "Asset declaration order wins; simple and explainable (default).",
+          "type": "string",
+          "const": "PRIORITY"
+        },
+        {
+          "description": "Competing buys scale proportionally to fit the shared pool.",
+          "type": "string",
+          "const": "PRO_RATA"
+        },
+        {
+          "description": "Higher declared target weight wins; ties fall back to declaration order.",
+          "type": "string",
+          "const": "SCORE_RANKED"
+        }
+      ]
+    },
+    "AttemptState": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "queued_at": {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            "state": {
+              "type": "string",
+              "const": "QUEUED"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "queued_at"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "cancel_requested_at": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/UtcTimestamp"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "started_at": {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            "state": {
+              "type": "string",
+              "const": "RUNNING"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "started_at"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ended_at": {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            "output": {
+              "$ref": "#/$defs/JobOutput"
+            },
+            "state": {
+              "type": "string",
+              "const": "COMPLETED"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "ended_at",
+            "output"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ended_at": {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            "output": {
+              "$ref": "#/$defs/JobOutput"
+            },
+            "state": {
+              "type": "string",
+              "const": "PARTIAL"
+            },
+            "warnings": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "ended_at",
+            "output",
+            "warnings"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ended_at": {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            "error": {
+              "$ref": "#/$defs/FailureRecord"
+            },
+            "state": {
+              "type": "string",
+              "const": "FAILED"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "ended_at",
+            "error"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ended_at": {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "state": {
+              "type": "string",
+              "const": "CANCELLED"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "ended_at",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ended_at": {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "state": {
+              "type": "string",
+              "const": "INTERRUPTED"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "ended_at",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ended_at": {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            "output": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/JobOutput"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "reason": {
+              "$ref": "#/$defs/FailureRecord"
+            },
+            "state": {
+              "type": "string",
+              "const": "BLOCKED"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "ended_at",
+            "reason"
+          ]
+        }
+      ]
+    },
+    "CandleInterval": {
+      "description": "Candle width of raw observation data. Batch A probes `H1`; `M1`/`M5` stay\nopt-in for fine execution research, per the three-resolution contract.",
+      "type": "string",
+      "enum": [
+        "m1",
+        "m5",
+        "m15",
+        "h1",
+        "h4",
+        "d1"
+      ]
+    },
+    "CollectRequest": {
+      "type": "object",
+      "properties": {
+        "completed_only": {
+          "type": "boolean"
+        },
+        "data_resolution": {
+          "$ref": "#/$defs/CandleInterval"
+        },
+        "markets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "range": {
+          "$ref": "#/$defs/RangeInput"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "warmup_bars": {
+          "description": "Number of data-resolution bars before range.start (not decision bars).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "request_id",
+        "markets",
+        "range",
+        "data_resolution",
+        "warmup_bars",
+        "completed_only"
+      ]
+    },
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "FailureRecord": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "JobAttempt": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "input_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "number": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "progress": {
+          "$ref": "#/$defs/JobProgress"
+        },
+        "state": {
+          "$ref": "#/$defs/AttemptState"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "job_id",
+        "number",
+        "input_digest",
+        "state",
+        "progress"
+      ]
+    },
+    "JobOutput": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "dataset_id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "DATASET"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "dataset_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "blocked_models": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "completed_models": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "RUN"
+            },
+            "run_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "run_id",
+            "completed_models",
+            "blocked_models"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "PORTFOLIO"
+            },
+            "run_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "run_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "artifact_ids": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "ARTIFACTS"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "artifact_ids"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "VALIDATION"
+            },
+            "report": {
+              "$ref": "#/$defs/ValidationReport"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "report"
+          ]
+        }
+      ]
+    },
+    "JobPayload": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "COLLECT"
+            },
+            "request": {
+              "$ref": "#/$defs/CollectRequest"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "request"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "BACKTEST"
+            },
+            "request": {
+              "$ref": "#/$defs/RunRequest"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "request"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "PORTFOLIO_BACKTEST"
+            },
+            "request": {
+              "$ref": "#/$defs/PortfolioRunRequest"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "request"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "EXPORT"
+            },
+            "market": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "run_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "run_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "artifact_id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "VERIFY"
+            },
+            "replay": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "artifact_id",
+            "replay"
+          ]
+        }
+      ]
+    },
+    "JobProgress": {
+      "type": "object",
+      "properties": {
+        "committed_records": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "default": null,
+          "minimum": 0
+        },
+        "count_unit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProgressCountUnit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "last_committed_event_seq": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "default": null,
+          "minimum": 0
+        },
+        "stage": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "stage"
+      ]
+    },
+    "PortfolioAssetSpec": {
+      "description": "One asset slot in the shared-capital portfolio.",
+      "type": "object",
+      "properties": {
+        "market": {
+          "type": "string"
+        },
+        "max_weight": {
+          "description": "Maximum position value weight relative to portfolio equity.",
+          "$ref": "#/$defs/Weight"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "market",
+        "max_weight"
+      ]
+    },
+    "PortfolioRiskPolicy": {
+      "description": "Portfolio-level risk bounds; every limit is enforced at allocation time.",
+      "type": "object",
+      "properties": {
+        "drawdown_stop": {
+          "description": "Completed-mark drawdown that blocks new buys; zero disables the stop.",
+          "$ref": "#/$defs/Weight"
+        },
+        "max_gross_exposure": {
+          "description": "Maximum combined position value weight relative to equity.",
+          "$ref": "#/$defs/Weight"
+        },
+        "min_cash_weight": {
+          "description": "Minimum cash weight relative to equity after any allocation.",
+          "$ref": "#/$defs/Weight"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "max_gross_exposure",
+        "min_cash_weight",
+        "drawdown_stop"
+      ]
+    },
+    "PortfolioRunRequest": {
+      "description": "Request to run one shared-capital portfolio backtest against a frozen plan.",
+      "type": "object",
+      "properties": {
+        "input_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "plan_id": {
+          "type": "string"
+        },
+        "portfolio": {
+          "$ref": "#/$defs/PortfolioSpec"
+        },
+        "regime": {
+          "description": "Optional causal regime gating; absent keeps every strategy enabled.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RegimeGateSpec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "split_at_utc": {
+          "description": "Interior shared decision-grid close where the second execution segment starts.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "request_id",
+        "plan_id",
+        "input_digest",
+        "portfolio"
+      ]
+    },
+    "PortfolioSpec": {
+      "description": "Shared-capital portfolio specification; exactly one cash pool.",
+      "type": "object",
+      "properties": {
+        "arbitration": {
+          "$ref": "#/$defs/ArbitrationPolicy"
+        },
+        "assets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PortfolioAssetSpec"
+          }
+        },
+        "initial_cash": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "risk": {
+          "$ref": "#/$defs/PortfolioRiskPolicy"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "initial_cash",
+        "assets",
+        "risk",
+        "arbitration"
+      ]
+    },
+    "ProgressCountUnit": {
+      "type": "string",
+      "enum": [
+        "DATASET_ROWS",
+        "LEDGER_FACTS",
+        "ARTIFACTS",
+        "CHECKED_MODELS"
+      ]
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "RangeInput": {
+      "type": "object",
+      "properties": {
+        "end": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "start": {
+          "$ref": "#/$defs/UtcTimestamp"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "start",
+        "end"
+      ]
+    },
+    "RegimeClassifierSpec": {
+      "description": "Deterministic, frozen rule classifier parameters.",
+      "type": "object",
+      "properties": {
+        "atr_lookback": {
+          "description": "ATR window for the ATR/price feature.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "high_vol_annualized": {
+          "description": "Optional annualized realized-vol thresholds for the volatility overlay.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "low_vol_annualized": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "revision": {
+          "description": "Frozen identity of this rule set; changes invalidate comparability.",
+          "type": "string"
+        },
+        "slope_lookback": {
+          "description": "Bars between SMA samples for the short-average slope.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "sma_long": {
+          "description": "Slowest SMA window. Required ordering: `sma_long >= sma_short >= sma_mid`.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "sma_mid": {
+          "description": "Fastest SMA window despite its name. Required ordering:\n`sma_long >= sma_short >= sma_mid`.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "sma_short": {
+          "description": "Middle SMA window, also used for the slope. Required ordering:\n`sma_long >= sma_short >= sma_mid`.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "vol_lookback": {
+          "description": "Realized-volatility window (sample std of per-bar returns).",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "revision",
+        "sma_long",
+        "sma_mid",
+        "sma_short",
+        "slope_lookback",
+        "vol_lookback",
+        "atr_lookback"
+      ]
+    },
+    "RegimeEntryAction": {
+      "description": "Whether an adaptive regime permits increasing a position from cash.",
+      "type": "string",
+      "enum": [
+        "ALLOW",
+        "BLOCK"
+      ]
+    },
+    "RegimeGateAction": {
+      "description": "Gating action derived from one regime label.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "ENABLED"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "DISABLED"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "REDUCED_EXPOSURE"
+            },
+            "max_weight": {
+              "$ref": "#/$defs/Weight"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "max_weight"
+          ]
+        },
+        {
+          "description": "Opt-in v1 policy that separates entry permission, position management,\nand the account-wide gross-exposure budget.",
+          "type": "object",
+          "properties": {
+            "entry": {
+              "$ref": "#/$defs/RegimeEntryAction"
+            },
+            "hysteresis_bars": {
+              "description": "Consecutive candidate labels required before changing the applied\nregime. `1` disables temporal hysteresis.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "ADAPTIVE_V1"
+            },
+            "min_dwell_bars": {
+              "description": "Completed bars the applied regime must remain active before the\nnext non-UNKNOWN transition can take effect.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "position": {
+              "$ref": "#/$defs/RegimePositionAction"
+            },
+            "risk_budget": {
+              "$ref": "#/$defs/RegimeRiskBudgetAction"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "entry",
+            "position",
+            "risk_budget",
+            "hysteresis_bars",
+            "min_dwell_bars"
+          ]
+        }
+      ]
+    },
+    "RegimeGateRule": {
+      "description": "Frozen per-label gating rules for one strategy family.",
+      "type": "object",
+      "properties": {
+        "chop": {
+          "$ref": "#/$defs/RegimeGateAction"
+        },
+        "trend_down": {
+          "$ref": "#/$defs/RegimeGateAction"
+        },
+        "trend_up": {
+          "$ref": "#/$defs/RegimeGateAction"
+        },
+        "unknown": {
+          "$ref": "#/$defs/RegimeGateAction"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "trend_up",
+        "trend_down",
+        "chop",
+        "unknown"
+      ]
+    },
+    "RegimeGateSpec": {
+      "description": "Frozen classifier plus gating rules for a portfolio run.",
+      "type": "object",
+      "properties": {
+        "classifier": {
+          "$ref": "#/$defs/RegimeClassifierSpec"
+        },
+        "rules": {
+          "$ref": "#/$defs/RegimeGateRule"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "classifier",
+        "rules"
+      ]
+    },
+    "RegimePositionAction": {
+      "description": "Independent policy for managing an existing position.",
+      "oneOf": [
+        {
+          "description": "Apply the strategy's target as evaluated, including strategy exits.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "FOLLOW_STRATEGY"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Keep or reduce exposure; a larger strategy target cannot add exposure.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "HOLD_EXISTING"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Reduce an existing position to this ceiling, never increase it.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "REDUCE_TO"
+            },
+            "max_weight": {
+              "$ref": "#/$defs/Weight"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "max_weight"
+          ]
+        },
+        {
+          "description": "Explicitly close the existing position on this applied regime.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "LIQUIDATE"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "RegimeRiskBudgetAction": {
+      "description": "Independent account-level gross exposure policy for one applied regime.",
+      "oneOf": [
+        {
+          "description": "Use only the portfolio's frozen gross exposure limit.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "PORTFOLIO_DEFAULT"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Further cap gross account exposure; sells remain available above it.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "MAX_GROSS_EXPOSURE"
+            },
+            "max_weight": {
+              "$ref": "#/$defs/Weight"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "max_weight"
+          ]
+        }
+      ]
+    },
+    "RunRequest": {
+      "type": "object",
+      "properties": {
+        "input_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "plan_id": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "split_at_utc": {
+          "description": "Optional checkpoint boundary for a single state-preserving run.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "request_id",
+        "plan_id",
+        "input_digest"
+      ]
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "ValidationReport": {
+      "type": "object",
+      "properties": {
+        "check_id": {
+          "type": "string"
+        },
+        "checked_fills": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "checked_marks": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "checked_models": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "input_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "run_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/ValidationStatus"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "check_id",
+        "status",
+        "input_digest",
+        "checked_models",
+        "checked_fills",
+        "checked_marks",
+        "findings"
+      ]
+    },
+    "ValidationStatus": {
+      "type": "string",
+      "enum": [
+        "PASS",
+        "FAIL",
+        "NOT_RUN",
+        "NOT_APPLICABLE"
+      ]
+    },
+    "Weight": {
+      "description": "Portfolio target weight in `[0, 1]`. Long/cash only.",
+      "type": "string"
+    }
+  }
+}

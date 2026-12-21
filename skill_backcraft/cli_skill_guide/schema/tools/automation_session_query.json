@@ -1,0 +1,1161 @@
+{
+  "$defs": {
+    "AutomationApprovalId": {
+      "description": "Bounded opaque identity for a durable strategy adoption approval record.",
+      "type": "string"
+    },
+    "AutomationCapitalAllocationId": {
+      "description": "Bounded opaque identity for a durable strategy capital allocation record.",
+      "type": "string"
+    },
+    "AutomationReviewFile": {
+      "enum": [
+        "decisions_csv",
+        "orders_csv",
+        "fills_csv",
+        "report_json",
+        "report_markdown",
+        "snapshot_json"
+      ],
+      "type": "string"
+    },
+    "AutomationReviewLedgerVersion": {
+      "additionalProperties": false,
+      "description": "Monotonic durable ledger watermark pinning a bounded period review across pages.\n\nLate-arriving fills or events recorded after these watermarks never mutate a pinned\nresponse; instead the server preserves the pinned version and surfaces `latest_ledger_version`\nwith `correction_available = true`.",
+      "properties": {
+        "as_of_recorded_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp",
+          "description": "Highest local recording timestamp observed across session facts in this version."
+        },
+        "max_event_sequence": {
+          "description": "Highest durable `automation_session_events.sequence` included (`0` when no events).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_receipt_sequence": {
+          "description": "Highest durable `automation_fills.receipt_sequence` included (`0` when no fills).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "version_digest": {
+          "$ref": "#/$defs/ContentHash",
+          "description": "Deterministic SHA-256 digest binding the session, period bounds, watermarks,\ncarried-forward checkpoints, and period totals."
+        }
+      },
+      "required": [
+        "as_of_recorded_at_utc",
+        "max_receipt_sequence",
+        "max_event_sequence",
+        "version_digest"
+      ],
+      "type": "object"
+    },
+    "AutomationSessionMode": {
+      "enum": [
+        "MOCK",
+        "LIVE"
+      ],
+      "type": "string"
+    },
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "examples": [
+    {
+      "action": "dashboard",
+      "session_id": "automation-session-example"
+    }
+  ],
+  "oneOf": [
+    {
+      "properties": {
+        "action": {
+          "const": "list",
+          "type": "string"
+        },
+        "cursor": {
+          "description": "The previous answer's `next_cursor`, unchanged; absent for the first page.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "limit": {
+          "default": 50,
+          "description": "Page size; 50 when omitted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "description": "Deprecated name of `cursor`; send one of them, not both.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "get",
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "request",
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "request_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "events",
+          "type": "string"
+        },
+        "after_sequence": {
+          "description": "Deprecated name of `cursor`; send one of them, not both.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cursor": {
+          "description": "The previous answer's `next_cursor`, unchanged; absent for the first page.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "limit": {
+          "default": 50,
+          "description": "Page size; 50 when omitted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "tail": {
+          "default": false,
+          "description": "Return the last `limit` events (oldest first) instead of the first page.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "action",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "ledger",
+          "type": "string"
+        },
+        "after_sequence": {
+          "description": "Deprecated name of `cursor`; send one of them, not both.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cursor": {
+          "description": "The previous answer's `next_cursor`, unchanged; absent for the first page.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "limit": {
+          "default": 50,
+          "description": "Page size; 50 when omitted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "baseline",
+          "type": "string"
+        },
+        "day_utc": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "decisions",
+          "type": "string"
+        },
+        "cursor": {
+          "description": "The previous answer's `next_cursor`, unchanged; absent for the first page.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "limit": {
+          "default": 50,
+          "description": "Page size; 50 when omitted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "description": "Deprecated name of `cursor`; send one of them, not both.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "decision",
+          "type": "string"
+        },
+        "intent_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "session_id",
+        "intent_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "performance",
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Individual `0 -> >0 -> 0` strategy trade episodes, causal MFE/MAE, and strategy statistics.",
+      "properties": {
+        "action": {
+          "const": "trade_episodes",
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Bounded period ledger and decision review pinned to a monotonic ledger version.\n\nSupports long-running sessions exceeding whole-session review caps by streaming\ncarried-forward checkpoints and paginating decisions/fills within `[start, end)`.",
+      "properties": {
+        "action": {
+          "const": "period_review",
+          "type": "string"
+        },
+        "kst_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ledger_version": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutomationReviewLedgerVersion"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limit": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "offset": {
+          "default": 0,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "period_end_utc": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "period_start_utc": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "dashboard",
+          "type": "string"
+        },
+        "kst_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Account-level composite KST `[00:00, next 00:00)` daily settlement across all sessions\nof `(account_identity, mode)` with independent 4-way equity decomposition and receipt verification.",
+      "properties": {
+        "account_identity": {
+          "type": "string"
+        },
+        "action": {
+          "const": "daily_settlement",
+          "type": "string"
+        },
+        "kst_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "$ref": "#/$defs/AutomationSessionMode"
+        }
+      },
+      "required": [
+        "action",
+        "account_identity",
+        "mode"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "export_manifest",
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "export_read",
+          "type": "string"
+        },
+        "expected_sha256": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "expected_snapshot_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "file": {
+          "$ref": "#/$defs/AutomationReviewFile"
+        },
+        "offset": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "session_id",
+        "file",
+        "offset",
+        "expected_sha256",
+        "expected_snapshot_digest"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Observe-first field-by-field comparison of a session against its bound\napproval or an explicit candidate `approval_id`, without mutating state.",
+      "properties": {
+        "action": {
+          "const": "approval_check",
+          "type": "string"
+        },
+        "approval_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutomationApprovalId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Inspect one registered strategy adoption approval by id.",
+      "properties": {
+        "action": {
+          "const": "approval_get",
+          "type": "string"
+        },
+        "approval_id": {
+          "$ref": "#/$defs/AutomationApprovalId"
+        }
+      },
+      "required": [
+        "action",
+        "approval_id"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "List registered strategy adoption approvals with optional account/mode filters.",
+      "properties": {
+        "account_identity": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "action": {
+          "const": "approvals",
+          "type": "string"
+        },
+        "cursor": {
+          "description": "The previous answer's `next_cursor`, unchanged; absent for the first page.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "limit": {
+          "default": 50,
+          "description": "Page size; 50 when omitted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutomationSessionMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "offset": {
+          "description": "Deprecated name of `cursor`; send one of them, not both.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Read the durable adoption enforcement policy (`OBSERVE_LEGACY` vs `ENFORCE_LIVE_APPROVAL`)\nfor one `(account_identity, mode)`.",
+      "properties": {
+        "account_identity": {
+          "type": "string"
+        },
+        "action": {
+          "const": "adoption_policy",
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/AutomationSessionMode"
+        }
+      },
+      "required": [
+        "action",
+        "account_identity",
+        "mode"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Read append-only adoption gate audit records (refusals, bindings, policy updates, expiry blocks).",
+      "properties": {
+        "account_identity": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "action": {
+          "const": "adoption_audit",
+          "type": "string"
+        },
+        "cursor": {
+          "description": "The previous answer's `next_cursor`, unchanged; absent for the first page.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "limit": {
+          "default": 50,
+          "description": "Page size; 50 when omitted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "description": "Deprecated name of `cursor`; send one of them, not both.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Reconcile the account-wide shared capital cap, active strategy allocations,\nmanual holdings, external flows, unresolved orders, and held funds in one read.",
+      "properties": {
+        "account_identity": {
+          "type": "string"
+        },
+        "action": {
+          "const": "account_capital_cap",
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/AutomationSessionMode"
+        }
+      },
+      "required": [
+        "action",
+        "account_identity",
+        "mode"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Inspect one session's strategy capital allocation and 5-way segregation status.\nLegacy sessions without an allocation record return `capital_allocation: None`\nwith `unattributed_legacy_session: true` (never guessed/backfilled).",
+      "properties": {
+        "action": {
+          "const": "session_capital",
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "List durable strategy capital allocations with optional account/mode filters.",
+      "properties": {
+        "account_identity": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "action": {
+          "const": "capital_allocations",
+          "type": "string"
+        },
+        "cursor": {
+          "description": "The previous answer's `next_cursor`, unchanged; absent for the first page.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "include_recalled": {
+          "default": false,
+          "type": "boolean"
+        },
+        "limit": {
+          "default": 50,
+          "description": "Page size; 50 when omitted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutomationSessionMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "offset": {
+          "description": "Deprecated name of `cursor`; send one of them, not both.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "List append-only capital allocation and recall ledger events (newest first).",
+      "properties": {
+        "account_identity": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "action": {
+          "const": "capital_events",
+          "type": "string"
+        },
+        "allocation_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutomationCapitalAllocationId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cursor": {
+          "description": "The previous answer's `next_cursor`, unchanged; absent for the first page.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "limit": {
+          "default": 50,
+          "description": "Page size; 50 when omitted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "description": "Deprecated name of `cursor`; send one of them, not both.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    }
+  ],
+  "properties": {
+    "account_identity": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      ]
+    },
+    "action": {
+      "anyOf": [
+        {
+          "const": "list",
+          "type": "string"
+        },
+        {
+          "const": "get",
+          "type": "string"
+        },
+        {
+          "const": "request",
+          "type": "string"
+        },
+        {
+          "const": "events",
+          "type": "string"
+        },
+        {
+          "const": "ledger",
+          "type": "string"
+        },
+        {
+          "const": "baseline",
+          "type": "string"
+        },
+        {
+          "const": "decisions",
+          "type": "string"
+        },
+        {
+          "const": "decision",
+          "type": "string"
+        },
+        {
+          "const": "performance",
+          "type": "string"
+        },
+        {
+          "const": "trade_episodes",
+          "type": "string"
+        },
+        {
+          "const": "period_review",
+          "type": "string"
+        },
+        {
+          "const": "dashboard",
+          "type": "string"
+        },
+        {
+          "const": "daily_settlement",
+          "type": "string"
+        },
+        {
+          "const": "export_manifest",
+          "type": "string"
+        },
+        {
+          "const": "export_read",
+          "type": "string"
+        },
+        {
+          "const": "approval_check",
+          "type": "string"
+        },
+        {
+          "const": "approval_get",
+          "type": "string"
+        },
+        {
+          "const": "approvals",
+          "type": "string"
+        },
+        {
+          "const": "adoption_policy",
+          "type": "string"
+        },
+        {
+          "const": "adoption_audit",
+          "type": "string"
+        },
+        {
+          "const": "account_capital_cap",
+          "type": "string"
+        },
+        {
+          "const": "session_capital",
+          "type": "string"
+        },
+        {
+          "const": "capital_allocations",
+          "type": "string"
+        },
+        {
+          "const": "capital_events",
+          "type": "string"
+        }
+      ]
+    },
+    "after_sequence": {
+      "description": "Deprecated name of `cursor`; send one of them, not both.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "allocation_id": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AutomationCapitalAllocationId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "approval_id": {
+      "anyOf": [
+        {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutomationApprovalId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        {
+          "$ref": "#/$defs/AutomationApprovalId"
+        }
+      ]
+    },
+    "cursor": {
+      "anyOf": [
+        {
+          "description": "The previous answer's `next_cursor`, unchanged; absent for the first page.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        {
+          "description": "The previous answer's `next_cursor`, unchanged; absent for the first page.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      ]
+    },
+    "day_utc": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expected_sha256": {
+      "$ref": "#/$defs/ContentHash"
+    },
+    "expected_snapshot_digest": {
+      "$ref": "#/$defs/ContentHash"
+    },
+    "file": {
+      "$ref": "#/$defs/AutomationReviewFile"
+    },
+    "include_recalled": {
+      "default": false,
+      "type": "boolean"
+    },
+    "intent_id": {
+      "type": "string"
+    },
+    "kst_date": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ledger_version": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AutomationReviewLedgerVersion"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "limit": {
+      "anyOf": [
+        {
+          "default": 50,
+          "description": "Page size; 50 when omitted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      ]
+    },
+    "mode": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AutomationSessionMode"
+        },
+        {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutomationSessionMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      ]
+    },
+    "offset": {
+      "anyOf": [
+        {
+          "description": "Deprecated name of `cursor`; send one of them, not both.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        {
+          "default": 0,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      ]
+    },
+    "period_end_utc": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "period_start_utc": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "session_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      ]
+    },
+    "tail": {
+      "default": false,
+      "description": "Return the last `limit` events (oldest first) instead of the first page.",
+      "type": "boolean"
+    }
+  },
+  "title": "AutomationSessionQuery",
+  "type": "object"
+}

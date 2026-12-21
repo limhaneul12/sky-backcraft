@@ -4,14 +4,18 @@ import type { SessionStatusViewModel } from '@/lib/liveops/roster';
 import { ModalShell } from '@/components/ui/Primitives';
 import { StatusGlyph } from '@/components/ui/StatusGlyph';
 
-const INTERVAL_UNITS: Record<string, string> = { s: '초', m: '분', h: '시간', d: '일', w: '주' };
+const INTERVAL_LABELS: Record<CandleInterval, string> = {
+  m1: '1분봉',
+  m5: '5분봉',
+  m15: '15분봉',
+  h1: '1시간봉',
+  h4: '4시간봉',
+  d1: '일봉',
+};
 
-export function intervalLabel(interval: CandleInterval | string): string {
-  const match = /^([smhdw])(\d+)$/.exec(interval);
-  const unitKey = match?.[1];
-  const count = match?.[2];
-  const unit = unitKey ? INTERVAL_UNITS[unitKey] : undefined;
-  return count && unit ? `${count}${unit}` : '주기 미상';
+/** The one interval notation of every session list, header and chart: "15분봉". */
+export function intervalLabel(interval: CandleInterval | string | null | undefined): string {
+  return (interval && INTERVAL_LABELS[interval as CandleInterval]) || '주기 미상';
 }
 
 /** Mode is told apart by words, weight and border style, never by color. */

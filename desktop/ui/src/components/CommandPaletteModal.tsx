@@ -76,7 +76,7 @@ export function CommandPaletteModal() {
     (Object.keys(WORKSPACE_META) as WorkspaceId[]).forEach((wsId) => {
       items.push({
         id: `ws-${wsId}`,
-        group: '워크스페이스',
+        group: '화면',
         label: WORKSPACE_META[wsId].label,
         hint: WORKSPACE_META[wsId].authorityLabel,
         run: () => setWorkspace(wsId),
@@ -124,12 +124,12 @@ export function CommandPaletteModal() {
     for (const sess of (sessionsQuery.data?.items ?? []).filter((s) => s.mode === 'LIVE')) {
       items.push({
         id: `sess-${sess.session_id}`,
-        group: '실투자 세션',
+        group: '실거래 세션',
         label: `${sess.market} · ${sess.decision_interval} (${sess.session_id})`,
         hint: sess.state,
         run: () => {
           setFocusedSessionId(sess.session_id);
-          setWorkspace('live');
+          setWorkspace('activity');
         },
       });
     }
@@ -142,7 +142,7 @@ export function CommandPaletteModal() {
         hint: `${pol.family} · ${pol.origin}`,
         run: () => {
           setFocusedPolicyId(pol.policy_id);
-          setWorkspace('strategy');
+          setWorkspace('research');
         },
       });
     }
@@ -155,7 +155,7 @@ export function CommandPaletteModal() {
         hint: `${run.status} · ${run.model_count} models`,
         run: () => {
           setFocusedRunId(run.run_id);
-          setWorkspace('strategy');
+          setWorkspace('research');
         },
       });
     }
@@ -229,7 +229,7 @@ export function CommandPaletteModal() {
                 execute(filtered[selectedIdx]);
               }
             }}
-            placeholder="워크스페이스, 실투자 세션, 전략, 백테스트, 제어 명령 검색..."
+            placeholder="화면, 실거래 세션, 전략, 백테스트, 제어 명령 검색..."
             className="flex-1 bg-transparent text-[var(--foreground)] placeholder-[var(--muted-foreground)] text-section focus:outline-none"
           />
           <kbd className="num px-1.5 py-0.5 rounded border border-[var(--border)] text-[var(--muted-foreground)]">

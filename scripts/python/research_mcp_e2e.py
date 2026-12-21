@@ -107,11 +107,10 @@ class McpClient:
 
 
 class IsolatedServer:
-    def __init__(self, binary, root, log_path, public_no_auth=True, environment=None):
+    def __init__(self, binary, root, log_path, environment=None):
         self.binary = binary
         self.root = root
         self.log_path = log_path
-        self.public_no_auth = public_no_auth
         self.environment = environment
         self.process = None
         self.port = None
@@ -135,8 +134,6 @@ class IsolatedServer:
                 "--data-root",
                 str(self.root),
             ]
-        if self.public_no_auth:
-            arguments.append("--public-no-auth")
         self.process = subprocess.Popen(
             arguments,
             stdout=self.log,
@@ -161,8 +158,6 @@ class IsolatedServer:
     def cli_client(self):
         """Client for the loopback CLI lane, which serves the authoring and
         maintenance tools the main MCP endpoint no longer lists or routes."""
-        if self.public_no_auth:
-            raise RuntimeError("a --public-no-auth server publishes no CLI endpoint")
         endpoint = wait_for_cli_endpoint(self.root)
         client = McpClient(endpoint["url"], bearer=endpoint["token"])
         client.initialize()
@@ -333,12 +328,12 @@ def compare_contract(client, suite_id, expected_phases):
         "research_suite",
         {"action": "comparisons", "suite_id": suite_id, "offset": 0, "limit": 100},
     )
-    if not page["records"]:
+    if not page["items"]:
         raise RuntimeError(f"suite {suite_id} produced no comparison rows")
-    phases = {row["phase"] for row in page["records"]}
+    phases = {row["phase"] for row in page["items"]}
     if not expected_phases.issubset(phases):
         raise RuntimeError(f"suite {suite_id} phases {phases} omit {expected_phases}")
-    for row in page["records"]:
+    for row in page["items"]:
         costs = row.get("costs", {})
         comparison = row.get("comparison", {})
         if "scenario_index" not in row or "policy_ref" not in comparison:
@@ -362,9 +357,8 @@ def run(binary, evidence_root):
         root = scratch / "research"
         restored_root = scratch / "restored"
         try:
-            # The research tools run on the loopback CLI lane, which a
-            # --public-no-auth server does not publish.
-            server = IsolatedServer(binary, root, log_path, public_no_auth=False)
+            # The research tools run on the loopback CLI lane; the Local /mcp lists realtime_status only.
+            server = IsolatedServer(binary, root, log_path)
             client = server.start_cli()
             initialized = client.initialize()
             tools = client.rpc("tools/list")["tools"]
@@ -483,8 +477,8 @@ def run(binary, evidence_root):
                 "research_suite",
                 {"action": "cases", "suite_id": reused_created["id"], "offset": 0, "limit": 100},
             )
-            original_plans = {case["plan_id"] for case in original_cases["records"]}
-            reused_plans = {case["plan_id"] for case in reused_cases["records"]}
+            original_plans = {case["plan_id"] for case in original_cases["items"]}
+            reused_plans = {case["plan_id"] for case in reused_cases["items"]}
             if original_plans != reused_plans or None in original_plans:
                 raise RuntimeError("identical suite specification did not reuse frozen plan identities")
             result["steps"]["identical_spec_reuse"] = "PASS"
@@ -524,7 +518,7 @@ def run(binary, evidence_root):
                 {"action": "cases", "suite_id": walk_id, "offset": 0, "limit": 100},
             )
             completed_ids = {
-                item["id"] for item in cases_before["records"] if item["status"] == "completed"
+                item["id"] for item in cases_before["items"] if item["status"] == "completed"
             }
             server.stop()
             client = server.start_cli()
@@ -539,7 +533,7 @@ def run(binary, evidence_root):
                 "research_suite",
                 {"action": "cases", "suite_id": walk_id, "offset": 0, "limit": 100},
             )
-            if not completed_ids.issubset({item["id"] for item in cases_after["records"]}):
+            if not completed_ids.issubset({item["id"] for item in cases_after["items"]}):
                 raise RuntimeError("restart/resume replaced a completed suite case")
             comparisons = compare_contract(client, walk_id, {"selection", "evaluation"})
             result["walk_forward_suite_id"] = walk_id
@@ -547,7 +541,7 @@ def run(binary, evidence_root):
             result["steps"]["walk_forward_restart_resume"] = "PASS"
 
             evaluation = next(
-                row for row in comparisons["records"] if row["phase"] == "evaluation"
+                row for row in comparisons["items"] if row["phase"] == "evaluation"
             )
             exported = submit_and_wait(
                 client,
@@ -690,7 +684,6 @@ def run(binary, evidence_root):
                 binary,
                 restored_root,
                 evidence_root / "research-mcp-e2e-restored.log",
-                public_no_auth=False,
             )
             server = restored_server
             restored_client = server.start_cli()

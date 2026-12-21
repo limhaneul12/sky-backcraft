@@ -330,7 +330,7 @@ export function LiveOpsWorkspace() {
   }, [bundleQuery]);
   const handleRefreshLiveState = useCallback(() => {
     void bundleQuery.refetch();
-    pushToast('실투자(LIVE) 세션 및 제어 상태를 새로고침했습니다.', 'info');
+    pushToast('실거래(LIVE) 세션 및 제어 상태를 새로고침했습니다.', 'info');
   }, [bundleQuery, pushToast]);
   const handleRefreshBundleAsync = useCallback(() => bundleQuery.refetch(), [bundleQuery]);
   const accountRead = useAccountRead(client, snapshot.activeSession?.session_id ?? null, handleRefreshBundleAsync);
@@ -396,7 +396,7 @@ export function LiveOpsWorkspace() {
   );
 
   if (!client) {
-    return <OfflineGuardBanner workspaceTitle="실투자 (Upbit 실계좌 LIVE)" />;
+    return <OfflineGuardBanner workspaceTitle="실거래 (Upbit 실계좌 LIVE)" />;
   }
 
   const actionCtx = {
@@ -443,7 +443,7 @@ export function LiveOpsWorkspace() {
         break;
       // The restart itself (abort fence, no replay, cooldown) lives in the websocket workspace.
       case 'RESTART_ACCOUNT_FEED':
-        setWorkspace('websocket');
+        setWorkspace('connection');
         break;
     }
   };

@@ -1,0 +1,312 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SessionChartResponse",
+  "type": "object",
+  "properties": {
+    "as_of_utc": {
+      "$ref": "#/$defs/UtcTimestamp"
+    },
+    "candle_interval": {
+      "description": "Interval of the returned `candles`; coarser than `interval` when a `SESSION` span\nwas aggregated.",
+      "$ref": "#/$defs/CandleInterval"
+    },
+    "candles": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/CandleRecord"
+      }
+    },
+    "candles_note_ko": {
+      "description": "Why candles are missing or partial, in 합니다체; null when complete.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "forming_candle": {
+      "description": "The bar still forming on the live feed (`completed: false`); null unless the session is\nrunning, the span is `RECENT` without `end_utc` and the feed holds it.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CandleRecord"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "has_older": {
+      "description": "Bars exist before the first returned one.",
+      "type": "boolean"
+    },
+    "interval": {
+      "description": "The session's own decision interval.",
+      "$ref": "#/$defs/CandleInterval"
+    },
+    "kind": {
+      "$ref": "#/$defs/SessionChartKind"
+    },
+    "markers": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SessionChartMarker"
+      }
+    },
+    "market": {
+      "description": "The charted market.",
+      "type": "string"
+    },
+    "markets": {
+      "description": "Every market the session trades, in session order; `market` is one of them.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "open_position": {
+      "description": "Null when the session holds nothing on `market`, no projection reports an entry price, or\nthe position could not be verified; then `position_note_ko` says so.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SessionChartPosition"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "position_note_ko": {
+      "description": "Set, in 합니다체, when the session's own records hold a quantity on `market` but\n`open_position` is null because that position could not be verified: unknown, not flat.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "span": {
+      "$ref": "#/$defs/SessionChartSpan"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "kind",
+    "session_id",
+    "market",
+    "markets",
+    "interval",
+    "span",
+    "candle_interval",
+    "candles",
+    "has_older",
+    "markers",
+    "as_of_utc"
+  ],
+  "$defs": {
+    "AssetQuantity": {
+      "description": "Base asset quantity. Non-negative.",
+      "type": "string"
+    },
+    "CandleInterval": {
+      "description": "Candle width of raw observation data. Batch A probes `H1`; `M1`/`M5` stay\nopt-in for fine execution research, per the three-resolution contract.",
+      "type": "string",
+      "enum": [
+        "m1",
+        "m5",
+        "m15",
+        "h1",
+        "h4",
+        "d1"
+      ]
+    },
+    "CandleRecord": {
+      "description": "One normalized completed-candle record (Batch A probe shape).",
+      "type": "object",
+      "properties": {
+        "close": {
+          "type": "string"
+        },
+        "close_time_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "completed": {
+          "description": "True only when `close_time` <= `fetched_at` at parse time.",
+          "type": "boolean"
+        },
+        "high": {
+          "type": "string"
+        },
+        "interval": {
+          "$ref": "#/$defs/CandleInterval"
+        },
+        "low": {
+          "type": "string"
+        },
+        "market": {
+          "type": "string"
+        },
+        "open": {
+          "type": "string"
+        },
+        "open_time_utc": {
+          "description": "Candle half-open interval `[open_time, close_time)`.",
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "quote_turnover": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "volume": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "market",
+        "interval",
+        "open_time_utc",
+        "close_time_utc",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_turnover",
+        "completed"
+      ]
+    },
+    "PriceKrw": {
+      "description": "Price in `KRW` quote currency. Strictly positive.",
+      "type": "string"
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "SessionChartKind": {
+      "type": "string",
+      "enum": [
+        "LIVE",
+        "PAPER"
+      ]
+    },
+    "SessionChartMarker": {
+      "description": "One fill on the chart time axis.",
+      "type": "object",
+      "properties": {
+        "fee_krw": {
+          "description": "Null when the source recorded no per-fill KRW fee; never 0 for unknown.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "order_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "price": {
+          "$ref": "#/$defs/PriceKrw"
+        },
+        "quantity": {
+          "$ref": "#/$defs/AssetQuantity"
+        },
+        "realized_pnl_krw": {
+          "description": "Set only on the last fill of a closed round trip, and it is the whole round trip's net\nrealized P&L, not this fill's: every exit's proceeds less the cost basis they removed,\nless every entry and exit fee of the round trip. Absent on every other fill, earlier\npartial exits included, and where the ledger records none (LIVE).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignedAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "side": {
+          "$ref": "#/$defs/Side"
+        },
+        "text": {
+          "type": "string"
+        },
+        "time_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "time_utc",
+        "side",
+        "price",
+        "quantity",
+        "text"
+      ]
+    },
+    "SessionChartPosition": {
+      "description": "The session's open position on the charted market, as its existing projection reports it.",
+      "type": "object",
+      "properties": {
+        "avg_entry_price": {
+          "$ref": "#/$defs/PriceKrw"
+        },
+        "hard_stop_price": {
+          "description": "The session's evaluated hard-stop trigger; absent when no active stop exists.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PriceKrw"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "market": {
+          "type": "string"
+        },
+        "quantity": {
+          "$ref": "#/$defs/AssetQuantity"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "market",
+        "quantity",
+        "avg_entry_price"
+      ]
+    },
+    "SessionChartSpan": {
+      "description": "Which stretch of the session the chart covers.",
+      "oneOf": [
+        {
+          "description": "The newest `max_candles` native bars, optionally ending at `end_utc`.",
+          "type": "string",
+          "const": "RECENT"
+        },
+        {
+          "description": "The whole session, aggregated to the finest interval whose bar count fits `max_candles`.",
+          "type": "string",
+          "const": "SESSION"
+        }
+      ]
+    },
+    "Side": {
+      "type": "string",
+      "enum": [
+        "BUY",
+        "SELL"
+      ]
+    },
+    "SignedAmount": {
+      "description": "Signed exact decimal amount used for profit/loss and residuals.",
+      "type": "string"
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

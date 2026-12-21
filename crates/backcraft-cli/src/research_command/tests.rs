@@ -71,7 +71,8 @@ fn readonly_research_cli_preserves_stale_and_queued_work_across_processes()
         (
             "collection-schedule",
             serde_json::to_value(CollectionScheduleAction::List {
-                offset: 0,
+                cursor: None,
+                offset: Some(0),
                 limit: 10,
             })?,
         ),

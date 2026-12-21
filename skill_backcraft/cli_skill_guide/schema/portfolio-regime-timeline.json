@@ -1,0 +1,250 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PortfolioProjection",
+  "description": "Availability is explicit so old rows never acquire invented projections.",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/PortfolioProjectionPage"
+        },
+        "status": {
+          "type": "string",
+          "const": "AVAILABLE"
+        }
+      },
+      "required": [
+        "status",
+        "data"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/PortfolioProjectionUnavailableReason"
+        },
+        "status": {
+          "type": "string",
+          "const": "UNAVAILABLE"
+        }
+      },
+      "required": [
+        "status",
+        "reason"
+      ]
+    }
+  ],
+  "$defs": {
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "PortfolioProjectionPage": {
+      "description": "One bounded page with an exact total and continuation offset.",
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PortfolioRegimeTimelinePoint"
+          }
+        },
+        "next_cursor": {
+          "description": "Send back unchanged as `cursor` for the next page; null at the last page.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "next_offset": {
+          "description": "Deprecated: the same value as `next_cursor`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "returned_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "total_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "items",
+        "returned_count",
+        "total_count"
+      ]
+    },
+    "PortfolioProjectionUnavailableReason": {
+      "description": "Why a durable projection cannot be returned for a known run.",
+      "oneOf": [
+        {
+          "description": "The run predates the projection migration. Its legacy facts remain\nqueryable, but missing research facts are never reconstructed.",
+          "type": "string",
+          "const": "LEGACY_PROJECTION_MISSING"
+        },
+        {
+          "description": "This run did not freeze a regime classifier/gate.",
+          "type": "string",
+          "const": "REGIME_NOT_CONFIGURED"
+        }
+      ]
+    },
+    "PortfolioRegimeTimelinePoint": {
+      "description": "Durable causal regime timeline entry and transition edge.",
+      "type": "object",
+      "properties": {
+        "classifier_revision": {
+          "type": "string"
+        },
+        "current_regime": {
+          "$ref": "#/$defs/RegimeLabel"
+        },
+        "feature_reference": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "features": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RegimeFeatures"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "market": {
+          "type": "string"
+        },
+        "previous_regime": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RegimeLabel"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "$ref": "#/$defs/RegimeObservationReason"
+        },
+        "timestamp": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "transitioned": {
+          "type": "boolean"
+        },
+        "vol_state": {
+          "$ref": "#/$defs/VolState"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "market",
+        "timestamp",
+        "current_regime",
+        "transitioned",
+        "vol_state",
+        "reason",
+        "classifier_revision",
+        "feature_reference"
+      ]
+    },
+    "RegimeFeatures": {
+      "description": "OHLCV-only features at one decision time; all values are PIT.",
+      "type": "object",
+      "properties": {
+        "atr_ratio": {
+          "description": "`ATR / close` over the ATR window.",
+          "type": "number",
+          "format": "double"
+        },
+        "close_vs_sma_long": {
+          "description": "`close / SMA(long) - 1`.",
+          "type": "number",
+          "format": "double"
+        },
+        "directional_persistence": {
+          "description": "Fraction of up closes over the slope lookback window.",
+          "type": "number",
+          "format": "double"
+        },
+        "realized_vol_annualized": {
+          "description": "Annualized realized volatility over the volatility window.",
+          "type": "number",
+          "format": "double"
+        },
+        "sma_mid_vs_short": {
+          "description": "`SMA(mid) / SMA(short) - 1`.",
+          "type": "number",
+          "format": "double"
+        },
+        "sma_short_slope": {
+          "description": "Per-bar slope of the short SMA over `slope_lookback` bars.",
+          "type": "number",
+          "format": "double"
+        },
+        "volume_expansion": {
+          "description": "Volume relative to its rolling average (>= 0).",
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "close_vs_sma_long",
+        "sma_mid_vs_short",
+        "sma_short_slope",
+        "atr_ratio",
+        "realized_vol_annualized",
+        "volume_expansion",
+        "directional_persistence"
+      ]
+    },
+    "RegimeLabel": {
+      "description": "Trend regime label; `Unknown` marks insufficient warmup, never a guess.",
+      "type": "string",
+      "enum": [
+        "TREND_UP",
+        "TREND_DOWN",
+        "CHOP",
+        "UNKNOWN"
+      ]
+    },
+    "RegimeObservationReason": {
+      "description": "Why one regime label was emitted.",
+      "type": "string",
+      "enum": [
+        "WARMUP_INCOMPLETE",
+        "CLASSIFIED"
+      ]
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "VolState": {
+      "description": "Orthogonal volatility state; only set when both thresholds are frozen.",
+      "type": "string",
+      "enum": [
+        "HIGH_VOL",
+        "NORMAL_VOL",
+        "LOW_VOL"
+      ]
+    }
+  }
+}

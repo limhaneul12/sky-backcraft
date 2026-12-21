@@ -1,0 +1,95 @@
+{
+  "$defs": {
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "oneOf": [
+    {
+      "properties": {
+        "action": {
+          "const": "list",
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "run_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "read",
+          "type": "string"
+        },
+        "artifact_id": {
+          "type": "string"
+        },
+        "expected_sha256": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "limit": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "action",
+        "artifact_id",
+        "expected_sha256",
+        "offset",
+        "limit"
+      ],
+      "type": "object"
+    }
+  ],
+  "properties": {
+    "action": {
+      "anyOf": [
+        {
+          "const": "list",
+          "type": "string"
+        },
+        {
+          "const": "read",
+          "type": "string"
+        }
+      ]
+    },
+    "artifact_id": {
+      "type": "string"
+    },
+    "expected_sha256": {
+      "$ref": "#/$defs/ContentHash"
+    },
+    "limit": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "offset": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "run_id": {
+      "type": "string"
+    }
+  },
+  "title": "ArtifactQuery",
+  "type": "object"
+}

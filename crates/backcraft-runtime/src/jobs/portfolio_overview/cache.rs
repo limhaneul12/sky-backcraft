@@ -22,7 +22,7 @@ pub(super) type PaperMemo = BTreeMap<(PaperSessionId, u64), PaperTrades>;
 
 #[derive(Default)]
 pub(super) struct OverviewCache {
-    pub(super) last: Option<(Instant, PortfolioOverview)>,
+    pub(super) last: Option<(Instant, PortfolioOverview, Arc<super::LiveReviewPass>)>,
     pub(super) paper_memo: PaperMemo,
 }
 

@@ -80,10 +80,14 @@ pub struct ArtifactChunk {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "result", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ArtifactQueryResult {
+    /// The run's whole catalog in one page: `next_cursor` is always null.
     Catalog {
         run_id: RunId,
-        artifacts: Vec<ArtifactDescriptor>,
+        #[serde(alias = "artifacts")]
+        items: Vec<ArtifactDescriptor>,
         returned_count: u64,
+        total_count: u64,
+        next_cursor: Option<u64>,
     },
     Chunk {
         chunk: Box<ArtifactChunk>,

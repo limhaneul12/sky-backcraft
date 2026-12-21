@@ -1,13 +1,12 @@
 //! Server and feed status tools: lab identity and limits, realtime health and
 //! the desktop-only private feed restart.
 
-use super::CLI_ONLY_TOOL_NAMES;
 use super::LabMcpService;
-use super::access::{McpExposure, removes_cli_only_tools};
+use super::access::{McpExposure, cli_only_tool_names, removes_cli_only_tools};
 use super::public_job::MAX_PUBLIC_JOB_ATTEMPTS;
 use super::research_tools::MAX_DATASET_PAGE_RECORDS;
 use super::tool_result::{result_or_error, text_result, tool_error};
-use crate::contracts::MAX_EXPERIMENT_MARKETS;
+use crate::contracts::{LabError, MAX_EXPERIMENT_MARKETS};
 use rmcp::{
     ErrorData as McpError, RoleServer, model::CallToolResult, service::RequestContext, tool,
     tool_router,
@@ -16,7 +15,7 @@ use rmcp::{
 #[tool_router(router = status_tool_router, vis = "pub(super)")]
 impl LabMcpService {
     #[tool(
-        description = "Current market connection health and authorized private feed health; no account facts or credentials. The private feed is shown only to a caller that may read private trading data (the desktop, or OAuth with trading:read); every other caller, the CLI lane (`backcraft call`) included, always gets private state UNAVAILABLE with zero counters. That UNAVAILABLE says nothing about the real connection and does not mean disconnected: read the real state from the desktop or an OAuth trading:read session.",
+        description = "Current market connection health and authorized private feed health; no account facts or credentials. The private feed is shown only to a caller that may read private trading data (the desktop, or OAuth with trading:read); every other caller always gets private state UNAVAILABLE with zero counters. That UNAVAILABLE says nothing about the real connection and does not mean disconnected: read the real state from the desktop or an OAuth trading:read session.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -32,6 +31,14 @@ impl LabMcpService {
         if self.require_trading_read(&context).is_err() {
             status.private = crate::contracts::RealtimeFeedStatus::unavailable();
         }
+        let Ok(mut status) = serde_json::to_value(&status) else {
+            return tool_error(&LabError::Internal("serialize realtime status".into()));
+        };
+        // The one place an OAuth-only caller learns which grant it holds.
+        status["caller"] = serde_json::json!({
+            "auth": self.exposure.auth_name(),
+            "private_api": self.private_api_label(&context),
+        });
         text_result(&status)
     }
     #[tool(
@@ -94,11 +101,7 @@ impl LabMcpService {
         } else {
             "IMPLEMENTED_UNVERIFIED"
         };
-        let cli_only_tools: &[&str] = if removes_cli_only_tools(self.exposure) {
-            CLI_ONLY_TOOL_NAMES
-        } else {
-            &[]
-        };
+        let cli_only_tools = cli_only_tool_names(self.exposure);
         let status = serde_json::json!({
             "lab": "sky-backcraft",
             "package": build.package,
@@ -109,6 +112,7 @@ impl LabMcpService {
             "lockfile_digest": build.identity.lockfile_sha256,
             "toolchain": build.identity.toolchain,
             "schema_version": crate::contracts::SCHEMA_VERSION,
+            "tool_envelope_version": crate::contracts::TOOL_ENVELOPE_VERSION,
             "engine_version": crate::contracts::ENGINE_VERSION,
             "rounding_version": crate::contracts::ROUNDING_VERSION,
             "normalizer_version": crate::contracts::NORMALIZER_VERSION,
@@ -128,7 +132,6 @@ impl LabMcpService {
                 "upbit_private_read_mcp": true,
                 "private_realtime_restart": true,
                 "upbit_order_preview": true,
-                "upbit_order_test": true,
                 "upbit_risk_guard": true,
                 "upbit_order_reconcile": true,
             },
@@ -137,15 +140,7 @@ impl LabMcpService {
                 "markets": "any listed Upbit KRW-<SYMBOL> market (validated against the live market catalog at collection admission)",
                 "quote": "KRW",
                 "position_types": "long/cash only",
-                "private_api": if matches!(self.exposure, McpExposure::Desktop) {
-                    "DESKTOP_READ_ONLY_AND_CONTROL"
-                } else if self.require_trading_permission(&context, true).is_ok() {
-                    "SCOPED_OAUTH_TRADING_READ_AND_CONTROL"
-                } else if self.require_trading_read(&context).is_ok() {
-                    "SCOPED_OAUTH_TRADING_READ"
-                } else {
-                    "UNAVAILABLE_ON_THIS_EXPOSURE"
-                },
+                "private_api": self.private_api_label(&context),
                 "execution_origin": if self.upbit_exchange.live_trading_enabled() { "MOCK_AND_GATED_LIVE_AUTOMATION" } else { "SIMULATED_ONLY" },
                 "fill_observed": false,
                 "upbit_private_mode": if self.upbit_exchange.client().is_live() { "LIVE_READ" } else { "MOCK" },
@@ -153,7 +148,6 @@ impl LabMcpService {
             },
             "transport": {
                 "auth": self.exposure.auth_name(),
-                "public_no_auth": self.exposure.public_no_auth(),
                 "progress_stream": false,
                 "realtime_status_stream": "/realtime/events",
                 "realtime_stream_semantics": "latest health snapshots; durable results remain queryable",
@@ -161,32 +155,17 @@ impl LabMcpService {
             },
             "deletion": {
                 "contract": "two_step_resource_delete_preview_then_resource_hard_delete",
-                "reachable_via": if self.exposure.public_no_auth() {
-                    "none"
-                } else if removes_cli_only_tools(self.exposure) {
+                "reachable_via": if removes_cli_only_tools(self.exposure) {
                     "backcraft call"
                 } else {
                     "mcp"
                 },
                 "preview_ttl_seconds": crate::contracts::DELETE_PREVIEW_TTL_SECONDS,
                 "shared_by_all_callers": false,
-                "mode": if self.exposure.public_no_auth() {
-                    "DISABLED_IN_PUBLIC_NO_AUTH"
-                } else {
-                    "HARD_DELETE_ROWS_AND_EXCLUSIVE_FILES"
-                },
-                "public_no_auth_warning": if self.exposure.public_no_auth() {
-                    "destructive operations are disabled in public unauthenticated mode"
-                } else {
-                    ""
-                },
+                "mode": "HARD_DELETE_ROWS_AND_EXCLUSIVE_FILES",
             },
             "policy_deletion": {
-                "mode": if self.exposure.public_no_auth() {
-                    "DISABLED_IN_PUBLIC_NO_AUTH"
-                } else {
-                    "POLICY_ONLY_CONFIRMED"
-                },
+                "mode": "POLICY_ONLY_CONFIRMED",
                 "max_items": crate::contracts::MAX_POLICY_DELETE_ITEMS,
                 "archive_available": false,
                 "request_readback": true,
@@ -210,5 +189,21 @@ impl LabMcpService {
             }
         });
         text_result(&status)
+    }
+}
+
+impl LabMcpService {
+    /// The private API this caller may use, as `lab_status.scope` and
+    /// `realtime_status.caller` report it.
+    fn private_api_label(&self, context: &RequestContext<RoleServer>) -> &'static str {
+        if matches!(self.exposure, McpExposure::Desktop) {
+            "DESKTOP_READ_ONLY_AND_CONTROL"
+        } else if self.require_trading_permission(context, true).is_ok() {
+            "SCOPED_OAUTH_TRADING_READ_AND_CONTROL"
+        } else if self.require_trading_read(context).is_ok() {
+            "SCOPED_OAUTH_TRADING_READ"
+        } else {
+            "UNAVAILABLE_ON_THIS_EXPOSURE"
+        }
     }
 }

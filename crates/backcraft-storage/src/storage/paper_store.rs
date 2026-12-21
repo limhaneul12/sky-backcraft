@@ -31,12 +31,19 @@ const MAX_SESSION_LIST_LIMIT: u32 = 50;
 const MAX_EVENT_LIST_LIMIT: u32 = 100;
 
 mod decision_preparation;
+mod pnl_waveform;
 mod provider_recovery;
 mod review;
 mod review_audit;
 mod review_counterfactual;
 mod review_decision;
+mod session_chart;
 pub(crate) mod shadow;
+
+pub use pnl_waveform::{
+    LivePnlWaveformSource, PaperPnlWaveformSource, keep_newest_live_fills, live_pnl_waveform,
+};
+pub use session_chart::{PaperChartWindow, PaperSessionChartSource};
 
 /// Market/interval polling requirement for an active `RUNNING` paper session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -649,7 +656,9 @@ impl Store {
             after_sequence,
             i64::MAX,
             limit,
-            usize::MAX,
+            // The tool response is capped; a page ends early with a cursor instead.
+            backcraft_contracts::MAX_PAPER_REVIEW_EVENT_BYTES,
+            review::OversizedEvent::ReturnAlone,
         )
     }
 

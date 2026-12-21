@@ -20,6 +20,10 @@ pub struct ReuseInputs<'a> {
     pub observations: &'a [CandleObservation],
     pub raw_objects: &'a [RawObjectRef],
     pub api_calls: u32,
+    /// Fetched rows whose slot already holds a different stored value. They are
+    /// never persisted (that would leave two rows for one slot); they are merged
+    /// only so the revision is reported against the kept stored row.
+    pub revised: &'a [CandleObservation],
 }
 
 /// Split the coverage grid into contiguous missing segments, newest first.
@@ -74,7 +78,7 @@ pub fn assemble_dataset(
         .first()
         .map_or(MarketDataOrigin::ExchangeObserved, |p| p.raw_object.origin);
     let raw = merge_raw_sources(origin, pages, raw_objects, reuse.raw_objects)?;
-    let merged = merge_dataset_rows(coverage, pages, reuse.observations)?;
+    let merged = merge_dataset_rows(coverage, pages, reuse.revised, reuse.observations)?;
     let mut assembly = DatasetAssembly {
         coverage,
         origin,
@@ -190,6 +194,7 @@ struct RowMerge {
     issues: Vec<QualityIssue>,
     reused_rows: u64,
     fetched_rows: u64,
+    stored_keys: BTreeSet<(String, UtcTimestamp)>,
 }
 
 impl RowMerge {
@@ -210,6 +215,34 @@ impl RowMerge {
         let key = (row.candle.market.clone(), row.candle.open_time_utc);
         if let Some(existing) = self.rows.get_mut(&key) {
             let identical = existing.content_digest == row.content_digest;
+            if !identical && reused && !self.stored_keys.contains(&key) {
+                // Count-based pages overrun into stored coverage: the stored value stays authoritative.
+                self.issues.push(issue_for(
+                    existing,
+                    QualityKind::DuplicateConflict,
+                    QualitySeverity::Warning,
+                    "stored value kept; refetched value differed",
+                )?);
+                *existing = row.clone();
+                self.stored_keys.insert(key);
+                return Ok(());
+            }
+            let detail = if !identical && reused {
+                let mut digests = [
+                    existing.content_digest.as_str(),
+                    row.content_digest.as_str(),
+                ];
+                digests.sort_unstable();
+                format!(
+                    "two stored rows conflict for one slot (content digests {} and {}); \
+                     deleting one row is an owner action",
+                    digests[0], digests[1]
+                )
+            } else if reused {
+                "duplicate open time against reused stored data".into()
+            } else {
+                "duplicate open time across observed pages".into()
+            };
             self.issues.push(issue_for(
                 row,
                 if identical {
@@ -222,13 +255,12 @@ impl RowMerge {
                 } else {
                     QualitySeverity::Error
                 },
-                if reused {
-                    "duplicate open time against reused stored data"
-                } else {
-                    "duplicate open time across observed pages"
-                },
+                &detail,
             )?);
             if identical {
+                if reused {
+                    self.stored_keys.insert(key.clone());
+                }
                 existing
                     .raw_object_ids
                     .extend(row.raw_object_ids.iter().cloned());
@@ -236,6 +268,9 @@ impl RowMerge {
                 existing.raw_object_ids.dedup();
             }
         } else {
+            if reused {
+                self.stored_keys.insert(key.clone());
+            }
             self.rows.insert(key, row.clone());
         }
         Ok(())
@@ -245,12 +280,15 @@ impl RowMerge {
 fn merge_dataset_rows(
     coverage: UtcRange,
     pages: &[CollectionPage],
+    revised: &[CandleObservation],
     reused: &[CandleObservation],
 ) -> Result<RowMerge, LabError> {
     let mut merged = RowMerge::default();
     for (row, is_reused) in pages
         .iter()
-        .flat_map(|page| page.observations.iter().map(|row| (row, false)))
+        .flat_map(|page| page.observations.iter())
+        .chain(revised)
+        .map(|row| (row, false))
         .chain(reused.iter().map(|row| (row, true)))
     {
         merged.merge(coverage, row, is_reused)?;

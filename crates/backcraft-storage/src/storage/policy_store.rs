@@ -551,6 +551,35 @@ impl Store {
         self.load_policy_revision(&reference)
     }
 
+    /// Load one revision of one policy; `None` when that policy has no such revision,
+    /// including a revision id that belongs to another policy.
+    ///
+    /// # Errors
+    /// Reports digest/validation corruption or SQLite failure.
+    pub fn load_policy_revision_of(
+        &self,
+        policy_id: &PolicyId,
+        revision_id: &PolicyRevisionId,
+    ) -> Result<Option<PolicyRevision>, LabError> {
+        let digest: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT definition_digest FROM policy_revisions WHERE policy_id=?1 AND revision_id=?2",
+                params![policy_id.as_str(), revision_id.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql_error)?;
+        let Some(digest) = digest else {
+            return Ok(None);
+        };
+        self.load_policy_revision(&PolicyRevisionRef {
+            policy_id: policy_id.clone(),
+            revision_id: revision_id.clone(),
+            definition_digest: ContentHash::try_from(digest)?,
+        })
+    }
+
     /// Look up the human display name of one policy by ID.
     ///
     /// # Errors

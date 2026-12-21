@@ -2,7 +2,7 @@
 
 use crate::args::{data_root, flag_value, read_config, validate_args};
 use crate::{finish_database, print_json};
-use backcraft_cli::contracts::{LabError, UtcTimestamp};
+use backcraft_cli::contracts::{LabError, UtcTimestamp, page_cursor};
 use backcraft_storage::storage::owner::DatabaseOwner;
 
 pub(super) fn run_policy_command(args: &[String]) -> Result<(), LabError> {
@@ -29,9 +29,13 @@ pub(super) fn run_policy_command(args: &[String]) -> Result<(), LabError> {
             let value = match request {
                 Request::Write(write) => write_policy_cli(store, *write)?,
                 Request::Query(PolicyQuery::List {
+                    cursor,
                     after_policy_id,
                     limit,
-                }) => serde_json::to_value(store.list_policies(after_policy_id.as_ref(), limit)?)?,
+                }) => {
+                    let cursor = page_cursor(cursor, after_policy_id, "after_policy_id")?;
+                    serde_json::to_value(store.list_policies(cursor.as_ref(), limit)?)?
+                }
                 Request::Query(PolicyQuery::Get { reference }) => {
                     serde_json::to_value(store.load_policy_revision(&reference)?.ok_or_else(
                         || LabError::InvalidConfig("unknown policy revision".into()),
@@ -39,13 +43,14 @@ pub(super) fn run_policy_command(args: &[String]) -> Result<(), LabError> {
                 }
                 Request::Query(PolicyQuery::History {
                     policy_id,
+                    cursor,
                     before_revision_number,
                     limit,
-                }) => serde_json::to_value(store.policy_history(
-                    &policy_id,
-                    before_revision_number,
-                    limit,
-                )?)?,
+                }) => {
+                    let cursor =
+                        page_cursor(cursor, before_revision_number, "before_revision_number")?;
+                    serde_json::to_value(store.policy_history(&policy_id, cursor, limit)?)?
+                }
                 Request::Query(PolicyQuery::Runs {
                     reference,
                     cursor,

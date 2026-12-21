@@ -1,0 +1,714 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RecordedDecisionExplanation",
+  "description": "A projection of saved engine and linked lifecycle facts. No policy is replayed.\nParent responses own session/intent/signal identities and the selected cutoff.",
+  "type": "object",
+  "properties": {
+    "actual_weight_at_decision": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Weight"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "condition_trace": {
+      "description": "Rows preserve `TRUE`, `FALSE`, `UNKNOWN`, `NOT_EVALUATED` and `NOT_CAPTURED`.\nMissing operands stay absent.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PolicyConditionTrace"
+      }
+    },
+    "condition_trace_capture": {
+      "$ref": "#/$defs/SavedFactCaptureStatus"
+    },
+    "constrained_action": {
+      "$ref": "#/$defs/RecordedDecisionAction"
+    },
+    "constrained_target_weight": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Weight"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "decision_time": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "execution_state": {
+      "$ref": "#/$defs/RecordedExecutionState"
+    },
+    "fills": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/RecordedDecisionFill"
+      }
+    },
+    "matched_rule_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "orders": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/RecordedDecisionOrder"
+      }
+    },
+    "policy_ref": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PolicyRevisionRef"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "raw_target_weight": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Weight"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "reasons": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/RecordedDecisionReason"
+      }
+    },
+    "schema_version": {
+      "type": "string"
+    },
+    "strategy_action": {
+      "$ref": "#/$defs/RecordedDecisionAction"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "strategy_action",
+    "constrained_action",
+    "execution_state",
+    "condition_trace_capture",
+    "condition_trace",
+    "reasons",
+    "orders",
+    "fills"
+  ],
+  "$defs": {
+    "CompareOp": {
+      "type": "string",
+      "enum": [
+        "GT",
+        "GTE",
+        "LT",
+        "LTE",
+        "EQ"
+      ]
+    },
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "FinitePolicyNumber": {
+      "description": "Finite evaluator float preserved as a JSON number.\n\nThis is a statistical/evaluator value, not an economic decimal or a unit\ndeclaration. The immutable policy expression at `ast_path` defines meaning.",
+      "type": "number",
+      "format": "double"
+    },
+    "PolicyConditionEvidence": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "comparison": {
+              "$ref": "#/$defs/CompareOp"
+            },
+            "kind": {
+              "type": "string",
+              "const": "COMPARISON"
+            },
+            "left": {
+              "$ref": "#/$defs/FinitePolicyNumber"
+            },
+            "right": {
+              "$ref": "#/$defs/FinitePolicyNumber"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "left",
+            "comparison",
+            "right"
+          ]
+        },
+        {
+          "description": "Captures the cached crossing sample used by the evaluator. `previous`\nis absent only when cross history was unavailable for this evaluation.",
+          "type": "object",
+          "properties": {
+            "current": {
+              "$ref": "#/$defs/PolicyOperandPair"
+            },
+            "kind": {
+              "type": "string",
+              "const": "CROSSING"
+            },
+            "previous": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PolicyOperandPair"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "current"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "actual": {
+              "$ref": "#/$defs/PositionState"
+            },
+            "expected": {
+              "$ref": "#/$defs/PositionState"
+            },
+            "kind": {
+              "type": "string",
+              "const": "POSITION"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "expected",
+            "actual"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "comparison": {
+              "$ref": "#/$defs/CompareOp"
+            },
+            "kind": {
+              "type": "string",
+              "const": "COUNT_COMPARISON"
+            },
+            "left": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "right": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "left",
+            "comparison",
+            "right"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "actual": {
+              "$ref": "#/$defs/Weight"
+            },
+            "band": {
+              "$ref": "#/$defs/Weight"
+            },
+            "difference": {
+              "$ref": "#/$defs/Weight"
+            },
+            "kind": {
+              "type": "string",
+              "const": "WEIGHT_BAND"
+            },
+            "target": {
+              "$ref": "#/$defs/Weight"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "target",
+            "actual",
+            "difference",
+            "band"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "comparison": {
+              "$ref": "#/$defs/CompareOp"
+            },
+            "kind": {
+              "type": "string",
+              "const": "WEIGHT_COMPARISON"
+            },
+            "left": {
+              "$ref": "#/$defs/Weight"
+            },
+            "right": {
+              "$ref": "#/$defs/Weight"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "left",
+            "comparison",
+            "right"
+          ]
+        }
+      ]
+    },
+    "PolicyConditionOutcome": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "TRUE"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "FALSE"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/PolicyConditionReason"
+            },
+            "status": {
+              "type": "string",
+              "const": "UNKNOWN"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/PolicyConditionReason"
+            },
+            "status": {
+              "type": "string",
+              "const": "NOT_EVALUATED"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/PolicyConditionReason"
+            },
+            "status": {
+              "type": "string",
+              "const": "NOT_CAPTURED"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "reason"
+          ]
+        }
+      ]
+    },
+    "PolicyConditionReason": {
+      "type": "string",
+      "enum": [
+        "CROSS_HISTORY_UNAVAILABLE",
+        "AND_SHORT_CIRCUIT",
+        "OR_SHORT_CIRCUIT",
+        "IF_BRANCH_NOT_SELECTED",
+        "PRIOR_RULE_MATCHED",
+        "RULE_NOT_MATCHED",
+        "TRACE_NOT_CAPTURED",
+        "RISK_LIMIT_BLOCKED"
+      ]
+    },
+    "PolicyConditionRole": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "ENTRY",
+            "FILTER",
+            "EXIT",
+            "CLASSIFICATION"
+          ]
+        },
+        {
+          "description": "No explicit role metadata was supplied for this AST node.",
+          "type": "string",
+          "const": "UNSPECIFIED"
+        },
+        {
+          "description": "A declared exclusive entry-count ceiling evaluated as `used < limit`.",
+          "type": "string",
+          "const": "ENTRY_QUOTA"
+        }
+      ]
+    },
+    "PolicyConditionScope": {
+      "description": "Rules AST or builtin strategy context in which an evaluator guard ran.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "RULE_CONDITION"
+            },
+            "rule_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "rule_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "STATE_TRANSITION"
+            },
+            "state_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "state_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "RULE_TARGET"
+            },
+            "rule_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "rule_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "FALLBACK_TARGET"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "BUILTIN_STRATEGY"
+            },
+            "strategy": {
+              "$ref": "#/$defs/StrategyKind"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "strategy"
+          ]
+        }
+      ]
+    },
+    "PolicyConditionTrace": {
+      "type": "object",
+      "properties": {
+        "ast_path": {
+          "description": "Stable Rules AST path or builtin guard path.",
+          "type": "string"
+        },
+        "engine_result": {
+          "description": "Exact boolean returned by the legacy evaluator for evaluated nodes.\n`UNKNOWN` retains its legacy boolean here; skipped or uncaptured nodes have no result.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "evidence": {
+          "description": "Evidence read from the actual evaluated primitive guard. Definitions\nremain in the frozen policy; skipped or uncaptured expressions carry no evidence.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PolicyConditionEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outcome": {
+          "$ref": "#/$defs/PolicyConditionOutcome"
+        },
+        "role": {
+          "description": "Rule-condition declarations are metadata; all other scopes are UNSPECIFIED.",
+          "$ref": "#/$defs/PolicyConditionRole"
+        },
+        "scope": {
+          "$ref": "#/$defs/PolicyConditionScope"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "ast_path",
+        "role",
+        "outcome"
+      ]
+    },
+    "PolicyOperandPair": {
+      "type": "object",
+      "properties": {
+        "left": {
+          "$ref": "#/$defs/FinitePolicyNumber"
+        },
+        "right": {
+          "$ref": "#/$defs/FinitePolicyNumber"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "left",
+        "right"
+      ]
+    },
+    "PolicyRevisionRef": {
+      "type": "object",
+      "properties": {
+        "definition_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "policy_id": {
+          "type": "string"
+        },
+        "revision_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policy_id",
+        "revision_id",
+        "definition_digest"
+      ]
+    },
+    "PositionState": {
+      "type": "string",
+      "enum": [
+        "CASH",
+        "LONG"
+      ]
+    },
+    "RecordedDecisionAction": {
+      "type": "string",
+      "enum": [
+        "BUY",
+        "SELL",
+        "HOLD",
+        "NOT_EVALUATED",
+        "NOT_CAPTURED"
+      ]
+    },
+    "RecordedDecisionFill": {
+      "type": "object",
+      "properties": {
+        "fill_id": {
+          "type": "string"
+        },
+        "order_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "fill_id",
+        "order_id"
+      ]
+    },
+    "RecordedDecisionOrder": {
+      "type": "object",
+      "properties": {
+        "order_id": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "order_id",
+        "state"
+      ]
+    },
+    "RecordedDecisionReason": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "The original engine/storage reason, not a model-generated diagnosis.",
+          "type": "string"
+        },
+        "label_ko": {
+          "description": "A fixed label for the code; values remain in the accompanying facts.",
+          "type": "string"
+        },
+        "stage": {
+          "$ref": "#/$defs/RecordedDecisionStage"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "stage",
+        "code",
+        "label_ko"
+      ]
+    },
+    "RecordedDecisionStage": {
+      "type": "string",
+      "enum": [
+        "DATA_READINESS",
+        "STRATEGY",
+        "CONSTRAINTS",
+        "ADMISSION",
+        "EXECUTION",
+        "LIFECYCLE"
+      ]
+    },
+    "RecordedExecutionState": {
+      "type": "string",
+      "enum": [
+        "NOT_EVALUATED",
+        "NO_ORDER",
+        "REJECTED",
+        "PENDING",
+        "FILLED",
+        "PARTIALLY_FILLED",
+        "CANCELLED",
+        "EXPIRED",
+        "NOT_CAPTURED"
+      ]
+    },
+    "SavedFactCaptureStatus": {
+      "type": "string",
+      "enum": [
+        "CAPTURED",
+        "PARTIAL_CAPTURE",
+        "NOT_CAPTURED",
+        "NOT_DECISION_EVENT"
+      ]
+    },
+    "StrategyKind": {
+      "type": "string",
+      "enum": [
+        "S1",
+        "S2",
+        "S3",
+        "S4",
+        "S5",
+        "BUY_AND_HOLD",
+        "S1_COVERAGE_CONTROL",
+        "OTHER"
+      ]
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "Weight": {
+      "description": "Portfolio target weight in `[0, 1]`. Long/cash only.",
+      "type": "string"
+    }
+  }
+}

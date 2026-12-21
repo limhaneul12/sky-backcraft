@@ -94,19 +94,11 @@ export function TopAuthorityRail() {
           <span>Sky Backcraft</span>
         </div>
 
-        {transportMode === 'TAURI_CONNECTED' ? (
-          <StatusBadge tone="muted" title="전용 127.0.0.1 Desktop 루프백 리스너 연결됨">
-            DESKTOP LOOPBACK
+        {transportMode === 'OFFLINE_DISCONNECTED' || !client ? (
+          <StatusBadge tone="warn" title="이 데스크톱의 로컬 서버에 연결되어 있지 않습니다">
+            서버 연결 끊김
           </StatusBadge>
-        ) : transportMode === 'STANDALONE_CONNECTED' ? (
-          <StatusBadge tone="muted" title="Standalone 로컬 루프백 연결됨">
-            LOCAL LOOPBACK
-          </StatusBadge>
-        ) : (
-          <StatusBadge tone="warn" title="Tauri 호스트 또는 Desktop 루프백 미연결">
-            OFFLINE / DISCONNECTED
-          </StatusBadge>
-        )}
+        ) : null}
 
         <span className="text-[var(--border-strong)]">/</span>
         <span className="text-caption font-medium text-[var(--foreground)] truncate">{meta.label}</span>
@@ -116,11 +108,11 @@ export function TopAuthorityRail() {
       <button
         type="button"
         onClick={() => setCommandPaletteOpen(true)}
-        className="hidden md:flex items-center justify-between gap-3 h-7 px-2.5 rounded border border-[var(--border-strong)] bg-[var(--background)] hover:border-[var(--primary)] text-caption text-[var(--muted-foreground)] transition-colors w-56 min-w-0 shrink"
+        className="hidden md:flex items-center justify-between gap-3 h-7 px-2.5 rounded border border-[var(--border-strong)] bg-[var(--background)] hover:border-[var(--primary)] text-caption text-[var(--muted-foreground)] transition-colors w-72 min-w-0 shrink"
       >
         <span className="flex items-center gap-1.5 truncate">
           <Search className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
-          <span>전략 · 세션 · 워크스페이스 이동</span>
+          <span className="truncate">전략 · 세션 · 화면 이동</span>
         </span>
         <kbd className="num text-caption px-1 rounded border border-[var(--border)] bg-[var(--card)]">
           ⌘K
@@ -163,8 +155,8 @@ export function TopAuthorityRail() {
         {/* Realtime freshness; opens the websocket workspace */}
         <button
           type="button"
-          onClick={() => setWorkspace('websocket')}
-          title="웹소켓 워크스페이스로 이동"
+          onClick={() => setWorkspace('connection')}
+          title="연결 화면으로 이동"
           className="h-7 px-2 rounded border border-[var(--border-strong)] bg-[var(--card)] hover:border-[var(--primary)] text-caption flex items-center gap-1.5 whitespace-nowrap"
         >
           <StatusGlyph kind={stream.glyph} label={stream.label} />

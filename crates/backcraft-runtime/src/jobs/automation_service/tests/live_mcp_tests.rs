@@ -1010,6 +1010,7 @@ async fn read_ledger(
 ) -> TestResult<serde_json::Value> {
     Ok(service
         .automation_session_query(AutomationSessionQuery::Ledger {
+            cursor: None,
             session_id: session_id.clone(),
             after_sequence: None,
             limit: 20,
@@ -1251,6 +1252,7 @@ async fn assert_intent_rejected_event(
 
     let events = service
         .automation_session_query(AutomationSessionQuery::Events {
+            cursor: None,
             session_id: session_id.clone(),
             after_sequence: None,
             limit: 100,
@@ -1331,6 +1333,7 @@ async fn pending_intent_records_private_readiness_deferral_without_re_evaluation
                 store.automation_pending_intents(&id)?,
                 store.automation_query(
                     AutomationSessionQuery::Events {
+                        cursor: None,
                         session_id: id,
                         after_sequence: None,
                         limit: 100,
@@ -2436,6 +2439,7 @@ async fn run_initial_live_journey(
 
     let events = service
         .automation_session_query(AutomationSessionQuery::Events {
+            cursor: None,
             session_id: session_id.clone(),
             after_sequence: None,
             limit: 100,
@@ -2873,8 +2877,9 @@ async fn disable_then_enable_during_live_decision_account_read_rejects_old_decis
     assert_eq!(session.last_finalized_candle_at, Some(close_time));
     let decisions = service
         .automation_session_query(AutomationSessionQuery::Decisions {
+            cursor: None,
             session_id: session_id.clone(),
-            offset: 0,
+            offset: Some(0),
             limit: 100,
         })
         .await?;

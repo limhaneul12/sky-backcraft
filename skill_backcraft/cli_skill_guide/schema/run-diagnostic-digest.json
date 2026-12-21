@@ -1,0 +1,414 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RunDiagnosticDigest",
+  "description": "Top-level 1-call diagnostic digest for a completed or partial run bundle.",
+  "type": "object",
+  "properties": {
+    "effective_trial_count": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "input_digest": {
+      "$ref": "#/$defs/ContentHash"
+    },
+    "models": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ModelDiagnosticDigest"
+      }
+    },
+    "run_id": {
+      "type": "string"
+    },
+    "schema_version": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "run_id",
+    "input_digest",
+    "effective_trial_count",
+    "models"
+  ],
+  "$defs": {
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "CostLeakageSummary": {
+      "description": "Exact-decimal cost leakage and shadow return breakdown.",
+      "type": "object",
+      "properties": {
+        "cost_to_positive_gross_ratio": {
+          "$ref": "#/$defs/MetricValue"
+        },
+        "embedded_price_cost_krw": {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "explicit_fees": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "gross_price_pnl": {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "net_pnl": {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "total_cost_drag_krw": {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "zero_cost_shadow_return": {
+          "$ref": "#/$defs/MetricValue"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "gross_price_pnl",
+        "explicit_fees",
+        "embedded_price_cost_krw",
+        "net_pnl",
+        "total_cost_drag_krw",
+        "cost_to_positive_gross_ratio",
+        "zero_cost_shadow_return"
+      ]
+    },
+    "DiagnosticFinding": {
+      "description": "Deterministic rule-based diagnostic finding for a model ledger.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/DiagnosticFindingCode"
+        },
+        "severity": {
+          "$ref": "#/$defs/DiagnosticSeverity"
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "severity",
+        "summary"
+      ]
+    },
+    "DiagnosticFindingCode": {
+      "description": "Closed vocabulary of deterministic rule-based diagnostic finding codes.",
+      "type": "string",
+      "enum": [
+        "COST_DOMINATES_GROSS_EDGE",
+        "HIGH_PASSIVE_MISS_RATE",
+        "HIGH_PROFIT_GIVEBACK",
+        "HIGH_OVERFIT_DEFLATION",
+        "NO_ACTIONABLE_SIGNALS",
+        "HIGH_VOLUME_CAP_RATE",
+        "HIGH_BLOCKED_ORDER_RATE",
+        "INSUFFICIENT_OVERFIT_SAMPLE"
+      ]
+    },
+    "DiagnosticSeverity": {
+      "description": "Severity level for deterministic diagnostic findings.",
+      "type": "string",
+      "enum": [
+        "INFO",
+        "WARNING",
+        "CRITICAL"
+      ]
+    },
+    "ExecutionFunnelSummary": {
+      "description": "Signal-to-fill execution funnel counts and conversion ratio.",
+      "type": "object",
+      "properties": {
+        "actionable_signals": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "blocked_orders": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "cancelled_or_expired_orders": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "fill_conversion_ratio": {
+          "$ref": "#/$defs/MetricValue"
+        },
+        "filled_orders": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "passive_unpenetrated_orders": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "passive_would_take_orders": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "total_signals": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "volume_capped_orders": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "total_signals",
+        "actionable_signals",
+        "filled_orders",
+        "volume_capped_orders",
+        "passive_unpenetrated_orders",
+        "passive_would_take_orders",
+        "blocked_orders",
+        "cancelled_or_expired_orders",
+        "fill_conversion_ratio"
+      ]
+    },
+    "ExitEfficiencySummary": {
+      "description": "Exit capture and adverse excursion efficiency over non-artificial closed episodes.",
+      "type": "object",
+      "properties": {
+        "artificial_terminal_exits": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "closed_strategy_episodes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "median_mae_to_initial_equity_bps": {
+          "$ref": "#/$defs/MetricValue"
+        },
+        "median_mfe_capture_ratio": {
+          "$ref": "#/$defs/MetricValue"
+        },
+        "profit_giveback_episodes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "profit_giveback_ratio": {
+          "$ref": "#/$defs/MetricValue"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "closed_strategy_episodes",
+        "artificial_terminal_exits",
+        "median_mfe_capture_ratio",
+        "profit_giveback_episodes",
+        "profit_giveback_ratio",
+        "median_mae_to_initial_equity_bps"
+      ]
+    },
+    "MetricValue": {
+      "description": "A finite statistic or a typed explanation for its absence.",
+      "type": "object",
+      "properties": {
+        "null_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NullReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "value": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ModelDiagnosticDigest": {
+      "description": "Complete diagnostic digest for one model ledger.",
+      "type": "object",
+      "properties": {
+        "cost_leakage": {
+          "$ref": "#/$defs/CostLeakageSummary"
+        },
+        "execution_funnel": {
+          "$ref": "#/$defs/ExecutionFunnelSummary"
+        },
+        "exit_efficiency": {
+          "$ref": "#/$defs/ExitEfficiencySummary"
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DiagnosticFinding"
+          }
+        },
+        "market": {
+          "type": "string"
+        },
+        "model_id": {
+          "type": "string"
+        },
+        "overfitting_guard": {
+          "$ref": "#/$defs/OverfittingGuardSummary"
+        },
+        "policy_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PolicyRevisionRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/ModelStatus"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "model_id",
+        "market",
+        "status",
+        "cost_leakage",
+        "execution_funnel",
+        "exit_efficiency",
+        "overfitting_guard",
+        "findings"
+      ]
+    },
+    "ModelStatus": {
+      "type": "string",
+      "enum": [
+        "COMPLETED",
+        "BLOCKED_EVIDENCE",
+        "BLOCKED_DATA",
+        "FAILED",
+        "SKIPPED"
+      ]
+    },
+    "NullReason": {
+      "description": "Why a statistic is absent rather than silently coerced to zero.",
+      "type": "string",
+      "enum": [
+        "NO_ACCOUNT_MARKS",
+        "INSUFFICIENT_SAMPLES",
+        "INSUFFICIENT_CALENDAR_DURATION",
+        "ZERO_DENOMINATOR",
+        "NO_CLOSED_EPISODES",
+        "NO_LOSING_EPISODES",
+        "NO_POSITIVE_PROFIT",
+        "DATA_NOT_CAPTURED",
+        "NOT_APPLICABLE",
+        "NON_FINITE_RESULT"
+      ]
+    },
+    "OverfitRiskLevel": {
+      "description": "Risk tier derived from the Deflated Sharpe Ratio (DSR).",
+      "type": "string",
+      "enum": [
+        "INSUFFICIENT_SAMPLE",
+        "LOW",
+        "MODERATE",
+        "HIGH"
+      ]
+    },
+    "OverfittingGuardSummary": {
+      "description": "Bailey & López de Prado (2014) PSR/DSR overfitting guard statistics.",
+      "type": "object",
+      "properties": {
+        "dsr": {
+          "$ref": "#/$defs/MetricValue"
+        },
+        "effective_trial_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "expected_max_null_sharpe": {
+          "$ref": "#/$defs/MetricValue"
+        },
+        "overfit_risk": {
+          "$ref": "#/$defs/OverfitRiskLevel"
+        },
+        "psr": {
+          "$ref": "#/$defs/MetricValue"
+        },
+        "return_kurtosis": {
+          "$ref": "#/$defs/MetricValue"
+        },
+        "return_sample_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "return_skewness": {
+          "$ref": "#/$defs/MetricValue"
+        },
+        "step_sharpe": {
+          "$ref": "#/$defs/MetricValue"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "return_sample_count",
+        "effective_trial_count",
+        "step_sharpe",
+        "return_skewness",
+        "return_kurtosis",
+        "expected_max_null_sharpe",
+        "psr",
+        "dsr",
+        "overfit_risk"
+      ]
+    },
+    "PolicyRevisionRef": {
+      "type": "object",
+      "properties": {
+        "definition_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "policy_id": {
+          "type": "string"
+        },
+        "revision_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policy_id",
+        "revision_id",
+        "definition_digest"
+      ]
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "SignedAmount": {
+      "description": "Signed exact decimal amount used for profit/loss and residuals.",
+      "type": "string"
+    }
+  }
+}

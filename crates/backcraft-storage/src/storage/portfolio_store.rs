@@ -6,7 +6,8 @@ use backcraft_contracts::{
     ContentHash, LabError, PortfolioAllocationPoint, PortfolioContributions, PortfolioEquityPoint,
     PortfolioFactKind, PortfolioLedger, PortfolioProjection, PortfolioProjectionPage,
     PortfolioProjectionUnavailableReason, PortfolioRebalancePoint, PortfolioRegimeResult,
-    PortfolioRegimeTimelinePoint, PortfolioResultSummary, PortfolioRunRequest, RunId, UtcTimestamp,
+    PortfolioRegimeTimelinePoint, PortfolioResultSummary, PortfolioRunRequest, ResearchPage, RunId,
+    UtcTimestamp,
 };
 use rusqlite::{OptionalExtension, params};
 use serde::de::DeserializeOwned;
@@ -386,11 +387,14 @@ impl Store {
         let next = offset
             .checked_add(returned)
             .ok_or_else(|| LabError::ResourceLimit("projection page offset overflow".into()))?;
+        let next_offset = (next < total_count).then_some(next);
         Ok(Some(PortfolioProjection::Available {
             data: PortfolioProjectionPage {
                 items,
+                returned_count: returned,
                 total_count,
-                next_offset: (next < total_count).then_some(next),
+                next_cursor: next_offset,
+                next_offset,
             },
         }))
     }
@@ -518,12 +522,17 @@ impl Store {
         kind: PortfolioFactKind,
         offset: u64,
         limit: u32,
-    ) -> Result<Vec<serde_json::Value>, LabError> {
-        if !(1..=MAX_PORTFOLIO_FACT_PAGE).contains(&limit) {
-            return Err(LabError::InvalidConfig(format!(
-                "portfolio fact page must be in 1..={MAX_PORTFOLIO_FACT_PAGE}"
-            )));
-        }
+    ) -> Result<ResearchPage<serde_json::Value>, LabError> {
+        backcraft_contracts::validate_page_limit(limit, MAX_PORTFOLIO_FACT_PAGE)?;
+        // Covered by the portfolio_facts_kind index.
+        let total: i64 = self
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM portfolio_facts WHERE run_id=?1 AND kind=?2",
+                params![run_id.as_str(), kind.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(sql_error)?;
         let mut statement = self
             .connection
             .prepare(
@@ -548,19 +557,28 @@ impl Store {
             let text = row.map_err(sql_error)?;
             facts.push(serde_json::from_str(&text).map_err(json_error)?);
         }
-        Ok(facts)
+        Ok(ResearchPage::at_offset(
+            facts,
+            offset,
+            u64::try_from(total)
+                .map_err(|_| LabError::DataCorrupt("negative portfolio count".into()))?,
+        ))
     }
 
     /// List recent portfolio runs (newest first), bounded page.
     ///
     /// # Errors
     /// Rejects invalid pages or SQLite failure.
-    pub fn list_portfolio_runs(&self, offset: u64, limit: u32) -> Result<Vec<String>, LabError> {
-        if !(1..=MAX_PORTFOLIO_FACT_PAGE).contains(&limit) {
-            return Err(LabError::InvalidConfig(format!(
-                "portfolio list page must be in 1..={MAX_PORTFOLIO_FACT_PAGE}"
-            )));
-        }
+    pub fn list_portfolio_runs(
+        &self,
+        offset: u64,
+        limit: u32,
+    ) -> Result<ResearchPage<String>, LabError> {
+        backcraft_contracts::validate_page_limit(limit, MAX_PORTFOLIO_FACT_PAGE)?;
+        let total: i64 = self
+            .connection
+            .query_row("SELECT COUNT(*) FROM portfolio_runs", [], |row| row.get(0))
+            .map_err(sql_error)?;
         let mut statement = self
             .connection
             .prepare(
@@ -581,7 +599,12 @@ impl Store {
         for row in rows {
             ids.push(row.map_err(sql_error)?);
         }
-        Ok(ids)
+        Ok(ResearchPage::at_offset(
+            ids,
+            offset,
+            u64::try_from(total)
+                .map_err(|_| LabError::DataCorrupt("negative portfolio count".into()))?,
+        ))
     }
 }
 
@@ -695,12 +718,10 @@ fn validate_ledger_request(
 }
 
 fn validate_projection_page(offset: u64, limit: u32) -> Result<(), LabError> {
-    if !(1..=backcraft_contracts::MAX_PORTFOLIO_PROJECTION_PAGE).contains(&limit) {
-        return Err(LabError::InvalidConfig(format!(
-            "portfolio projection page must be in 1..={}",
-            backcraft_contracts::MAX_PORTFOLIO_PROJECTION_PAGE
-        )));
-    }
+    backcraft_contracts::validate_page_limit(
+        limit,
+        backcraft_contracts::MAX_PORTFOLIO_PROJECTION_PAGE,
+    )?;
     let _ = i64::try_from(offset)
         .map_err(|_| LabError::InvalidConfig("projection offset overflow".into()))?;
     Ok(())

@@ -1,0 +1,667 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SuiteSummary",
+  "type": "object",
+  "properties": {
+    "assumptions_provenance": {
+      "description": "Frozen cost, execution, and market-rule assumptions and provenance.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ResearchAssumptionsProvenance"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "blocked_or_failed_runs": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "candidate_refs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PolicyRevisionRef"
+      }
+    },
+    "completed_runs": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "cost_scenarios": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/CostPolicy"
+      }
+    },
+    "created_at": {
+      "$ref": "#/$defs/UtcTimestamp"
+    },
+    "design": {
+      "$ref": "#/$defs/ResearchDesign"
+    },
+    "failure": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FailureRecord"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "input_digest": {
+      "$ref": "#/$defs/ContentHash"
+    },
+    "planned_runs": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "selected_folds": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/WalkForwardFold"
+      }
+    },
+    "status": {
+      "$ref": "#/$defs/SuiteStatus"
+    },
+    "total_candidates": {
+      "description": "Total candidate policies declared in the frozen suite.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "minimum": 0
+    },
+    "unused_tail": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RangeInput"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "winner_consistency_ratio": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "format": "double"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "request_id",
+    "input_digest",
+    "design",
+    "candidate_refs",
+    "cost_scenarios",
+    "status",
+    "created_at",
+    "planned_runs",
+    "completed_runs",
+    "blocked_or_failed_runs",
+    "selected_folds"
+  ],
+  "$defs": {
+    "AssetQuantity": {
+      "description": "Base asset quantity. Non-negative.",
+      "type": "string"
+    },
+    "BasisPoints": {
+      "description": "Nonnegative rate in basis points; one basis point is 1/10000.",
+      "type": "string"
+    },
+    "CandidateEliminationReason": {
+      "description": "Deterministic reason code explaining why a frozen candidate did not win a\nwalk-forward selection fold.",
+      "type": "string",
+      "enum": [
+        "RANKED_BELOW_WINNER",
+        "BLOCKED_STATUS",
+        "INCOMPLETE_STATUS",
+        "MISSING_CELL",
+        "MISSING_RUN",
+        "METRIC_UNAVAILABLE",
+        "ACCOUNTING_INVALID",
+        "OTHER_UNAVAILABLE"
+      ]
+    },
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "CostPolicy": {
+      "type": "object",
+      "properties": {
+        "assumption_label": {
+          "type": "string"
+        },
+        "buy_fee_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        },
+        "dynamic": {
+          "description": "Optional OHLCV-proxy dynamic adjustment of the slippage component.\nAbsent keeps the fixed-bps model byte-compatible with prior plans.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DynamicCostModel"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "half_spread_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        },
+        "impact_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        },
+        "maker_fee_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        },
+        "sell_fee_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        },
+        "slippage_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "buy_fee_bps",
+        "sell_fee_bps",
+        "maker_fee_bps",
+        "half_spread_bps",
+        "slippage_bps",
+        "impact_bps",
+        "assumption_label"
+      ]
+    },
+    "DynamicCostModel": {
+      "description": "OHLCV-proxy dynamic slippage adjustments; never an orderbook claim.\n\nEvery variant computes `effective_slippage_bps` from the completed\nliquidity-source bar that precedes the execution instant, so no future\ncandle high/low can enter a next-bar-open cost.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "base_slippage_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "kind": {
+              "type": "string",
+              "const": "VOLATILITY_AWARE"
+            },
+            "max_slippage_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "range_weight": {
+              "description": "Slippage bps added per unit of prior-bar range fraction `(high-low)/close`.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "base_slippage_bps",
+            "range_weight",
+            "max_slippage_bps"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "base_slippage_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "kind": {
+              "type": "string",
+              "const": "TURNOVER_AWARE"
+            },
+            "max_excess_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "turnover_floor": {
+              "description": "Quote turnover below which the excess component rises linearly to `max_excess_bps`.",
+              "$ref": "#/$defs/QuoteAmount"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "base_slippage_bps",
+            "turnover_floor",
+            "max_excess_bps"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "base_slippage_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "kind": {
+              "type": "string",
+              "const": "PARTICIPATION_AWARE"
+            },
+            "max_slippage_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "participation_weight": {
+              "description": "Slippage bps added per unit of `sqrt(requested_notional / quote_turnover)`.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "base_slippage_bps",
+            "participation_weight",
+            "max_slippage_bps"
+          ]
+        }
+      ]
+    },
+    "EliminatedCandidate": {
+      "description": "Explicit elimination record for one non-selected candidate in a fold.",
+      "type": "object",
+      "properties": {
+        "candidate": {
+          "$ref": "#/$defs/PolicyRevisionRef"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "reason_code": {
+          "$ref": "#/$defs/CandidateEliminationReason"
+        },
+        "selection_rank": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "candidate",
+        "reason_code",
+        "detail"
+      ]
+    },
+    "FailureRecord": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "PolicyRevisionRef": {
+      "type": "object",
+      "properties": {
+        "definition_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "policy_id": {
+          "type": "string"
+        },
+        "revision_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policy_id",
+        "revision_id",
+        "definition_digest"
+      ]
+    },
+    "PriceKrw": {
+      "description": "Price in `KRW` quote currency. Strictly positive.",
+      "type": "string"
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "RangeInput": {
+      "type": "object",
+      "properties": {
+        "end": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "start": {
+          "$ref": "#/$defs/UtcTimestamp"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "start",
+        "end"
+      ]
+    },
+    "ResearchAssumptionsProvenance": {
+      "description": "Frozen cost, execution, and market-rule assumptions and provenance preserved\nwith a research suite and its summary.",
+      "type": "object",
+      "properties": {
+        "cost_assumption_label": {
+          "type": "string"
+        },
+        "cost_model_kind": {
+          "$ref": "#/$defs/ResearchCostModelKind"
+        },
+        "fee_bps_sweep": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BasisPoints"
+          }
+        },
+        "fill_model": {
+          "$ref": "#/$defs/ResearchFillModel"
+        },
+        "half_spread_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        },
+        "historical_rule_segments": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "impact_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        },
+        "latency_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "market_rule_assumption_label": {
+          "type": "string"
+        },
+        "market_rule_observed_at": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "market_rule_provenance": {
+          "$ref": "#/$defs/RuleProvenance"
+        },
+        "market_rule_snapshot_id": {
+          "type": "string"
+        },
+        "market_rule_source_refs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "min_notional": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "participation_cap": {
+          "$ref": "#/$defs/Weight"
+        },
+        "quantity_step": {
+          "$ref": "#/$defs/AssetQuantity"
+        },
+        "slippage_bps_sweep": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BasisPoints"
+          }
+        },
+        "tick_bands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TickBand"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "cost_assumption_label",
+        "cost_model_kind",
+        "fee_bps_sweep",
+        "slippage_bps_sweep",
+        "half_spread_bps",
+        "impact_bps",
+        "fill_model",
+        "participation_cap",
+        "latency_ms",
+        "market_rule_snapshot_id",
+        "market_rule_provenance",
+        "market_rule_observed_at",
+        "market_rule_source_refs",
+        "market_rule_assumption_label",
+        "min_notional",
+        "quantity_step",
+        "tick_bands",
+        "historical_rule_segments"
+      ]
+    },
+    "ResearchCostModelKind": {
+      "description": "Cost model family recorded in frozen research provenance.",
+      "type": "string",
+      "enum": [
+        "FIXED_BPS",
+        "DYNAMIC_PROXY"
+      ]
+    },
+    "ResearchDesign": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "batch"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "embargo_bars": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "evaluation_bars": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "walk_forward"
+            },
+            "selection_bars": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "step_bars": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "selection_bars",
+            "evaluation_bars",
+            "step_bars",
+            "embargo_bars"
+          ]
+        }
+      ]
+    },
+    "ResearchFillModel": {
+      "description": "Execution fill model recorded in frozen research provenance.",
+      "type": "string",
+      "enum": [
+        "NEXT_BAR_OPEN",
+        "PASSIVE_BUY",
+        "PASSIVE_LIMIT"
+      ]
+    },
+    "RuleProvenance": {
+      "type": "string",
+      "enum": [
+        "VERIFIED_HISTORICAL",
+        "EXPLICIT_SCENARIO"
+      ]
+    },
+    "SuiteStatus": {
+      "type": "string",
+      "enum": [
+        "running",
+        "paused",
+        "completed",
+        "blocked"
+      ]
+    },
+    "TickBand": {
+      "type": "object",
+      "properties": {
+        "lower_bound": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "tick": {
+          "$ref": "#/$defs/PriceKrw"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "lower_bound",
+        "tick"
+      ]
+    },
+    "UnavailableCandidate": {
+      "description": "A predeclared candidate omitted from selection with its bounded explanation.",
+      "type": "object",
+      "properties": {
+        "candidate": {
+          "$ref": "#/$defs/PolicyRevisionRef"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "candidate",
+        "reason"
+      ]
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "WalkForwardFold": {
+      "type": "object",
+      "properties": {
+        "eligible_candidates": {
+          "description": "Number of candidates that produced complete, valid selection scores.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "eliminated_candidates": {
+          "description": "Deterministic elimination records for every non-winning candidate.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EliminatedCandidate"
+          }
+        },
+        "evaluation_range": {
+          "$ref": "#/$defs/RangeInput"
+        },
+        "index": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "selection_digest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContentHash"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "selection_range": {
+          "$ref": "#/$defs/RangeInput"
+        },
+        "total_candidates": {
+          "description": "Total frozen candidates considered for this fold.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "unavailable_candidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UnavailableCandidate"
+          }
+        },
+        "winner": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PolicyRevisionRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "index",
+        "selection_range",
+        "evaluation_range",
+        "unavailable_candidates"
+      ]
+    },
+    "Weight": {
+      "description": "Portfolio target weight in `[0, 1]`. Long/cash only.",
+      "type": "string"
+    }
+  }
+}

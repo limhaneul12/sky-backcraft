@@ -47,7 +47,7 @@ const METADATA_URL: &str = "https://skybackcraft.store/.well-known/oauth-protect
 /// and `automation_capital_write` tools.
 /// Re-pinned for Wave 2C market microstructure & liquidity guards: added public
 /// quotation tool `market_microstructure_query` across all exposures (`CLI`,
-/// `Desktop`, `Local`, `PublicNoAuth`, `Bearer`, `OAuth`), extended
+/// `Desktop`, `Local`, `OAuth`), extended
 /// `upbit_order_preview` with optional `check_orderbook`, `max_spread_bps`,
 /// `max_estimated_slippage_bps`, and `max_orderbook_age_seconds` liquidity
 /// guard inputs, and extended `AutomationRiskPolicy` with those 3 optional
@@ -78,7 +78,31 @@ const METADATA_URL: &str = "https://skybackcraft.store/.well-known/oauth-protect
 /// Re-pinned for description text only: `automation_session_write` names the
 /// `LIVE_MARKET_HELD_BY_STOPPED_SESSION` start refusal and says a new session never takes over
 /// an older session's position.
-const MCP_SURFACE_DIGEST: &str = "f373f887d3840d44ac79af879b74dee8e2a5a2a6bb7a589dafbdd08c059e5911";
+/// Re-pinned for tool envelope 1.0: list actions take an optional `limit` (default 50) and a
+/// `cursor` beside their legacy paging input, `decision_analysis_query` defaults `page`, and the
+/// `dataset_query`/`policy_query` example drops the `offset` neither list accepted.
+/// Re-pinned for description text only: `paper_session_query` names the `next_cursor` fence,
+/// the 128 KiB page cut and `episode_exits`.
+/// Re-pinned for the owner's one-function-one-endpoint rule: OAuth with remote trading lists
+/// only the trading-grant tools and `realtime_status`; Bearer and OAuth without it list only
+/// `realtime_status`, and their instructions give the CLI-only tool count and the `backcraft`
+/// discovery commands; the CLI lane drops `live_status`, `portfolio_overview` and
+/// `realtime_status` and gains `upbit_order_preview`; Local and public no-auth drop the
+/// trading-grant tools they always refused; `upbit_order_reconcile` and `upbit_order_test`
+/// leave every lane but the desktop.
+/// Re-pinned for the owner's 2026-12-21 lane merge: the legacy Bearer exposure is removed, and
+/// Local lists only `realtime_status` with the CLI-only count instructions OAuth without remote
+/// trading gives; public no-auth, CLI, desktop and OAuth are unchanged.
+/// Deleting `upbit_order_test`, which no lane listed, left this digest unchanged.
+/// Re-pinned for the owner's 2026-12-21 removal of the public no-auth exposure: its lane
+/// leaves the pinned surface; Local, CLI, desktop and OAuth are unchanged.
+/// Re-pinned for the owner's 2026-12-21 one-schema rule: tagged-union input branches drop
+/// their `not` absent-field guards (serde still refuses another action's field at call
+/// time); root `type`, `properties`, `additionalProperties` and `oneOf` are unchanged.
+/// Re-pinned for the same rule: `job_control`, `paper_review_query` and
+/// `decision_analysis_query` serve the schema of the type they parse (`JobControl`,
+/// `PaperReviewQuery`, `DecisionAnalysisQuery`); accepted requests are unchanged.
+const MCP_SURFACE_DIGEST: &str = "5fa9d5a0f04e31b3bc1cbe1e0bc599fdc93f697c0e61dff3ddcfc98c4fd2755b";
 
 /// Method and path of every desktop API route, with the status the route and
 /// the other method answer to a request without a valid body.
@@ -89,8 +113,12 @@ const MCP_SURFACE_DIGEST: &str = "f373f887d3840d44ac79af879b74dee8e2a5a2a6bb7a58
 /// `405` on `POST`).
 /// Re-pinned for `POST /desktop/ui/account-read-refresh` (`403` without the
 /// desktop gate's attestation, `405` on `GET`); not an MCP tool.
+/// Re-pinned for `POST /desktop/ui/session-chart` (`400` on invalid payload, `405` on `GET`);
+/// read only, no gate attestation, not an MCP tool.
+/// Re-pinned for `POST /desktop/ui/pnl-waveform` (`400` on invalid payload, `405` on `GET`);
+/// read only, no gate attestation, not an MCP tool.
 const DESKTOP_ROUTES_DIGEST: &str =
-    "d797f86a231dc72737fad76d4da682accad5e0b6c61344e91909925c5a474f3d";
+    "da3757a4c749d5dabdc0494e3e32f2cf6c7783c6a881228429e2ee6839573eb4";
 
 struct Root(std::path::PathBuf);
 
@@ -135,8 +163,6 @@ async fn mcp_initialize_and_tool_lists_are_pinned() -> TestResult {
     let disabled = LiveExecutionPolicy::Disabled;
     let services = [
         ("local", build(McpExposure::Local, disabled)),
-        ("public_no_auth", build(McpExposure::PublicNoAuth, disabled)),
-        ("bearer", build(McpExposure::Bearer, disabled)),
         ("cli", build(McpExposure::Cli, disabled)),
         ("desktop", build(McpExposure::Desktop, disabled)),
         ("oauth", build(McpExposure::OAuth, disabled)),
@@ -177,6 +203,8 @@ async fn desktop_api_route_table_is_pinned() -> TestResult {
         ("POST", "/desktop/ui/market-microstructure"),
         ("POST", "/desktop/ui/market-catalog"),
         ("GET", "/desktop/ui/portfolio-overview"),
+        ("POST", "/desktop/ui/session-chart"),
+        ("POST", "/desktop/ui/pnl-waveform"),
         ("GET", "/desktop/ui/datasets-catalog"),
         ("POST", "/desktop/ui/storage-prune"),
         ("POST", "/desktop/ui/resource-delete"),

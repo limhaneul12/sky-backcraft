@@ -19,6 +19,7 @@ pub async fn prepare(
     database: &DatabaseHandle,
     request: PlanRequest,
 ) -> Result<ResolvedPlan, LabError> {
+    request.spec.validate_admission()?;
     let mut plan = prepare_with_causal_digest(database, request).await?.0;
     plan.warnings
         .extend(backcraft_research::planning::latency_rounding_warning(

@@ -1,0 +1,232 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PortfolioProjection",
+  "description": "Availability is explicit so old rows never acquire invented projections.",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/PortfolioResultSummary"
+        },
+        "status": {
+          "type": "string",
+          "const": "AVAILABLE"
+        }
+      },
+      "required": [
+        "status",
+        "data"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/PortfolioProjectionUnavailableReason"
+        },
+        "status": {
+          "type": "string",
+          "const": "UNAVAILABLE"
+        }
+      },
+      "required": [
+        "status",
+        "reason"
+      ]
+    }
+  ],
+  "$defs": {
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "PolicyRevisionRef": {
+      "type": "object",
+      "properties": {
+        "definition_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "policy_id": {
+          "type": "string"
+        },
+        "revision_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policy_id",
+        "revision_id",
+        "definition_digest"
+      ]
+    },
+    "PortfolioExecutionConstraints": {
+      "description": "Explicit disclosure of the execution constraints active on a shared-capital\nportfolio backtest run.",
+      "type": "object",
+      "properties": {
+        "configured_latency_bars": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "fill_model": {
+          "$ref": "#/$defs/PortfolioFillModel"
+        },
+        "passive_limit_supported": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "fill_model",
+        "configured_latency_bars",
+        "passive_limit_supported"
+      ]
+    },
+    "PortfolioFillModel": {
+      "description": "Fill model enforced by the shared-capital portfolio backtest runner.",
+      "type": "string",
+      "enum": [
+        "NEXT_BAR_OPEN"
+      ]
+    },
+    "PortfolioPolicySource": {
+      "description": "Frozen strategy source used by one portfolio asset.",
+      "type": "object",
+      "properties": {
+        "market": {
+          "type": "string"
+        },
+        "model_id": {
+          "type": "string"
+        },
+        "policy_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PolicyRevisionRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "strategy": {
+          "$ref": "#/$defs/StrategyKind"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "market",
+        "model_id",
+        "strategy"
+      ]
+    },
+    "PortfolioProjectionUnavailableReason": {
+      "description": "Why a durable projection cannot be returned for a known run.",
+      "oneOf": [
+        {
+          "description": "The run predates the projection migration. Its legacy facts remain\nqueryable, but missing research facts are never reconstructed.",
+          "type": "string",
+          "const": "LEGACY_PROJECTION_MISSING"
+        },
+        {
+          "description": "This run did not freeze a regime classifier/gate.",
+          "type": "string",
+          "const": "REGIME_NOT_CONFIGURED"
+        }
+      ]
+    },
+    "PortfolioResultSummary": {
+      "description": "Exact terminal projection of one shared cash pool.",
+      "type": "object",
+      "properties": {
+        "cash_weight": {
+          "type": "string"
+        },
+        "embedded_cost": {
+          "description": "Price impact/slippage already embedded in fills and portfolio `PnL`.",
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "execution_constraints": {
+          "description": "Explicit shared-capital execution constraints active for this run.",
+          "$ref": "#/$defs/PortfolioExecutionConstraints",
+          "default": {
+            "configured_latency_bars": 0,
+            "fill_model": "NEXT_BAR_OPEN",
+            "passive_limit_supported": false
+          }
+        },
+        "fees": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "initial_cash": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_drawdown": {
+          "$ref": "#/$defs/Weight"
+        },
+        "policy_sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PortfolioPolicySource"
+          }
+        },
+        "portfolio_pnl": {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "terminal_equity": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "total_return": {
+          "type": "string"
+        },
+        "turnover": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "initial_cash",
+        "terminal_equity",
+        "total_return",
+        "max_drawdown",
+        "cash_weight",
+        "turnover",
+        "fees",
+        "embedded_cost",
+        "portfolio_pnl",
+        "policy_sources"
+      ]
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "SignedAmount": {
+      "description": "Signed exact decimal amount used for profit/loss and residuals.",
+      "type": "string"
+    },
+    "StrategyKind": {
+      "type": "string",
+      "enum": [
+        "S1",
+        "S2",
+        "S3",
+        "S4",
+        "S5",
+        "BUY_AND_HOLD",
+        "S1_COVERAGE_CONTROL",
+        "OTHER"
+      ]
+    },
+    "Weight": {
+      "description": "Portfolio target weight in `[0, 1]`. Long/cash only.",
+      "type": "string"
+    }
+  }
+}

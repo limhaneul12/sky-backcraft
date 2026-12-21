@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 import { McpDesktopClient } from '@/lib/api';
@@ -8,14 +8,14 @@ import { WorkbenchProvider } from '@/state/workbench';
 import { TelemetryFooter } from '@/components/TelemetryFooter';
 import { DailyReviewTab } from './liveops/DailyReviewTab';
 import { PaperArenaWorkspace } from './PaperArenaWorkspace';
-import { SystemGuardStorageWorkspace } from './SystemGuardStorageWorkspace';
+import { SettingsWorkspace } from './settings/SettingsWorkspace';
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
 function withClient(
   client: unknown,
-  workspace: 'paper' | 'system' | 'live',
+  workspace: 'research' | 'settings' | 'activity',
   node: React.ReactNode,
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
 ) {
@@ -37,7 +37,7 @@ const failingFetch = async () => json({ error: 'sqlite busy' }, 500);
 const failingClient = () =>
   new McpDesktopClient({ baseUrl: 'http://127.0.0.1:49999', token: 'a'.repeat(64), fetchFn: failingFetch });
 
-describe('paper session stop is behind the confirmation dialog', () => {
+describe('paper overview read states', () => {
   const session = {
     session_id: 'paper-0001',
     origin_request_id: 'req',
@@ -81,51 +81,6 @@ describe('paper session stop is behind the confirmation dialog', () => {
     ],
   });
 
-  it('one click on 종료 asks first, names the outcome and sends nothing until confirmed', async () => {
-    const write = vi.fn(async () => ({}));
-    const client = {
-      getBaseUrl: () => 'http://127.0.0.1:1',
-      getToken: () => 'a'.repeat(64),
-      fetchPaperOverview: async () => overview(),
-      paperSessionWrite: write,
-    };
-    withClient(client, 'paper', <PaperArenaWorkspace />);
-    const stop = await screen.findByRole('button', { name: '종료' });
-    fireEvent.click(stop);
-    const dialog = screen.getByRole('dialog');
-    expect(within(dialog).getByText('모의투자 세션 종료')).toBeInTheDocument();
-    expect(within(dialog).getByRole('button', { name: '세션 1건 종료' })).toBeInTheDocument();
-    expect(dialog).toHaveTextContent('다시 시작할 수 없습니다');
-    expect(write).not.toHaveBeenCalled();
-    // Cancel is focused first, and closing returns focus to the button that opened it.
-    expect(within(dialog).getByRole('button', { name: '취소' })).toHaveFocus();
-    fireEvent.click(within(dialog).getByRole('button', { name: '취소' }));
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(write).not.toHaveBeenCalled();
-    await waitFor(() => expect(screen.getByRole('button', { name: '종료' })).toHaveFocus());
-
-    fireEvent.click(screen.getByRole('button', { name: '종료' }));
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '세션 1건 종료' }));
-    await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
-  });
-
-  it('a dialog opened from the ⋯ menu returns focus to that menu button when it closes', async () => {
-    const client = {
-      getBaseUrl: () => 'http://127.0.0.1:1',
-      getToken: () => 'a'.repeat(64),
-      fetchPaperOverview: async () => overview(),
-    };
-    withClient(client, 'paper', <PaperArenaWorkspace />);
-    await screen.findByRole('button', { name: '종료' });
-    const menuButton = screen.getByRole('button', { name: '세션 관리' });
-    fireEvent.click(menuButton);
-    fireEvent.click(screen.getByRole('menuitem', { name: /세션 삭제/ }));
-    const dialog = screen.getByRole('dialog');
-    fireEvent.click(within(dialog).getByRole('button', { name: '취소' }));
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    await waitFor(() => expect(menuButton).toHaveFocus());
-  });
-
   it('a failed overview refresh labels the banner as the last value and drops the green receive text', async () => {
     const client = {
       getBaseUrl: () => 'http://127.0.0.1:1',
@@ -136,7 +91,7 @@ describe('paper session stop is behind the confirmation dialog', () => {
     };
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     queryClient.setQueryData(['paper-sessions', 'http://127.0.0.1:1'], overview());
-    withClient(client, 'paper', <PaperArenaWorkspace />, queryClient);
+    withClient(client, 'research', <PaperArenaWorkspace />, queryClient);
     const feed = await screen.findByTestId('paper-feed-line');
     await waitFor(() => expect(feed).toHaveTextContent('새로 불러오지 못했습니다'));
     expect(feed).toHaveTextContent('마지막 값');
@@ -147,18 +102,18 @@ describe('paper session stop is behind the confirmation dialog', () => {
 
 describe('failed reads on the system and footer surfaces', () => {
   it('a failed trading-control read is never reported as "Upbit API 미연결"', async () => {
-    withClient(failingClient(), 'system', <SystemGuardStorageWorkspace />);
+    withClient(failingClient(), 'settings', <SettingsWorkspace />);
     await waitFor(() => expect(screen.getByText(/Upbit API 상태를 확인하지 못했습니다/)).toBeInTheDocument());
     expect(screen.queryByText(/Upbit API 미연결/)).not.toBeInTheDocument();
   });
 
   it('a failed backup list says so with retry', async () => {
-    withClient(failingClient(), 'system', <SystemGuardStorageWorkspace />);
+    withClient(failingClient(), 'settings', <SettingsWorkspace />);
     await waitFor(() => expect(screen.getByText(/관리 백업 목록 · 불러오지 못했습니다/)).toBeInTheDocument());
   });
 
   it('the footer says a failed storage or jobs read failed, instead of a dash that looks like no data', async () => {
-    withClient(failingClient(), 'live', <TelemetryFooter />);
+    withClient(failingClient(), 'activity', <TelemetryFooter />);
     await waitFor(() => expect(screen.getByTestId('footer-storage-read')).toHaveTextContent('DB 조회 실패'));
     expect(screen.getByTestId('footer-jobs-read')).toHaveTextContent('작업 조회 실패');
   });
@@ -175,7 +130,7 @@ describe('daily loss baseline read', () => {
   const tab = (over: Partial<React.ComponentProps<typeof DailyReviewTab>>) =>
     withClient(
       failingClient(),
-      'live',
+      'activity',
       <DailyReviewTab
         mode="LIVE"
         kstDate="2026-12-10"

@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LiveOrderControlResponse",
+  "type": "object",
+  "properties": {
+    "boot_epoch": {
+      "type": "string"
+    },
+    "confirmation_required": {
+      "type": "boolean"
+    },
+    "emergency_latched": {
+      "type": "boolean"
+    },
+    "exchange_read_mode": {
+      "$ref": "#/$defs/ExchangeReadMode"
+    },
+    "live_order_control_available": {
+      "type": "boolean"
+    },
+    "live_trading_enabled": {
+      "type": "boolean"
+    },
+    "observed_at_utc": {
+      "type": "string"
+    },
+    "order_admission_blocked": {
+      "type": "boolean"
+    },
+    "receipt": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LiveOrderControlReceipt"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "sequence": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "boot_epoch",
+    "live_order_control_available",
+    "live_trading_enabled",
+    "sequence",
+    "observed_at_utc",
+    "exchange_read_mode",
+    "order_admission_blocked",
+    "emergency_latched",
+    "confirmation_required"
+  ],
+  "$defs": {
+    "ExchangeReadMode": {
+      "type": "string",
+      "enum": [
+        "LIVE_READ",
+        "MOCK"
+      ]
+    },
+    "LiveOrderControlAction": {
+      "type": "string",
+      "enum": [
+        "status",
+        "enable",
+        "disable",
+        "request"
+      ]
+    },
+    "LiveOrderControlOutcome": {
+      "type": "string",
+      "enum": [
+        "ACKNOWLEDGED",
+        "DENIED"
+      ]
+    },
+    "LiveOrderControlReceipt": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/LiveOrderControlAction"
+        },
+        "boot_epoch": {
+          "type": "string"
+        },
+        "denied_code": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "observed_at_utc": {
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/LiveOrderControlOutcome"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "request_id",
+        "action",
+        "outcome",
+        "sequence",
+        "boot_epoch",
+        "observed_at_utc"
+      ]
+    }
+  }
+}

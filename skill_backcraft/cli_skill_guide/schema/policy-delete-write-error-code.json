@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PolicyDeleteWriteErrorCode",
+  "type": "string",
+  "enum": [
+    "INVALID_SELECTION",
+    "SELECTION_LIMIT",
+    "DUPLICATE_POLICY_ID",
+    "CONFIRMATION_MISMATCH",
+    "REQUEST_ID_CONFLICT"
+  ]
+}

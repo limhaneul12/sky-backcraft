@@ -57,12 +57,6 @@ async fn production_gate_rejects_before_any_network_or_signing() {
         client.cancel_automation_order("order-wire-1").await,
         Err(ClientError::LiveTradingDisabled)
     ));
-    assert!(matches!(
-        client
-            .post_order_test(&automation_wire(&request).unwrap())
-            .await,
-        Err(ClientError::LiveTradingDisabled)
-    ));
 }
 
 #[tokio::test]
@@ -76,18 +70,6 @@ async fn operator_policy_enables_only_automation_order_gate() {
     assert!(client.check_effect_gate().is_ok());
     assert!(matches!(
         client.cancel_automation_order("order-wire-1").await,
-        Err(ClientError::LiveTradingDisabled)
-    ));
-    let request = UpbitOrderRequest {
-        market: "KRW-BTC".into(),
-        side: "bid".into(),
-        volume: None,
-        price: Some("100".into()),
-        ord_type: "price".into(),
-        identifier: Some("policy-no-test-order".into()),
-    };
-    assert!(matches!(
-        client.post_order_test(&request).await,
         Err(ClientError::LiveTradingDisabled)
     ));
 }

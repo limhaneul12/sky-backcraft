@@ -108,7 +108,6 @@ fn mcp_tool_is_open_world(tool_name: &str) -> bool {
             | "upbit_order_get"
             | "upbit_orders_open"
             | "upbit_orders_closed"
-            | "upbit_order_test"
             | "upbit_order_reconcile"
             | "automation_session_write"
     )
@@ -178,9 +177,7 @@ pub fn tool_minimal_invocation_example(tool_name: &str) -> Option<serde_json::Va
         | "realtime_private_restart"
         | "upbit_account_balances" => Some(serde_json::json!({})),
         "dataset_query" | "policy_query" => Some(serde_json::json!({
-            "action": "list",
-            "offset": 0,
-            "limit": 20
+            "action": "list"
         })),
         "decision_analysis_query" => Some(serde_json::json!({
             "action": "overview",

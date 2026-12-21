@@ -54,7 +54,27 @@ function mount(loader: () => Promise<DesktopBootstrapDto>) {
   return { ...view, sse, queries };
 }
 
+function MaskProbe() {
+  const { balanceMasked, client } = useWorkbench();
+  return <output>{client ? String(balanceMasked) : 'offline'}</output>;
+}
+
 describe('desktop startup', () => {
+  it('keeps amounts visible after bootstrap although the stored host flag says masked', async () => {
+    const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const sse = vi.fn<typeof fetch>(async () => new Response(new ReadableStream(), {
+      headers: { 'Content-Type': 'text/event-stream' },
+    }));
+    render(
+      <QueryClientProvider client={queries}>
+        <WorkbenchProvider bootstrapLoader={async () => snapshot('running')} sseFetchFn={sse}>
+          <MaskProbe />
+        </WorkbenchProvider>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('false'));
+  });
+
   it('recovers from a stopped autostart snapshot when host event subscription fails', async () => {
     vi.useFakeTimers();
     window.__TAURI_INTERNALS__ = {};

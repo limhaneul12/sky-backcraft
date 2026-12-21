@@ -1,0 +1,264 @@
+{
+  "$defs": {
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "PolicyRevisionRef": {
+      "additionalProperties": false,
+      "properties": {
+        "definition_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "policy_id": {
+          "type": "string"
+        },
+        "revision_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "policy_id",
+        "revision_id",
+        "definition_digest"
+      ],
+      "type": "object"
+    },
+    "RunHistoryCursor": {
+      "additionalProperties": false,
+      "properties": {
+        "created_at": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "created_at",
+        "run_id"
+      ],
+      "type": "object"
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "examples": [
+    {
+      "action": "list"
+    }
+  ],
+  "oneOf": [
+    {
+      "properties": {
+        "action": {
+          "const": "list",
+          "type": "string"
+        },
+        "after_policy_id": {
+          "description": "Deprecated name of `cursor`; send one of them, not both.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cursor": {
+          "description": "The previous answer's `next_cursor`, unchanged; absent for the first page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "default": 50,
+          "description": "Page size; 50 when omitted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "get",
+          "type": "string"
+        },
+        "reference": {
+          "$ref": "#/$defs/PolicyRevisionRef"
+        }
+      },
+      "required": [
+        "action",
+        "reference"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "history",
+          "type": "string"
+        },
+        "before_revision_number": {
+          "description": "Deprecated name of `cursor`; send one of them, not both.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cursor": {
+          "description": "The previous answer's `next_cursor`, unchanged; absent for the first page.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "limit": {
+          "default": 50,
+          "description": "Page size; 50 when omitted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "policy_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "policy_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "runs",
+          "type": "string"
+        },
+        "cursor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunHistoryCursor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limit": {
+          "default": 50,
+          "description": "Page size; 50 when omitted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reference": {
+          "$ref": "#/$defs/PolicyRevisionRef"
+        }
+      },
+      "required": [
+        "action",
+        "reference"
+      ],
+      "type": "object"
+    }
+  ],
+  "properties": {
+    "action": {
+      "anyOf": [
+        {
+          "const": "list",
+          "type": "string"
+        },
+        {
+          "const": "get",
+          "type": "string"
+        },
+        {
+          "const": "history",
+          "type": "string"
+        },
+        {
+          "const": "runs",
+          "type": "string"
+        }
+      ]
+    },
+    "after_policy_id": {
+      "description": "Deprecated name of `cursor`; send one of them, not both.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "before_revision_number": {
+      "description": "Deprecated name of `cursor`; send one of them, not both.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "cursor": {
+      "anyOf": [
+        {
+          "description": "The previous answer's `next_cursor`, unchanged; absent for the first page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        {
+          "description": "The previous answer's `next_cursor`, unchanged; absent for the first page.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunHistoryCursor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      ]
+    },
+    "limit": {
+      "default": 50,
+      "description": "Page size; 50 when omitted.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "policy_id": {
+      "type": "string"
+    },
+    "reference": {
+      "$ref": "#/$defs/PolicyRevisionRef"
+    }
+  },
+  "title": "PolicyQuery",
+  "type": "object"
+}

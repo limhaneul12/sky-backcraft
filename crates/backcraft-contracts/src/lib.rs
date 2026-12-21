@@ -69,6 +69,10 @@ pub mod live_status;
 pub use live_status::*;
 pub mod portfolio_overview;
 pub use portfolio_overview::*;
+pub mod session_chart;
+pub use session_chart::*;
+pub mod pnl_waveform;
+pub use pnl_waveform::*;
 pub mod regime;
 pub use regime::*;
 pub mod maintenance;
@@ -105,6 +109,8 @@ mod limits;
 pub use limits::*;
 pub mod error_hint;
 pub use error_hint::*;
+pub mod envelope;
+pub use envelope::*;
 
 /// Domain error taxonomy per F02. Transport failures stay distinct from
 /// economic outcomes; unknown values must surface as errors, never as zero.

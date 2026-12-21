@@ -153,18 +153,39 @@ impl DecisionAnalysisDecisionId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DecisionAnalysisPageRequest {
-    pub offset: u32,
+    /// The previous answer's `page.next_cursor`, unchanged; absent for the first page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<u32>,
+    /// Deprecated name of `cursor`; send one of them, not both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u32>,
+    /// Page size; 50 when omitted.
+    #[serde(default = "super::default_page_limit")]
     pub limit: u32,
+}
+
+impl Default for DecisionAnalysisPageRequest {
+    fn default() -> Self {
+        Self {
+            cursor: None,
+            offset: None,
+            limit: super::DEFAULT_PAGE_LIMIT,
+        }
+    }
 }
 
 impl DecisionAnalysisPageRequest {
     fn validate(self) -> Result<(), LabError> {
-        if !(1..=MAX_DECISION_ANALYSIS_PAGE_SIZE).contains(&self.limit) {
-            return Err(LabError::InvalidConfig(format!(
-                "decision analysis page limit must be in 1..={MAX_DECISION_ANALYSIS_PAGE_SIZE}"
-            )));
-        }
-        Ok(())
+        super::validate_page_limit(self.limit, MAX_DECISION_ANALYSIS_PAGE_SIZE)?;
+        self.start().map(|_| ())
+    }
+
+    /// The first row of the page: `cursor`, or its legacy name `offset`, or 0.
+    ///
+    /// # Errors
+    /// Refuses a page request that sends both `cursor` and `offset`.
+    pub fn start(self) -> Result<u32, LabError> {
+        Ok(super::page_cursor(self.cursor, self.offset, "offset")?.unwrap_or(0))
     }
 }
 
@@ -221,6 +242,7 @@ pub enum DecisionAnalysisQuery {
     },
     Decisions {
         selection: DecisionAnalysisSelection,
+        #[serde(default)]
         page: DecisionAnalysisPageRequest,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         filter: Option<DecisionAnalysisDecisionFilter>,
@@ -228,12 +250,34 @@ pub enum DecisionAnalysisQuery {
     Decision {
         selection: DecisionAnalysisSelection,
         decision_id: DecisionAnalysisDecisionId,
+        /// Response projection only: `summary` drops raw condition rows.
+        #[serde(
+            default,
+            skip_serializing_if = "DecisionAnalysisDetailFormat::is_trace"
+        )]
+        detail: DecisionAnalysisDetailFormat,
     },
     Compare {
         selection: DecisionAnalysisSelection,
         decision_id: DecisionAnalysisDecisionId,
         against: DecisionAnalysisComparisonTarget,
     },
+}
+
+/// How much of one saved decision the `decision` action returns.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DecisionAnalysisDetailFormat {
+    Summary,
+    #[default]
+    Trace,
+}
+
+impl DecisionAnalysisDetailFormat {
+    #[must_use]
+    pub fn is_trace(&self) -> bool {
+        *self == Self::Trace
+    }
 }
 
 impl DecisionAnalysisQuery {
@@ -257,6 +301,7 @@ impl DecisionAnalysisQuery {
             Self::Decision {
                 selection,
                 decision_id,
+                ..
             } => {
                 selection.validate()?;
                 validate_decision_id(decision_id, &selection.population.source)?;
@@ -515,6 +560,9 @@ pub struct DecisionAnalysisPage {
     pub in_period_count: u64,
     /// Filtered rows with no saved decision time; not assigned to the period.
     pub unplaced_count: u64,
+    /// Send back unchanged as `page.cursor` for the next page; null at the last page.
+    pub next_cursor: Option<u32>,
+    /// Deprecated: the same value as `next_cursor`.
     pub next_offset: Option<u32>,
     pub items: Vec<DecisionAnalysisDecisionRow>,
 }

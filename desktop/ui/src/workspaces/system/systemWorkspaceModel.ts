@@ -19,10 +19,13 @@ export const RUNTIME_STATE_LABEL_KO: Record<string, string> = {
 };
 
 export const SYSTEM_PANEL_ANCHORS: ReadonlyArray<readonly [string, string]> = [
-  ['sys-host', '서버 · 터널'],
-  ['sys-oauth', 'OAuth 클라이언트'],
-  ['sys-storage', '저장소'],
-  ['sys-collection', '데이터셋 · 수집 스케줄'],
+  ['set-upbit', '업비트 키'],
+  ['set-data-root', '데이터 루트'],
+  ['sys-oauth', 'AI 연결'],
+  ['sys-host', '로컬 서버'],
+  ['sys-storage', '저장소 · 백업'],
+  ['sys-collection', '수집 · 스케줄'],
+  ['set-cleanup', '정리'],
 ];
 
 export type CollectionConfirm =

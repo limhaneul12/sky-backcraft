@@ -1,0 +1,2343 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AutomationSessionCommandResponse",
+  "type": "object",
+  "properties": {
+    "account_flow_acknowledgement": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AutomationAccountFlowAcknowledgementView"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "baseline": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AutomationAccountDayBaselineView"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "order": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AutomationOrderView"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "receipt": {
+      "$ref": "#/$defs/AutomationSessionReceipt"
+    },
+    "session": {
+      "$ref": "#/$defs/AutomationSessionView"
+    },
+    "stop_report": {
+      "description": "Detailed stop execution report populated when stopping a session.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AutomationSessionStopReport"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "session",
+    "receipt"
+  ],
+  "$defs": {
+    "AssetQuantity": {
+      "description": "Base asset quantity. Non-negative.",
+      "type": "string"
+    },
+    "AutomationAccountAssetDelta": {
+      "description": "One currency's exact external difference: observed minus expected total\n(balance plus locked), in that currency's own units.",
+      "type": "object",
+      "properties": {
+        "currency": {
+          "type": "string"
+        },
+        "delta": {
+          "$ref": "#/$defs/SignedAmount"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "currency",
+        "delta"
+      ]
+    },
+    "AutomationAccountCapitalCapView": {
+      "description": "Durable account-wide shared capital cap and held-funds configuration.",
+      "type": "object",
+      "properties": {
+        "account_held_funds_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "account_identity": {
+          "type": "string"
+        },
+        "max_account_asset_exposure_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_account_capital_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_account_daily_loss_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_account_daily_notional_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_account_order_notional_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "mode": {
+          "$ref": "#/$defs/AutomationSessionMode"
+        },
+        "operator_note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "updated_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "version": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "account_identity",
+        "mode",
+        "max_account_capital_krw",
+        "max_account_order_notional_krw",
+        "max_account_daily_notional_krw",
+        "max_account_asset_exposure_krw",
+        "max_account_daily_loss_krw",
+        "account_held_funds_krw",
+        "version",
+        "updated_at_utc",
+        "request_id"
+      ]
+    },
+    "AutomationAccountDayBaselineView": {
+      "description": "Durable read projection for an account daily starting baseline.",
+      "type": "object",
+      "properties": {
+        "account_identity": {
+          "type": "string"
+        },
+        "assets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AutomationBaselineAssetEntry"
+          }
+        },
+        "baseline_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "baseline_id": {
+          "type": "string"
+        },
+        "block_reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "day_utc": {
+          "type": "string"
+        },
+        "exchange_evidence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutomationBaselineExchangeEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mode": {
+          "$ref": "#/$defs/AutomationSessionMode"
+        },
+        "operator_note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recorded_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "reference_time_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "request_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/AutomationBaselineSource"
+        },
+        "sufficient_for_risk_admission": {
+          "type": "boolean"
+        },
+        "total_equity_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "verification_state": {
+          "$ref": "#/$defs/AutomationBaselineVerificationState"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "baseline_id",
+        "account_identity",
+        "mode",
+        "day_utc",
+        "reference_time_utc",
+        "recorded_at_utc",
+        "source",
+        "verification_state",
+        "sufficient_for_risk_admission",
+        "assets",
+        "block_reasons",
+        "baseline_digest"
+      ]
+    },
+    "AutomationAccountFlowAcknowledgementView": {
+      "description": "Receipt of one durable external account-flow acknowledgement.",
+      "type": "object",
+      "properties": {
+        "account_identity": {
+          "type": "string"
+        },
+        "acknowledged_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "affected_sessions": {
+          "description": "Every LIVE session on the account the acknowledgement settled. A paused\nsession makes no strategy decision until it is resumed; its hard stop\nstill runs while PAUSED with no reason or under the account-flow fence,\nnot under any other recovery reason.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AutomationAccountFlowAffectedSession"
+          }
+        },
+        "amount_krw": {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "asset_flows": {
+          "description": "The acknowledged non-KRW flows; `amount_krw` is the KRW cash flow only.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AutomationAcknowledgedAssetFlow"
+          }
+        },
+        "control_sequence": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "currency": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "snapshot_sequence": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "request_id",
+        "account_identity",
+        "session_id",
+        "currency",
+        "amount_krw",
+        "snapshot_sequence",
+        "control_sequence",
+        "acknowledged_at_utc"
+      ]
+    },
+    "AutomationAccountFlowAffectedSession": {
+      "description": "One LIVE session settled by an external account-flow acknowledgement.",
+      "type": "object",
+      "properties": {
+        "holds_position": {
+          "description": "The acknowledged account read holds the session market's base asset\n(balance plus locked above zero). This is account-level: sessions that\nshare a market on the account report the same value.",
+          "type": "boolean"
+        },
+        "previous_state": {
+          "$ref": "#/$defs/AutomationSessionState"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/AutomationSessionState"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "previous_state",
+        "state",
+        "holds_position"
+      ]
+    },
+    "AutomationAccountFlowSessionPreview": {
+      "description": "One LIVE session an external account-flow acknowledgement would settle.",
+      "type": "object",
+      "properties": {
+        "holds_position": {
+          "description": "The account read at `snapshot_sequence` holds the session market's base\nasset (balance plus locked above zero). Account-level, as on the\nacknowledgement receipt.",
+          "type": "boolean"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/AutomationSessionState"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "state",
+        "holds_position"
+      ]
+    },
+    "AutomationAccountRiskProjection": {
+      "type": "object",
+      "properties": {
+        "activation_reference": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutomationLiveActivationReferenceView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "admission_block_reasons": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "balance": {
+          "$ref": "#/$defs/AutomationBalanceProjection"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/AutomationCapabilities"
+        },
+        "capital_allocation": {
+          "description": "Present only when this session has an explicit durable capital allocation record.\nLegacy/unallocated sessions report `None` and are never backfilled by guessing.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutomationCapitalAllocationProjection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "day_baseline": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutomationAccountDayBaselineView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "effective_loss": {
+          "$ref": "#/$defs/AutomationEffectiveLossProjection",
+          "default": {
+            "admission_blocked": true,
+            "basis": "UNAVAILABLE",
+            "block_reasons": [
+              "LOSS_REFERENCE_UNAVAILABLE"
+            ],
+            "limit_krw": null,
+            "used_krw": null
+          }
+        },
+        "external_account_flow": {
+          "description": "Acknowledged external cash flows applied to the activation reference and,\nwhile the latest account read does not reconcile, its unexplained part.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutomationExternalAccountFlowProjection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "feed": {
+          "$ref": "#/$defs/AutomationFeedProjection"
+        },
+        "legacy_mock_baseline": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutomationLegacyMockBaselineView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mock_assumptions": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutomationMockAssumptions"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "risk": {
+          "$ref": "#/$defs/AutomationRiskUsageProjection"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "balance",
+        "risk",
+        "feed",
+        "capabilities"
+      ]
+    },
+    "AutomationAcknowledgedAssetFlow": {
+      "description": "One acknowledged non-KRW flow: the quantity the user's own holding of the\nasset changed by and its KRW value at the finalized mark the\nacknowledgement used, which moves the activation loss reference.",
+      "type": "object",
+      "properties": {
+        "currency": {
+          "type": "string"
+        },
+        "mark_price_krw": {
+          "$ref": "#/$defs/PriceKrw"
+        },
+        "quantity": {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "value_krw": {
+          "$ref": "#/$defs/SignedAmount"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "currency",
+        "quantity",
+        "mark_price_krw",
+        "value_krw"
+      ]
+    },
+    "AutomationAction": {
+      "type": "string",
+      "enum": [
+        "START",
+        "PAUSE",
+        "RESUME",
+        "STOP",
+        "CANCEL_ORDER",
+        "RECORD_BASELINE",
+        "ACKNOWLEDGE_ACCOUNT_FLOW",
+        "SET_WINDOW"
+      ]
+    },
+    "AutomationActivationReferenceSource": {
+      "type": "string",
+      "enum": [
+        "CURRENT_LOCAL_OBSERVED"
+      ]
+    },
+    "AutomationActivationValuationState": {
+      "type": "string",
+      "enum": [
+        "PENDING_MARKS",
+        "VERIFIED"
+      ]
+    },
+    "AutomationApprovalId": {
+      "description": "Bounded opaque identity for a durable strategy adoption approval record.",
+      "type": "string"
+    },
+    "AutomationAssetValuationBasis": {
+      "description": "Valuation basis for a single currency in a daily starting baseline.",
+      "type": "string",
+      "enum": [
+        "QUOTE_CURRENCY_PARITY",
+        "ZERO_BALANCE",
+        "FINALIZED_CANDLE_CLOSE",
+        "OPERATOR_ATTESTED_PRICE"
+      ]
+    },
+    "AutomationAutoAcknowledgedDeposit": {
+      "description": "A KRW-only deposit the server acknowledged automatically.",
+      "type": "object",
+      "properties": {
+        "amount_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "observed_at_utc": {
+          "description": "When the venue read that showed the deposit was observed.",
+          "$ref": "#/$defs/UtcTimestamp"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "amount_krw",
+        "observed_at_utc"
+      ]
+    },
+    "AutomationBalanceProjection": {
+      "type": "object",
+      "properties": {
+        "base_currency": {
+          "type": "string"
+        },
+        "base_exchange_locked": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssetQuantity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "base_free": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssetQuantity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "base_local_reserved": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssetQuantity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "base_total": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssetQuantity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "freshness": {
+          "$ref": "#/$defs/AutomationFreshness"
+        },
+        "observed_at_utc": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "quote_currency": {
+          "type": "string"
+        },
+        "quote_exchange_locked": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "quote_free": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "quote_local_reserved": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "quote_total": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "received_at_utc": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/AutomationDataSource"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "freshness",
+        "quote_currency",
+        "base_currency"
+      ]
+    },
+    "AutomationBaselineAssetEntry": {
+      "description": "Evaluated per-asset entry persisted in an account daily starting baseline.",
+      "type": "object",
+      "properties": {
+        "candle_content_digest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContentHash"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "candle_observation_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "currency": {
+          "type": "string"
+        },
+        "free": {
+          "$ref": "#/$defs/AssetQuantity"
+        },
+        "locked": {
+          "$ref": "#/$defs/AssetQuantity"
+        },
+        "mark_price_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PriceKrw"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "total": {
+          "$ref": "#/$defs/AssetQuantity"
+        },
+        "valuation_basis": {
+          "$ref": "#/$defs/AutomationAssetValuationBasis"
+        },
+        "valuation_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "currency",
+        "free",
+        "locked",
+        "total",
+        "valuation_basis"
+      ]
+    },
+    "AutomationBaselineExchangeEvidence": {
+      "description": "Exchange-proven evidence paired against an account daily starting baseline.",
+      "type": "object",
+      "properties": {
+        "prior_day_baseline_digest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContentHash"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "snapshot_balances_digest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContentHash"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "snapshot_observed_at_utc": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "snapshot_received_at_utc": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "snapshot_sequence": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "AutomationBaselineSource": {
+      "description": "Provenance of an account daily starting baseline.",
+      "type": "string",
+      "enum": [
+        "OPERATOR_ATTESTED",
+        "EXCHANGE_OBSERVED_DAY_START",
+        "PRIOR_DAY_VERIFIED_LEDGER_ROLLOVER",
+        "DURABLE_MOCK_VENUE_SEED"
+      ]
+    },
+    "AutomationBaselineVerificationState": {
+      "description": "Verification status of an account daily starting baseline.",
+      "type": "string",
+      "enum": [
+        "VERIFIED",
+        "BLOCKED_INSUFFICIENT_EVIDENCE"
+      ]
+    },
+    "AutomationCapabilities": {
+      "type": "object",
+      "properties": {
+        "can_cancel_order": {
+          "type": "boolean"
+        },
+        "can_pause": {
+          "type": "boolean"
+        },
+        "can_resume": {
+          "type": "boolean"
+        },
+        "can_stop": {
+          "type": "boolean"
+        },
+        "can_submit_orders": {
+          "type": "boolean"
+        },
+        "explicit_approval_required": {
+          "type": "boolean"
+        },
+        "live_effects_enabled": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "can_pause",
+        "can_resume",
+        "can_stop",
+        "can_cancel_order",
+        "can_submit_orders",
+        "live_effects_enabled",
+        "explicit_approval_required"
+      ]
+    },
+    "AutomationCapitalAllocationId": {
+      "description": "Bounded opaque identity for a durable strategy capital allocation record.",
+      "type": "string"
+    },
+    "AutomationCapitalAllocationProjection": {
+      "description": "Embedded capital allocation and segregation projection attached to\n[`crate::AutomationAccountRiskProjection`] ONLY for sessions with an explicit\ncapital allocation record. Legacy/unallocated sessions report `None`.",
+      "type": "object",
+      "properties": {
+        "account_cap": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutomationAccountCapitalCapView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "allocation": {
+          "$ref": "#/$defs/AutomationStrategyCapitalAllocationView"
+        },
+        "currently_valid_for_new_risk": {
+          "type": "boolean"
+        },
+        "effective_limits": {
+          "$ref": "#/$defs/AutomationEffectiveRiskLimits"
+        },
+        "segregation": {
+          "$ref": "#/$defs/AutomationCapitalSegregationView"
+        },
+        "strategy_base_qty": {
+          "$ref": "#/$defs/AssetQuantity"
+        },
+        "strategy_loss_limit_reached": {
+          "type": "boolean"
+        },
+        "strategy_loss_used_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "strategy_pnl_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignedAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "strategy_position_value_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "total_active_allocated_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "allocation",
+        "effective_limits",
+        "currently_valid_for_new_risk",
+        "total_active_allocated_krw",
+        "strategy_base_qty",
+        "strategy_loss_limit_reached",
+        "segregation"
+      ]
+    },
+    "AutomationCapitalAllocationState": {
+      "description": "Lifecycle state of one strategy capital allocation.",
+      "type": "string",
+      "enum": [
+        "ACTIVE",
+        "RECALLED"
+      ]
+    },
+    "AutomationCapitalSegregationView": {
+      "description": "Unified 5-way segregation breakdown across manual holdings, external flows,\nunresolved orders, held funds, and strategy cash.",
+      "type": "object",
+      "properties": {
+        "external_flows": {
+          "$ref": "#/$defs/AutomationExternalFlowBucketView"
+        },
+        "held_funds": {
+          "$ref": "#/$defs/AutomationHeldFundsBucketView"
+        },
+        "manual_holdings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AutomationManualHoldingView"
+          }
+        },
+        "strategy_cash": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutomationStrategyCashBucketView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unresolved_orders": {
+          "$ref": "#/$defs/AutomationUnresolvedOrdersBucketView"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "external_flows",
+        "unresolved_orders",
+        "held_funds"
+      ]
+    },
+    "AutomationCommandOutcome": {
+      "type": "string",
+      "enum": [
+        "APPLIED",
+        "REPLAYED",
+        "NO_OP",
+        "PENDING",
+        "DENIED"
+      ]
+    },
+    "AutomationDataSource": {
+      "type": "string",
+      "enum": [
+        "UPBIT_LIVE_READ",
+        "UPBIT_PUBLIC_FEED",
+        "DURABLE_MOCK_VENUE"
+      ]
+    },
+    "AutomationEffectiveLossProjection": {
+      "type": "object",
+      "properties": {
+        "admission_blocked": {
+          "type": "boolean"
+        },
+        "basis": {
+          "$ref": "#/$defs/AutomationLossReferenceBasis"
+        },
+        "block_reasons": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "limit_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "used_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "basis",
+        "admission_blocked"
+      ]
+    },
+    "AutomationEffectiveRiskLimits": {
+      "description": "Effective runtime limits computed as `min(strategy_limit, account_cap, session_risk)`.",
+      "type": "object",
+      "properties": {
+        "hard_stop_loss_bps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_account_daily_loss_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_asset_exposure_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_daily_notional_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_order_notional_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_strategy_loss_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "max_order_notional_krw",
+        "max_daily_notional_krw",
+        "max_asset_exposure_krw",
+        "max_strategy_loss_krw",
+        "max_account_daily_loss_krw"
+      ]
+    },
+    "AutomationExternalAccountFlowProjection": {
+      "description": "LIVE account flows the operator has acknowledged, and the reference\nequity the activation loss guard compares against.",
+      "type": "object",
+      "properties": {
+        "acknowledged_deposits_krw": {
+          "description": "Sum of acknowledged deposits (positive flows).",
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "acknowledged_flow_krw": {
+          "description": "Sum of acknowledged flows in KRW (deposits positive, withdrawals\nnegative): cash at par, coins at their acknowledgement mark.",
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "acknowledged_withdrawals_krw": {
+          "description": "Magnitude of acknowledged withdrawals (negative flows).",
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "acknowledgement_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "adjusted_reference_equity_krw": {
+          "description": "`reference_equity_krw + acknowledged_flow_krw`; absent until the\nactivation reference valuation is VERIFIED.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignedAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_auto_acknowledgement": {
+          "description": "The latest KRW-only deposit the server acknowledged on its own\n(`SYSTEM_AUTO_KRW_INFLOW`, no session paused); absent when none.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutomationAutoAcknowledgedDeposit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unexplained": {
+          "description": "Present only while the latest account read does not reconcile.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutomationUnexplainedAccountFlow"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "acknowledged_flow_krw",
+        "acknowledged_deposits_krw",
+        "acknowledged_withdrawals_krw",
+        "acknowledgement_count"
+      ]
+    },
+    "AutomationExternalFlowBucketView": {
+      "description": "Bucket 2: External deposits and withdrawals tracked separately from trading `PnL`.",
+      "type": "object",
+      "properties": {
+        "acknowledged_deposits_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "acknowledged_net_krw": {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "acknowledged_withdrawals_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "acknowledgement_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "has_unexplained_divergence": {
+          "type": "boolean"
+        },
+        "unexplained_delta_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignedAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "acknowledged_net_krw",
+        "acknowledged_deposits_krw",
+        "acknowledged_withdrawals_krw",
+        "acknowledgement_count",
+        "has_unexplained_divergence"
+      ]
+    },
+    "AutomationFeedProjection": {
+      "type": "object",
+      "properties": {
+        "freshness": {
+          "$ref": "#/$defs/AutomationFreshness"
+        },
+        "observation_close_at_utc": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "received_at_utc": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/AutomationDataSource"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "freshness"
+      ]
+    },
+    "AutomationFreshness": {
+      "type": "string",
+      "enum": [
+        "FRESH",
+        "DELAYED",
+        "STALE",
+        "UNAVAILABLE"
+      ]
+    },
+    "AutomationHeldFundsBucketView": {
+      "description": "Bucket 4: Explicitly set-aside held funds excluded from tradable free cash.",
+      "type": "object",
+      "properties": {
+        "account_held_funds_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "other_strategies_held_funds_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "strategy_held_funds_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "total_held_funds_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "account_held_funds_krw",
+        "strategy_held_funds_krw",
+        "other_strategies_held_funds_krw",
+        "total_held_funds_krw"
+      ]
+    },
+    "AutomationLegacyMockBaselineView": {
+      "description": "Explicit aggregate readback for the `LEGACY_LOCAL_MOCK_LEDGER` compatibility scope.\nThis carries no per-asset valuation proof, and `recorded_at_utc` is the local SQLite\nrecord time rather than provider or exchange as-of evidence.",
+      "type": "object",
+      "properties": {
+        "account_identity": {
+          "type": "string"
+        },
+        "balances_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "baseline_equity_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "day_utc": {
+          "type": "string"
+        },
+        "recorded_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "account_identity",
+        "day_utc",
+        "baseline_equity_krw",
+        "balances_digest",
+        "recorded_at_utc"
+      ]
+    },
+    "AutomationLiveActivationReferenceView": {
+      "description": "Immutable account-scoped equity anchor captured from an eligible current\nprivate account observation and finalized-candle valuation.",
+      "type": "object",
+      "properties": {
+        "account_identity": {
+          "type": "string"
+        },
+        "balances_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "control_sequence": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "mode": {
+          "$ref": "#/$defs/AutomationSessionMode"
+        },
+        "reference_equity_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reference_max_feed_age_seconds": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "reference_observed_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "reference_received_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "snapshot_sequence": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "source": {
+          "$ref": "#/$defs/AutomationActivationReferenceSource"
+        },
+        "valuation_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "valuation_recorded_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "valuation_state": {
+          "$ref": "#/$defs/AutomationActivationValuationState"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "account_identity",
+        "mode",
+        "source",
+        "reference_observed_at_utc",
+        "reference_received_at_utc",
+        "valuation_recorded_at_utc",
+        "snapshot_sequence",
+        "control_sequence",
+        "reference_max_feed_age_seconds",
+        "balances_digest",
+        "valuation_state",
+        "valuation_digest"
+      ]
+    },
+    "AutomationLossReferenceBasis": {
+      "type": "string",
+      "enum": [
+        "UTC_DAY_BASELINE",
+        "LIVE_ACTIVATION_OBSERVED",
+        "UNAVAILABLE"
+      ]
+    },
+    "AutomationManualHoldingView": {
+      "description": "Bucket 1: Non-strategy manual base asset holding (`UserHeld`), excluded from\nstrategy inventory, exposure, and liquidation.",
+      "type": "object",
+      "properties": {
+        "currency": {
+          "type": "string"
+        },
+        "observed_total_quantity": {
+          "$ref": "#/$defs/AssetQuantity"
+        },
+        "strategy_owned_quantity": {
+          "$ref": "#/$defs/AssetQuantity"
+        },
+        "user_held_quantity": {
+          "$ref": "#/$defs/AssetQuantity"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "currency",
+        "observed_total_quantity",
+        "strategy_owned_quantity",
+        "user_held_quantity"
+      ]
+    },
+    "AutomationMockAssumptions": {
+      "type": "object",
+      "properties": {
+        "fee_rate": {
+          "type": "string"
+        },
+        "fill_model": {
+          "type": "string"
+        },
+        "initial_base_balance": {
+          "$ref": "#/$defs/AssetQuantity"
+        },
+        "initial_quote_balance_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "initial_quote_balance_krw",
+        "initial_base_balance",
+        "fee_rate",
+        "fill_model"
+      ]
+    },
+    "AutomationOrderIdentifier": {
+      "description": "A client identifier that Upbit accepts for durable order readback.\n\nValues are account-wide and must never be reused. Only the storage owner\nallocates identifiers for accepted automation intents.",
+      "type": "string"
+    },
+    "AutomationOrderState": {
+      "type": "string",
+      "enum": [
+        "RESERVED",
+        "SUBMITTED_UNKNOWN",
+        "OPEN",
+        "PARTIALLY_FILLED",
+        "FILLED",
+        "CANCELLED",
+        "REJECTED",
+        "NEEDS_RECONCILIATION"
+      ]
+    },
+    "AutomationOrderView": {
+      "type": "object",
+      "properties": {
+        "client_identifier": {
+          "$ref": "#/$defs/AutomationOrderIdentifier"
+        },
+        "created_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "executed_volume": {
+          "$ref": "#/$defs/AssetQuantity"
+        },
+        "intent_id": {
+          "type": "string"
+        },
+        "locked_base": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssetQuantity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "locked_quote_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "market": {
+          "type": "string"
+        },
+        "paid_fee_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "requested_notional_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "reserved_fee_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "side": {
+          "$ref": "#/$defs/AutomationSide"
+        },
+        "state": {
+          "$ref": "#/$defs/AutomationOrderState"
+        },
+        "trade_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "updated_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "venue_order_uuid": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "client_identifier",
+        "intent_id",
+        "market",
+        "side",
+        "state",
+        "requested_notional_krw",
+        "reserved_fee_krw",
+        "executed_volume",
+        "paid_fee_krw",
+        "trade_count",
+        "created_at_utc",
+        "updated_at_utc"
+      ]
+    },
+    "AutomationRiskPolicy": {
+      "description": "Shared account risk bounds frozen into every automation session.",
+      "type": "object",
+      "properties": {
+        "activation_loss_limit_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "block_warning_market_entries": {
+          "type": "boolean"
+        },
+        "hard_stop_loss_bps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_asset_exposure_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_balance_age_seconds": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_daily_loss_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_daily_notional_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_estimated_slippage_bps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_feed_age_seconds": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_open_orders": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_order_notional_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_orderbook_age_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_orders_per_interval": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_spread_bps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "reentry_cooldown_bars": {
+          "description": "Decision bars after a hard-stop exit during which no entry is made, at\nmost 1440; absent or 0: no cooldown. Requires `hard_stop_loss_bps`. A\nsession counts from the bar after its stop decision, one bar longer\nthan a backtest with the same count, and bars missed while paused or\nduring a feed outage do not count.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "max_order_notional_krw",
+        "max_daily_notional_krw",
+        "max_asset_exposure_krw",
+        "max_daily_loss_krw",
+        "max_open_orders",
+        "max_orders_per_interval",
+        "max_balance_age_seconds",
+        "max_feed_age_seconds"
+      ]
+    },
+    "AutomationRiskUsageProjection": {
+      "type": "object",
+      "properties": {
+        "asset_exposure_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "asset_exposure_limit_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "daily_loss_limit_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "daily_loss_used_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "daily_notional_limit_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "daily_notional_used_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "emergency_latched": {
+          "type": "boolean"
+        },
+        "live_grant_active": {
+          "type": "boolean"
+        },
+        "open_order_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "open_order_limit": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "orders_in_interval": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "orders_per_interval_limit": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "daily_notional_limit_krw",
+        "daily_loss_limit_krw",
+        "asset_exposure_limit_krw",
+        "open_order_count",
+        "open_order_limit",
+        "orders_per_interval_limit",
+        "emergency_latched",
+        "live_grant_active"
+      ]
+    },
+    "AutomationSessionMode": {
+      "type": "string",
+      "enum": [
+        "MOCK",
+        "LIVE"
+      ]
+    },
+    "AutomationSessionReceipt": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/AutomationAction"
+        },
+        "observed_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "outcome": {
+          "$ref": "#/$defs/AutomationCommandOutcome"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "request_id",
+        "action",
+        "outcome",
+        "sequence",
+        "observed_at_utc"
+      ]
+    },
+    "AutomationSessionState": {
+      "type": "string",
+      "enum": [
+        "RUNNING",
+        "PAUSED",
+        "STOPPED",
+        "NEEDS_RECONCILIATION",
+        "BLOCKED_APPROVAL",
+        "FAULTED"
+      ]
+    },
+    "AutomationSessionStopReport": {
+      "description": "Comprehensive status report produced when stopping an automation session.",
+      "type": "object",
+      "properties": {
+        "cancelled_order_count": {
+          "description": "Count of venue-open orders cancelled during the stop transition.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "remaining_open_orders": {
+          "description": "Detailed views of any orders that remain open or partially filled.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AutomationOrderView"
+          }
+        },
+        "remaining_strategy_position": {
+          "description": "Remaining base asset quantity acquired and still owned by this strategy session.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssetQuantity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "summary": {
+          "description": "Summary explanation of stop outcome.",
+          "type": "string"
+        },
+        "unconfirmed_orders": {
+          "description": "Client identifiers of orders whose state on the exchange could not be confirmed.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AutomationOrderIdentifier"
+          }
+        },
+        "user_held_position": {
+          "description": "Base asset quantity belonging to the user (`UserHeld`), left completely untouched.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssetQuantity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "cancelled_order_count",
+        "remaining_open_orders",
+        "unconfirmed_orders",
+        "summary"
+      ]
+    },
+    "AutomationSessionView": {
+      "type": "object",
+      "properties": {
+        "account_identity": {
+          "type": "string"
+        },
+        "account_risk": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutomationAccountRiskProjection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "active_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "active_until": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "approval_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutomationApprovalId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "created_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "decision_interval": {
+          "$ref": "#/$defs/CandleInterval"
+        },
+        "fill_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "last_balance_observed_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_finalized_candle_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "market": {
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/AutomationSessionMode"
+        },
+        "policy_ref": {
+          "$ref": "#/$defs/PolicyRevisionRef"
+        },
+        "protection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PositionProtectionState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "recovery_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "releasable_quantity": {
+          "description": "LIVE only: the session's own net fills minus its releases (0 when it\nholds none), the exact `expected_quantity` a position release checks.\nPresent whether or not the review can value the position.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssetQuantity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "risk": {
+          "$ref": "#/$defs/AutomationRiskPolicy"
+        },
+        "sequence": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/AutomationSessionState"
+        },
+        "unresolved_order_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "updated_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "account_identity",
+        "mode",
+        "state",
+        "sequence",
+        "policy_ref",
+        "market",
+        "decision_interval",
+        "risk",
+        "created_at_utc",
+        "updated_at_utc",
+        "unresolved_order_count",
+        "fill_count"
+      ]
+    },
+    "AutomationSide": {
+      "description": "Buy/sell direction before conversion to Upbit's `bid` / `ask` wire values.",
+      "type": "string",
+      "enum": [
+        "BID",
+        "ASK"
+      ]
+    },
+    "AutomationStrategyCapitalAllocationView": {
+      "description": "Durable read projection for one strategy capital allocation record.",
+      "type": "object",
+      "properties": {
+        "account_identity": {
+          "type": "string"
+        },
+        "allocated_amount_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "allocation_id": {
+          "$ref": "#/$defs/AutomationCapitalAllocationId"
+        },
+        "approval_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "approval_id": {
+          "$ref": "#/$defs/AutomationApprovalId"
+        },
+        "created_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "last_request_id": {
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/AutomationSessionMode"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "policy_ref": {
+          "$ref": "#/$defs/PolicyRevisionRef"
+        },
+        "risk_limits": {
+          "$ref": "#/$defs/AutomationStrategyRiskLimits"
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/AutomationCapitalAllocationState"
+        },
+        "strategy_held_funds_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "updated_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "valid_from_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "valid_until_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "version": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "allocation_id",
+        "account_identity",
+        "mode",
+        "policy_ref",
+        "approval_id",
+        "approval_digest",
+        "allocated_amount_krw",
+        "strategy_held_funds_krw",
+        "risk_limits",
+        "valid_from_utc",
+        "valid_until_utc",
+        "version",
+        "state",
+        "created_at_utc",
+        "updated_at_utc",
+        "last_request_id"
+      ]
+    },
+    "AutomationStrategyCashBucketView": {
+      "description": "Bucket 5: Strategy-level settled cashflow, active upfront order+fee reservations,\nand exact available cash for new buy orders.",
+      "type": "object",
+      "properties": {
+        "account_tradable_free_quote_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "active_reserved_quote_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "allocated_amount_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "effective_available_for_buy_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "settled_buy_funds_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "settled_net_quote_cashflow_krw": {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "settled_paid_fees_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "settled_sell_funds_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "strategy_unreserved_krw": {
+          "$ref": "#/$defs/SignedAmount"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "allocated_amount_krw",
+        "settled_buy_funds_krw",
+        "settled_sell_funds_krw",
+        "settled_paid_fees_krw",
+        "settled_net_quote_cashflow_krw",
+        "active_reserved_quote_krw",
+        "strategy_unreserved_krw"
+      ]
+    },
+    "AutomationStrategyRiskLimits": {
+      "description": "Strategy-specific risk limits separated from the account-wide cap.\nEvery limit must remain at or below the corresponding account cap.",
+      "type": "object",
+      "properties": {
+        "hard_stop_loss_bps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_asset_exposure_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_loss_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_order_notional_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "max_order_notional_krw",
+        "max_asset_exposure_krw",
+        "max_loss_krw"
+      ]
+    },
+    "AutomationUnexplainedAccountFlow": {
+      "description": "The latest account read's difference from the activation reference plus\ndurable fills, fees and acknowledged flows.",
+      "type": "object",
+      "properties": {
+        "acknowledgeable": {
+          "type": "boolean"
+        },
+        "affected_sessions": {
+          "description": "Every LIVE session on the account an acknowledgement would settle, read\nbefore submitting so a dialog can warn about positions whose session\nwill be paused (a paused LIVE session keeps only its hard stop).\nAbsent means not evaluated; an empty list means no session would be\naffected.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/AutomationAccountFlowSessionPreview"
+          }
+        },
+        "asset_deltas": {
+          "description": "Every differing non-KRW currency with its difference; send them as\n`expected_asset_deltas`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AutomationAccountAssetDelta"
+          }
+        },
+        "blocked_reasons": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "delta_krw": {
+          "description": "Observed minus expected KRW total, 0 when only coins differ; send it\nas `expected_delta_krw`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignedAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "differing_currencies": {
+          "description": "Every currency whose total (balance + locked) differs, sorted.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "observed_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "snapshot_sequence": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "snapshot_sequence",
+        "observed_at_utc",
+        "differing_currencies",
+        "acknowledgeable"
+      ]
+    },
+    "AutomationUnresolvedOrdersBucketView": {
+      "description": "Bucket 3: Unresolved orders (`SUBMITTED_UNKNOWN`, `NEEDS_RECONCILIATION`) locking funds\nand blocking new risk admission until reconciled by exact venue identifier.",
+      "type": "object",
+      "properties": {
+        "account_unresolved_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "account_unresolved_reserved_quote_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "blocking_new_risk": {
+          "type": "boolean"
+        },
+        "session_unresolved_count": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "session_unresolved_reserved_quote_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "account_unresolved_count",
+        "account_unresolved_reserved_quote_krw",
+        "blocking_new_risk"
+      ]
+    },
+    "CandleInterval": {
+      "description": "Candle width of raw observation data. Batch A probes `H1`; `M1`/`M5` stay\nopt-in for fine execution research, per the three-resolution contract.",
+      "type": "string",
+      "enum": [
+        "m1",
+        "m5",
+        "m15",
+        "h1",
+        "h4",
+        "d1"
+      ]
+    },
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "PolicyRevisionRef": {
+      "type": "object",
+      "properties": {
+        "definition_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "policy_id": {
+          "type": "string"
+        },
+        "revision_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policy_id",
+        "revision_id",
+        "definition_digest"
+      ]
+    },
+    "PositionProtectionState": {
+      "description": "Complete pricing and stop-loss protection lifecycle state for an open position.\n\nDisentangles actual execution fills, strategy reference benchmarks, evaluated\nstop-loss trigger levels, and estimated liquidation proceeds.",
+      "type": "object",
+      "properties": {
+        "average_fill_price": {
+          "description": "Volume-weighted average execution price per unit of active fills (excluding fees).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PriceKrw"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "estimated_liquidation_price": {
+          "description": "Available market mark adjusted by the saved taker sell fee.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PriceKrw"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "protection_active": {
+          "description": "True ONLY IF `actual_qty > 0`, `hard_stop_loss_bps > 0`,\n`strategy_reference_price` is initialized to a valid positive value,\nand the server judges the stop for the session: it is RUNNING, or it is\na LIVE session PAUSED with no recovery reason, or PAUSED or\n`NEEDS_RECONCILIATION` under `LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION`.\nIt never means the session may enter: entry eligibility is read from the\nsession state and its admission readiness.",
+          "type": "boolean"
+        },
+        "stop_loss_trigger_price": {
+          "description": "Evaluated price threshold at or below which stop-loss liquidation triggers:\n`strategy_reference_price * (1 - hard_stop_loss_bps / 10,000)`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PriceKrw"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "strategy_reference_price": {
+          "description": "Strategy price reference used for stop-loss evaluation.\nMUST be positive (`> 0`) for protection to activate.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PriceKrw"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "protection_active"
+      ]
+    },
+    "PriceKrw": {
+      "description": "Price in `KRW` quote currency. Strictly positive.",
+      "type": "string"
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "SignedAmount": {
+      "description": "Signed exact decimal amount used for profit/loss and residuals.",
+      "type": "string"
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

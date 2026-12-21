@@ -3,7 +3,7 @@
 
 use crate::args::{data_root, flag_flag, flag_value, read_config, validate_args};
 use crate::{finish_database, print_json, runtime};
-use backcraft_cli::contracts::{LabError, UtcTimestamp};
+use backcraft_cli::contracts::{LabError, UtcTimestamp, page_cursor};
 use backcraft_market::market_data::UpbitClient;
 use backcraft_storage::storage::owner::{DatabaseHandle, DatabaseOwner};
 use std::path::PathBuf;
@@ -36,6 +36,7 @@ fn parse_research_command(args: &[String]) -> Result<(ResearchCommand, bool), La
             let action: ResearchSuiteAction = read_config(&path)?;
             match &action {
                 ResearchSuiteAction::Create { request } => {
+                    request.template.validate_admission()?;
                     let _geometry = backcraft_research::research::expand_geometry(request)?;
                 }
                 ResearchSuiteAction::Plan { request } => {
@@ -205,7 +206,12 @@ async fn run_offline_suite(
                 })
                 .await
         }
-        ResearchSuiteAction::List { offset, limit } => {
+        ResearchSuiteAction::List {
+            cursor,
+            offset,
+            limit,
+        } => {
+            let offset = page_cursor(cursor, offset, "offset")?.unwrap_or(0);
             database
                 .call("list_research_suites_cli", move |store| {
                     Ok(serde_json::to_value(
@@ -216,9 +222,11 @@ async fn run_offline_suite(
         }
         ResearchSuiteAction::Cases {
             suite_id,
+            cursor,
             offset,
             limit,
         } => {
+            let offset = page_cursor(cursor, offset, "offset")?.unwrap_or(0);
             database
                 .call("list_suite_cases_cli", move |store| {
                     Ok(serde_json::to_value(
@@ -229,9 +237,11 @@ async fn run_offline_suite(
         }
         ResearchSuiteAction::Comparisons {
             suite_id,
+            cursor,
             offset,
             limit,
         } => {
+            let offset = page_cursor(cursor, offset, "offset")?.unwrap_or(0);
             database
                 .call("list_suite_comparisons_cli", move |store| {
                     Ok(serde_json::to_value(
@@ -328,7 +338,12 @@ async fn run_offline_schedule(
                 })
                 .await
         }
-        CollectionScheduleAction::List { offset, limit } => {
+        CollectionScheduleAction::List {
+            cursor,
+            offset,
+            limit,
+        } => {
+            let offset = page_cursor(cursor, offset, "offset")?.unwrap_or(0);
             database
                 .call("list_collection_schedules_cli", move |store| {
                     Ok(serde_json::to_value(
@@ -452,9 +467,11 @@ async fn run_offline_maintenance(
         StorageMaintenanceAction::RetentionCandidates {
             cutoff,
             keep_recent,
+            cursor,
             offset,
             limit,
         } => {
+            let offset = page_cursor(cursor, offset, "offset")?.unwrap_or(0);
             database
                 .call("retention_candidates_cli", move |store| {
                     Ok(StorageMaintenanceResult::RetentionCandidates {

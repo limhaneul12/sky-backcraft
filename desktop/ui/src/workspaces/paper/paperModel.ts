@@ -1,4 +1,5 @@
 import type {
+  AutomationSessionState,
   PaperOverviewResponse,
   PaperSessionOverviewDto,
   PaperSessionView,
@@ -6,6 +7,8 @@ import type {
 import { McpToolError } from '@/lib/api';
 import { formatClock } from '@/lib/decimal';
 import type { BadgeTone } from '@/components/ui/Primitives';
+import { labelOfSessionState } from '@/lib/liveops/labels';
+import { attentionReason, sessionGroup, type SessionGroup } from '../now/mode';
 
 export type PaperControl = {
   action: 'pause' | 'resume' | 'stop';
@@ -97,6 +100,52 @@ export function resumeState(response: unknown, request: PaperControl): PaperSess
   return state === 'RUNNING' || state === 'RECOVERY_REQUIRED' || state === 'STOPPED' || state === 'PAUSED'
     ? state : null;
 }
+
+const PAPER_STATE: Record<string, { label: string; tone: BadgeTone }> = {
+  RUNNING: { label: labelOfSessionState('RUNNING'), tone: 'ok' },
+  PAUSED: { label: labelOfSessionState('PAUSED'), tone: 'muted' },
+  STOPPED: { label: labelOfSessionState('STOPPED'), tone: 'muted' },
+  RECOVERY_REQUIRED: { label: '복구 필요', tone: 'warn' },
+};
+
+/** Paper state in the same closed vocabulary as the live list; an unrecognised code is 상태 미상. */
+export function paperStateBadge(state: string): { label: string; tone: BadgeTone; known: boolean } {
+  const known = PAPER_STATE[state];
+  return known ? { ...known, known: true } : { label: '상태 미상', tone: 'unknown', known: false };
+}
+
+/** Markets of a running session whose feed is late or gone. */
+const staleMarkets = (session: PaperSessionView) =>
+  session.state === 'RUNNING' ? session.markets.filter((m) => m.freshness === 'STALE' || m.freshness === 'OFFLINE') : [];
+
+/** Grouped as on 홈, plus a running session with a stale feed, which needs a look. */
+export function paperSessionGroup(session: PaperSessionView): SessionGroup {
+  const group = sessionGroup({ state: session.state as AutomationSessionState });
+  return group === 'running' && staleMarkets(session).length > 0 ? 'attention' : group;
+}
+
+/** One line on why a paper session is in the attention group. */
+export function paperAttentionReason(session: PaperSessionView): string {
+  if (session.state === 'RECOVERY_REQUIRED') {
+    if (session.recovery_cause === 'FEED_GAP') return '시세 수신이 끊겨 구간 복구가 필요합니다';
+    if (session.recovery_cause === 'PROVIDER_GAP') return '거래소가 주지 않은 구간을 확인해야 합니다';
+    return '복구가 필요하지만 사유를 받지 못했습니다';
+  }
+  const stale = staleMarkets(session);
+  if (stale.length > 0) return `시세가 늦게 들어옵니다 · ${stale.map((m) => m.market).join(', ')}`;
+  return attentionReason({ state: session.state as AutomationSessionState, unresolved_order_count: 0 });
+}
+
+/** The newest time the session reported anything, epoch ms; null when the read has none. */
+export function paperUpdatedAtMs(session: PaperSessionView): number | null {
+  const times = [session.last_evaluated_at, session.stopped_at, ...session.markets.map((m) => m.last_source_event_at)]
+    .map((iso) => (iso ? Date.parse(iso) : NaN))
+    .filter(Number.isFinite);
+  return times.length > 0 ? Math.max(...times) : null;
+}
+
+/** "KRW-BTC" -> "BTC": the unit of the market's quantities. */
+export const baseAsset = (market: string) => market.split('-')[1] ?? market;
 
 export function toBadgeTone(tone: string): BadgeTone {
   if (tone === 'ok' || tone === 'warn' || tone === 'err' || tone === 'info') {

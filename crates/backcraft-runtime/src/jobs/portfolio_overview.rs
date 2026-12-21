@@ -3,26 +3,29 @@
 //! The async method only gathers per-session facts; `build_overview` folds them. Trade
 //! statistics fold raw totals and derive every ratio once (`TradeStatsFold`); P&L is a sum only
 //! when every contributing session has the value, otherwise null with the reasons. Load control
-//! (single-flight, TTL, scan budget, stopped-session memo) lives in `cache`.
+//! (single-flight, TTL, scan budget, stopped-session memo) lives in `cache`. The LIVE pass
+//! also carries each session's per-sale realized steps, so the LIVE P&L waveform reads the same
+//! cached reviews and never runs its own.
 
 mod cache;
 
 use super::JobService;
 use crate::contracts::{
-    AutomationPerformanceReport, AutomationReviewMetric, LabError, ModeOverview, ModePnl,
-    PaperSessionState, PaperSessionView, PortfolioOverview, SignedAmount, UtcTimestamp,
+    AutomationReviewMetric, LabError, MAX_PNL_WAVEFORM_DAYS, MAX_PNL_WAVEFORM_FILLS, ModeOverview,
+    ModePnl, PaperSessionState, PaperSessionView, PortfolioOverview, SignedAmount, UtcTimestamp,
 };
 use backcraft_reporting::reporting::automation_review::{
-    SESSION_SUMMARY_CORRUPT, TradeStatsFold, build_performance,
+    SESSION_SUMMARY_CORRUPT, SessionRealizedSteps, TradeStatsFold, build_realized_steps,
 };
 use backcraft_storage::storage::{PaperOverviewRoster, SessionStateCounts};
 use cache::{PaperMemo, PaperStep};
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Instant;
 
 /// The LIVE roster bound, the same as the live-ops roster's.
-const LIVE_ROSTER_LIMIT: usize = 100;
+pub(super) const LIVE_ROSTER_LIMIT: usize = 100;
 const PAPER_ROSTER_LIMIT: usize = 50;
 const MAX_PAPER_SCANNED_EVENTS: u64 = 50_000;
 const MAX_PAPER_CLOSED_EPISODES: usize = 10_000;
@@ -31,13 +34,13 @@ const LIVE_ROSTER_TRUNCATED: &str = "LIVE_ROSTER_TRUNCATED";
 const PAPER_ROSTER_TRUNCATED: &str = "PAPER_ROSTER_TRUNCATED";
 const PAPER_SCAN_BUDGET_EXHAUSTED: &str = "PAPER_SCAN_BUDGET_EXHAUSTED";
 /// Transient: the shared saved-review capacity was full; a later call retries.
-const REVIEW_CAPACITY_BUSY: &str = "REVIEW_CAPACITY_BUSY";
+pub(super) const REVIEW_CAPACITY_BUSY: &str = "REVIEW_CAPACITY_BUSY";
 /// Permanent: the session's review exceeds the fact or byte cap.
 const REVIEW_SNAPSHOT_TOO_LARGE: &str = "REVIEW_SNAPSHOT_TOO_LARGE";
 const REVIEW_RESOURCE_LIMIT: &str = "REVIEW_RESOURCE_LIMIT";
 const REVIEW_FAILED: &str = "REVIEW_FAILED";
 /// The message `bounded_saved_review` refuses with when every review permit is held.
-const REVIEW_BUDGET_FULL_MESSAGE: &str = "saved review compute capacity is full";
+const REVIEW_BUDGET_FULL_MESSAGE: &str = crate::contracts::SAVED_REVIEW_CAPACITY_FULL_MESSAGE;
 const PAPER_MARK_UNAVAILABLE: &str = "PAPER_MARK_UNAVAILABLE";
 const PAPER_FEES_NOT_SPLIT: &str = "PAPER_FEES_NOT_ALLOCATED_TO_OPEN_POSITION";
 
@@ -64,19 +67,32 @@ impl JobService {
     /// Propagates roster/count storage failures and cancellation. A session whose review fails
     /// contributes nothing and makes the overview partial. Errors are never cached.
     pub async fn portfolio_overview(&self) -> Result<PortfolioOverview, LabError> {
+        Ok(self.cached_overview().await?.0)
+    }
+
+    /// The LIVE reviews behind the latest overview, under the same single flight and TTL.
+    ///
+    /// # Errors
+    /// As [`Self::portfolio_overview`].
+    pub(super) async fn live_review_pass(&self) -> Result<Arc<LiveReviewPass>, LabError> {
+        Ok(self.cached_overview().await?.1)
+    }
+
+    async fn cached_overview(&self) -> Result<(PortfolioOverview, Arc<LiveReviewPass>), LabError> {
         let slot = cache::slot(&self.inner)?;
         let mut cache = slot.lock().await;
         let started = Instant::now();
-        if let Some((computed_at, overview)) = &cache.last
+        if let Some((computed_at, overview, live)) = &cache.last
             && cache::fresh(*computed_at, started)
         {
-            return Ok(overview.clone());
+            return Ok((overview.clone(), Arc::clone(live)));
         }
-        let overview = self
+        let (overview, live) = self
             .compute_portfolio_overview(&mut cache.paper_memo)
             .await?;
-        cache.last = Some((started, overview.clone()));
-        Ok(overview)
+        let live = Arc::new(live);
+        cache.last = Some((started, overview.clone(), Arc::clone(&live)));
+        Ok((overview, live))
     }
 
     /// One sequential pass: at most one review permit is held at a time, and the task yields
@@ -84,35 +100,9 @@ impl JobService {
     async fn compute_portfolio_overview(
         &self,
         paper_memo: &mut PaperMemo,
-    ) -> Result<PortfolioOverview, LabError> {
+    ) -> Result<(PortfolioOverview, LiveReviewPass), LabError> {
         let as_of_utc = UtcTimestamp::now();
-        let (views, live_truncated) = self.automation_live_sessions(LIVE_ROSTER_LIMIT).await?;
-        let mut live = Vec::with_capacity(views.len());
-        for view in views {
-            let session_id = view.session_id;
-            let review_id = session_id.clone();
-            let report = self
-                .bounded_saved_review(
-                    "portfolio_overview_live_review",
-                    move |store| store.automation_review_snapshot(&review_id),
-                    |snapshot| build_performance(&snapshot),
-                )
-                .await;
-            live.push(match report {
-                Ok(report) => Ok(report),
-                Err(error @ LabError::Cancelled(_)) => return Err(error),
-                Err(error) => {
-                    tracing::warn!(
-                        target: crate::log_target::JOBS,
-                        event = "portfolio_overview_live_review_unavailable",
-                        %session_id,
-                        %error,
-                    );
-                    Err(review_failure(&error))
-                }
-            });
-            tokio::task::yield_now().await;
-        }
+        let pass = self.live_review_pass_at(as_of_utc).await?;
         let (live_counts, roster) = self
             .inner
             .database
@@ -158,14 +148,72 @@ impl JobService {
             paper.push(trades);
         }
         cache::prune_memo(paper_memo, &roster.views);
-        build_overview(
+        let overview = build_overview(
             as_of_utc,
             live_counts,
-            &live,
-            live_truncated,
+            &pass.sessions,
+            pass.truncated,
             &roster,
             &paper,
-        )
+        )?;
+        Ok((overview, pass))
+    }
+
+    /// The LIVE half of the pass, at most one review permit at a time.
+    async fn live_review_pass_at(
+        &self,
+        as_of_utc: UtcTimestamp,
+    ) -> Result<LiveReviewPass, LabError> {
+        // The widest waveform window; the steps are checked against the whole review first.
+        let window_start = super::pnl_waveform::kst_window_start(as_of_utc, MAX_PNL_WAVEFORM_DAYS)?;
+        let (views, live_truncated) = self.automation_live_sessions(LIVE_ROSTER_LIMIT).await?;
+        let mut live = Vec::with_capacity(views.len());
+        let mut beyond_kept_fills = None;
+        for view in views {
+            let session_id = view.session_id;
+            let review_id = session_id.clone();
+            let report = self
+                .bounded_saved_review(
+                    "portfolio_overview_live_review",
+                    move |store| store.automation_review_snapshot(&review_id),
+                    move |snapshot| {
+                        let mut steps = build_realized_steps(&snapshot)?;
+                        steps.steps.retain(|step| step.at_utc >= window_start);
+                        steps.steps.shrink_to_fit();
+                        steps
+                            .fills
+                            .retain(|row| row.stored_trade_time_utc >= window_start);
+                        Ok(steps)
+                    },
+                )
+                .await;
+            live.push(match report {
+                Ok(report) => Ok(report),
+                Err(error @ LabError::Cancelled(_)) => return Err(error),
+                Err(error) => {
+                    tracing::warn!(
+                        target: crate::log_target::JOBS,
+                        event = "portfolio_overview_live_review_unavailable",
+                        %session_id,
+                        %error,
+                    );
+                    Err(review_failure(&error))
+                }
+            });
+            // Hold only the fills a waveform can show, never every session's whole window.
+            beyond_kept_fills = backcraft_storage::storage::keep_newest_live_fills(
+                &mut live,
+                MAX_PNL_WAVEFORM_FILLS,
+                beyond_kept_fills,
+            );
+            tokio::task::yield_now().await;
+        }
+        Ok(LiveReviewPass {
+            as_of_utc,
+            truncated: live_truncated,
+            sessions: live,
+            beyond_kept_fills,
+        })
     }
 }
 
@@ -187,7 +235,18 @@ fn review_failure(error: &LabError) -> &'static str {
     }
 }
 
-type LiveReview = Result<AutomationPerformanceReport, &'static str>;
+pub(super) type LiveReview = Result<SessionRealizedSteps, &'static str>;
+
+/// One overview's LIVE reviews: the cumulative realized P&L and the LIVE waveform both read it.
+/// Steps are kept from the widest waveform window's start; fills only those a waveform can show.
+pub(super) struct LiveReviewPass {
+    pub(super) as_of_utc: UtcTimestamp,
+    /// More LIVE sessions exist than were read; no LIVE P&L total is trustworthy.
+    pub(super) truncated: bool,
+    pub(super) sessions: Vec<LiveReview>,
+    /// From `keep_newest_live_fills`: keeps the waveform's `fills_capped` exact.
+    pub(super) beyond_kept_fills: Option<UtcTimestamp>,
+}
 type PaperTrades = Result<Vec<SignedAmount>, &'static str>;
 
 fn build_overview(
@@ -291,7 +350,8 @@ fn fold_live(live: &[LiveReview], truncated: bool) -> Result<ModeFold, LabError>
     let mut fold = ModeFold::new(truncated.then_some(LIVE_ROSTER_TRUNCATED));
     for review in live {
         match review {
-            Ok(r) => {
+            Ok(steps) => {
+                let r = &steps.report;
                 let excluded = fold.trades.add_summary(r.episode_summary.as_ref())?;
                 // A summary that does not reconcile is not trusted for P&L either.
                 if excluded.as_deref() == Some(SESSION_SUMMARY_CORRUPT) {
@@ -582,6 +642,15 @@ mod tests {
                 service.portfolio_overview().await?.as_of_utc,
                 first.as_of_utc
             );
+            // The LIVE waveform reads this cached pass instead of running its own reviews.
+            let waveform = service
+                .pnl_waveform(crate::contracts::PnlWaveformRequest {
+                    days: None,
+                    book: crate::contracts::PnlWaveformBook::Live,
+                })
+                .await?;
+            assert_eq!(waveform.as_of_utc, first.as_of_utc);
+            assert!(!waveform.unavailable && waveform.days.is_empty());
 
             // Pin the busy message this module classifies as transient.
             let permits = service

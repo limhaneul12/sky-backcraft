@@ -29,7 +29,7 @@ import { liveStatus, nextAction } from '@/lib/liveops/liveStatus.fixture';
 function renderInShell(node: React.ReactNode) {
   return render(
     <QueryClientProvider client={new QueryClient()}>
-      <WorkbenchProvider disableAutoBootstrap>{node}</WorkbenchProvider>
+      <WorkbenchProvider initialBalanceMasked disableAutoBootstrap>{node}</WorkbenchProvider>
     </QueryClientProvider>,
   );
 }
@@ -487,10 +487,10 @@ describe('LiveOpsWorkspace — 1-trip /desktop/ui/live-ops-bundle binding & lazy
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={queryClient}>
-        <WorkbenchProvider
+        <WorkbenchProvider initialBalanceMasked
           initialClient={client}
           initialTransportMode="TAURI_CONNECTED"
-          initialWorkspace="live"
+          initialWorkspace="activity"
           disableAutoBootstrap
         >
           <LiveOpsWorkspace />
@@ -498,7 +498,7 @@ describe('LiveOpsWorkspace — 1-trip /desktop/ui/live-ops-bundle binding & lazy
       </QueryClientProvider>,
     );
 
-    expect(screen.getByText('실투자 (Upbit 실계좌 LIVE)')).toBeInTheDocument();
+    expect(screen.getByText('실거래 (Upbit 실계좌 LIVE)')).toBeInTheDocument();
     await waitFor(() =>
       expect(screen.getByTestId('band-title')).toHaveTextContent('진행 중인 실투자 세션이 없습니다'),
     );
@@ -524,10 +524,10 @@ describe('LiveOpsWorkspace — 1-trip /desktop/ui/live-ops-bundle binding & lazy
   function renderLive(client: McpDesktopClient) {
     return render(
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-        <WorkbenchProvider
+        <WorkbenchProvider initialBalanceMasked
           initialClient={client}
           initialTransportMode="TAURI_CONNECTED"
-          initialWorkspace="live"
+          initialWorkspace="activity"
           disableAutoBootstrap
         >
           <LiveOpsWorkspace />
@@ -546,8 +546,8 @@ describe('LiveOpsWorkspace — 1-trip /desktop/ui/live-ops-bundle binding & lazy
     for (const alert of screen.getAllByRole('alert')) {
       expect(alert).toHaveTextContent('불러오지 못했습니다');
     }
-    expect(screen.queryByText('활성 실투자(LIVE) 전략 세션이 없습니다')).not.toBeInTheDocument();
-    expect(screen.queryByText('등록된 실투자(LIVE) 세션이 없습니다.')).not.toBeInTheDocument();
+    expect(screen.queryByText('활성 실거래(LIVE) 전략 세션이 없습니다')).not.toBeInTheDocument();
+    expect(screen.queryByText('등록된 실거래(LIVE) 세션이 없습니다.')).not.toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: '재조회' }).length).toBeGreaterThan(0);
   });
 
@@ -560,7 +560,7 @@ describe('LiveOpsWorkspace — 1-trip /desktop/ui/live-ops-bundle binding & lazy
     });
     renderLive(never);
     expect(screen.getAllByRole('status', { name: /조회 중/ }).length).toBeGreaterThan(0);
-    expect(screen.queryByText('활성 실투자(LIVE) 전략 세션이 없습니다')).not.toBeInTheDocument();
+    expect(screen.queryByText('활성 실거래(LIVE) 전략 세션이 없습니다')).not.toBeInTheDocument();
   });
 
   it('renders active LIVE session, 6-cell gate_model, resolved_conditions, server KST date, and lazy Upbit tab from 1 bundle request', async () => {
@@ -877,10 +877,10 @@ describe('LiveOpsWorkspace — 1-trip /desktop/ui/live-ops-bundle binding & lazy
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={queryClient}>
-        <WorkbenchProvider
+        <WorkbenchProvider initialBalanceMasked
           initialClient={client}
           initialTransportMode="TAURI_CONNECTED"
-          initialWorkspace="live"
+          initialWorkspace="activity"
           disableAutoBootstrap
         >
           <LiveOpsWorkspace />
@@ -897,7 +897,9 @@ describe('LiveOpsWorkspace — 1-trip /desktop/ui/live-ops-bundle binding & lazy
     expect(document.body.textContent).not.toContain('TRANSMISSION_BLOCKED');
     fireEvent.click(screen.getByTestId('live-details-toggle'));
     expect(screen.getByTestId('live-details-toggle')).toHaveAttribute('aria-expanded', 'true');
-    // The server's raw codes appear only here, as a plain list.
+    // The readable gate comes first; the raw codes stay closed until their own control is used.
+    expect(screen.queryByTestId('live-detail-codes')).toBeNull();
+    fireEvent.click(screen.getByTestId('live-detail-codes-toggle'));
     expect(within(screen.getByTestId('live-detail-codes')).getByText('TRANSMISSION_BLOCKED')).toBeInTheDocument();
 
     // 1. 1-trip bundle request sent with kst_date: null (no client clock override)
@@ -1079,10 +1081,10 @@ describe('LiveOpsWorkspace — daily debrief Alexandria receipt verification', (
 
     render(
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-        <WorkbenchProvider
+        <WorkbenchProvider initialBalanceMasked
           initialClient={client}
           initialTransportMode="TAURI_CONNECTED"
-          initialWorkspace="live"
+          initialWorkspace="activity"
           disableAutoBootstrap
         >
           <LiveOpsWorkspace />
@@ -1351,14 +1353,14 @@ describe('LiveOpsWorkspace — account feed restart step', () => {
     }
     render(
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-        <WorkbenchProvider initialClient={client} initialTransportMode="TAURI_CONNECTED" initialWorkspace="live" disableAutoBootstrap>
+        <WorkbenchProvider initialBalanceMasked initialClient={client} initialTransportMode="TAURI_CONNECTED" initialWorkspace="activity" disableAutoBootstrap>
           <LiveOpsWorkspace />
           <Where />
         </WorkbenchProvider>
       </QueryClientProvider>,
     );
     fireEvent.click(await screen.findByRole('button', { name: '계좌 연결 다시 시작 (데스크톱)' }));
-    expect(screen.getByTestId('where')).toHaveTextContent('websocket');
+    expect(screen.getByTestId('where')).toHaveTextContent('connection');
     expect(calls.filter((name) => /restart|feed/i.test(name))).toEqual([]);
   });
 });

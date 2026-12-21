@@ -3127,10 +3127,14 @@ fn portfolio_run_publishes_atomically_and_pages_facts() -> Result<(), Box<dyn st
     assert_eq!(contributions.market.len(), 1);
     assert!(store.portfolio_regime_timeline(&run_id, 0, 10)?.is_some());
     assert!(store.portfolio_regime_summary(&run_id)?.is_some());
-    let marks = store.portfolio_facts(&run_id, PortfolioFactKind::Mark, 0, 10)?;
+    let marks = store
+        .portfolio_facts(&run_id, PortfolioFactKind::Mark, 0, 10)?
+        .items;
     assert_eq!(marks.len(), 1);
     assert_eq!(marks[0]["event_seq"], 3);
-    let rejections = store.portfolio_facts(&run_id, PortfolioFactKind::Rejection, 0, 10)?;
+    let rejections = store
+        .portfolio_facts(&run_id, PortfolioFactKind::Rejection, 0, 10)?
+        .items;
     assert_eq!(
         rejections[0]["reason"],
         serde_json::json!("GROSS_EXPOSURE_CAP")
@@ -3141,7 +3145,8 @@ fn portfolio_run_publishes_atomically_and_pages_facts() -> Result<(), Box<dyn st
             .is_err()
     );
     let runs = store.list_portfolio_runs(0, 10)?;
-    assert_eq!(runs, vec![run_id.as_str().to_string()]);
+    assert_eq!(runs.items, vec![run_id.as_str().to_string()]);
+    assert_eq!(runs.next_cursor, None);
     // Republication of the same (request, run) pair is an idempotent no-op.
     store.publish_portfolio_run(&request, &ledger, &benchmarks)?;
     let changed_benchmarks = serde_json::json!([{"kind": "CASH", "changed": true}]);

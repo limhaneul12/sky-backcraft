@@ -53,7 +53,7 @@ export const LiveEmptySessionView = memo(function LiveEmptySessionView({
         <div className="shrink-0 p-3 border-b border-[var(--border)]">
           <QueryState
             status={bundleStatus}
-            subject="실투자 세션"
+            subject="실거래 세션"
             error={bundleError}
             onRetry={onRetryBundle}
             skeletonRows={3}

@@ -1,0 +1,656 @@
+{
+  "$defs": {
+    "ArbitrationPolicy": {
+      "description": "Deterministic arbitration of simultaneous capital demand.",
+      "oneOf": [
+        {
+          "const": "PRIORITY",
+          "description": "Asset declaration order wins; simple and explainable (default).",
+          "type": "string"
+        },
+        {
+          "const": "PRO_RATA",
+          "description": "Competing buys scale proportionally to fit the shared pool.",
+          "type": "string"
+        },
+        {
+          "const": "SCORE_RANKED",
+          "description": "Higher declared target weight wins; ties fall back to declaration order.",
+          "type": "string"
+        }
+      ]
+    },
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "PortfolioAssetSpec": {
+      "additionalProperties": false,
+      "description": "One asset slot in the shared-capital portfolio.",
+      "properties": {
+        "market": {
+          "type": "string"
+        },
+        "max_weight": {
+          "$ref": "#/$defs/Weight",
+          "description": "Maximum position value weight relative to portfolio equity."
+        }
+      },
+      "required": [
+        "market",
+        "max_weight"
+      ],
+      "type": "object"
+    },
+    "PortfolioFactKind": {
+      "description": "Closed ledger fact kinds exposed by the facts query.",
+      "enum": [
+        "intent",
+        "fill",
+        "rejection",
+        "mark"
+      ],
+      "type": "string"
+    },
+    "PortfolioRiskPolicy": {
+      "additionalProperties": false,
+      "description": "Portfolio-level risk bounds; every limit is enforced at allocation time.",
+      "properties": {
+        "drawdown_stop": {
+          "$ref": "#/$defs/Weight",
+          "description": "Completed-mark drawdown that blocks new buys; zero disables the stop."
+        },
+        "max_gross_exposure": {
+          "$ref": "#/$defs/Weight",
+          "description": "Maximum combined position value weight relative to equity."
+        },
+        "min_cash_weight": {
+          "$ref": "#/$defs/Weight",
+          "description": "Minimum cash weight relative to equity after any allocation."
+        }
+      },
+      "required": [
+        "max_gross_exposure",
+        "min_cash_weight",
+        "drawdown_stop"
+      ],
+      "type": "object"
+    },
+    "PortfolioRunRequest": {
+      "additionalProperties": false,
+      "description": "Request to run one shared-capital portfolio backtest against a frozen plan.",
+      "properties": {
+        "input_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "plan_id": {
+          "type": "string"
+        },
+        "portfolio": {
+          "$ref": "#/$defs/PortfolioSpec"
+        },
+        "regime": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RegimeGateSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional causal regime gating; absent keeps every strategy enabled."
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "split_at_utc": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Interior shared decision-grid close where the second execution segment starts."
+        }
+      },
+      "required": [
+        "request_id",
+        "plan_id",
+        "input_digest",
+        "portfolio"
+      ],
+      "type": "object"
+    },
+    "PortfolioSpec": {
+      "additionalProperties": false,
+      "description": "Shared-capital portfolio specification; exactly one cash pool.",
+      "properties": {
+        "arbitration": {
+          "$ref": "#/$defs/ArbitrationPolicy"
+        },
+        "assets": {
+          "items": {
+            "$ref": "#/$defs/PortfolioAssetSpec"
+          },
+          "type": "array"
+        },
+        "initial_cash": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "risk": {
+          "$ref": "#/$defs/PortfolioRiskPolicy"
+        }
+      },
+      "required": [
+        "initial_cash",
+        "assets",
+        "risk",
+        "arbitration"
+      ],
+      "type": "object"
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "RegimeClassifierSpec": {
+      "additionalProperties": false,
+      "description": "Deterministic, frozen rule classifier parameters.",
+      "properties": {
+        "atr_lookback": {
+          "description": "ATR window for the ATR/price feature.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "high_vol_annualized": {
+          "description": "Optional annualized realized-vol thresholds for the volatility overlay.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "low_vol_annualized": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "revision": {
+          "description": "Frozen identity of this rule set; changes invalidate comparability.",
+          "type": "string"
+        },
+        "slope_lookback": {
+          "description": "Bars between SMA samples for the short-average slope.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sma_long": {
+          "description": "Slowest SMA window. Required ordering: `sma_long >= sma_short >= sma_mid`.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sma_mid": {
+          "description": "Fastest SMA window despite its name. Required ordering:\n`sma_long >= sma_short >= sma_mid`.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sma_short": {
+          "description": "Middle SMA window, also used for the slope. Required ordering:\n`sma_long >= sma_short >= sma_mid`.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "vol_lookback": {
+          "description": "Realized-volatility window (sample std of per-bar returns).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "revision",
+        "sma_long",
+        "sma_mid",
+        "sma_short",
+        "slope_lookback",
+        "vol_lookback",
+        "atr_lookback"
+      ],
+      "type": "object"
+    },
+    "RegimeEntryAction": {
+      "description": "Whether an adaptive regime permits increasing a position from cash.",
+      "enum": [
+        "ALLOW",
+        "BLOCK"
+      ],
+      "type": "string"
+    },
+    "RegimeGateAction": {
+      "description": "Gating action derived from one regime label.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "ENABLED",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "DISABLED",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "REDUCED_EXPOSURE",
+              "type": "string"
+            },
+            "max_weight": {
+              "$ref": "#/$defs/Weight"
+            }
+          },
+          "required": [
+            "kind",
+            "max_weight"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Opt-in v1 policy that separates entry permission, position management,\nand the account-wide gross-exposure budget.",
+          "properties": {
+            "entry": {
+              "$ref": "#/$defs/RegimeEntryAction"
+            },
+            "hysteresis_bars": {
+              "description": "Consecutive candidate labels required before changing the applied\nregime. `1` disables temporal hysteresis.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "ADAPTIVE_V1",
+              "type": "string"
+            },
+            "min_dwell_bars": {
+              "description": "Completed bars the applied regime must remain active before the\nnext non-UNKNOWN transition can take effect.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "position": {
+              "$ref": "#/$defs/RegimePositionAction"
+            },
+            "risk_budget": {
+              "$ref": "#/$defs/RegimeRiskBudgetAction"
+            }
+          },
+          "required": [
+            "kind",
+            "entry",
+            "position",
+            "risk_budget",
+            "hysteresis_bars",
+            "min_dwell_bars"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RegimeGateRule": {
+      "additionalProperties": false,
+      "description": "Frozen per-label gating rules for one strategy family.",
+      "properties": {
+        "chop": {
+          "$ref": "#/$defs/RegimeGateAction"
+        },
+        "trend_down": {
+          "$ref": "#/$defs/RegimeGateAction"
+        },
+        "trend_up": {
+          "$ref": "#/$defs/RegimeGateAction"
+        },
+        "unknown": {
+          "$ref": "#/$defs/RegimeGateAction"
+        }
+      },
+      "required": [
+        "trend_up",
+        "trend_down",
+        "chop",
+        "unknown"
+      ],
+      "type": "object"
+    },
+    "RegimeGateSpec": {
+      "additionalProperties": false,
+      "description": "Frozen classifier plus gating rules for a portfolio run.",
+      "properties": {
+        "classifier": {
+          "$ref": "#/$defs/RegimeClassifierSpec"
+        },
+        "rules": {
+          "$ref": "#/$defs/RegimeGateRule"
+        }
+      },
+      "required": [
+        "classifier",
+        "rules"
+      ],
+      "type": "object"
+    },
+    "RegimePositionAction": {
+      "description": "Independent policy for managing an existing position.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Apply the strategy's target as evaluated, including strategy exits.",
+          "properties": {
+            "kind": {
+              "const": "FOLLOW_STRATEGY",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Keep or reduce exposure; a larger strategy target cannot add exposure.",
+          "properties": {
+            "kind": {
+              "const": "HOLD_EXISTING",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Reduce an existing position to this ceiling, never increase it.",
+          "properties": {
+            "kind": {
+              "const": "REDUCE_TO",
+              "type": "string"
+            },
+            "max_weight": {
+              "$ref": "#/$defs/Weight"
+            }
+          },
+          "required": [
+            "kind",
+            "max_weight"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Explicitly close the existing position on this applied regime.",
+          "properties": {
+            "kind": {
+              "const": "LIQUIDATE",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RegimeRiskBudgetAction": {
+      "description": "Independent account-level gross exposure policy for one applied regime.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Use only the portfolio's frozen gross exposure limit.",
+          "properties": {
+            "kind": {
+              "const": "PORTFOLIO_DEFAULT",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Further cap gross account exposure; sells remain available above it.",
+          "properties": {
+            "kind": {
+              "const": "MAX_GROSS_EXPOSURE",
+              "type": "string"
+            },
+            "max_weight": {
+              "$ref": "#/$defs/Weight"
+            }
+          },
+          "required": [
+            "kind",
+            "max_weight"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "Weight": {
+      "description": "Portfolio target weight in `[0, 1]`. Long/cash only.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Bounded actions over durable portfolio runs.",
+  "oneOf": [
+    {
+      "properties": {
+        "action": {
+          "const": "create",
+          "type": "string"
+        },
+        "request": {
+          "$ref": "#/$defs/PortfolioRunRequest"
+        }
+      },
+      "required": [
+        "action",
+        "request"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "get",
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "run_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "facts",
+          "type": "string"
+        },
+        "cursor": {
+          "description": "The previous answer's `next_cursor`, unchanged; absent for the first page.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/PortfolioFactKind"
+        },
+        "limit": {
+          "default": 50,
+          "description": "Page size; 50 when omitted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "description": "Deprecated name of `cursor`; send one of them, not both.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "run_id",
+        "kind"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "list",
+          "type": "string"
+        },
+        "cursor": {
+          "description": "The previous answer's `next_cursor`, unchanged; absent for the first page.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "limit": {
+          "default": 50,
+          "description": "Page size; 50 when omitted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "description": "Deprecated name of `cursor`; send one of them, not both.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    }
+  ],
+  "properties": {
+    "action": {
+      "anyOf": [
+        {
+          "const": "create",
+          "type": "string"
+        },
+        {
+          "const": "get",
+          "type": "string"
+        },
+        {
+          "const": "facts",
+          "type": "string"
+        },
+        {
+          "const": "list",
+          "type": "string"
+        }
+      ]
+    },
+    "cursor": {
+      "description": "The previous answer's `next_cursor`, unchanged; absent for the first page.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "kind": {
+      "$ref": "#/$defs/PortfolioFactKind"
+    },
+    "limit": {
+      "default": 50,
+      "description": "Page size; 50 when omitted.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "offset": {
+      "description": "Deprecated name of `cursor`; send one of them, not both.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "request": {
+      "$ref": "#/$defs/PortfolioRunRequest"
+    },
+    "run_id": {
+      "type": "string"
+    }
+  },
+  "title": "PortfolioAction",
+  "type": "object"
+}

@@ -333,11 +333,25 @@ pub enum PortfolioAction {
     Facts {
         run_id: RunId,
         kind: PortfolioFactKind,
-        offset: u64,
+        /// The previous answer's `next_cursor`, unchanged; absent for the first page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<u64>,
+        /// Deprecated name of `cursor`; send one of them, not both.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u64>,
+        /// Page size; 50 when omitted.
+        #[serde(default = "super::default_page_limit")]
         limit: u32,
     },
     List {
-        offset: u64,
+        /// The previous answer's `next_cursor`, unchanged; absent for the first page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<u64>,
+        /// Deprecated name of `cursor`; send one of them, not both.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u64>,
+        /// Page size; 50 when omitted.
+        #[serde(default = "super::default_page_limit")]
         limit: u32,
     },
 }

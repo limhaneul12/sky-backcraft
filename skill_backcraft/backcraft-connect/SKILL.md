@@ -1,344 +1,337 @@
 ---
 name: backcraft-connect
-description: Check the Sky Backcraft plugin's MCP connection, OAuth scopes, CLI-only tool routing, realtime readiness, and LIVE protection/governance capabilities. Use for connection errors, authentication, CLI vs MCP dispatch, and telling paper from live trading.
+description: Check the Sky Backcraft MCP connection and OAuth grant, MCP vs CLI tool routing, realtime readiness, and LIVE controls, governance and protection. Use for connection or auth errors, CLI vs MCP dispatch, LIVE writes, and telling paper from live trading.
 ---
 
-# Sky Backcraft connection, OAuth & governance check
+# Sky Backcraft connection, grant and LIVE control
 
-Query the installed plugin's actual live MCP tools and schemas first, then read `lab_status`
-(`scope.private_api`, `cli_only_tools`, build identity `code_revision`/`source_digest`, and limits).
-OAuth login uses the host's connection screen. **Never** enter, store, or include API keys,
-trading tokens, owner approval codes, or auth files in chat, plugin files, or handoff artifacts.
-Report an auth failure as an auth failure; do not bypass it by disabling auth or switching to a
-public/desktop endpoint.
+Use this skill first for connection, authentication and "which tool, which lane" questions, and for
+every LIVE write: session start/pause/resume/stop/window, adoption approvals, capital, the send switch
+and emergency control. Other work: policies, collection, backtests and paper sessions →
+[backcraft-experiment](../backcraft-experiment/SKILL.md); sweeps, walk-forward and shared capital →
+[backcraft-research](../backcraft-research/SKILL.md); results, LIVE review, settlements and files →
+[backcraft-results](../backcraft-results/SKILL.md); storage and deletion →
+[backcraft-maintenance](../backcraft-maintenance/SKILL.md).
 
-## OAuth scopes and authority boundaries (`10-P0`)
+## Endpoint rule
 
-Check this connection's permission with `lab_status.scope.private_api`. The server's
-`live_trading_enabled=true` does not mean this connection has trading permission:
-- `UNAVAILABLE_ON_THIS_EXPOSURE`: research-only (no private trading access).
-- `SCOPED_OAUTH_TRADING_READ`: read-only debrief, ledger review, and audit connection.
-- `SCOPED_OAUTH_TRADING_READ_AND_CONTROL`: operator connection approved up to trading control.
+One function lives on exactly one endpoint.
 
-Production trading OAuth grants full control to every valid request once the owner verifies the
-consent page (omitted `scope`, `mcp`, `mcp trading:read`, or `mcp trading:read trading:control` all
-resolve to `SCOPED_OAUTH_TRADING_READ_AND_CONTROL`; unknown scopes are still `invalid_scope`):
-- Completing the owner-approved PKCE authorization-code exchange enables the shared managed
-  live-order send switch. Token refresh never enables or modifies the managed send switch (and
-  never reopens a switch the user turned OFF).
-- There is no read-only or research-only grant on this server, so approve consent only when a
-  connection with full control and an open send switch is intended.
-- On process restart, persisted `trading:control` refresh grants are downgraded to `mcp trading:read`,
-  so trading control requires one fresh owner-approved PKCE login (any scope) after a restart.
+- **MCP** serves only the tools that need the verified trading grant or show the private feed. OAuth
+  with remote trading lists 14: `realtime_status`, `live_status`, `portfolio_overview`,
+  `automation_session_query`, `automation_session_write`, `automation_adoption_write`,
+  `automation_capital_write`, `live_order_control`, `trading_control`, `upbit_account_balances`,
+  `upbit_order_chance`, `upbit_order_get`, `upbit_orders_open`, `upbit_orders_closed`. OAuth without
+  remote trading, and a Local server's tokenless `/mcp`, list `realtime_status` only.
+- **CLI** (`backcraft call <tool>` on the server host) serves the other 31 tools, `lab_status`
+  included: research, data, results, paper, maintenance, `upbit_order_preview` and `probe_upbit`. It
+  never reaches private account reads, live orders or controls. The authoring and maintenance tools
+  among them are `collection_schedule`, `daily_debrief_receipt`, `paper_review_query`,
+  `paper_session_write`, `plan_backtest`, `policy_write`, `portfolio_backtest`,
+  `preflight_backtest`, `research_suite`, `resource_delete_preview`, `resource_hard_delete` and
+  `storage_maintenance`.
+- **Desktop only**: `realtime_private_restart`, `upbit_order_reconcile`, and the human-only acts below.
+- **One schema per tool**: `cli_skill_guide/schema/tools/<tool>.json` is exactly what the server serves on every
+  lane; `backcraft tool-schema <tool>` prints the same schema. There is no MCP variant of a CLI tool.
+- **Removed**: the public no-auth MCP mode (`--public-no-auth`), the Bearer `--auth-token` mode and the
+  `upbit_order_test` tool. Do not suggest them.
+- `backcraft mcp-selfcheck [--url http://127.0.0.1:8130/mcp]` is a tokenless round trip (initialize,
+  tools/list, call `realtime_status`). It passes only against a Local `/mcp`; an OAuth `/mcp` answers 401.
 
-Refreshing an existing research token alone does not grant trading permission. Do not treat a
-successful connection in another chat/host as approval of the current host connection.
-`unauthorized_client` is a client registration error, distinct from insufficient token permission:
-ask the operator to restore that app's public `client_id` and exact callback registration without
-auto-registering an unknown ID or substituting a Desktop token.
-The GUI's send ON/OFF applies immediately without a separate settings save. After network/auth
-settings change and a restart, sending is OFF until a new `TradingControl` OAuth approval (or
-explicit enable).
+A listed tool is neither call permission nor live executability: every call re-checks the grant.
 
-A tool name being listed is not call permission or live executability. Distinguish the general MCP
-research path from the native app's private Upbit path. External Evidence registration through MCP
-is retired and not provided. Do not report paper (`paper_session_write` / `paper_review_query`) or
-past ended `MOCK` history responses as real accounts/orders. **Never start `MOCK` mode in
-`automation_session_write`** (`MOCK` automation mode is retired and `automation_session_write` is
-real-account `LIVE` only).
+## 1. Check the connection
 
-Desktop-only operations (never served over OAuth MCP or CLI):
-- Relaxing `ENFORCE_LIVE_APPROVAL` back to `OBSERVE_LEGACY`
-- Outflow external account-flow acknowledgements (withdrawals / outgoing coins)
-- Clearing emergency stop (`E-STOP`)
-- Releasing a `STOPPED` `LIVE` session's claim on manually sold coins
-- Raw order execute/test/cancel, manual baseline changes, and Keychain API key registration/replacement/deletion
+1. Call MCP `realtime_status` ([schema](../cli_skill_guide/schema/tools/realtime_status.json)).
+   `caller.auth` is `oauth`, `none` (Local) or `desktop_bearer`.
+   `realtime_status.caller.private_api` is this connection's grant:
+   - `SCOPED_OAUTH_TRADING_READ_AND_CONTROL`: full control (the normal owner-approved grant).
+   - `SCOPED_OAUTH_TRADING_READ`: reads only (for example after a restart downgraded the grant).
+   - `UNAVAILABLE_ON_THIS_EXPOSURE`: no private access (Local, or OAuth without remote trading).
+   - `DESKTOP_READ_ONLY_AND_CONTROL`: the native desktop.
+   The server's `live_trading_enabled=true` does not mean this connection may trade.
+2. If MCP lists only `realtime_status`, every other step is CLI.
+3. With a shell on the server host, run `backcraft tools` and CLI `lab_status` for `code_revision`,
+   `source_digest`, `implementation_status`, `tool_envelope_version`, `cli_only_tools` and limits.
+   `VERIFIED` is build evidence for that `source_digest`, not proof of profitability or a working client;
+   `IMPLEMENTED_UNVERIFIED` is not an absent feature.
+4. Pick the lane per step from the endpoint rule. Never substitute an MCP tool for a CLI step.
 
-## Live order control, governance (`08`), capital (`05`), and protection (`02`)
+Stop conditions: report an auth failure as an auth failure; never bypass it by disabling auth, switching
+to a desktop endpoint or borrowing another host's token. `unauthorized_client` is a client registration
+error, not a missing scope: ask the operator to restore that app's public `client_id` and exact callback;
+never auto-register an unknown ID or substitute a desktop token. An insufficient-scope error names the
+scope to re-authorize with.
 
-Use `live_order_control` only when explicitly asked to turn live orders ON/OFF. First read from
-`status` the actual mode, feature availability, `boot_epoch`, `sequence`, current ON/OFF, and
-separate order-approval state. `enable` needs current `expected_epoch`/`expected_sequence`, a new
-`request_id`, and exact confirmation `ENABLE_LIVE_ORDER_SENDING`. `disable` also uses current
-identity/sequence; confirm with a fresh `status` read after the typed receipt. On a lost response,
-check by request lookup with the same `request_id`; never replay an ON receipt from a past boot,
-and never report unknown/timeout/failure as ON or OFF success. ON is not session start/resume or
-emergency-stop release; OFF locally rejects unsent live decisions and releases their reservations,
-but does not cancel already-sent exchange orders or liquidate holdings.
+## OAuth grant (`10-P0`)
 
-Starting a `LIVE` strategy puts into `automation_session_write` the exact `policy_ref`
-(`policy_id`/`revision_id`/`definition_digest`), any listed Upbit `KRW-*` `market` (up to `20`
-concurrent distinct-market active sessions per account; `1..=20` markets across collection,
-schedules, experiments, portfolios, evidence, and paper sessions; `MAX_MODELS = 84`),
-`decision_interval`, explicit `LIVE` mode, optional `approval_id`, and full `risk`. A `LIVE` start
-is refused unless `risk` sets all four exit guarantees: `hard_stop_loss_bps` `1..=10_000` (the
-strategy's own stop) and the orderbook guard `max_orderbook_age_seconds` `1..=300`,
-`max_spread_bps` `1..=10_000`, `max_estimated_slippage_bps` `1..=10_000` (owner-approved values: 5 s,
-30 bps, 30 bps; the server never fills them in). `block_warning_market_entries` is optional,
-default `false`. With the guard set, an entry is also refused when the bid side could not take the
-whole position after it within the same bounds (`EXIT_ESTIMATE_*`). An adoption approval registered
-without `hard_stop_loss_bps` cannot match such a start (the stop must equal the approval's), so
-re-register it. An older session whose frozen risk lacks any of the four fields is exit-only: every
-`BUY` is refused with `LIVE_ENTRY_EXIT_GUARANTEE_MISSING` at admission and at the send claim, while
-its sells and hard stop still run. All active sessions on one account share one frozen risk policy;
-a start whose risk differs is refused with a message naming the blocking session. A start while the
-trading-control grant is inactive is refused with `BLOCKED_EVIDENCE` `LIVE_GRANT_INACTIVE` and
-creates no session; only `LIVE_TRADING_DISABLED` still records a `BLOCKED_APPROVAL` row (shown as
-"시작되지 않음"), and recalling capital from such a stub applies only to old rows. A `LIVE` session
-without a bound, valid capital allocation never buys (`CAPITAL_ALLOCATION_REQUIRED` at admission and
-send claim); it may still sell, but only its own coins (a sell above its own net fills is refused with
-`MANUAL_HOLDING_PROTECTED`), and its hard stop runs. Strategy exits are sized to the session's own
-releasable quantity. An allocated session sizes its orders and its held weight on the smaller of
-account equity and its allocation, so a deposit neither buys more nor trims a held position. A new
-`LIVE` session never takes over an older session's coins: sells and the hard stop cover only the
-session's own fills, and the coins of a `STOPPED`, `FAULTED` or `BLOCKED_APPROVAL` session have no stop.
-A start is refused with `CONFLICT` `LIVE_MARKET_HELD_BY_STOPPED_SESSION` (naming the session, quantity
-and market) while such a `LIVE` session of the same account and market still holds releasable coins.
-Do not answer it by stopping and starting again: the owner must first sell the coins on Upbit or
-release the stopped session's position record in the desktop app (a release takes a `STOPPED` session
-only, so a `FAULTED` holder is stopped first). Set per-order, daily order amount, max asset exposure, loss limits, order-count, and
-freshness limits to the user's intent without inventing numbers or filling missing defaults. Session start/resume, send ON,
-and order control require explicit confirmation per single action (never bulk "yes to all").
-Position reduction/liquidation (`ask`), `pause`, `stop`, and `EmergencyStop` are never blocked by
-daily loss limits, new-entry count limits, orderbook spread/slippage guards, or
-`block_warning_market_entries` (Exit-Never-Blocked); risk-increasing `BUY` entries fail closed when
-active liquidity or warning-market guards trip (`ORDERBOOK_UNAVAILABLE`, `ORDERBOOK_STALE`,
-`ORDERBOOK_INVALID_OR_CROSSED`, `INSUFFICIENT_ORDERBOOK_DEPTH`, `ORDERBOOK_SPREAD_EXCEEDED`,
-`ORDERBOOK_SLIPPAGE_EXCEEDED`, `MARKET_INVESTMENT_WARNING_ACTIVE`, `MARKET_CATALOG_UNVERIFIED`,
-`MARKET_NOT_LISTED_IN_KRW_CATALOG`). In `upbit_order_preview`, for a limit buy (`limit` `bid`),
-passing `stop_price` and `max_loss_krw` instead of `volume` deterministically computes an 8-decimal
-coin volume reflecting round-trip fees (5 bps × 2), tick size, and minimum stop distance (15 bps);
-pass `check_orderbook: true` or optional `max_spread_bps`/`max_estimated_slippage_bps`/
-`max_orderbook_age_seconds` for live/REST orderbook VWAP/slippage/depth validation, and optional
-`check_instrument_rules: true` (plus `allow_investment_warning` if explicitly overriding buy blocks
-on warning markets) to validate authoritative `tick_size_krw` and investment-warning status.
+On a server with the financial MCP setting on, every valid request (omitted scope, `mcp`,
+`mcp trading:read` or `mcp trading:read trading:control`) resolves to
+`SCOPED_OAUTH_TRADING_READ_AND_CONTROL` once the owner approves the consent page; unknown scopes are
+`invalid_scope`. There is no read-only or research-only grant, so approve only when full control and an
+open send switch are intended.
 
-With `trading:control` permission, use:
-- `automation_session_write`: `start`, `pause`, `resume`, `stop`, `set_window`, and inflow-only
-  `acknowledge_account_flow`. Pause and stop block new strategy orders (a paused `LIVE` session still
-  runs its hard stop, below); neither cancels existing orders, and only a breached hard stop sells.
-  - A pure KRW deposit is acknowledged by the server itself on the next comparable account read
-    (source `SYSTEM_AUTO_KRW_INFLOW`; sessions keep their state, the loss reference moves by the
-    deposit; `external_account_flow.last_auto_acknowledgement {amount_krw, observed_at_utc}`). It
-    requires no coin delta, no outflow, nothing locked, no open/reserved orders, no emergency latch,
-    a VERIFIED activation reference, no session held or paused for another recovery reason, and a
-    comparable read; the sessions' capital allocations do not matter (an unallocated session never
-    buys, and an allocated one sizes on the smaller of account equity and its allocation). A read taken for a protective stop is an ordinary read and can auto-acknowledge too. A
-    manual acknowledge afterwards returns
-    `NO_KRW_DIFFERENCE`. Everything else (withdrawals, coin movements, a day-rollover read, a read
-    judged only because it is overdue, a locked balance in any currency such as the owner's resting
-    manual order, any failed condition) still fences and needs a manual acknowledgement, which pauses the account's
-    running sessions; outflows are desktop-only. After any acknowledgement or a reconciling read,
-    fenced sessions settle to `PAUSED` with no reason and need an explicit `resume`.
-  - With no `RUNNING`, `PAUSED` or `NEEDS_RECONCILIATION` `LIVE` session on the account there is
-    nothing to fence: a divergent read is recorded and returns OK and the private feed stays ready,
-    while admission and the send claim still refuse on the ledger. The acknowledgement can then be
-    made through a `STOPPED` `LIVE` session, which stays `STOPPED`.
-  - Hard stop while paused or fenced: a `LIVE` session keeps its hard stop when it is
-    `NEEDS_RECONCILIATION` with `LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION`, `PAUSED` with that
-    reason, or `PAUSED` with no recovery reason (an explicit Pause keeps the stop; to place no orders
-    use `stop`, the emergency latch or the send switch). Entries and strategy exits stay refused; the
-    stop is a market sell of the session's own coins only, never a buy, never blocked or delayed by
-    the orderbook guards (event detail `admission_class: "PROTECTIVE_EXIT_UNDER_FENCE"`). It is refused
-    under the emergency latch, send OFF, an inactive trading-control grant, unresolved own orders, a
-    coin shortfall against the fill ledger (a surplus is the owner's and only the session quantity is
-    sold), or a stale balance read or feed. A stale current mark
-    (`LIVE_ACTIVATION_CURRENT_MARK_NOT_FRESH`) no longer refuses it. When the position facts lag the
-    ledger (`BLOCKED_EVIDENCE`/`CONFLICT`) the stop takes one fresh account read and retries once;
-    what still fails holds for that bar. Any other recovery reason (order readback
-    `ORDER_READBACK_REQUIRED`, restart, a candle gap), `STOPPED`, `FAULTED` and `BLOCKED_APPROVAL`
-    have **no** stop. `protection_active` and `protection_availability` are computed for `RUNNING`
-    only, so in the paused or fenced scope they read inactive / `BLOCKED` (`SESSION_NOT_RUNNING`)
-    although the hard stop is judged.
-  - `automation_session_write(action="set_window")` replaces **both** `active_from` and `active_until`
-    together on any non-`STOPPED` session (omitted/`null` clears that boundary; starts or resumes
-    nothing), requires whole-second UTC RFC3339 timestamps (`:SSZ`, zero subseconds,
-    `active_from < active_until`, `active_until > now`), and requires `risk.hard_stop_loss_bps`
-    (`1..=10_000`) whenever either bound is non-null; post-expiry (`now >= active_until`), new buy
-    entries are blocked (`OUTSIDE_ACTIVE_WINDOW`), flat sessions with no open order stop cleanly,
-    and sessions holding a position stay `RUNNING` (never force-sold) so hard stop-loss protection
-    and risk-reducing exits continue protecting the position.
-- `automation_adoption_write` (`08`): `register_approval` (enforces `criteria_frozen_at_utc <= evaluation_completed_at_utc`
-  and rejects single-field tampering), `set_adoption_policy` (relaxing `ENFORCE_LIVE_APPROVAL` to
-  `OBSERVE_LEGACY` requires Desktop authority), and `bind_approval`. Under `ENFORCE_LIVE_APPROVAL`,
-  `LIVE` start requires a matching `approval_id` (`APPROVAL_REQUIRED_BY_POLICY`; legacy sessions
-  observe first via `approval_check` and bind separately). Mid-run approval expiry
-  (`APPROVAL_EXPIRED_NEW_ENTRY_BLOCKED`) blocks new buys while permitting healthy risk-reducing
-  exits without auto-liquidating/auto-pausing and without ever bypassing `LiveOrderControl` send OFF,
-  emergency stop, or reconciliation fences (the only order admitted outside `RUNNING` is the hard stop under `LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION` or a plain pause, which sells the session's own coins only).
-- `automation_capital_write` (`05`): `set_account_cap`, `allocate_capital`, `update_allocation`,
-  `recall_capital`, `bind_allocation_session`. Account capital caps are hard upper bounds, order
-  cash+fee reservation executes in one atomic SQLite transaction with 5-way segregation (manual
-  `UserHeld`, external flows, unresolved orders, held funds, allocated cash), and legacy sessions
-  without an allocation record stay `capital_allocation: null` (`unattributed_legacy_session: true`,
-  never guessed or backfilled).
-- `trading_control`: emergency pause/stop/resume control. Keep `request_id` and sequence; on
-  uncertain outcomes, reuse the original `request_id` and perform durable readback
-  (`automation_session_query(action="request")`, `job_control(get)`, or control `action: "request"`).
+- Completing the owner-approved PKCE exchange turns the shared managed live-order send switch ON.
+  Token refresh never turns it ON and never reopens a switch the user turned OFF.
+- On process restart, persisted `trading:control` refresh grants are downgraded to `mcp trading:read`;
+  control needs one fresh owner-approved login. After network/auth settings change and a restart,
+  sending stays OFF until a new approval or an explicit enable.
+- A connection approved in another chat or host is not approval of this one.
+- **Never** enter, store, or include trading tokens, Upbit API keys, or owner approval codes (or auth
+  files) in chat, plugin files or handoff artifacts. OAuth login uses the host's connection screen.
 
-For `02` position protection visibility, read `protection_availability` from
-`automation_session_query(action="dashboard")`: `status` (`READY` / `NO_POSITION` / `BLOCKED` /
-`UNKNOWN`), `strategy_quantity`, `hard_stop_configured`, and `blockers[]`. `READY` reports satisfied
-local stop-loss prerequisites only — never a standing exchange order or fill guarantee. For
-independent monitoring that detects host power-off, sleep, or network isolation (`HEARTBEAT_EXPIRED`),
-run `scripts/python/protection_watch.py --directory <0700-inbox> --session-id <id> --max-age-seconds <n> [--once]`
-on an **independent host or external Heterarchy watcher** (never opening Backcraft's data root or
-holding tokens).
+## CLI lane
 
-The desktop app (Tauri v2 + React 19) is a read-first monitoring and safety switchboard with 6
-workspaces (`홈`, `전략 · 백테스트`, `모의투자`, `실투자`, `서버 · 시스템`, `웹소켓`). AI agents (MCP and the `backcraft` CLI)
-handle strategy authoring, backtest runs, and paper/live session start; the desktop app provides
-monitoring, pause/resume/stop, cancelling owned open orders, `LIVE SEND` (default OFF), and `E-STOP`.
+The user manual is [CLI.md](../cli_skill_guide/CLI.md), with one page per tool beside it in `cli_skill_guide/` (for example
+[lab_status](../cli_skill_guide/lab_status.md)). Essentials:
 
-## Review, settlement (`03`·`04`·`06`·`07`), paper (`01`), and research (`09`)
+- `backcraft tools`, `backcraft tool-schema <tool> [--action <name> | --actions]`,
+  `backcraft call <tool> --request <file | ->`. Success is stdout JSON with exit 0; a tool error is
+  stderr JSON `{tool, code, error, hint}` with exit 1.
+- The CLI reaches the server that owns the data root through `.cli-endpoint.json` and never opens the
+  database. While a server owns a root, never run direct-open commands against it and never open SQLite
+  yourself. With no server you get `NETWORK_UNAVAILABLE`: tell the user; do not start one.
+- Host handoff: an agent without a shell on the server host gives the designated host executor the exact
+  command, the typed request JSON and prior IDs/digests, and asks for the pasted result. Do not pretend to
+  have run it or substitute an MCP tool, and **never** include trading tokens, Upbit API keys, or owner
+  approval codes in handoff artifacts.
 
-For real records check `upbit_orders_closed`, `upbit_order_get`, and the per-session ledger's source
-and mode. Migration `0031` persists monotonic fill `receipt_sequence` (flagging legacy inferred order
-with `receipt_order_inferred`) and allocates multi-fill fees proportionally by executed value (`funds`).
-For loss limits check the basis of `effective_loss`; `activation_loss_limit_krw` is an explicitly
-chosen cumulative loss limit since start, not the midnight basis, and is never reset by restart,
-resume, or a new session. See [trading control and history guide](../../docs/live-trading-mcp.md).
+## Tool envelope 1.0
 
-For review use `automation_session_query` actions:
-- Core & governance/capital reads: `decisions`, `decision`, `performance`, `dashboard`,
-  `approval_check`, `approval_get`, `approvals`, `adoption_policy`, `adoption_audit`,
-  `account_capital_cap`, `session_capital`, `capital_allocations`, `capital_events`.
-- `automation_session_query(action="period_review")` (`04`): for long-running sessions exceeding the
-  50,000-fact / 32 MiB whole-session cap, query by `kst_date` or explicit UTC range with pinned
-  `ledger_version` and carry-forward opening state (never turning a limit error into a zero-trade day).
-- `automation_session_query(action="trade_episodes")` (`06`): `0 -> >0 -> 0` trade-episode journals
-  in `receipt_sequence` order (single fee deduction, `UNKNOWN_INTRABAR_RESOLUTION` fail-closed
-  MFE/MAE, matching `performance.episode_summary`).
-- `automation_session_query(action="daily_settlement")` (`07`): account-level composite KST
-  settlements (independent 4-way equity decomposition, per-session `source_digest` preservation,
-  composite `session_digests` non-masking, and pre-migration-0031
-  `ALEXANDRIA_RECEIPT_PRE_V31_DIGEST_BOUNDARY` boundary; import verified Alexandria receipts through
-  the sole database owner via CLI `daily_debrief_receipt`).
+Under `lab_status.tool_envelope_version: "1.0"`:
+- A list answer holds `items`, `returned_count`, `total_count` (`null` when not counted) and
+  `next_cursor`, sometimes under a wrapper key (`page`, `data`). Send `next_cursor` back unchanged as
+  `cursor`; `null` is the last page. Legacy inputs (`offset`, `after_sequence`, ...) still work but are
+  deprecated, and sending one together with `cursor` is refused. Exceptions: `automation_session_query
+  ledger` answers `orders`/`fills`; byte reads (`artifact_query read`, `export_read`) keep byte
+  `offset`/`next_offset`; `upbit_orders_*` follow the exchange's paging.
+- A refusal carries one hint: `error_code`, `retryable`, `offending_field`, `requested`, `allowed`,
+  `minimal_fix_hint`. A malformed request is an `invalid_params` protocol error with that hint; an
+  argument that does not parse answers `CONTRACT_PARSE` and names `backcraft tool-schema <tool>`. Apply
+  the minimal fix; never retry unchanged.
 
-Read source candles, indicators, reasons, and policy traces as stored; never recompute with current
-prices. Receive live CSV and performance files via private `export_manifest`/`export_read` after
-verifying snapshot and file/chunk SHA-256 (never via research `artifact_query`). Preserve null/reason
-for unconfirmed initial holding cost, fills, and valuation, and never turn cash flows into P&L or
-account capital into strategy capital.
+## 2. LIVE: read before acting
 
-For real-time paper review, check actual schemas of `paper_session_query` and CLI read-only
-`paper_review_query` (`decision`/`audit_rules`/`audit_indicators`/`compare_contract`/`shadow`/`counterfactual`).
-Start manual review with `paper_session_query(action="review_events")`, pin `as_of_sequence`, and
-follow `after_sequence`. For current state read `request` by `configuration.request_id` (existing
-`list`/`get`/`events` can trigger polling/reconciliation, so never use them as pure-read fallbacks).
-Distinguish `RECOVERY_REQUIRED` causes in paper sessions (`01`): `FEED_GAP` is an unconfirmed or
-broken continuity gap requiring investigation, whereas verified exchange no-trade/maintenance gaps
-are persisted as `ProviderAbsenceSpan` (`PROVIDER_GAP` blocks only when absence proof is missing or
-contradicted). For `09` walk-forward provenance (`assumptions_provenance`, `eliminated_candidates`)
-and shared-capital `execution_constraints`, follow `backcraft-research`.
+1. Start any "what is happening, what do I do" question with `live_status` (optional `session_id`;
+   [usage](references/mcp-live_status.md)). Branch on `state`, `next_action.{id,who,enabled}` and
+   `detail_codes`; `alert: true` is the first thing to tell the owner; relay `*_ko` text verbatim.
+   `who: OWNER_DESKTOP` means tell the owner, there is no MCP route.
+2. For session detail use `automation_session_query`
+   ([schema](../cli_skill_guide/schema/tools/automation_session_query.json)) `dashboard`, `decisions`,
+   `decision`, `performance`; for real exchange records `upbit_orders_closed`, `upbit_order_get`,
+   `upbit_orders_open`, `upbit_account_balances`, `upbit_order_chance`. Cross-session results:
+   `portfolio_overview` ([usage](../backcraft-results/references/mcp-portfolio_overview.md)).
+   Analysis of these reads follows backcraft-results.
+3. Records are readable with sending OFF. A read or review is never approval to resume, acknowledge or
+   turn sending ON. Paper sessions (`paper_session_write` / `paper_review_query`, CLI) and past ended
+   `MOCK` rows are never real accounts or orders.
 
-Also available on MCP (and CLI `backcraft call`): `realtime_status` for feed state,
-`market_catalog_query` for the full Upbit `KRW-*` spot catalog (`search`, `markets`,
-`exclude_investment_warnings`, `include_instruments`, `limit` `1..=500`, returning Korean/English
-names, `investment_warning`, `caution` flags, and authoritative `tick_size_krw`),
-`market_microstructure_query` for public Upbit orderbook (`1..=30` levels), recent trades (`1..=200`),
-trade-tape summary, and optional exact-Decimal VWAP/slippage liquidity estimation (`source`:
-`realtime_or_rest` / `realtime_only` / `rest_only`), `policy_delete_query`/`policy_delete_write`
-for policy delete inventory/audit, and `result_query(action="equity_chart")` for downsampled chart curves.
+## 3. LIVE writes
 
-Start any LIVE "what is happening and what do I do" question with read-only `live_status` (optional
-`session_id`): server-computed `state`, `alert`, strategy window, the one `next_action` with `who`
-(`NONE`/`AI`/`AI_OR_OWNER`/`OWNER_DESKTOP`) and `tool_hint`, and account vs strategy-bought
-`holdings`. The desktop band shows this same projection. For cross-session results use
-`portfolio_overview` (LIVE and PAPER books, never summed). Both need `trading:read` over MCP (or the
-desktop); `backcraft tools`/`tool-schema` list them, but `backcraft call` refuses them by design with
-`CONFLICT` (`private Upbit account, order and control tools require the native desktop capability or
-an explicitly scoped OAuth trading grant`), so use the MCP route. Read
-[live_status](references/mcp-live_status.md) and
-[portfolio_overview](../backcraft-results/references/mcp-portfolio_overview.md) before first use.
+Every write needs `SCOPED_OAUTH_TRADING_READ_AND_CONTROL`, and:
+- an explicit owner go for each single action (session start/resume, send ON, order control); never a
+  bulk "yes to all".
+- a new `request_id` per new intent. On timeout or `OUTCOME_UNKNOWN`, reuse the same `request_id` and read
+  back (`automation_session_query(action="request")`, control `action: "request"`); never report unknown
+  as success or failure, never resubmit under a new ID.
+- a fresh `live_status` read after it, instead of assuming the new state.
+- never real orders, cancels or transfers for testing. **Never start a `MOCK` session**: `MOCK`
+  automation is retired, `automation_session_write` is real-account `LIVE` only, and paper trading uses
+  CLI `paper_session_write`.
 
-Related workflow skills:
-- Simple experiments & paper starts: [backcraft-experiment](../backcraft-experiment/SKILL.md)
-- Sweeps, walk-forward & shared-capital research: [backcraft-research](../backcraft-research/SKILL.md)
-- Result analysis, episodes, daily settlement & file receipt: [backcraft-results](../backcraft-results/SKILL.md)
-- Storage inspection, backups & approved deletion: [backcraft-maintenance](../backcraft-maintenance/SKILL.md)
+### Send switch: `live_order_control`
 
-## Tools run through the CLI
+Only when explicitly asked ([schema](../cli_skill_guide/schema/tools/live_order_control.json)).
+1. `status`: read mode, availability, `boot_epoch`, `sequence`, ON/OFF and the separate order-approval
+   state.
+2. `enable` with current `expected_epoch`/`expected_sequence`, a new `request_id` and confirmation
+   `ENABLE_LIVE_ORDER_SENDING`; `disable` with current identity/sequence. If already ON after a new OAuth
+   approval, do not enable again.
+3. Confirm with a fresh `status`. On a lost response look up the same `request_id`; never replay an ON
+   receipt from a past boot.
+ON is not a session start/resume or emergency-stop release. OFF rejects unsent live decisions and frees
+their reservations, but cancels no sent exchange order and sells nothing.
 
-The 12 tools in `lab_status.cli_only_tools` are not served on the public or OAuth MCP list:
-`collection_schedule`, `daily_debrief_receipt`, `paper_review_query`, `paper_session_write`,
-`plan_backtest`, `policy_write`, `portfolio_backtest`, `preflight_backtest`, `research_suite`,
-`resource_delete_preview`, `resource_hard_delete`, `storage_maintenance`.
+### Start a LIVE session: `automation_session_write` `start`
 
-Run them in a shell on the server host through the running server's `.cli-endpoint.json`:
-- `backcraft tools` — list reachable tools (`read`/`write`/`destructive` and summary).
-- `backcraft tool-schema <tool> [--action <name>] [--pretty]` — print input JSON Schema (`--action`
-  narrows tagged tools to one variant).
-- `backcraft call <tool> --request <file | -> [--pretty]` — invoke a tool on the running server;
-  success is stdout JSON with exit code 0, tool error is stderr JSON with exit code 1.
-- Binary fallback if `backcraft` is not on `PATH`: `~/Applications/Sky Backcraft.app/Contents/MacOS/backcraft`.
-- Data root auto-discovery order: `--data-root` → non-empty `BACKCRAFT_DATA_ROOT` → `data` (if
-  `data/.cli-endpoint.json` exists) → desktop app root `~/Library/Application Support/Sky Backcraft/research`
-  (if its server runs). If HTTP proxy variables are set, pass `NO_PROXY=127.0.0.1`.
-- Offline direct CLI boundary: when a server owns a data root, **never** run direct-open commands
-  (`policy-write`, `research-suite`, `collection-schedule`, `storage-maintenance`, `backup`, `restore`,
-  `plan`, `collect`) against that root and never open SQLite directly. `backcraft daily-debrief-receipt`
-  auto-routes via `.cli-endpoint.json` (`daily_debrief_receipt`) whenever a server owns the root and
-  falls back to verified direct SQLite open only when offline. Pure offline/export commands
-  (`preflight`, `daily-debrief`, `verify-export`, `replay-export`, `metrics-review`,
-  `reproduction-package`, `shadow-compare`) do not open the data root.
-- Per-tool CLI examples live in each workflow skill's `references/cli-<tool>.md`; MCP-only
-  trading reads (`live_status`, `portfolio_overview`) have `references/mcp-<tool>.md` pages.
-- Separate CLI-capable host agents (running `backcraft tools`, `backcraft tool-schema`, and
-  `backcraft call` on the server host) from remote-MCP-only agents: without a shell on the server
-  host, delegate CLI-only steps to the designated host executor with the exact command and typed
-  request JSON and ask them to paste back the result. Do not pretend to have run it or substitute
-  another MCP tool, and **never** include trading tokens, Upbit API keys, or owner approval codes in
-  handoff artifacts.
+[Schema](../cli_skill_guide/schema/tools/automation_session_write.json). Required: exact
+`policy_ref` (`policy_id`/`revision_id`/`definition_digest`), a listed Upbit `KRW-*` `market` (up to `20`
+concurrent distinct-market active sessions per account), `decision_interval`, explicit `LIVE`, full
+`risk`, and `approval_id` when the adoption policy requires it. Decision rules:
+- `risk` must set all four exit guarantees: `hard_stop_loss_bps` `1..=10_000`, and the orderbook guard
+  `max_orderbook_age_seconds` `1..=300`, `max_spread_bps` `1..=10_000`, `max_estimated_slippage_bps`
+  `1..=10_000` (owner-approved 5 s / 30 bps / 30 bps; the server never fills them in).
+  `block_warning_market_entries` is optional, default `false`. Set per-order, daily amount, exposure,
+  loss, order-count and freshness limits to the user's intent; never invent numbers or fill defaults.
+- With the guard set, an entry the bid side could not exit within the same bounds is refused
+  (`EXIT_ESTIMATE_*`). An older session whose frozen risk lacks any of the four is exit-only: every `BUY`
+  is refused with `LIVE_ENTRY_EXIT_GUARANTEE_MISSING`; its sells and hard stop still run.
+- All active sessions on one account share one frozen risk policy; a differing start is refused naming
+  the blocking session. A start while the trading-control grant is inactive is refused with
+  `BLOCKED_EVIDENCE` `LIVE_GRANT_INACTIVE` and creates nothing; only `LIVE_TRADING_DISABLED` still records a
+  `BLOCKED_APPROVAL` row ("시작되지 않음"); recalling capital from such a stub applies only to old rows.
+- A new session never takes over an older session's coins. `CONFLICT`
+  `LIVE_MARKET_HELD_BY_STOPPED_SESSION` means a `STOPPED`, `FAULTED` or `BLOCKED_APPROVAL` session of the
+  same account and market still holds releasable coins: the owner sells them on Upbit or releases that
+  record on the desktop (a `FAULTED` holder is stopped first). Stopping and restarting does not help.
+- A session without a bound, valid capital allocation never buys (`CAPITAL_ALLOCATION_REQUIRED` at
+  admission and send claim); it may sell only its own coins (`MANUAL_HOLDING_PROTECTED` beyond its net
+  fills). An allocated session sizes orders and held weight on the smaller of account equity and its
+  allocation, so a deposit neither buys more nor trims a position.
 
-## Realtime market data and account connection check
+### Active window: `set_window`
 
-If the installed server's tool list has `realtime_status`, read the actual connection state and
-per-market readiness separately from `lab_status` transport/capabilities. Active realtime paper
-(`paper_session_write`) and `LIVE` automation (`automation_session_write`) share one Rust public
-WebSocket and subscribe `myOrder`/`myAsset` together on one private connection. With no active market
-subscription, public connection `IDLE`/0 is normal. Private `READY` means REST initial reconciliation
-and stream recovery are ready; it does not mean live orders ON or strategy `RUNNING`.
+`automation_session_write(action="set_window")` on any non-`STOPPED` session replaces **both**
+`active_from` and `active_until` together (omitted/`null` clears that bound; it starts or resumes
+nothing). Timestamps are whole-second UTC RFC3339 (`:SSZ`), with `active_from < active_until` and
+`active_until > now`; `risk.hard_stop_loss_bps` (`1..=10_000`) is required whenever either bound is
+non-null. Outside the window new buys hold with `OUTSIDE_ACTIVE_WINDOW`. After expiry
+(`now >= active_until`) a flat session with no open order stops cleanly, while a session holding a
+position stays `RUNNING` and is never force-sold, so the hard stop and risk-reducing exits keep
+protecting it.
 
-Both streams reconnect by themselves with jittered backoff and no attempt cap; while waiting,
-`realtime_status` shows `retry {attempt, backoff_ms, next_retry_at_utc}` on that feed. The delay
-starts at 500 ms, doubles to a 30 s cap, and adds 0..25% jitter within the cap. The private feed is
-shown only with `trading:read`: without it (and always on the loopback CLI, which cannot read
-private data) private reads `UNAVAILABLE` with zero counters. That is not a disconnect; check the
-private feed from the desktop or an OAuth `trading:read` connection. An authentication failure (401/403: `failure_code`
-`AUTHENTICATION*`) is terminal: `ERROR` with no `retry`. Report it; a human fixes the API key or
-allowed IP and restarts the private lane. `realtime_private_restart` is desktop-only and limited to one
-restart per 15 seconds (an earlier call returns `RATE_LIMITED` with `retry_after_ms` and starts
-nothing); do not ask for it on a transient disconnect.
+### Adoption approvals (`08`) and capital (`05`)
 
-REST handles initial history, closed-candle reconciliation, gap recovery, and order sending; SSE
-delivers only permission-appropriate state snapshot/invalidation. Never stream raw market data to an
-LLM or replace the strategy engine with repeated LLM calls. Past research uses immutable datasets. A
-forming candle, Pong, or connection count alone does not prove decision readiness or a fill.
+- `automation_adoption_write` ([schema](../cli_skill_guide/schema/tools/automation_adoption_write.json)):
+  `register_approval` (requires `criteria_frozen_at_utc <= evaluation_completed_at_utc`, rejects
+  single-field tampering), `set_adoption_policy`, `bind_approval`. Under `ENFORCE_LIVE_APPROVAL` a `LIVE`
+  start needs a matching `approval_id` (`APPROVAL_REQUIRED_BY_POLICY`); legacy sessions are observed with
+  `approval_check` and bound separately. An approval registered without `hard_stop_loss_bps` cannot match
+  a start: re-register it. Relaxing to `OBSERVE_LEGACY` is desktop-only.
+- Mid-run approval expiry (`APPROVAL_EXPIRED_NEW_ENTRY_BLOCKED`) and strategy loss limits block new buys
+  but let healthy risk-reducing exits proceed; nothing auto-liquidates or auto-pauses, and nothing
+  bypasses send OFF, the emergency stop or reconciliation fences.
+- `automation_capital_write` ([schema](../cli_skill_guide/schema/tools/automation_capital_write.json)):
+  `set_account_cap`, `allocate_capital`, `update_allocation`, `recall_capital`,
+  `bind_allocation_session`. Account caps are hard upper bounds; cash+fee reservation is one atomic
+  transaction with 5-way segregation (manual `UserHeld`, external flows, unresolved orders, held funds,
+  allocated cash). Legacy sessions without an allocation stay `capital_allocation: null`
+  (`unattributed_legacy_session: true`), never guessed or backfilled.
 
-After re-auth or restart, read `live_order_control` status and `trading_control` status anew.
-Perform only the ON/Resume the user explicitly requested, with the current epoch/sequence and a new
-`request_id`; if the response is unclear, look up the durable receipt/state. If already ON from a new
-OAuth approval, do not repeat `enable`. Global Resume does not create a new session or resume stopped
-sessions or collection schedules. Never send real orders, cancels, or transfers for testing.
+### Pause, stop and emergency: `trading_control`
 
-Connection, recovery, and SSE capacity contracts follow the [realtime feed guide](../../docs/realtime-feeds.md).
+`pause` and `stop` block new strategy orders; neither cancels existing orders. `trading_control`
+([schema](../cli_skill_guide/schema/tools/trading_control.json)) is the global emergency pause/stop/resume;
+keep its `request_id` and sequence and read back with `action: "request"` on doubt. Global Resume
+creates no session and resumes no stopped session or collection schedule. The `stop_report` separates
+strategy holdings (`StrategyAcquired`) from the user's untouched holdings (`UserHeld`).
 
-## Updating an existing connection and stored decision reasons
+### Exits are never blocked
 
-Plugin skill update, server deployment, host tool-list refresh, and OAuth re-auth are separate steps.
-Keep the existing Primary connection, App ID, and MCP URL, and refresh the tool list in the host.
-Request re-auth only on an actual auth error. A restart can turn sending OFF and a new financial
-OAuth approval can turn it ON, so never repeat re-auth, `enable`, or Resume merely to verify reads.
+Reduction/liquidation (`ask`), `pause`, `stop` and `EmergencyStop` are never blocked by daily loss limits,
+entry-count limits, orderbook guards or `block_warning_market_entries`. Risk-increasing `BUY` entries fail
+closed when a guard trips (`ORDERBOOK_UNAVAILABLE`, `ORDERBOOK_STALE`, `ORDERBOOK_INVALID_OR_CROSSED`,
+`INSUFFICIENT_ORDERBOOK_DEPTH`, `ORDERBOOK_SPREAD_EXCEEDED`, `ORDERBOOK_SLIPPAGE_EXCEEDED`,
+`MARKET_INVESTMENT_WARNING_ACTIVE`, `MARKET_CATALOG_UNVERIFIED`, `MARKET_NOT_LISTED_IN_KRW_CATALOG`).
+Strategy exits are sized to the session's own releasable quantity.
 
-For buy/no-buy reasons read `recorded_decision` from `paper_review_query(action="decision",selection=...)`
-(CLI `backcraft call`) or `automation_session_query(action="decision",session_id,intent_id)`.
-Distinguish condition values at the time, `TRUE`/`FALSE`/`UNKNOWN`/`NOT_EVALUATED`, strategy
-direction, post-constraint direction, and orders/fills. If `recorded_decision` is absent or the
-original trace was not recorded, report `NOT_CAPTURED`. Never fabricate past reasons by recomputing
-current indicators or by LLM review. Distinguish waiting for data readiness from waiting for
-post-evaluation admission by stored `DECISION_DEFERRED` preparation/admission deferral facts.
+**Hard stop while paused or fenced.** A `LIVE` session keeps its hard stop when `NEEDS_RECONCILIATION`
+with `LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION`, `PAUSED` with that reason, or `PAUSED` with no recovery
+reason (an explicit Pause keeps the stop; to place no orders use `stop`, the emergency latch or the send
+switch). That stop is a market sell of the session's own coins only, never blocked by the orderbook guards
+(`admission_class: "PROTECTIVE_EXIT_UNDER_FENCE"`). It is refused under the emergency latch, send OFF, an
+inactive grant, unresolved own orders, a coin shortfall against the fill ledger, or a stale balance read
+or feed (a stale current mark, `LIVE_ACTIVATION_CURRENT_MARK_NOT_FRESH`, no longer refuses it); when position facts lag the ledger it takes one fresh
+account read and retries once. Any other recovery reason (`ORDER_READBACK_REQUIRED`, restart, a candle
+gap), `STOPPED`, `FAULTED` and `BLOCKED_APPROVAL` have **no** stop.
 
-Check `source_digest` in operational responses. Even with a new skill, an old server may lack new
-fields or events; do not report a plugin update as server migration or deployment complete. For
-detailed scope follow the [recorded decisions and input protection contract](../../docs/recorded-decisions-and-input-lifetime-2026-10-24.md).
+### Account flows
+
+A KRW deposit/withdrawal or a coin moved outside the app that the ledger cannot explain fences every
+`RUNNING` `LIVE` session of the account, and every `PAUSED` one without a recovery reason, into
+`NEEDS_RECONCILIATION` (recovery reason `LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION`, error and loss reason
+`LIVE_ACCOUNT_FLOW_UNRECONCILED`); a session held for another reason keeps it.
+- A pure KRW deposit is acknowledged by the server on the next comparable read (source
+  `SYSTEM_AUTO_KRW_INFLOW`, no pause, loss reference moved by the deposit, shown as
+  `external_account_flow.last_auto_acknowledgement {amount_krw, observed_at_utc}`) when there is no coin
+  delta or outflow, nothing locked, no open/reserved order, no emergency latch, a VERIFIED activation
+  reference and no session held for another reason. It advances `sequence` on every active session, so a
+  prepared Pause/Stop conflicts once: read again and retry. A later manual acknowledge returns
+  `NO_KRW_DIFFERENCE`.
+- Everything else needs the operator, including a deposit first seen in a day-rollover read, in an
+  overdue-only read, or while any currency is locked (such as the owner's resting manual order).
+- With no `RUNNING`, `PAUSED` or `NEEDS_RECONCILIATION` session on the account a divergent read is only
+  recorded; admission and the send claim still refuse on the ledger, and the acknowledgement can go through
+  a `STOPPED` session, which stays `STOPPED`.
+- Read the difference from `account_risk.external_account_flow`: `unexplained` (`delta_krw`, `asset_deltas`,
+  `differing_currencies`, `acknowledgeable`, `blocked_reasons`) and `adjusted_reference_equity_krw`
+  (activation reference plus acknowledged flows: the basis of the activation loss limit). Acknowledge only
+  when `acknowledgeable` is true; otherwise report `blocked_reasons`.
+- Inflows may be acknowledged over OAuth with `automation_session_write` `acknowledge_account_flow`:
+  pass the shown `delta_krw` as `expected_delta_krw` (`0` when only coins differ), every shown
+  `asset_deltas` entry as `expected_asset_deltas`, and `confirmation: "ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW"`.
+  The backend re-reads the account and refuses a mismatch, an unnamed coin difference, a claimed coin
+  shortfall (`NON_KRW_POSITION_SHORTFALL`), open/reserved orders, the latch or an unverified reference.
+- Afterwards every fenced or running session becomes `PAUSED` with no reason, never `RUNNING`
+  (`account_flow_acknowledgement.affected_sessions`); a paused session keeps only its hard stop, so resume
+  explicitly with the owner's go. **Never acknowledge a flow on the user's behalf.**
+
+## Human-only (desktop) actions
+
+Never served over MCP or the CLI; tell the owner:
+- relaxing `ENFORCE_LIVE_APPROVAL` to `OBSERVE_LEGACY`;
+- acknowledging an outflow (withdrawal, coins sold or sent out);
+- clearing the emergency stop (`E-STOP`);
+- releasing a `STOPPED` `LIVE` session's claim on coins sold by hand (shown later as
+  `POSITION_RELEASED_UNPRICED`; the app never sells that quantity);
+- raw order execute/test/cancel, manual baseline changes, Keychain API key changes,
+  `realtime_private_restart` and `upbit_order_reconcile`.
+
+The desktop app is a read-first monitoring and safety switchboard (`홈`, `전략 · 백테스트`, `모의투자`,
+`실투자`, `서버 · 시스템`, `웹소켓`): pause/resume/stop, cancelling owned open orders, `LIVE SEND`
+(default OFF) and `E-STOP`. AI agents author strategies, run backtests and start paper/live sessions.
+
+## Protection monitoring (`02`)
+
+Read `protection_availability` from `automation_session_query(action="dashboard")`: `status` (`READY` /
+`NO_POSITION` / `BLOCKED` / `UNKNOWN`), `strategy_quantity`, `hard_stop_configured`, `blockers[]`.
+`READY` means local stop-loss prerequisites hold, never a standing exchange order or fill guarantee.
+`protection_active` and `protection_availability` are computed for `RUNNING` only, so a paused or fenced
+session reads inactive / `BLOCKED` (`SESSION_NOT_RUNNING`) although its hard stop is still judged. To catch
+host power-off, sleep or isolation (`HEARTBEAT_EXPIRED`) run
+`scripts/python/protection_watch.py --directory <0700-inbox> --session-id <id> --max-age-seconds <n> [--once]`
+on an independent host or external Heterarchy watcher that never opens the data root or holds tokens.
+
+## Realtime feeds
+
+`realtime_status` gives per-market and feed readiness; the private feed is shown only with
+`trading:read`, otherwise it reads `UNAVAILABLE` with zero counters, which is not a disconnect. Paper
+sessions and `LIVE` automation share one public WebSocket and one private connection (`myOrder`/`myAsset`).
+Public `IDLE`/0 with no subscribed market is normal. Private `READY` means REST reconciliation and stream
+recovery are ready, not sending ON or a `RUNNING` strategy.
+- Both streams reconnect alone (500 ms doubling to 30 s, 0..25% jitter, no attempt cap) and show
+  `retry {attempt, backoff_ms, next_retry_at_utc}`. An authentication failure (`failure_code`
+  `AUTHENTICATION*`) is terminal `ERROR` without `retry`: report it; a human fixes the key or allowed IP
+  and restarts the private lane from the desktop (one restart per 15 s, `RATE_LIMITED` otherwise). Do not
+  ask for a restart on a transient disconnect.
+- REST does history, closed-candle reconciliation, gap recovery and order sending. Never stream raw market
+  data to an LLM or replace the strategy engine with LLM calls. A forming candle, Pong or connection count
+  proves no decision readiness or fill. Details: [realtime feed guide](../../docs/mcp_guide/realtime-feeds.md).
+
+## Review pointers
+
+Review reads live in backcraft-results: `automation_session_query(action="period_review")` (`04`, for
+sessions over the whole-session cap), `automation_session_query(action="trade_episodes")` (`06`,
+`receipt_sequence` order, `UNKNOWN_INTRABAR_RESOLUTION` fail-closed MFE/MAE) and
+`automation_session_query(action="daily_settlement")` (`07`, with the
+`ALEXANDRIA_RECEIPT_PRE_V31_DIGEST_BOUNDARY` boundary; receipts import through CLI
+`daily_debrief_receipt`). Paper recovery separates unconfirmed `FEED_GAP` from verified exchange absence
+(`PROVIDER_GAP`). Shared-capital `execution_constraints` and walk-forward provenance follow
+backcraft-research. Contract: [trading control and history guide](../../docs/mcp_guide/live-trading-mcp.md).
+
+## Updates and stored reasons
+
+- Plugin update, server deployment, host tool-list refresh and OAuth re-auth are separate steps. Keep the
+  existing connection and MCP URL, refresh the tool list, and re-authorize only on an actual auth error.
+  Never repeat re-auth, `enable` or Resume just to verify reads. A new skill does not mean a migrated
+  server: check `source_digest`; an old server may lack new fields.
+- Buy/no-buy reasons come only from stored `recorded_decision` (`automation_session_query(action="decision")`
+  or CLI [paper_review_query](../cli_skill_guide/paper_review_query.md)); an absent trace is `NOT_CAPTURED`. Never
+  recompute past reasons from current indicators. Contract:
+  [recorded decisions](../../docs/mcp_guide/recorded-decisions-and-input-lifetime-2026-10-24.md).
+
+## Report
+
+State the lane used per step, the grant read from `realtime_status.caller.private_api`, `source_digest`,
+each write with its `request_id` and confirmed readback, anything left unknown, and any human-only step the
+owner must take.

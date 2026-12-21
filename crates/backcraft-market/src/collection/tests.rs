@@ -126,6 +126,7 @@ fn reuse_merges_stored_rows_reports_counts_and_keeps_duplicates_informational() 
         observations: &stored,
         raw_objects: &[raw_ref("raw-stored")],
         api_calls: 2,
+        revised: &[],
     };
     let snapshot = assemble_dataset(
         request.clone(),
@@ -195,6 +196,93 @@ fn reuse_merges_stored_rows_reports_counts_and_keeps_duplicates_informational() 
             .any(|issue| issue.kind == QualityKind::DuplicateIdentical)
     );
     assert_eq!(duplicate.manifest.status, DatasetStatus::Ready);
+}
+
+#[test]
+fn refetched_value_differing_from_stored_row_keeps_stored_and_warns() {
+    let request = CollectRequest {
+        request_id: RequestId::new("request-refetch-conflict").expect("request ID"),
+        markets: vec![MarketId::parse_upbit("KRW-BTC").expect("market")],
+        range: UtcRange::new(time(0), time(1)).expect("range"),
+        data_resolution: CandleInterval::H1,
+        warmup_bars: 0,
+        completed_only: true,
+    };
+    let stored = vec![observation(
+        CandleInterval::H1,
+        0,
+        "100",
+        "105",
+        "1",
+        "raw-stored",
+    )];
+    let refetched = observation(CandleInterval::H1, 0, "101", "105", "1", "raw-refetch");
+    let snapshot = assemble_dataset(
+        request.clone(),
+        &[page(&request, 0, refetched, "raw-refetch")],
+        &[],
+        &ReuseInputs {
+            observations: &stored,
+            raw_objects: &[raw_ref("raw-stored")],
+            api_calls: 1,
+            revised: &[],
+        },
+    )
+    .expect("assemble refetch against stored row");
+    assert_eq!(snapshot.manifest.status, DatasetStatus::Ready);
+    let conflicts: Vec<_> = snapshot
+        .manifest
+        .quality_issues
+        .iter()
+        .filter(|issue| issue.kind == QualityKind::DuplicateConflict)
+        .collect();
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(conflicts[0].severity, QualitySeverity::Warning);
+    assert_eq!(snapshot.observations.len(), 1);
+    assert_eq!(
+        snapshot.observations[0].content_digest,
+        stored[0].content_digest
+    );
+}
+
+#[test]
+fn two_conflicting_stored_rows_stay_blocked_and_name_both_digests() {
+    let request = CollectRequest {
+        request_id: RequestId::new("request-stored-pair").expect("request ID"),
+        markets: vec![MarketId::parse_upbit("KRW-BTC").expect("market")],
+        range: UtcRange::new(time(0), time(1)).expect("range"),
+        data_resolution: CandleInterval::H1,
+        warmup_bars: 0,
+        completed_only: true,
+    };
+    let stored = vec![
+        observation(CandleInterval::H1, 0, "100", "105", "1", "raw-a"),
+        observation(CandleInterval::H1, 0, "101", "105", "1", "raw-b"),
+    ];
+    let snapshot = assemble_dataset(
+        request,
+        &[],
+        &[],
+        &ReuseInputs {
+            observations: &stored,
+            raw_objects: &[],
+            api_calls: 0,
+            revised: &[],
+        },
+    )
+    .expect("assemble conflicting stored pair");
+    assert_eq!(snapshot.manifest.status, DatasetStatus::BlockedData);
+    let conflict = snapshot
+        .manifest
+        .quality_issues
+        .iter()
+        .find(|issue| issue.kind == QualityKind::DuplicateConflict)
+        .expect("stored pair conflict");
+    assert_eq!(conflict.severity, QualitySeverity::Error);
+    for row in &stored {
+        assert!(conflict.detail.contains(row.content_digest.as_str()));
+    }
+    assert!(conflict.detail.contains("owner action"));
 }
 
 fn page(

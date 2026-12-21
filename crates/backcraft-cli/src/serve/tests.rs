@@ -1,6 +1,6 @@
 use super::*;
 use crate::dispatch;
-use crate::test_support::{TempRoot, strings};
+use crate::test_support::TempRoot;
 use crate::thin_client::execute_daily_debrief_receipt;
 use backcraft_cli::contracts::UtcTimestamp;
 
@@ -16,7 +16,6 @@ fn invalid_listener_configuration_does_not_create_research_storage()
     ));
     let args = vec![
         "mcp-serve".into(),
-        "--public-no-auth".into(),
         "--port".into(),
         "not-a-port".into(),
         "--data-root".into(),
@@ -33,25 +32,11 @@ fn invalid_listener_configuration_does_not_create_research_storage()
 }
 
 #[tokio::test]
-async fn cli_listener_binds_loopback_ephemeral_port_regardless_of_bind_flags()
+async fn cli_listener_binds_loopback_ephemeral_port_and_publishes_its_endpoint()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = TempRoot::new("cli-bind")?;
-    let mut args = strings(&[
-        "--bind",
-        "0.0.0.0",
-        "--allow-network-bind",
-        "--auth-token",
-        "bearer-secret-1234567890",
-        "--port",
-        "9999",
-        "--data-root",
-    ]);
-    args.push(root.0.display().to_string());
-    let config = McpServeConfig::parse(&args)?;
-    assert!(!config.bind_address.is_loopback());
-    assert!(cli_endpoint_enabled(config.auth.exposure()));
-
-    let (listener, port, published) = bind_cli_endpoint(&config.data_root).await?;
+    // `bind_cli_endpoint` takes only the data root, so no `--bind`/`--port` can move it.
+    let (listener, port, published) = bind_cli_endpoint(&root.0).await?;
     let address = listener.local_addr()?;
     assert_eq!(
         address.ip(),
@@ -59,40 +44,20 @@ async fn cli_listener_binds_loopback_ephemeral_port_regardless_of_bind_flags()
     );
     assert_eq!(address.port(), port);
     assert_ne!(port, 0);
-    assert_ne!(port, config.port);
-    let endpoint = backcraft_cli::cli_endpoint::CliEndpoint::load(&config.data_root)?;
+    let endpoint = backcraft_cli::cli_endpoint::CliEndpoint::load(&root.0)?;
     assert_eq!(endpoint.url(), format!("http://127.0.0.1:{port}/mcp"));
     published.remove()?;
     assert!(
-        !config
-            .data_root
+        !root
+            .0
             .join(backcraft_cli::cli_endpoint::ENDPOINT_FILE_NAME)
             .exists()
     );
     Ok(())
 }
 
-#[test]
-fn cli_endpoint_is_started_for_every_exposure_except_public_no_auth()
--> Result<(), Box<dyn std::error::Error>> {
-    let oauth = backcraft_interface::oauth::OAuthState::new(
-        "https://skybackcraft.store",
-        "owner-code-1234567890".into(),
-    )
-    .map_err(LabError::InvalidConfig)?;
-    for (auth, enabled) in [
-        (ServerAuth::None, true),
-        (ServerAuth::Bearer("bearer-secret-1234567890".into()), true),
-        (ServerAuth::OAuth(oauth), true),
-        (ServerAuth::PublicNoAuth, false),
-    ] {
-        assert_eq!(cli_endpoint_enabled(auth.exposure()), enabled);
-    }
-    Ok(())
-}
-
 #[tokio::test]
-async fn authenticated_modes_do_not_mount_public_mcp_or_public_realtime_events()
+async fn no_mode_mounts_public_mcp_or_public_realtime_events()
 -> Result<(), Box<dyn std::error::Error>> {
     use rmcp::transport::streamable_http_server::StreamableHttpServerConfig;
 
@@ -121,10 +86,8 @@ async fn authenticated_modes_do_not_mount_public_mcp_or_public_realtime_events()
     )
     .map_err(LabError::InvalidConfig)?;
 
-    for auth in [
-        ServerAuth::OAuth(oauth),
-        ServerAuth::Bearer("bearer-secret-1234567890".into()),
-    ] {
+    for auth in [ServerAuth::None, ServerAuth::OAuth(oauth)] {
+        let oauth_mode = matches!(auth, ServerAuth::OAuth(_));
         let cancellation = tokio_util::sync::CancellationToken::new();
         let realtime_tasks = RealtimeEventTasks::default();
         let config = StreamableHttpServerConfig::default()
@@ -166,9 +129,30 @@ async fn authenticated_modes_do_not_mount_public_mcp_or_public_realtime_events()
             .await?;
         assert_eq!(public_sse_resp.status(), axum::http::StatusCode::NOT_FOUND);
 
-        // Authenticated /mcp remains mounted and demands credentials (401, not 404).
-        let auth_mcp_resp = client.post(format!("http://{addr}/mcp")).send().await?;
-        assert_eq!(auth_mcp_resp.status(), axum::http::StatusCode::UNAUTHORIZED);
+        // With OAuth /mcp demands credentials (401, not 404); Local lists only realtime_status.
+        let mcp_resp = client
+            .post(format!("http://{addr}/mcp"))
+            .header("Accept", "application/json, text/event-stream")
+            .header("Content-Type", "application/json")
+            .body(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+            .send()
+            .await?;
+        if oauth_mode {
+            assert_eq!(mcp_resp.status(), axum::http::StatusCode::UNAUTHORIZED);
+        } else {
+            assert_eq!(mcp_resp.status(), axum::http::StatusCode::OK);
+            let listed: serde_json::Value = serde_json::from_str(&mcp_resp.text().await?)?;
+            assert_eq!(
+                listed["result"]["tools"]
+                    .as_array()
+                    .ok_or("tools/list result")?
+                    .iter()
+                    .map(|tool| tool["name"].as_str())
+                    .collect::<Vec<_>>(),
+                [Some("realtime_status")],
+                "{listed}"
+            );
+        }
 
         cancellation.cancel();
         server.await??;

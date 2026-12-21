@@ -190,13 +190,16 @@ export function QueryState({
           {onRetry ? <RetryButton onRetry={onRetry} label="재조회" /> : null}
         </div>
         <p className="text-body text-[var(--muted-foreground)]">
-          값을 확인하지 못했으므로 비어 있다는 뜻이 아닙니다.
+          서버에서 {subject} 값을 읽지 못했습니다. 비어 있다는 뜻이 아닙니다. 잠시 뒤 다시 조회해 보시고, 계속 실패하면 서버 연결을 확인해 주십시오.
           {nextRetryAtMs ? ` 다음 자동 재시도 ${formatClock(new Date(nextRetryAtMs).toISOString())}.` : ''}
         </p>
         {raw ? (
-          <code className="block num text-caption text-[var(--meta)] break-all select-text" title="원문 오류">
-            {raw}
-          </code>
+          <details className="text-caption text-[var(--meta)]">
+            <summary className="cursor-pointer select-none">서버 원본 메시지</summary>
+            <code className="mt-1 block num whitespace-pre-wrap [overflow-wrap:anywhere] select-text" title="원문 오류">
+              {raw}
+            </code>
+          </details>
         ) : null}
       </div>
     );

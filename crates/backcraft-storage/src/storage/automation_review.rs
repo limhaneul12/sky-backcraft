@@ -19,6 +19,15 @@ use rusqlite::{
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// One LIVE session's chart window: ascending candles and every fill.
+#[derive(Debug)]
+pub struct AutomationSessionChart {
+    pub candles: Vec<CandleObservation>,
+    /// Stored candles exist before the first one returned.
+    pub has_older: bool,
+    pub fills: Vec<AutomationFillView>,
+}
+
 impl Store {
     /// # Errors
     /// Propagates SQLite and stored-row decoding failures.
@@ -28,7 +37,60 @@ impl Store {
         cutoff: UtcTimestamp,
         count: ProbeCount,
     ) -> Result<Vec<CandleObservation>, LabError> {
-        let limit = count.get();
+        self.automation_candle_tail(session, cutoff, count.get())
+    }
+
+    /// The session's newest `max_candles` stored candles (ascending) whose close is at or before
+    /// `end` (the session's last update when `None`), whether older candles exist, and at most
+    /// `max_fills` of its fills, read together on the owner thread.
+    ///
+    /// # Errors
+    /// `InvalidConfig` for a zero or over-cap candle count, `ResourceLimit` when the
+    /// session has more than `max_fills` fills, and stored-row decoding failures.
+    pub fn automation_session_chart(
+        &self,
+        session: &AutomationSessionView,
+        max_candles: u32,
+        end: Option<UtcTimestamp>,
+        max_fills: usize,
+    ) -> Result<AutomationSessionChart, LabError> {
+        if !(1..=backcraft_contracts::MAX_SESSION_CHART_CANDLES).contains(&max_candles) {
+            return Err(LabError::InvalidConfig(format!(
+                "session chart candle count must be 1..={}",
+                backcraft_contracts::MAX_SESSION_CHART_CANDLES
+            )));
+        }
+        let cutoff = end.map_or(session.updated_at_utc, |end| {
+            end.min(session.updated_at_utc)
+        });
+        // One look-ahead row tells whether older candles exist.
+        let mut candles = self.automation_candle_tail(session, cutoff, max_candles + 1)?;
+        let has_older = candles.len() > usize::try_from(max_candles).unwrap_or(usize::MAX);
+        if has_older {
+            candles.remove(0);
+        }
+        let fill_limit = u32::try_from(max_fills.saturating_add(1))
+            .map_err(|_| LabError::InvalidConfig("session chart fill bound is too large".into()))?;
+        let fills =
+            automation_store::load_fills(&self.connection, &session.session_id, fill_limit, 0)?;
+        if fills.len() > max_fills {
+            return Err(LabError::ResourceLimit(format!(
+                "session has more than {max_fills} fills; the chart refuses to drop markers"
+            )));
+        }
+        Ok(AutomationSessionChart {
+            candles,
+            has_older,
+            fills,
+        })
+    }
+
+    fn automation_candle_tail(
+        &self,
+        session: &AutomationSessionView,
+        cutoff: UtcTimestamp,
+        limit: u32,
+    ) -> Result<Vec<CandleObservation>, LabError> {
         let row_count = usize::try_from(limit).map_err(|_| {
             LabError::ResourceLimit("automation window count exceeds capacity".into())
         })?;
@@ -145,6 +207,7 @@ impl Store {
             items,
             returned_count,
             total_count,
+            next_cursor: next_offset,
             next_offset,
         };
         transaction.commit().map_err(super::sql_error)?;

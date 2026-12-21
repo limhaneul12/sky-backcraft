@@ -9,15 +9,17 @@ import {
 } from '@/lib/tauri';
 import { useWorkbench } from '@/state/workbench';
 import { StatusBadge } from '@/components/ui/Primitives';
-import { UpbitConnection } from '../UpbitConnection';
-import { DataRootControl } from '../DataRootControl';
 import { runtimeStateLabel } from './systemWorkspaceModel';
 
 interface RuntimeAndLoopbackSectionProps {
+  hostBusy: boolean;
+  setHostBusy: (busy: boolean) => void;
   onError: (message: string | null) => void;
 }
 
 export const RuntimeAndLoopbackSection = memo(function RuntimeAndLoopbackSection({
+  hostBusy,
+  setHostBusy,
   onError,
 }: RuntimeAndLoopbackSectionProps) {
   const {
@@ -47,7 +49,6 @@ export const RuntimeAndLoopbackSection = memo(function RuntimeAndLoopbackSection
   const [tradingMcpEnabled, setTradingMcpEnabled] = useState(savedTrading);
   const [logsText, setLogsText] = useState('');
   const [logPath, setLogPath] = useState('');
-  const [hostBusy, setHostBusy] = useState(false);
 
   // A Keychain or data-root status refresh must not discard edits to the network settings.
   useEffect(() => {
@@ -136,15 +137,15 @@ export const RuntimeAndLoopbackSection = memo(function RuntimeAndLoopbackSection
   return (
     <section
       id="sys-host"
-      aria-label="서버 · 터널"
+      aria-label="로컬 서버 · 터널"
       className="scroll-mt-2 bg-[var(--card)] border border-[var(--border)] rounded p-4 space-y-3"
     >
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2 font-semibold text-section">
           <Server className="w-4 h-4 text-[var(--primary)]" />
-          <span>로컬 MCP 서버 · Tauri 호스트 · 터널</span>
+          <span>로컬 서버 · 터널</span>
         </div>
-        <span title={inTauri ? (runtimeStatus?.state ?? undefined) : 'STANDALONE BROWSER'}>
+        <span>
           <StatusBadge
             tone={runtimeStatus?.state?.toLowerCase() === 'running' ? 'ok' : 'muted'}
             mono={false}
@@ -178,8 +179,6 @@ export const RuntimeAndLoopbackSection = memo(function RuntimeAndLoopbackSection
           </div>
         </div>
 
-        <UpbitConnection hostBusy={hostBusy} setHostBusy={setHostBusy} />
-
         <div className="py-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-[var(--muted-foreground)] font-medium">
             <Radio className="w-3.5 h-3.5 text-[var(--primary)] shrink-0" />
@@ -195,14 +194,12 @@ export const RuntimeAndLoopbackSection = memo(function RuntimeAndLoopbackSection
             </StatusBadge>
           )}
         </div>
-
-        <DataRootControl hostBusy={hostBusy} setHostBusy={setHostBusy} />
       </div>
 
       {!inTauri ? (
         <div className="p-3 rounded bg-[var(--background)] border border-[var(--border)] space-y-2">
           <div className="font-semibold text-[var(--warning)]">
-            Tauri 데스크톱 호스트 외부에서 실행 중 (Standalone 진단 연결)
+            데스크톱 앱 밖에서 실행 중 (직접 연결 진단)
           </div>
           <div className="grid grid-cols-1 gap-2">
             <input

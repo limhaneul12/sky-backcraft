@@ -24,7 +24,7 @@ const REASON_KO: Record<string, string> = {
   PAPER_EVENT_LOG_OVER_BOUND: '모의투자 세션의 이벤트 기록이 읽기 한도를 넘어 뺐습니다. 저절로 해결되지 않습니다.',
   PAPER_CLOSED_EPISODES_OVER_BOUND: '청산 거래 수가 계산 한도를 넘어 이 세션은 뺐습니다. 저절로 해결되지 않습니다.',
   PAPER_DUPLICATE_CLOSED_EPISODE: '같은 청산 거래가 중복 기록되어 있어 이 세션은 뺐습니다. 기록 확인이 필요합니다.',
-  LIVE_ROSTER_TRUNCATED: '실투자 세션이 읽기 범위를 넘어 일부만 읽었습니다. 손익 합계는 산출하지 않습니다.',
+  LIVE_ROSTER_TRUNCATED: '실거래 세션이 읽기 범위를 넘어 일부만 읽었습니다. 손익 합계는 산출하지 않습니다.',
   PAPER_ROSTER_TRUNCATED: '모의투자 세션이 읽기 범위를 넘어 일부만 읽었습니다. 손익 합계는 산출하지 않습니다.',
   OPENING_INVENTORY_COST_UNKNOWN:
     '세션 시작 때 이미 가진 수량의 매입 원가를 알 수 없어 이 세션은 뺐습니다. 저절로 해결되지 않습니다.',
@@ -58,7 +58,7 @@ const REASON_KO: Record<string, string> = {
 const UNKNOWN_REASON_KO = '알 수 없는 사유';
 const UNKNOWN_NOTE_KO = '알 수 없는 안내';
 
-const MODE_KO: Record<string, string> = { LIVE: '실투자', PAPER: '모의투자' };
+const MODE_KO: Record<string, string> = { LIVE: '실거래', PAPER: '모의투자' };
 const PNL_FIELD_KO: Record<string, string> = {
   realized_krw: '실현',
   unrealized_krw: '미실현',
@@ -129,7 +129,7 @@ const BASIS_NOTES: Array<[string, string]> = [
   ],
   [
     "LIVE trades are the sessions' 0 -> >0 -> 0 episodes",
-    '실투자 거래는 포지션이 0에서 생겼다가 0으로 돌아온 구간이며, 외부에서 해제한 구간은 뺍니다.',
+    '실거래 거래는 포지션이 0에서 생겼다가 0으로 돌아온 구간이며, 외부에서 해제한 구간은 뺍니다.',
   ],
   [
     'PAPER trades are the closed episode records',
@@ -143,7 +143,7 @@ export function translateNote(raw: string): DisplayNote {
     return {
       group: 'excluded',
       kind: 'partial',
-      text: `일부 세션 ${partial[1]}개(실투자 ${partial[2]}, 모의투자 ${partial[3]})가 거래 통계에서 빠졌습니다. 합계와 비율은 나머지 세션만 반영합니다.`,
+      text: `일부 세션 ${partial[1]}개(실거래 ${partial[2]}, 모의투자 ${partial[3]})가 거래 통계에서 빠졌습니다. 합계와 비율은 나머지 세션만 반영합니다.`,
     };
   }
   const gap = GAP.exec(raw);

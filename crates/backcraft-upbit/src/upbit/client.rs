@@ -167,26 +167,6 @@ pub struct UpbitOrderRequest {
     pub identifier: Option<String>,
 }
 
-/// Existing non-executing endpoint uses the same wire parameters.
-pub type UpbitTestOrderRequest = UpbitOrderRequest;
-
-/// Response returned by `POST /v1/orders/test`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct UpbitTestOrderResponse {
-    pub status: String,
-    pub market: String,
-    pub side: String,
-    pub ord_type: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub volume: Option<Decimal>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub price: Option<Decimal>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub identifier: Option<String>,
-    pub test_order_acknowledged: bool,
-    pub raw_response: serde_json::Value,
-}
-
 /// Transport mode: Live HTTP vs In-Memory Hermetic Mock.
 #[derive(Clone)]
 pub enum TransportMode {
@@ -814,10 +794,6 @@ impl UpbitPrivateClient {
         Err(ClientError::LiveTradingDisabled)
     }
 
-    fn check_test_order_gate() -> Result<(), ClientError> {
-        Err(ClientError::LiveTradingDisabled)
-    }
-
     #[allow(
         clippy::unused_self,
         reason = "test builds use the per-client loopback fixture; production checks the fixed allowlist"
@@ -1093,98 +1069,6 @@ impl UpbitPrivateClient {
                 let response_bytes = bytes.len();
                 let orders: Vec<UpbitOrderDetail> = serde_json::from_slice(&bytes)?;
                 Ok((orders, response_bytes))
-            }
-        }
-    }
-
-    /// Call official non-executing test order endpoint (`POST /v1/orders/test`).
-    ///
-    /// This endpoint validates order parameters and market viability on Upbit
-    /// WITHOUT placing any real order or mutating any balances.
-    ///
-    /// # Errors
-    /// Returns `ClientError` on invalid parameters, API rejection, or network error.
-    pub async fn post_order_test(
-        &self,
-        req: &UpbitTestOrderRequest,
-    ) -> Result<UpbitTestOrderResponse, ClientError> {
-        match &self.mode {
-            TransportMode::Mock => Ok(UpbitTestOrderResponse {
-                status: "MOCK_TEST_ONLY".to_string(),
-                market: req.market.clone(),
-                side: req.side.clone(),
-                ord_type: req.ord_type.clone(),
-                volume: req.volume.as_deref().and_then(|v| v.parse().ok()),
-                price: req.price.as_deref().and_then(|p| p.parse().ok()),
-                identifier: req.identifier.clone(),
-                test_order_acknowledged: false,
-                raw_response: serde_json::json!({
-                    "test": true,
-                    "acknowledged": false,
-                    "source_mode": "MOCK",
-                    "market": req.market,
-                    "side": req.side,
-                    "ord_type": req.ord_type,
-                    "message": "Mock-only parameter projection; no official Upbit acknowledgement"
-                }),
-            }),
-            TransportMode::Live(creds) => {
-                Self::check_test_order_gate()?;
-                let url = format!("{}/v1/orders/test", self.base_url);
-                self.verify_request_host(&url)?;
-
-                // Build canonical query string for query_hash per Upbit specs
-                let mut query_params: Vec<(&str, &str)> = Vec::new();
-                query_params.push(("market", &req.market));
-                query_params.push(("side", &req.side));
-                if let Some(v) = &req.volume {
-                    query_params.push(("volume", v));
-                }
-                if let Some(p) = &req.price {
-                    query_params.push(("price", p));
-                }
-                query_params.push(("ord_type", &req.ord_type));
-                if let Some(i) = &req.identifier {
-                    query_params.push(("identifier", i));
-                }
-
-                let query_string: String = query_params
-                    .into_iter()
-                    .map(|(k, v)| format!("{k}={v}"))
-                    .collect::<Vec<_>>()
-                    .join("&");
-
-                let auth_header = sensitive_auth_header(&creds.sign_request(Some(&query_string))?)?;
-
-                self.throttle().await?;
-                let res = self
-                    .http
-                    .post(&url)
-                    .header(reqwest::header::AUTHORIZATION, auth_header)
-                    .header(reqwest::header::CONTENT_TYPE, "application/json")
-                    .json(req)
-                    .send()
-                    .await
-                    .map_err(|e| ClientError::Network(e.to_string()))?;
-
-                let (status, bytes) = self.private_response(res).await?;
-                if status != 200 && status != 201 {
-                    return Err(api_error(status, &bytes));
-                }
-
-                let raw_val: serde_json::Value = serde_json::from_slice(&bytes)?;
-
-                Ok(UpbitTestOrderResponse {
-                    status: "OFFICIAL_TEST_SUCCESS".to_string(),
-                    market: req.market.clone(),
-                    side: req.side.clone(),
-                    ord_type: req.ord_type.clone(),
-                    volume: req.volume.as_deref().and_then(|v| v.parse().ok()),
-                    price: req.price.as_deref().and_then(|p| p.parse().ok()),
-                    identifier: req.identifier.clone(),
-                    test_order_acknowledged: true,
-                    raw_response: raw_val,
-                })
             }
         }
     }

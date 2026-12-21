@@ -8,12 +8,14 @@ import { TelemetryFooter } from '@/components/TelemetryFooter';
 import { CommandPaletteModal } from '@/components/CommandPaletteModal';
 import { LiveSendModal } from '@/components/LiveSendModal';
 import { EmergencyStopModal } from '@/components/EmergencyStopModal';
-import { HomeWorkspace } from '@/workspaces/home/HomeWorkspace';
-import { StrategyBacktestWorkspace } from '@/workspaces/StrategyBacktestWorkspace';
+import { WorkspaceErrorBoundary } from '@/components/WorkspaceErrorBoundary';
+import { NowWorkspace } from '@/workspaces/now/NowWorkspace';
+import { AccountWorkspace } from '@/workspaces/account/AccountWorkspace';
+import { ResearchWorkspace } from '@/workspaces/research/ResearchWorkspace';
+import { ActivityWorkspace } from '@/workspaces/activity/ActivityWorkspace';
 import { PaperArenaWorkspace } from '@/workspaces/PaperArenaWorkspace';
-import { LiveOpsWorkspace } from '@/workspaces/LiveOpsWorkspace';
-import { SystemGuardStorageWorkspace } from '@/workspaces/SystemGuardStorageWorkspace';
-import { WebsocketWorkspace } from '@/workspaces/websocket/WebsocketWorkspace';
+import { SettingsWorkspace } from '@/workspaces/settings/SettingsWorkspace';
+import { ConnectionWorkspace } from '@/workspaces/connection/ConnectionWorkspace';
 import {
   WorkbenchProvider,
   useWorkbench,
@@ -64,12 +66,16 @@ function ShellShortcuts() {
 const WorkspaceViewport = memo(function WorkspaceViewport({ workspace }: { workspace: WorkspaceId }) {
   return (
     <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
-      {workspace === 'home' ? <HomeWorkspace /> : null}
-      {workspace === 'strategy' ? <StrategyBacktestWorkspace /> : null}
-      {workspace === 'paper' ? <PaperArenaWorkspace /> : null}
-      {workspace === 'live' ? <LiveOpsWorkspace /> : null}
-      {workspace === 'system' ? <SystemGuardStorageWorkspace /> : null}
-      {workspace === 'websocket' ? <WebsocketWorkspace /> : null}
+      {/* Keyed by workspace: leaving the failed screen clears the error. */}
+      <WorkspaceErrorBoundary key={workspace}>
+        {workspace === 'now' ? <NowWorkspace /> : null}
+        {workspace === 'activity' ? <ActivityWorkspace /> : null}
+        {workspace === 'paper' ? <PaperArenaWorkspace /> : null}
+        {workspace === 'research' ? <ResearchWorkspace /> : null}
+        {workspace === 'account' ? <AccountWorkspace /> : null}
+        {workspace === 'connection' ? <ConnectionWorkspace /> : null}
+        {workspace === 'settings' ? <SettingsWorkspace /> : null}
+      </WorkspaceErrorBoundary>
     </main>
   );
 });

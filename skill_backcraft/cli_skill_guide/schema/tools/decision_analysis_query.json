@@ -1,0 +1,564 @@
+{
+  "$defs": {
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "DecisionAnalysisComparisonTarget": {
+      "description": "Previous decision ignores the list-only stage/reason filter. A selected target carries its\nown independently fenced source and period.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "previous",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "decision_id": {
+              "$ref": "#/$defs/DecisionAnalysisDecisionId"
+            },
+            "kind": {
+              "const": "selected",
+              "type": "string"
+            },
+            "selection": {
+              "$ref": "#/$defs/DecisionAnalysisSelection"
+            }
+          },
+          "required": [
+            "kind",
+            "selection",
+            "decision_id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DecisionAnalysisDecisionFilter": {
+      "additionalProperties": false,
+      "description": "Optional list-only filters; all selected fields use AND semantics and period totals always\ndescribe the full population.",
+      "properties": {
+        "constrained_action": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RecordedDecisionAction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "execution_state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RecordedExecutionState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason_code": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RecordedDecisionStage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "strategy_action": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RecordedDecisionAction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "DecisionAnalysisDecisionId": {
+      "description": "True saved decision identity at the source's own grain.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "event_sequence": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "family": {
+              "const": "paper",
+              "type": "string"
+            },
+            "signal_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "family",
+            "event_sequence",
+            "signal_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "family": {
+              "const": "automation",
+              "type": "string"
+            },
+            "intent_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "family",
+            "intent_id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DecisionAnalysisDetailFormat": {
+      "description": "How much of one saved decision the `decision` action returns.",
+      "enum": [
+        "summary",
+        "trace"
+      ],
+      "type": "string"
+    },
+    "DecisionAnalysisFence": {
+      "description": "Durable fact boundary returned by `overview` and required for every follow-up.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "as_of_sequence": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "family": {
+              "const": "paper",
+              "type": "string"
+            }
+          },
+          "required": [
+            "family",
+            "as_of_sequence"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "family": {
+              "const": "automation",
+              "type": "string"
+            },
+            "snapshot_digest": {
+              "$ref": "#/$defs/ContentHash"
+            }
+          },
+          "required": [
+            "family",
+            "snapshot_digest"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DecisionAnalysisPageRequest": {
+      "additionalProperties": false,
+      "description": "Bounded offset pagination over the stable, identity-ordered decision list.",
+      "properties": {
+        "cursor": {
+          "description": "The previous answer's `page.next_cursor`, unchanged; absent for the first page.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "limit": {
+          "default": 50,
+          "description": "Page size; 50 when omitted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "description": "Deprecated name of `cursor`; send one of them, not both.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "DecisionAnalysisPeriod": {
+      "additionalProperties": false,
+      "description": "Half-open UTC decision-time range `[start, end)`.",
+      "properties": {
+        "end": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "start": {
+          "$ref": "#/$defs/UtcTimestamp"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
+    "DecisionAnalysisPopulation": {
+      "additionalProperties": false,
+      "description": "Stable population definition. Optional filters are checked against this saved session.",
+      "properties": {
+        "market": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "period": {
+          "$ref": "#/$defs/DecisionAnalysisPeriod"
+        },
+        "policy_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PolicyRevisionRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/DecisionAnalysisSource"
+        }
+      },
+      "required": [
+        "source",
+        "period"
+      ],
+      "type": "object"
+    },
+    "DecisionAnalysisSelection": {
+      "additionalProperties": false,
+      "description": "A population bound to the exact saved facts used by an overview.",
+      "properties": {
+        "fence": {
+          "$ref": "#/$defs/DecisionAnalysisFence"
+        },
+        "population": {
+          "$ref": "#/$defs/DecisionAnalysisPopulation"
+        }
+      },
+      "required": [
+        "population",
+        "fence"
+      ],
+      "type": "object"
+    },
+    "DecisionAnalysisSource": {
+      "description": "One explicitly selected saved source family and session.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "family": {
+              "const": "paper",
+              "type": "string"
+            },
+            "session_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "family",
+            "session_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "family": {
+              "const": "automation",
+              "type": "string"
+            },
+            "session_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "family",
+            "session_id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PolicyRevisionRef": {
+      "additionalProperties": false,
+      "properties": {
+        "definition_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "policy_id": {
+          "type": "string"
+        },
+        "revision_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "policy_id",
+        "revision_id",
+        "definition_digest"
+      ],
+      "type": "object"
+    },
+    "RecordedDecisionAction": {
+      "enum": [
+        "BUY",
+        "SELL",
+        "HOLD",
+        "NOT_EVALUATED",
+        "NOT_CAPTURED"
+      ],
+      "type": "string"
+    },
+    "RecordedDecisionStage": {
+      "enum": [
+        "DATA_READINESS",
+        "STRATEGY",
+        "CONSTRAINTS",
+        "ADMISSION",
+        "EXECUTION",
+        "LIFECYCLE"
+      ],
+      "type": "string"
+    },
+    "RecordedExecutionState": {
+      "enum": [
+        "NOT_EVALUATED",
+        "NO_ORDER",
+        "REJECTED",
+        "PENDING",
+        "FILLED",
+        "PARTIALLY_FILLED",
+        "CANCELLED",
+        "EXPIRED",
+        "NOT_CAPTURED"
+      ],
+      "type": "string"
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One query contract shared by the MCP and native read clients.",
+  "examples": [
+    {
+      "action": "overview",
+      "population": {
+        "period": {
+          "end": "2026-11-02T00:00:00Z",
+          "start": "2026-11-01T00:00:00Z"
+        },
+        "source": {
+          "family": "paper",
+          "session_id": "paper-session-example"
+        }
+      }
+    }
+  ],
+  "oneOf": [
+    {
+      "properties": {
+        "action": {
+          "const": "overview",
+          "type": "string"
+        },
+        "population": {
+          "$ref": "#/$defs/DecisionAnalysisPopulation"
+        }
+      },
+      "required": [
+        "action",
+        "population"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "decisions",
+          "type": "string"
+        },
+        "filter": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecisionAnalysisDecisionFilter"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "page": {
+          "$ref": "#/$defs/DecisionAnalysisPageRequest",
+          "default": {
+            "limit": 50
+          }
+        },
+        "selection": {
+          "$ref": "#/$defs/DecisionAnalysisSelection"
+        }
+      },
+      "required": [
+        "action",
+        "selection"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "decision",
+          "type": "string"
+        },
+        "decision_id": {
+          "$ref": "#/$defs/DecisionAnalysisDecisionId"
+        },
+        "detail": {
+          "$ref": "#/$defs/DecisionAnalysisDetailFormat",
+          "description": "Response projection only: `summary` drops raw condition rows."
+        },
+        "selection": {
+          "$ref": "#/$defs/DecisionAnalysisSelection"
+        }
+      },
+      "required": [
+        "action",
+        "selection",
+        "decision_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "compare",
+          "type": "string"
+        },
+        "against": {
+          "$ref": "#/$defs/DecisionAnalysisComparisonTarget"
+        },
+        "decision_id": {
+          "$ref": "#/$defs/DecisionAnalysisDecisionId"
+        },
+        "selection": {
+          "$ref": "#/$defs/DecisionAnalysisSelection"
+        }
+      },
+      "required": [
+        "action",
+        "selection",
+        "decision_id",
+        "against"
+      ],
+      "type": "object"
+    }
+  ],
+  "properties": {
+    "action": {
+      "anyOf": [
+        {
+          "const": "overview",
+          "type": "string"
+        },
+        {
+          "const": "decisions",
+          "type": "string"
+        },
+        {
+          "const": "decision",
+          "type": "string"
+        },
+        {
+          "const": "compare",
+          "type": "string"
+        }
+      ]
+    },
+    "against": {
+      "$ref": "#/$defs/DecisionAnalysisComparisonTarget"
+    },
+    "decision_id": {
+      "$ref": "#/$defs/DecisionAnalysisDecisionId"
+    },
+    "detail": {
+      "$ref": "#/$defs/DecisionAnalysisDetailFormat",
+      "description": "Response projection only: `summary` drops raw condition rows."
+    },
+    "filter": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DecisionAnalysisDecisionFilter"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "page": {
+      "$ref": "#/$defs/DecisionAnalysisPageRequest",
+      "default": {
+        "limit": 50
+      }
+    },
+    "population": {
+      "$ref": "#/$defs/DecisionAnalysisPopulation"
+    },
+    "selection": {
+      "$ref": "#/$defs/DecisionAnalysisSelection"
+    }
+  },
+  "title": "DecisionAnalysisQuery",
+  "type": "object"
+}

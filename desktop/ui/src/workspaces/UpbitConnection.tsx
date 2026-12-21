@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { KeyRound, ShieldCheck } from 'lucide-react';
+import { KeyRound } from 'lucide-react';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { tradingControlStatusQuery } from '@/lib/liveops/queries';
 import { isTauriEnvironment, manageUpbitCredentials } from '@/lib/tauri';
@@ -56,13 +56,7 @@ export function UpbitConnection({ hostBusy, setHostBusy }: UpbitConnectionProps)
 
   return (
     <div className="py-2 space-y-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 text-[var(--muted-foreground)] font-medium">
-          <ShieldCheck className="w-3.5 h-3.5 text-[var(--primary)] shrink-0" />
-          <span>Upbit 실계좌 API</span>
-        </div>
-        <ExchangeReadStatus />
-      </div>
+      <ExchangeReadStatus />
       {known ? (
         <div role="group" aria-label="업비트 API 키 관리" className="space-y-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2">

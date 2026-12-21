@@ -1,0 +1,245 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Registered resource kinds eligible for hard deletion.",
+  "oneOf": [
+    {
+      "properties": {
+        "kind": {
+          "const": "policy",
+          "type": "string"
+        },
+        "policy_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "policy_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "dataset_id": {
+          "type": "string"
+        },
+        "kind": {
+          "const": "dataset",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "dataset_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "job_id": {
+          "type": "string"
+        },
+        "kind": {
+          "const": "job",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "job_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "run",
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "run_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "evidence_snapshot",
+          "type": "string"
+        },
+        "snapshot_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "snapshot_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "artifact_id": {
+          "type": "string"
+        },
+        "kind": {
+          "const": "artifact",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "artifact_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "suite",
+          "type": "string"
+        },
+        "suite_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "suite_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "schedule",
+          "type": "string"
+        },
+        "schedule_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "schedule_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "backup_id": {
+          "type": "string"
+        },
+        "kind": {
+          "const": "backup",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "backup_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "paper_session",
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "session_id"
+      ],
+      "type": "object"
+    }
+  ],
+  "properties": {
+    "artifact_id": {
+      "type": "string"
+    },
+    "backup_id": {
+      "type": "string"
+    },
+    "dataset_id": {
+      "type": "string"
+    },
+    "job_id": {
+      "type": "string"
+    },
+    "kind": {
+      "anyOf": [
+        {
+          "const": "policy",
+          "type": "string"
+        },
+        {
+          "const": "dataset",
+          "type": "string"
+        },
+        {
+          "const": "job",
+          "type": "string"
+        },
+        {
+          "const": "run",
+          "type": "string"
+        },
+        {
+          "const": "evidence_snapshot",
+          "type": "string"
+        },
+        {
+          "const": "artifact",
+          "type": "string"
+        },
+        {
+          "const": "suite",
+          "type": "string"
+        },
+        {
+          "const": "schedule",
+          "type": "string"
+        },
+        {
+          "const": "backup",
+          "type": "string"
+        },
+        {
+          "const": "paper_session",
+          "type": "string"
+        }
+      ]
+    },
+    "policy_id": {
+      "type": "string"
+    },
+    "run_id": {
+      "type": "string"
+    },
+    "schedule_id": {
+      "type": "string"
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "snapshot_id": {
+      "type": "string"
+    },
+    "suite_id": {
+      "type": "string"
+    }
+  },
+  "title": "DeleteResource",
+  "type": "object"
+}

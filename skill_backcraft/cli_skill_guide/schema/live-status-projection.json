@@ -1,0 +1,350 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LiveStatusProjection",
+  "type": "object",
+  "properties": {
+    "alert": {
+      "description": "A held position that nothing is protecting: the band announces it as an alert.",
+      "type": "boolean"
+    },
+    "amounts": {
+      "description": "The amounts `cause_ko` names, on the `live_status` tool only. The desktop bundle omits\nthem and keeps its sentences amount-free, because the desktop can mask balances and a\nsentence cannot be masked. Absent when the cause names no amount; unknown is never zero.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/LiveStatusAmount"
+      }
+    },
+    "as_of_utc": {
+      "$ref": "#/$defs/UtcTimestamp"
+    },
+    "cause_ko": {
+      "type": "string"
+    },
+    "detail_codes": {
+      "description": "Raw reason codes and ids, for the \"details\" disclosure only.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "headline_ko": {
+      "type": "string"
+    },
+    "holdings": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LiveHoldingsFacts"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "market": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "next_action": {
+      "$ref": "#/$defs/LiveNextAction"
+    },
+    "session_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "state": {
+      "$ref": "#/$defs/LiveStatusState"
+    },
+    "strategy_window": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LiveStrategyWindow"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "as_of_utc",
+    "state",
+    "headline_ko",
+    "cause_ko",
+    "alert",
+    "next_action",
+    "detail_codes"
+  ],
+  "$defs": {
+    "AssetQuantity": {
+      "description": "Base asset quantity. Non-negative.",
+      "type": "string"
+    },
+    "LiveActionWho": {
+      "description": "Who can take the next step.",
+      "type": "string",
+      "enum": [
+        "NONE",
+        "AI",
+        "AI_OR_OWNER",
+        "OWNER_DESKTOP"
+      ]
+    },
+    "LiveHoldingsFacts": {
+      "description": "Exactly two holding numbers: what the account really holds and what the strategy bought.",
+      "type": "object",
+      "properties": {
+        "account_total_quantity": {
+          "description": "Account balance of `symbol` including locked quantity; null when not freshly read.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssetQuantity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "strategy_bought_quantity": {
+          "description": "Sum of strategy-owned quantity over the account's LIVE sessions on this market.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssetQuantity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "symbol": {
+          "description": "Base asset code of the projected market, e.g. `BTC`.",
+          "type": "string"
+        },
+        "unavailable_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "symbol"
+      ]
+    },
+    "LiveNextAction": {
+      "type": "object",
+      "properties": {
+        "disabled_reason_ko": {
+          "description": "Plain-language reason beside a disabled step; never a raw code.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "id": {
+          "$ref": "#/$defs/LiveNextActionId"
+        },
+        "label_ko": {
+          "type": "string"
+        },
+        "target_session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool_hint": {
+          "description": "MCP tool and action an AI would call, e.g. `automation_session_write resume`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "who": {
+          "$ref": "#/$defs/LiveActionWho"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "label_ko",
+        "enabled",
+        "who"
+      ]
+    },
+    "LiveNextActionId": {
+      "description": "The one next step the status names. Every step is an existing, separately confirmed flow.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "NONE",
+            "RELEASE",
+            "ACK",
+            "REFRESH",
+            "RESUME"
+          ]
+        },
+        {
+          "description": "Restart the private account connection: a desktop-only operator route.",
+          "type": "string",
+          "const": "RESTART_ACCOUNT_FEED"
+        }
+      ]
+    },
+    "LiveStatusAmount": {
+      "description": "One amount the cause sentence names, for a client that reads numbers rather than prose.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/LiveStatusAmountKind"
+        },
+        "label_ko": {
+          "type": "string"
+        },
+        "unit": {
+          "description": "`KRW`, or the asset code of a quantity.",
+          "type": "string"
+        },
+        "value": {
+          "description": "Exact decimal, signed for an account-flow difference.",
+          "$ref": "#/$defs/SignedAmount"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "label_ko",
+        "value",
+        "unit"
+      ]
+    },
+    "LiveStatusAmountKind": {
+      "description": "What one amount beside the sentence measures.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "LOSS_USED_KRW",
+            "LOSS_LIMIT_KRW"
+          ]
+        },
+        {
+          "description": "Observed minus expected KRW of an unexplained account flow; positive is money in.",
+          "type": "string",
+          "const": "ACCOUNT_FLOW_DIFFERENCE_KRW"
+        },
+        {
+          "description": "Observed minus expected quantity of one coin in an unexplained account flow.",
+          "type": "string",
+          "const": "ACCOUNT_FLOW_DIFFERENCE_ASSET"
+        },
+        {
+          "description": "The latest KRW deposit the server acknowledged on its own.",
+          "type": "string",
+          "const": "LAST_AUTO_ACKNOWLEDGED_DEPOSIT_KRW"
+        },
+        {
+          "description": "Limit minus used, never below zero.",
+          "type": "string",
+          "const": "LOSS_REMAINING_KRW"
+        },
+        {
+          "description": "KRW the exchange holds locked for open orders.",
+          "type": "string",
+          "const": "OPEN_ORDER_LOCKED_KRW"
+        },
+        {
+          "description": "KRW allocated to this session's strategy, named while the allocation admits no new risk.",
+          "type": "string",
+          "const": "CAPITAL_ALLOCATED_KRW"
+        },
+        {
+          "description": "What of the allocation a buy could use now.",
+          "type": "string",
+          "const": "CAPITAL_AVAILABLE_FOR_BUY_KRW"
+        },
+        {
+          "description": "What the account really holds of the market's base asset, including locked.",
+          "type": "string",
+          "const": "ACCOUNT_HOLDING_QUANTITY"
+        },
+        {
+          "description": "What the account's LIVE strategies bought on this market.",
+          "type": "string",
+          "const": "STRATEGY_BOUGHT_QUANTITY"
+        }
+      ]
+    },
+    "LiveStatusState": {
+      "description": "Status kind. The builder evaluates, highest priority first: `EMERGENCY_STOPPED`;\n`NO_SESSION` (or `STOPPED_HOLDING_RECORD` when another session holds a record);\n`ACCOUNT_FEED_DOWN` for a running, paused or reconciling session; `NEEDS_RECONCILIATION`;\n`PAUSED`; `FAULTED` (session FAULTED) or `NEEDS_ATTENTION` (approval wait);\n`STOPPED_HOLDING_RECORD` or `STOPPED` for a stopped session; then, for a running session,\n`NEEDS_ATTENTION` (unmanaged or at-risk position), `UNKNOWN` (send switch or readiness\nunread), `OUTSIDE_WINDOW` (held outside the window with no stop), `STOPPED_HOLDING_RECORD`\n(another session's leftover record), `ENTRY_BLOCKED`, `WINDOW_ENDED_GUARDING_STOP` (ended,\nheld, stop armed) or `OUTSIDE_WINDOW`, and last `RUNNING`.",
+      "type": "string",
+      "enum": [
+        "RUNNING",
+        "PAUSED",
+        "NEEDS_RECONCILIATION",
+        "ACCOUNT_FEED_DOWN",
+        "NO_SESSION",
+        "WINDOW_ENDED_GUARDING_STOP",
+        "OUTSIDE_WINDOW",
+        "STOPPED_HOLDING_RECORD",
+        "STOPPED",
+        "FAULTED",
+        "NEEDS_ATTENTION",
+        "ENTRY_BLOCKED",
+        "EMERGENCY_STOPPED",
+        "UNKNOWN"
+      ]
+    },
+    "LiveStrategyWindow": {
+      "description": "Read-only strategy window of the projected session.",
+      "type": "object",
+      "properties": {
+        "active_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "active_until": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ended": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "ended"
+      ]
+    },
+    "SignedAmount": {
+      "description": "Signed exact decimal amount used for profit/loss and residuals.",
+      "type": "string"
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

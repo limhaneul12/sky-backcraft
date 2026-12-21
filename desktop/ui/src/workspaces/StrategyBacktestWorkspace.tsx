@@ -9,17 +9,12 @@ import type {
 import { triggerCsvDownload } from '@/lib/decimal';
 import { useWorkbench } from '@/state/workbench';
 import { EmptyState, ErrorBanner, OfflineGuardBanner } from '@/components/ui/Primitives';
-import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { deriveQueryStatus, QueryState } from '@/components/ui/QueryState';
 import {
   buildRunEvidencePayload,
-  buildStrategyConfirmCopy,
-  executeStrategyConfirmAction,
   fetchPoliciesOverviewWithFallback,
   fetchRunChartBundleWithFallback,
-  strategyConfirmErrorFallback,
   type LedgerSection,
-  type StrategyConfirmAction,
 } from './strategy/strategyWorkspaceModel';
 import { PolicyCatalogRail } from './strategy/PolicyCatalogRail';
 import { StrategyWorkspaceHeader } from './strategy/StrategyWorkspaceHeader';
@@ -45,8 +40,6 @@ export function StrategyBacktestWorkspace() {
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  // Tier T2: every delete names what goes and how many before it runs.
-  const [confirm, setConfirm] = useState<StrategyConfirmAction | null>(null);
   const ledgerSectionRef = useRef<LedgerSection>('fills');
 
   useEffect(() => {
@@ -181,11 +174,6 @@ export function StrategyBacktestWorkspace() {
     setSelectedModelId(modelId);
   }, []);
 
-  const handleRequestPrune = useCallback(() => setConfirm({ kind: 'prune' }), []);
-  const handleRequestDeleteRun = useCallback(() => setConfirm({ kind: 'run' }), []);
-  const handleRequestDeletePolicy = useCallback((policy: PolicyOverviewEntry) => {
-    setConfirm({ kind: 'policy', policy });
-  }, []);
   const handleRetryPolicies = useCallback(() => {
     void policiesQuery.refetch();
   }, [policiesQuery]);
@@ -253,41 +241,6 @@ export function StrategyBacktestWorkspace() {
     return <OfflineGuardBanner workspaceTitle="전략 · 백테스트" />;
   }
 
-  const runConfirmed = async () => {
-    const pending = confirm;
-    if (!pending) return;
-    setActionBusy(true);
-    setActionError(null);
-    try {
-      const { toastMessage } = await executeStrategyConfirmAction({
-        pending,
-        client,
-        queryClient,
-        selectedPolicyId,
-        activeRunId,
-        onClearPolicySelection: handleSelectAllRuns,
-        onClearRunSelection: () => {
-          setSelectedRunId(null);
-          setSelectedModelId(null);
-        },
-      });
-      if (toastMessage) pushToast(toastMessage, 'ok');
-    } catch (err) {
-      setActionError(
-        err instanceof Error ? err.message : strategyConfirmErrorFallback(pending.kind),
-      );
-    } finally {
-      setActionBusy(false);
-      setConfirm(null);
-    }
-  };
-
-  const confirmCopy = buildStrategyConfirmCopy(
-    confirm,
-    policiesQuery.data?.unreferenced_user_count ?? null,
-    activeRunId,
-  );
-
   return (
     <section className="flex-1 flex min-h-0 min-w-0 overflow-hidden text-body">
       <PolicyCatalogRail
@@ -300,11 +253,8 @@ export function StrategyBacktestWorkspace() {
         runsLoaded={runsQuery.data !== undefined}
         runsCount={runs.length}
         selectedPolicyId={selectedPolicyId}
-        actionBusy={actionBusy}
         onSelectAllRuns={handleSelectAllRuns}
         onSelectPolicy={handleSelectPolicy}
-        onRequestPrune={handleRequestPrune}
-        onRequestDeletePolicy={handleRequestDeletePolicy}
       />
 
       <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
@@ -312,6 +262,7 @@ export function StrategyBacktestWorkspace() {
           client={client}
           selectedPolicy={selectedPolicy}
           totalRunsCount={runs.length}
+          runsUnknown={runsQuery.data !== undefined ? null : runsStatus === 'error' ? 'failed' : runsStatus === 'loading' ? 'loading' : null}
           visibleRuns={visibleRuns}
           activeRunId={activeRunId}
           summary={summary}
@@ -322,7 +273,6 @@ export function StrategyBacktestWorkspace() {
           onSelectModel={handleSelectModel}
           onRefreshAll={handleRefreshAll}
           onExportCsv={() => void handleExportExactCsv()}
-          onRequestDeleteRun={handleRequestDeleteRun}
           onInspectEvidence={inspectEvidence}
         />
 
@@ -387,20 +337,6 @@ export function StrategyBacktestWorkspace() {
           </BacktestSummaryAndChart>
         )}
       </div>
-
-      {confirmCopy ? (
-        <ConfirmDialog
-          open
-          title={confirmCopy.title}
-          description={confirmCopy.description}
-          count={confirmCopy.count}
-          countUnit={confirmCopy.countUnit}
-          confirmLabel={confirmCopy.confirmLabel}
-          busy={actionBusy}
-          onConfirm={() => void runConfirmed()}
-          onClose={() => setConfirm(null)}
-        />
-      ) : null}
     </section>
   );
 }

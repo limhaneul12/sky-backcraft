@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PolicyDeleteCounts",
+  "type": "object",
+  "properties": {
+    "blocked": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "deleted": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "failed": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "interrupted_not_applied": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "pending": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "retained": {
+      "description": "Overlapping count of rows verified present; not part of status partition.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "stale": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "pending",
+    "deleted",
+    "blocked",
+    "stale",
+    "failed",
+    "interrupted_not_applied",
+    "retained"
+  ]
+}

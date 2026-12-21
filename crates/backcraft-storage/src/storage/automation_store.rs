@@ -12,7 +12,7 @@ use backcraft_contracts::{
     AutomationSessionRequestReadback, AutomationSessionState, AutomationSessionView,
     AutomationSessionWrite, CandleObservation, ContentHash, FrozenPolicyRevision, LabError,
     MarketId, ObservationId, PolicyRevisionRef, QuoteAmount, RequestId, UtcTimestamp,
-    observation_digest, parse_day_start_utc, validate_frozen_policy,
+    observation_digest, page_cursor, parse_day_start_utc, validate_frozen_policy,
 };
 #[cfg(test)]
 use backcraft_contracts::{
@@ -51,8 +51,12 @@ mod order_view;
 mod protection;
 mod protective_exit;
 mod reconciliation;
+mod session_position;
 
-use account_position::{account_market_episode, account_market_strategy_quantity};
+use account_position::{
+    account_market_episode, account_market_strategy_quantity,
+    releases_after_fills_recorded_before_them,
+};
 use account_risk::{
     AccountRiskProjectionInput, latest_mark_price, load_account_risk_projection, local_reservations,
 };
@@ -1605,6 +1609,7 @@ impl Store {
             items,
             returned_count,
             total_count,
+            next_cursor: next_offset,
             next_offset,
         })
     }
@@ -1674,7 +1679,11 @@ impl Store {
             None
         };
         Ok(AutomationEventPage {
+            returned_count: u64::try_from(events.len())
+                .map_err(|_| LabError::ResourceLimit("automation event count overflow".into()))?,
+            total_count: None,
             items: std::mem::take(&mut events),
+            next_cursor: next_sequence,
             next_sequence,
         })
     }
@@ -1859,6 +1868,7 @@ impl Store {
         Ok(AutomationLedgerPage {
             orders,
             fills,
+            next_cursor: next_sequence,
             next_sequence,
         })
     }
@@ -1884,14 +1894,16 @@ impl Store {
         live_execution_policy: LiveExecutionPolicy,
     ) -> Result<serde_json::Value, LabError> {
         let value = match query {
-            AutomationSessionQuery::List { offset, limit } => {
-                serde_json::to_value(self.automation_list_sessions_with_policy(
-                    offset,
-                    limit,
-                    now,
-                    live_execution_policy,
-                )?)?
-            }
+            AutomationSessionQuery::List {
+                cursor,
+                offset,
+                limit,
+            } => serde_json::to_value(self.automation_list_sessions_with_policy(
+                page_cursor(cursor, offset, "offset")?.unwrap_or(0),
+                limit,
+                now,
+                live_execution_policy,
+            )?)?,
             AutomationSessionQuery::Get { session_id } => serde_json::to_value(
                 self.automation_get_session_with_policy(&session_id, now, live_execution_policy)?,
             )?,
@@ -1900,22 +1912,26 @@ impl Store {
             }
             AutomationSessionQuery::Events {
                 session_id,
+                cursor,
                 after_sequence,
                 limit,
                 tail,
             } => serde_json::to_value(self.automation_events(
                 &session_id,
-                after_sequence,
+                page_cursor(cursor, after_sequence, "after_sequence")?,
                 limit,
                 tail,
             )?)?,
             AutomationSessionQuery::Ledger {
                 session_id,
+                cursor,
                 after_sequence,
                 limit,
-            } => {
-                serde_json::to_value(self.automation_ledger(&session_id, after_sequence, limit)?)?
-            }
+            } => serde_json::to_value(self.automation_ledger(
+                &session_id,
+                page_cursor(cursor, after_sequence, "after_sequence")?,
+                limit,
+            )?)?,
             AutomationSessionQuery::Baseline {
                 session_id,
                 day_utc,
@@ -1927,11 +1943,12 @@ impl Store {
             )?)?,
             AutomationSessionQuery::Decisions {
                 session_id,
+                cursor,
                 offset,
                 limit,
             } => serde_json::to_value(self.automation_review_decisions(
                 &session_id,
-                offset,
+                page_cursor(cursor, offset, "offset")?.unwrap_or(0),
                 limit,
             )?)?,
             AutomationSessionQuery::Decision {
@@ -1973,12 +1990,13 @@ impl Store {
             AutomationSessionQuery::Approvals {
                 account_identity,
                 mode,
+                cursor,
                 offset,
                 limit,
             } => serde_json::to_value(self.automation_list_approvals(
                 account_identity.as_deref(),
                 mode,
-                offset,
+                page_cursor(cursor, offset, "offset")?.unwrap_or(0),
                 limit,
             )?)?,
             AutomationSessionQuery::AdoptionPolicy {
@@ -1988,12 +2006,13 @@ impl Store {
             AutomationSessionQuery::AdoptionAudit {
                 account_identity,
                 session_id,
+                cursor,
                 offset,
                 limit,
             } => serde_json::to_value(self.automation_list_adoption_audit(
                 account_identity.as_deref(),
                 session_id.as_ref(),
-                offset,
+                page_cursor(cursor, offset, "offset")?.unwrap_or(0),
                 limit,
             )?)?,
             AutomationSessionQuery::AccountCapitalCap {
@@ -2011,26 +2030,28 @@ impl Store {
                 account_identity,
                 mode,
                 include_recalled,
+                cursor,
                 offset,
                 limit,
             } => serde_json::to_value(self.automation_list_capital_allocations(
                 account_identity.as_deref(),
                 mode,
                 include_recalled,
-                offset,
+                page_cursor(cursor, offset, "offset")?.unwrap_or(0),
                 limit,
             )?)?,
             AutomationSessionQuery::CapitalEvents {
                 account_identity,
                 allocation_id,
                 session_id,
+                cursor,
                 offset,
                 limit,
             } => serde_json::to_value(self.automation_list_capital_events(
                 account_identity.as_deref(),
                 allocation_id.as_ref(),
                 session_id.as_ref(),
-                offset,
+                page_cursor(cursor, offset, "offset")?.unwrap_or(0),
                 limit,
             )?)?,
             AutomationSessionQuery::Performance { .. }

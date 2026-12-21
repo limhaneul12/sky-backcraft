@@ -4,11 +4,11 @@ use super::JobService;
 use crate::contracts::{
     AutomationAdoptionWrite, AutomationAdoptionWriteResponse, AutomationCapitalWrite,
     AutomationCapitalWriteResponse, AutomationSessionCommandResponse, AutomationSessionQuery,
-    AutomationSessionWrite, CollectionScheduleAction, JobId, LabError, PaperSessionCommandResponse,
-    PaperSessionQuery, PaperSessionState, PaperSessionWrite, ProbeCount, ResearchSuiteAction,
-    ResearchSuiteRequest, ScheduleId, ScheduleMutationOutcome, SourceProbeResult,
-    StorageMaintenanceAction, StorageMaintenanceResult, SuiteId, UtcTimestamp,
-    validate_research_page,
+    AutomationSessionWrite, CollectionScheduleAction, JobId, LabError, PaperEventCursor,
+    PaperSessionCommandResponse, PaperSessionQuery, PaperSessionState, PaperSessionWrite,
+    ProbeCount, ResearchSuiteAction, ResearchSuiteRequest, ScheduleId, ScheduleMutationOutcome,
+    SourceProbeResult, StorageMaintenanceAction, StorageMaintenanceResult, SuiteId, UtcTimestamp,
+    page_cursor, validate_page_limit, validate_research_page,
 };
 use backcraft_storage::storage::Store;
 use serde_json::Value;
@@ -144,8 +144,13 @@ impl JobService {
                     .await?;
                 serde_json::to_value(backcraft_research::research::summarize(&record))?
             }
-            ResearchSuiteAction::List { offset, limit } => {
+            ResearchSuiteAction::List {
+                cursor,
+                offset,
+                limit,
+            } => {
                 validate_research_page(limit)?;
+                let offset = page_cursor(cursor, offset, "offset")?.unwrap_or(0);
                 self.inner
                     .database
                     .call("list_research_suites", move |store| {
@@ -157,10 +162,12 @@ impl JobService {
             }
             ResearchSuiteAction::Cases {
                 suite_id,
+                cursor,
                 offset,
                 limit,
             } => {
                 validate_research_page(limit)?;
+                let offset = page_cursor(cursor, offset, "offset")?.unwrap_or(0);
                 self.inner
                     .database
                     .call("suite_cases", move |store| {
@@ -172,10 +179,12 @@ impl JobService {
             }
             ResearchSuiteAction::Comparisons {
                 suite_id,
+                cursor,
                 offset,
                 limit,
             } => {
                 validate_research_page(limit)?;
+                let offset = page_cursor(cursor, offset, "offset")?.unwrap_or(0);
                 self.inner
                     .database
                     .call("suite_comparisons", move |store| {
@@ -197,6 +206,7 @@ impl JobService {
         &self,
         request: ResearchSuiteRequest,
     ) -> Result<Value, LabError> {
+        request.template.validate_admission()?;
         let _geometry = backcraft_research::research::expand_geometry(&request)?;
         let _verified_inputs =
             crate::plan_preparation::load_inputs(&self.inner.database, &request.template).await?;
@@ -304,8 +314,13 @@ impl JobService {
                     })
                     .await?
             }
-            CollectionScheduleAction::List { offset, limit } => {
+            CollectionScheduleAction::List {
+                cursor,
+                offset,
+                limit,
+            } => {
                 validate_research_page(limit)?;
+                let offset = page_cursor(cursor, offset, "offset")?.unwrap_or(0);
                 self.inner
                     .database
                     .call("list_collection_schedules", move |store| {
@@ -609,10 +624,12 @@ impl JobService {
             StorageMaintenanceAction::RetentionCandidates {
                 cutoff,
                 keep_recent,
+                cursor,
                 offset,
                 limit,
             } => {
                 validate_research_page(limit)?;
+                let offset = page_cursor(cursor, offset, "offset")?.unwrap_or(0);
                 self.inner
                     .database
                     .call("retention_candidates", move |store| {
@@ -722,20 +739,12 @@ impl JobService {
     /// Propagates unknown session IDs, invalid pagination limits, or SQLite errors.
     pub async fn paper_session_query(&self, query: PaperSessionQuery) -> Result<Value, LabError> {
         match &query {
-            PaperSessionQuery::List { limit, .. } if !(1..=50).contains(limit) => {
-                return Err(LabError::InvalidConfig(
-                    "paper session list limit must be 1..=50".into(),
-                ));
-            }
+            PaperSessionQuery::List { limit, .. } => validate_page_limit(*limit, 50)?,
             PaperSessionQuery::Events { limit, .. }
-            | PaperSessionQuery::ReviewEvents { limit, .. }
-                if !(1..=100).contains(limit) =>
-            {
-                return Err(LabError::InvalidConfig(
-                    "paper event list limit must be 1..=100".into(),
-                ));
-            }
-            _ => {}
+            | PaperSessionQuery::ReviewEvents { limit, .. } => validate_page_limit(*limit, 100)?,
+            PaperSessionQuery::StartOptions
+            | PaperSessionQuery::Get { .. }
+            | PaperSessionQuery::Request { .. } => {}
         }
         let now = UtcTimestamp::now();
         let needs_poll = matches!(
@@ -764,36 +773,63 @@ impl JobService {
                         Ok(serde_json::to_value(store.paper_start_options()?)?)
                     }
                     PaperSessionQuery::List {
+                        cursor,
                         after_session_id,
                         limit,
-                    } => Ok(serde_json::to_value(store.paper_list_sessions(
-                        after_session_id.as_ref(),
-                        limit,
-                        now,
-                    )?)?),
+                    } => {
+                        let after = page_cursor(
+                            cursor.map(|cursor| cursor.session_id),
+                            after_session_id,
+                            "after_session_id",
+                        )?;
+                        Ok(serde_json::to_value(store.paper_list_sessions(
+                            after.as_ref(),
+                            limit,
+                            now,
+                        )?)?)
+                    }
                     PaperSessionQuery::Get { session_id } => Ok(serde_json::to_value(
                         store.paper_get_session(&session_id, now)?,
                     )?),
                     PaperSessionQuery::Events {
                         session_id,
+                        cursor,
                         after_sequence,
                         limit,
-                    } => Ok(serde_json::to_value(store.paper_list_events(
-                        &session_id,
-                        after_sequence,
-                        limit,
-                    )?)?),
+                    } => {
+                        let after = page_cursor(
+                            cursor.map(|cursor| cursor.sequence),
+                            after_sequence,
+                            "after_sequence",
+                        )?;
+                        Ok(serde_json::to_value(store.paper_list_events(
+                            &session_id,
+                            after,
+                            limit,
+                        )?)?)
+                    }
                     PaperSessionQuery::ReviewEvents {
                         session_id,
+                        cursor,
                         after_sequence,
                         as_of_sequence,
                         limit,
-                    } => Ok(serde_json::to_value(store.paper_review_events(
-                        &session_id,
-                        after_sequence,
-                        as_of_sequence,
-                        limit,
-                    )?)?),
+                    } => {
+                        let fence =
+                            PaperEventCursor::review_fence(cursor.as_ref(), as_of_sequence)?;
+                        let after = page_cursor(
+                            cursor.map(|c| c.sequence),
+                            after_sequence,
+                            "after_sequence",
+                        )?;
+                        let page = store.paper_review_events_with_exits(
+                            &session_id,
+                            after,
+                            fence,
+                            limit,
+                        )?;
+                        Ok(serde_json::to_value(page)?)
+                    }
                     PaperSessionQuery::Request { request_id } => Ok(serde_json::to_value(
                         store.paper_readback_request(&request_id, now)?,
                     )?),

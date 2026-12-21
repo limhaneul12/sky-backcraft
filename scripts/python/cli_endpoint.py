@@ -1,9 +1,9 @@
 """Locate a running backcraft server's loopback CLI endpoint for test harnesses.
 
-`backcraft mcp-serve` (every exposure except --public-no-auth) publishes
+`backcraft mcp-serve` (every exposure) publishes
 `<data-root>/.cli-endpoint.json`: a 0600 file naming its 127.0.0.1-only CLI
 listener and a per-process bearer token. The authoring and maintenance tools
-that the Local/Bearer/OAuth MCP endpoints no longer serve are reached by sending
+that the Local/OAuth MCP endpoints no longer serve are reached by sending
 the same JSON-RPC to that URL with `Authorization: Bearer <token>`.
 """
 
@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import stat
 import time
+import urllib.error
 import urllib.request
 
 
@@ -80,7 +81,13 @@ def wait_for_cli_endpoint(data_root, timeout=20, interval=0.1):
             time.sleep(interval)
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
+
+
 def direct_opener():
-    """URL opener that never routes through an environment proxy (the token
-    must reach only the loopback listener)."""
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    """URL opener that never routes through an environment proxy and never follows
+    a redirect (the token must reach only the loopback listener; urllib would
+    forward Authorization on 301/302/303)."""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())

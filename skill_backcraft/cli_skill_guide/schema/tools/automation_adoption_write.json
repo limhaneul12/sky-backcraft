@@ -1,0 +1,487 @@
+{
+  "$defs": {
+    "AutomationAdoptionApprovalInput": {
+      "additionalProperties": false,
+      "description": "Frozen strategy research specification and review approval input submitted for registration.",
+      "properties": {
+        "acceptance_criteria_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "account_identity": {
+          "type": "string"
+        },
+        "approval_id": {
+          "$ref": "#/$defs/AutomationApprovalId"
+        },
+        "approved_active_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "approved_active_until": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "approved_capital_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "approved_risk": {
+          "$ref": "#/$defs/AutomationRiskPolicy"
+        },
+        "cost_assumptions_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "criteria_frozen_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "dataset_id": {
+          "type": "string"
+        },
+        "dataset_semantic_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "decision_interval": {
+          "$ref": "#/$defs/CandleInterval"
+        },
+        "evaluation_completed_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "fee_bps": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hard_stop_loss_bps": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "in_sample_run_id": {
+          "type": "string"
+        },
+        "market": {
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/AutomationSessionMode"
+        },
+        "out_of_sample_run_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "paper_session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "policy_ref": {
+          "$ref": "#/$defs/PolicyRevisionRef"
+        },
+        "reentry_cooldown_bars": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "research_suite_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "review_note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "slippage_bps": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "valid_from_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "valid_until_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "warmup_bars": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "approval_id",
+        "account_identity",
+        "mode",
+        "policy_ref",
+        "dataset_id",
+        "dataset_semantic_digest",
+        "market",
+        "decision_interval",
+        "cost_assumptions_digest",
+        "fee_bps",
+        "slippage_bps",
+        "approved_capital_krw",
+        "warmup_bars",
+        "approved_risk",
+        "acceptance_criteria_digest",
+        "criteria_frozen_at_utc",
+        "evaluation_completed_at_utc",
+        "in_sample_run_id",
+        "valid_from_utc",
+        "valid_until_utc"
+      ],
+      "type": "object"
+    },
+    "AutomationAdoptionEnforcementMode": {
+      "description": "Durable per-account enforcement mode for pre-start strategy adoption approvals.",
+      "oneOf": [
+        {
+          "const": "OBSERVE_LEGACY",
+          "description": "Default on existing/unconfigured accounts: legacy unbound starts remain\npermitted while explicitly supplied `approval_id`s are strictly verified\nand existing sessions can inspect comparisons before transitioning.",
+          "type": "string"
+        },
+        {
+          "const": "ENFORCE_LIVE_APPROVAL",
+          "description": "Every `LIVE` start on this account requires a valid, matching\n`approval_id`; unapproved starts are refused before session creation.",
+          "type": "string"
+        }
+      ]
+    },
+    "AutomationApprovalId": {
+      "description": "Bounded opaque identity for a durable strategy adoption approval record.",
+      "type": "string"
+    },
+    "AutomationRiskPolicy": {
+      "additionalProperties": false,
+      "description": "Shared account risk bounds frozen into every automation session.",
+      "properties": {
+        "activation_loss_limit_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "block_warning_market_entries": {
+          "type": "boolean"
+        },
+        "hard_stop_loss_bps": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_asset_exposure_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_balance_age_seconds": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_daily_loss_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_daily_notional_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_estimated_slippage_bps": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_feed_age_seconds": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_open_orders": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_order_notional_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_orderbook_age_seconds": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_orders_per_interval": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_spread_bps": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reentry_cooldown_bars": {
+          "description": "Decision bars after a hard-stop exit during which no entry is made, at\nmost 1440; absent or 0: no cooldown. Requires `hard_stop_loss_bps`. A\nsession counts from the bar after its stop decision, one bar longer\nthan a backtest with the same count, and bars missed while paused or\nduring a feed outage do not count.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "max_order_notional_krw",
+        "max_daily_notional_krw",
+        "max_asset_exposure_krw",
+        "max_daily_loss_krw",
+        "max_open_orders",
+        "max_orders_per_interval",
+        "max_balance_age_seconds",
+        "max_feed_age_seconds"
+      ],
+      "type": "object"
+    },
+    "AutomationSessionMode": {
+      "enum": [
+        "MOCK",
+        "LIVE"
+      ],
+      "type": "string"
+    },
+    "CandleInterval": {
+      "description": "Candle width of raw observation data. Batch A probes `H1`; `M1`/`M5` stay\nopt-in for fine execution research, per the three-resolution contract.",
+      "enum": [
+        "m1",
+        "m5",
+        "m15",
+        "h1",
+        "h4",
+        "d1"
+      ],
+      "type": "string"
+    },
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "PolicyRevisionRef": {
+      "additionalProperties": false,
+      "properties": {
+        "definition_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "policy_id": {
+          "type": "string"
+        },
+        "revision_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "policy_id",
+        "revision_id",
+        "definition_digest"
+      ],
+      "type": "object"
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Durable governance commands for strategy adoption approvals and account enforcement policy.",
+  "oneOf": [
+    {
+      "description": "Register an immutable frozen research & review approval record.",
+      "properties": {
+        "action": {
+          "const": "register_approval",
+          "type": "string"
+        },
+        "approval": {
+          "$ref": "#/$defs/AutomationAdoptionApprovalInput"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "require_local_evidence": {
+          "default": false,
+          "description": "When true, require referenced `policy_ref`, `dataset_id`, `in_sample_run_id`,\nand any supplied `out_of_sample_run_id`/`research_suite_id`/`paper_session_id`\nto exist in this local SQLite database and pass digest/status verification.\nWhen false (default), any reference that exists locally is still verified fail-closed,\nwhile absent external references are recorded as `EXTERNAL_REFERENCE`.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "action",
+        "request_id",
+        "approval"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Update the durable per-account adoption enforcement mode (`OBSERVE_LEGACY` or\n`ENFORCE_LIVE_APPROVAL`).",
+      "properties": {
+        "account_identity": {
+          "type": "string"
+        },
+        "action": {
+          "const": "set_adoption_policy",
+          "type": "string"
+        },
+        "enforcement": {
+          "$ref": "#/$defs/AutomationAdoptionEnforcementMode"
+        },
+        "mode": {
+          "$ref": "#/$defs/AutomationSessionMode"
+        },
+        "operator_note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "request_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "request_id",
+        "account_identity",
+        "mode",
+        "enforcement"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Explicitly bind an existing non-stopped automation session to a matching valid approval\nunder session `expected_sequence` CAS (the second step after observe-first `approval_check`).",
+      "properties": {
+        "action": {
+          "const": "bind_approval",
+          "type": "string"
+        },
+        "approval_id": {
+          "$ref": "#/$defs/AutomationApprovalId"
+        },
+        "expected_sequence": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "request_id",
+        "session_id",
+        "expected_sequence",
+        "approval_id"
+      ],
+      "type": "object"
+    }
+  ],
+  "properties": {
+    "account_identity": {
+      "type": "string"
+    },
+    "action": {
+      "anyOf": [
+        {
+          "const": "register_approval",
+          "type": "string"
+        },
+        {
+          "const": "set_adoption_policy",
+          "type": "string"
+        },
+        {
+          "const": "bind_approval",
+          "type": "string"
+        }
+      ]
+    },
+    "approval": {
+      "$ref": "#/$defs/AutomationAdoptionApprovalInput"
+    },
+    "approval_id": {
+      "$ref": "#/$defs/AutomationApprovalId"
+    },
+    "enforcement": {
+      "$ref": "#/$defs/AutomationAdoptionEnforcementMode"
+    },
+    "expected_sequence": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "mode": {
+      "$ref": "#/$defs/AutomationSessionMode"
+    },
+    "operator_note": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "require_local_evidence": {
+      "default": false,
+      "description": "When true, require referenced `policy_ref`, `dataset_id`, `in_sample_run_id`,\nand any supplied `out_of_sample_run_id`/`research_suite_id`/`paper_session_id`\nto exist in this local SQLite database and pass digest/status verification.\nWhen false (default), any reference that exists locally is still verified fail-closed,\nwhile absent external references are recorded as `EXTERNAL_REFERENCE`.",
+      "type": "boolean"
+    },
+    "session_id": {
+      "type": "string"
+    }
+  },
+  "title": "AutomationAdoptionWrite",
+  "type": "object"
+}

@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AutomationEventPage",
+  "type": "object",
+  "properties": {
+    "items": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AutomationEvent"
+      }
+    },
+    "next_cursor": {
+      "description": "Send back unchanged as `cursor` for the next page; null at the last page.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 0
+    },
+    "next_sequence": {
+      "description": "Deprecated: the same value as `next_cursor`.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 0
+    },
+    "returned_count": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "total_count": {
+      "description": "Always null: an event stream is not counted.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 0
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "items",
+    "returned_count"
+  ],
+  "$defs": {
+    "AutomationEvent": {
+      "type": "object",
+      "properties": {
+        "at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "detail": true,
+        "kind": {
+          "$ref": "#/$defs/AutomationEventKind"
+        },
+        "sequence": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "sequence",
+        "kind",
+        "at_utc",
+        "detail"
+      ]
+    },
+    "AutomationEventKind": {
+      "type": "string",
+      "enum": [
+        "STARTED",
+        "PAUSED",
+        "RESUMED",
+        "STOPPED",
+        "CANDLE_OBSERVED",
+        "DECISION_DEFERRED",
+        "SIGNAL_OBSERVED",
+        "INTENT_REJECTED",
+        "ORDER_ADMITTED",
+        "ORDER_SEND_CLAIMED",
+        "ORDER_ACKNOWLEDGED",
+        "ORDER_CANCEL_REQUESTED",
+        "ORDER_RECONCILED",
+        "FILL_RECORDED",
+        "NEEDS_RECONCILIATION",
+        "RECOVERY_BLOCKED",
+        "BASELINE_RECORDED",
+        "BASELINE_BLOCKED"
+      ]
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { McpDesktopClient } from '@/lib/api';
-import type { ModelResultSummary } from '@/lib/contracts';
+import type { ModelResultSummary, RunLedgerResult } from '@/lib/contracts';
 import { formatClock, formatPercentFromRatio } from '@/lib/decimal';
 import type { EvidenceRecord } from '@/state/workbench';
 import { MoneyValue, QtyValue, StatusBadge } from '@/components/ui/Primitives';
@@ -14,10 +14,13 @@ import {
   extractRowTimestamp,
   formatSignalReasons,
   LEDGER_PAGE_LIMIT,
+  ledgerTruncationSentence,
+  middleEllipsis,
+  signalOutcomeLabel,
+  signalReasonCodes,
   ORDER_STATUS_KO,
   ORDER_TYPE_KO,
   SIDE_KO,
-  SIGNAL_OUTCOME_KO,
   type LedgerSection,
 } from './strategyWorkspaceModel';
 
@@ -78,14 +81,54 @@ export const RunLedgerSectionPanel = memo(function RunLedgerSectionPanel({
     retry: false,
   });
 
-  const ledgerRows = useMemo<Array<Record<string, unknown>>>(() => {
-    const raw = ledgerQuery.data;
-    if (!raw) return [];
-    const candidate = raw.items ?? raw.records ?? raw.rows ?? raw[ledgerSection];
-    return Array.isArray(candidate) ? (candidate as Array<Record<string, unknown>>) : [];
-  }, [ledgerQuery.data, ledgerSection]);
+  // Pages after the first are held here, keyed by what they belong to; a different run, model or tab starts over.
+  const pageKey = `${activeRunId}|${activeModel?.model_id ?? ''}|${ledgerSection}`;
+  const [more, setMore] = useState<{
+    key: string;
+    items: Array<Record<string, unknown>>;
+    next: RunLedgerResult['page']['next_cursor'];
+    reason: string | null;
+    failed: string | null;
+    busy: boolean;
+  } | null>(null);
+  const keyRef = useRef(pageKey);
+  keyRef.current = pageKey;
+  const moreHere = more?.key === pageKey ? more : null;
+  const firstPage = ledgerQuery.data?.page;
 
-  const rawTotal = ledgerQuery.data?.total_count;
+  const ledgerRows = useMemo<Array<Record<string, unknown>>>(() => {
+    const items = firstPage?.items;
+    return Array.isArray(items) ? [...items, ...(moreHere?.items ?? [])] : [];
+  }, [firstPage, moreHere?.items]);
+  const nextCursor = moreHere ? moreHere.next : (firstPage?.next_cursor ?? null);
+  const truncatedReason = moreHere ? moreHere.reason : (firstPage?.truncated_reason ?? null);
+  // The answer is `{ section, page: { items } }`. Any other shape is a failed read, never an empty table.
+  const shapeInvalid = ledgerQuery.data !== undefined && !Array.isArray(ledgerQuery.data.page?.items);
+
+  const loadMore = async () => {
+    if (!nextCursor || moreHere?.busy) return;
+    const key = pageKey;
+    const base = moreHere ?? { key, items: [], next: nextCursor, reason: truncatedReason, failed: null, busy: false };
+    setMore({ ...base, failed: null, busy: true });
+    try {
+      const answer = await client.resultQueryLedger({
+        run_id: activeRunId,
+        model_id: activeModel?.model_id ?? null,
+        section: ledgerSection,
+        limit: LEDGER_PAGE_LIMIT,
+        cursor: nextCursor,
+      });
+      const items = answer?.page?.items;
+      if (!Array.isArray(items)) throw new Error('ledger answer has no page.items array');
+      if (keyRef.current !== key) return; // the view moved on; this page belongs to another run, model or tab
+      setMore({ key, items: [...base.items, ...items], next: answer.page.next_cursor ?? null, reason: answer.page.truncated_reason ?? null, failed: null, busy: false });
+    } catch (error) {
+      if (keyRef.current !== key) return;
+      setMore({ ...base, failed: error instanceof Error ? error.message : String(error), busy: false });
+    }
+  };
+
+  const rawTotal = firstPage?.total_count;
   const ledgerTotal = typeof rawTotal === 'number' ? rawTotal : null;
 
   const rowVirtualizer = useVirtualizer({
@@ -112,7 +155,7 @@ export const RunLedgerSectionPanel = memo(function RunLedgerSectionPanel({
           ))}
         </div>
         <span className="text-caption text-[var(--muted-foreground)] num">
-          {ledgerQuery.isError && ledgerQuery.data === undefined
+          {(ledgerQuery.isError && ledgerQuery.data === undefined) || shapeInvalid
             ? '—'
             : ledgerTotal !== null && ledgerTotal > ledgerRows.length
               ? `${ledgerRows.length}/${ledgerTotal}건 (처음 ${ledgerRows.length}건만 표시)`
@@ -120,10 +163,33 @@ export const RunLedgerSectionPanel = memo(function RunLedgerSectionPanel({
           · 행 클릭 시 상세 원문 표시
         </span>
       </div>
+      {(() => {
+        const sentence = ledgerTruncationSentence(truncatedReason);
+        const remaining = ledgerTotal !== null ? Math.max(0, ledgerTotal - ledgerRows.length) : null;
+        if (!sentence && !nextCursor) return null;
+        return (
+          <div className="px-3 py-1.5 border-b border-[var(--border)] flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-[var(--muted-foreground)]">
+            {sentence ? <span>{sentence}</span> : null}
+            {nextCursor ? (
+              <button
+                type="button"
+                onClick={() => void loadMore()}
+                disabled={moreHere?.busy === true}
+                className="h-6 px-2 rounded border border-[var(--border-control)] bg-[var(--card)] text-[var(--foreground)] hover:border-[var(--primary)] disabled:opacity-50"
+              >
+                {moreHere?.busy
+                  ? '불러오는 중'
+                  : `다음 ${remaining !== null ? Math.min(LEDGER_PAGE_LIMIT, remaining) : LEDGER_PAGE_LIMIT}건 더 보기`}
+              </button>
+            ) : null}
+            {moreHere?.failed ? <span role="alert" className="text-[var(--error-text)]">다음 쪽을 불러오지 못했습니다. 다시 시도해 주십시오.</span> : null}
+          </div>
+        );
+      })()}
 
       <LedgerColumnHeader section={ledgerSection} />
 
-      <div ref={ledgerParentRef} className="h-64 overflow-auto scroll-thin relative">
+      <div ref={ledgerParentRef} className="h-[clamp(24rem,50vh,40rem)] overflow-auto scroll-thin relative">
         {ledgerQuery.isError && ledgerQuery.data !== undefined ? (
           <div className="sticky top-0 z-10">
             <QueryState
@@ -136,12 +202,13 @@ export const RunLedgerSectionPanel = memo(function RunLedgerSectionPanel({
             />
           </div>
         ) : null}
-        {ledgerQuery.isLoading || (ledgerQuery.isError && ledgerQuery.data === undefined) ? (
+        {ledgerQuery.isLoading || shapeInvalid || (ledgerQuery.isError && ledgerQuery.data === undefined) ? (
           <div className="p-2">
             <QueryState
-              status={ledgerQuery.isError ? 'error' : 'loading'}
+              status={ledgerQuery.isError || shapeInvalid ? 'error' : 'loading'}
               subject="거래 원장"
-              error={ledgerQuery.error}
+              errorKind={shapeInvalid ? 'schema' : undefined}
+              error={shapeInvalid ? new Error('ledger answer has no page.items array') : ledgerQuery.error}
               onRetry={() => void ledgerQuery.refetch()}
               skeletonRows={3}
             />
@@ -224,7 +291,8 @@ function LedgerColumnHeader({ section }: { section: LedgerSection }) {
           <span className="w-32 shrink-0">생성 시각</span>
           <span className="w-24 shrink-0">마켓</span>
           <span className="w-16 shrink-0">방향</span>
-          <span className="w-24 shrink-0">유형</span>
+          <span className="w-28 shrink-0">유형</span>
+          <span className="w-32 shrink-0">주문 ID</span>
           <span className="w-28 shrink-0 text-right">요청 수량</span>
           <span className="flex-1 text-right">상태</span>
         </>
@@ -311,8 +379,11 @@ function LedgerRowCells({
         <span className="w-16 shrink-0">
           <SideBadge rawSide={row.side} />
         </span>
-        <span className="w-24 shrink-0 truncate text-[var(--muted-foreground)]">
+        <span className="w-28 shrink-0 truncate text-[var(--muted-foreground)]" title={String(row.order_type ?? '')}>
           {ORDER_TYPE_KO[orderTypeUpper] ?? String(row.order_type ?? '—')}
+        </span>
+        <span className="w-32 shrink-0 num truncate text-[var(--meta)]" title={String(row.order_id ?? '')}>
+          {row.order_id ? middleEllipsis(String(row.order_id)) : '—'}
         </span>
         <span className="w-28 shrink-0 text-right">
           <QtyValue value={asDecimalInput(row.requested_qty ?? row.qty)} maxDecimals={6} />
@@ -364,10 +435,11 @@ function LedgerRowCells({
   }
 
   const outcomeUpper = String(row.outcome ?? '').toUpperCase();
+  const outcome = signalOutcomeLabel(row.outcome);
   const outcomeTone =
-    outcomeUpper === 'EXECUTED' || outcomeUpper === 'ADMITTED'
+    outcomeUpper === 'EXECUTED'
       ? 'ok'
-      : outcomeUpper.includes('BLOCK') || outcomeUpper === 'REJECTED'
+      : outcomeUpper.includes('BLOCK')
         ? 'warn'
         : 'muted';
 
@@ -395,12 +467,12 @@ function LedgerRowCells({
           { decimals: 1 },
         )}
       </span>
-      <span className="w-24 shrink-0">
-        <StatusBadge tone={outcomeTone} mono={false}>
-          {SIGNAL_OUTCOME_KO[outcomeUpper] ?? String(row.outcome ?? '—')}
+      <span className="w-24 shrink-0 min-w-0 overflow-hidden" title={String(row.outcome ?? '')}>
+        <StatusBadge tone={outcome.known ? outcomeTone : 'unknown'} mono={false}>
+          {outcome.text}
         </StatusBadge>
       </span>
-      <span className="flex-1 truncate text-[var(--muted-foreground)]">
+      <span className="flex-1 min-w-0 truncate text-[var(--muted-foreground)]" title={signalReasonCodes(row).join(', ')}>
         {formatSignalReasons(row)}
       </span>
     </>

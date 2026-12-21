@@ -1,0 +1,150 @@
+{
+  "$defs": {
+    "JobHistoryCursor": {
+      "additionalProperties": false,
+      "properties": {
+        "created_at": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "job_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "created_at",
+        "job_id"
+      ],
+      "type": "object"
+    },
+    "RunHistoryCursor": {
+      "additionalProperties": false,
+      "properties": {
+        "created_at": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "created_at",
+        "run_id"
+      ],
+      "type": "object"
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "oneOf": [
+    {
+      "properties": {
+        "action": {
+          "const": "runs",
+          "type": "string"
+        },
+        "cursor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunHistoryCursor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limit": {
+          "default": 50,
+          "description": "Page size; 50 when omitted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "jobs",
+          "type": "string"
+        },
+        "cursor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobHistoryCursor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limit": {
+          "default": 50,
+          "description": "Page size; 50 when omitted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    }
+  ],
+  "properties": {
+    "action": {
+      "anyOf": [
+        {
+          "const": "runs",
+          "type": "string"
+        },
+        {
+          "const": "jobs",
+          "type": "string"
+        }
+      ]
+    },
+    "cursor": {
+      "anyOf": [
+        {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunHistoryCursor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobHistoryCursor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      ]
+    },
+    "limit": {
+      "default": 50,
+      "description": "Page size; 50 when omitted.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "title": "HistoryQuery",
+  "type": "object"
+}

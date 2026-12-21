@@ -744,7 +744,7 @@ impl JobService {
                     })
                     .await?;
                 rows.extend(
-                    page.records
+                    page.items
                         .into_iter()
                         .filter(|row| {
                             row.fold_index == Some(fold.index) && row.phase == SuitePhase::Selection

@@ -1,0 +1,391 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AutomationAdoptionApproval",
+  "description": "Durable immutable strategy adoption approval record persisted in SQLite.",
+  "type": "object",
+  "properties": {
+    "acceptance_criteria_digest": {
+      "$ref": "#/$defs/ContentHash"
+    },
+    "account_identity": {
+      "type": "string"
+    },
+    "approval_digest": {
+      "$ref": "#/$defs/ContentHash"
+    },
+    "approval_id": {
+      "$ref": "#/$defs/AutomationApprovalId"
+    },
+    "approved_active_from": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "approved_active_until": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "approved_capital_krw": {
+      "$ref": "#/$defs/QuoteAmount"
+    },
+    "approved_risk": {
+      "$ref": "#/$defs/AutomationRiskPolicy"
+    },
+    "cost_assumptions_digest": {
+      "$ref": "#/$defs/ContentHash"
+    },
+    "criteria_frozen_at_utc": {
+      "$ref": "#/$defs/UtcTimestamp"
+    },
+    "dataset_id": {
+      "type": "string"
+    },
+    "dataset_semantic_digest": {
+      "$ref": "#/$defs/ContentHash"
+    },
+    "decision_interval": {
+      "$ref": "#/$defs/CandleInterval"
+    },
+    "evaluation_completed_at_utc": {
+      "$ref": "#/$defs/UtcTimestamp"
+    },
+    "fee_bps": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "hard_stop_loss_bps": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "minimum": 0
+    },
+    "in_sample_run_id": {
+      "type": "string"
+    },
+    "local_evidence": {
+      "$ref": "#/$defs/AutomationApprovalLocalEvidenceVerification"
+    },
+    "local_policy_verified": {
+      "type": "boolean"
+    },
+    "market": {
+      "type": "string"
+    },
+    "mode": {
+      "$ref": "#/$defs/AutomationSessionMode"
+    },
+    "out_of_sample_run_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "paper_session_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "policy_ref": {
+      "$ref": "#/$defs/PolicyRevisionRef"
+    },
+    "reentry_cooldown_bars": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "minimum": 0
+    },
+    "registered_at_utc": {
+      "$ref": "#/$defs/UtcTimestamp"
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "research_suite_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "review_note": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "slippage_bps": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "valid_from_utc": {
+      "$ref": "#/$defs/UtcTimestamp"
+    },
+    "valid_until_utc": {
+      "$ref": "#/$defs/UtcTimestamp"
+    },
+    "warmup_bars": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "approval_id",
+    "approval_digest",
+    "request_id",
+    "registered_at_utc",
+    "account_identity",
+    "mode",
+    "policy_ref",
+    "dataset_id",
+    "dataset_semantic_digest",
+    "market",
+    "decision_interval",
+    "cost_assumptions_digest",
+    "fee_bps",
+    "slippage_bps",
+    "approved_capital_krw",
+    "warmup_bars",
+    "approved_risk",
+    "acceptance_criteria_digest",
+    "criteria_frozen_at_utc",
+    "evaluation_completed_at_utc",
+    "in_sample_run_id",
+    "valid_from_utc",
+    "valid_until_utc",
+    "local_policy_verified",
+    "local_evidence"
+  ],
+  "$defs": {
+    "AutomationApprovalEvidenceStatus": {
+      "description": "Honest provenance of a local SQLite check performed at approval registration.",
+      "oneOf": [
+        {
+          "description": "Referenced artifact existed in the local SQLite store and matched its frozen identity.",
+          "type": "string",
+          "const": "VERIFIED_LOCAL"
+        },
+        {
+          "description": "Referenced artifact was not stored in this local SQLite database; retained as an\nunverified external reference rather than falsely promoted to verified.",
+          "type": "string",
+          "const": "EXTERNAL_REFERENCE"
+        },
+        {
+          "description": "Optional reference was omitted from the approval record.",
+          "type": "string",
+          "const": "NOT_PROVIDED"
+        }
+      ]
+    },
+    "AutomationApprovalId": {
+      "description": "Bounded opaque identity for a durable strategy adoption approval record.",
+      "type": "string"
+    },
+    "AutomationApprovalLocalEvidenceVerification": {
+      "description": "Verification summary of research and evaluation artifacts linked at registration time.",
+      "type": "object",
+      "properties": {
+        "dataset": {
+          "$ref": "#/$defs/AutomationApprovalEvidenceStatus"
+        },
+        "in_sample_run": {
+          "$ref": "#/$defs/AutomationApprovalEvidenceStatus"
+        },
+        "out_of_sample_run": {
+          "$ref": "#/$defs/AutomationApprovalEvidenceStatus"
+        },
+        "paper_session": {
+          "$ref": "#/$defs/AutomationApprovalEvidenceStatus"
+        },
+        "policy_revision": {
+          "$ref": "#/$defs/AutomationApprovalEvidenceStatus"
+        },
+        "research_suite": {
+          "$ref": "#/$defs/AutomationApprovalEvidenceStatus"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policy_revision",
+        "dataset",
+        "in_sample_run",
+        "out_of_sample_run",
+        "research_suite",
+        "paper_session"
+      ]
+    },
+    "AutomationRiskPolicy": {
+      "description": "Shared account risk bounds frozen into every automation session.",
+      "type": "object",
+      "properties": {
+        "activation_loss_limit_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "block_warning_market_entries": {
+          "type": "boolean"
+        },
+        "hard_stop_loss_bps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_asset_exposure_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_balance_age_seconds": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_daily_loss_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_daily_notional_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_estimated_slippage_bps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_feed_age_seconds": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_open_orders": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_order_notional_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_orderbook_age_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_orders_per_interval": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_spread_bps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "reentry_cooldown_bars": {
+          "description": "Decision bars after a hard-stop exit during which no entry is made, at\nmost 1440; absent or 0: no cooldown. Requires `hard_stop_loss_bps`. A\nsession counts from the bar after its stop decision, one bar longer\nthan a backtest with the same count, and bars missed while paused or\nduring a feed outage do not count.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "max_order_notional_krw",
+        "max_daily_notional_krw",
+        "max_asset_exposure_krw",
+        "max_daily_loss_krw",
+        "max_open_orders",
+        "max_orders_per_interval",
+        "max_balance_age_seconds",
+        "max_feed_age_seconds"
+      ]
+    },
+    "AutomationSessionMode": {
+      "type": "string",
+      "enum": [
+        "MOCK",
+        "LIVE"
+      ]
+    },
+    "CandleInterval": {
+      "description": "Candle width of raw observation data. Batch A probes `H1`; `M1`/`M5` stay\nopt-in for fine execution research, per the three-resolution contract.",
+      "type": "string",
+      "enum": [
+        "m1",
+        "m5",
+        "m15",
+        "h1",
+        "h4",
+        "d1"
+      ]
+    },
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "PolicyRevisionRef": {
+      "type": "object",
+      "properties": {
+        "definition_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "policy_id": {
+          "type": "string"
+        },
+        "revision_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policy_id",
+        "revision_id",
+        "definition_digest"
+      ]
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

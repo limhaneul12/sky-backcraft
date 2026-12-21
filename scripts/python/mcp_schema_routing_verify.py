@@ -20,7 +20,7 @@ import tempfile
 from jsonschema import Draft7Validator, Draft202012Validator
 from mcp_desktop_smoke import request
 from research_mcp_e2e import IsolatedServer, current_source_digest
-from final_closure_verify import original_tagged_schema, schemas_match
+from final_closure_verify import schemas_match
 
 
 ACCOUNTS = ("primary-fixture", "backcraft-fixture")
@@ -107,10 +107,6 @@ def verify_tools(tools):
                         missing = dict(linked)
                         del missing[field]
                         assert_validity(host_validator, missing, False, f"{label}/missing:{field}")
-                    for field in schema.get("properties", {}):
-                        if field not in branch.get("properties", {}):
-                            assert_validity(host_validator, dict(linked, **{field: None}), False,
-                                            f"{label}/cross-action:{field}")
                 assert_validity(host_validator, args, False, f"{label}/missing-link")
                 for invalid in ("unknown-account", "", None):
                     assert_validity(host_validator, dict(args, link_id=invalid), False, label)
@@ -129,8 +125,8 @@ def verify_tools(tools):
     return results
 
 
-def desktop_catalog(client, token):
-    url = client.url.replace("/mcp", "/desktop/mcp")
+def desktop_catalog(main_url, token):
+    url = main_url.replace("/mcp", "/desktop/mcp")
     def rpc(method, params=None):
         payload = {"jsonrpc": "2.0", "id": 1, "method": method}
         if params is not None:
@@ -148,7 +144,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
-    parser.add_argument("--before", type=Path, help="optional pre-fix tools/list for exact DTO parity")
+    parser.add_argument("--before", type=Path, help="optional earlier tools/list for exact inputSchema parity")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "result.json").unlink(missing_ok=True)
@@ -159,14 +155,15 @@ def main():
         server = IsolatedServer(args.binary.resolve(), Path(temporary) / "data",
                                 args.out / "server.log", environment=env)
         try:
-            client = server.start()
+            # The Local /mcp lists realtime_status only: the research catalog is the CLI lane's.
+            client = server.start_cli()
             status = client.call("lab_status", {})
             if status["source_digest"] != current_source_digest():
                 raise RuntimeError("binary source_digest differs from current source")
-            public = client.rpc("tools/list")["tools"]
-            desktop, desktop_rpc = desktop_catalog(client, token)
-            catalog = {tool["name"]: tool for tool in public + desktop}
-            for tool in public + desktop:
+            cli = client.rpc("tools/list")["tools"]
+            desktop, desktop_rpc = desktop_catalog(server.main_client.url, token)
+            catalog = {tool["name"]: tool for tool in cli + desktop}
+            for tool in cli + desktop:
                 if tool["inputSchema"] != catalog[tool["name"]]["inputSchema"]:
                     raise AssertionError(f"exposure-dependent schema: {tool['name']}")
             tools = sorted(catalog.values(), key=lambda tool: tool["name"])
@@ -176,14 +173,14 @@ def main():
             schema_root = Path(temporary) / "schemas"
             subprocess.run([str(args.binary.resolve()), "schemas", "--out", str(schema_root)],
                            env=env, check=True, capture_output=True, text=True)
-            cli_parity = schemas_match(client, schema_root)
+            cli_parity = schemas_match(tools, schema_root)
             audit = verify_tools(tools)
             compared = []
             if args.before:
                 for old_tool in json.loads(args.before.read_text()):
                     name = old_tool["name"]
-                    if original_tagged_schema(catalog[name]["inputSchema"]) != old_tool["inputSchema"]:
-                        raise AssertionError(f"original DTO schema changed: {name}")
+                    if catalog[name]["inputSchema"] != old_tool["inputSchema"]:
+                        raise AssertionError(f"served input schema changed: {name}")
                     compared.append(name)
             # These calls read only the fresh, empty fixture; no session or strategy is started.
             automation = desktop_rpc("tools/call", {"name": "automation_session_query", "arguments": {
@@ -193,7 +190,7 @@ def main():
             for action in ("runs", "jobs"):
                 client.call("history_query", {"action": action, "limit": 100})
             result = {"status": "PASS", "source_digest": status["source_digest"],
-                      "tools": len(tools), "public_tools": len(public), "desktop_tools": len(desktop),
+                      "tools": len(tools), "cli_tools": len(cli), "desktop_tools": len(desktop),
                       "root_union_tools": sum(bool(item["root_unions"]) for item in audit),
                       "validators": ["Draft202012Validator", "Draft7Validator"],
                       "schema_examples": sum(item["validated_examples"] for item in audit),

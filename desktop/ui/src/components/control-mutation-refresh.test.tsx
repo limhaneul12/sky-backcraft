@@ -213,7 +213,7 @@ describe('after a failed or unknown-outcome mutation from the LIVE screen', () =
     const tradingControl = vi.fn((args: { action: string }) =>
       args.action === 'status' ? Promise.resolve({ ...tradingStatus, observed_at_utc: now() }) : Promise.reject(new Error('connection lost')),
     );
-    const { invalidated } = mount(<LiveOpsWorkspace />, clientOf({ tradingControl }), { workspace: 'live' });
+    const { invalidated } = mount(<LiveOpsWorkspace />, clientOf({ tradingControl }), { workspace: 'activity' });
     fireEvent.click(await screen.findByTestId('live-details-toggle'));
     const start = () => within(screen.getByTestId('control-row-start')).getByRole('button');
     await waitFor(() => expect(start()).toHaveProperty('disabled', false));
@@ -228,7 +228,7 @@ describe('after a failed or unknown-outcome mutation from the LIVE screen', () =
 
   it('re-reads everything when a session pause fails', async () => {
     const automationSessionWrite = vi.fn(() => Promise.reject(new Error('connection lost')));
-    const { invalidated } = mount(<LiveOpsWorkspace />, clientOf({ automationSessionWrite }), { workspace: 'live' });
+    const { invalidated } = mount(<LiveOpsWorkspace />, clientOf({ automationSessionWrite }), { workspace: 'activity' });
     const header = await waitFor(() => {
       const el = document.querySelector('header');
       expect(el).not.toBeNull();

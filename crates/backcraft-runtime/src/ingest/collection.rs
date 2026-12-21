@@ -3,9 +3,9 @@
 //! the dataset with the pure `collection` functions.
 
 use crate::contracts::{
-    CandleInterval, CandleObservation, CollectRequest, CollectionPage, DatasetSnapshot, LabError,
-    MAX_COLLECTION_CALLS, MarketId, ObservationId, RawObjectRef, RequestId, UtcTimestamp,
-    observation_digest,
+    CandleInterval, CandleObservation, CollectRequest, CollectionPage, ContentHash,
+    DatasetSnapshot, LabError, MAX_COLLECTION_CALLS, MarketId, ObservationId, RawObjectRef,
+    RequestId, UtcTimestamp, observation_digest,
 };
 use backcraft_market::collection::{ReuseInputs, assemble_dataset, missing_segments};
 use backcraft_market::market_data::{CandleResponse, UpbitClient, parse_market_catalog};
@@ -70,6 +70,7 @@ pub async fn prepare_collection(
     let mut all_pages = Vec::new();
     let mut reused_observations: Vec<CandleObservation> = Vec::new();
     let mut reused_raw: Vec<RawObjectRef> = Vec::new();
+    let mut revised: Vec<CandleObservation> = Vec::new();
     for market in &request.markets {
         check_cancel(cancellation)?;
         let request_id = request.request_id.clone();
@@ -101,6 +102,15 @@ pub async fn prepare_collection(
         let covered: BTreeSet<UtcTimestamp> = stored
             .iter()
             .map(|observation| observation.candle.open_time_utc)
+            .collect();
+        let stored_values: BTreeSet<(UtcTimestamp, &ContentHash)> = stored
+            .iter()
+            .map(|observation| {
+                (
+                    observation.candle.open_time_utc,
+                    &observation.content_digest,
+                )
+            })
             .collect();
         let segments = missing_segments(&coverage, request.data_resolution, &covered)?;
         for (segment_start, segment_end) in segments {
@@ -143,13 +153,23 @@ pub async fn prepare_collection(
                         continue;
                     }
                     let digest = observation_digest(&candle)?;
-                    observations.push(CandleObservation {
+                    let opened = candle.open_time_utc;
+                    let observation = CandleObservation {
                         id: ObservationId::from_seed(digest.as_str()),
                         candle,
                         content_digest: digest,
                         raw_object_ids: vec![published.object.id.clone()],
                         constituent_ids: Vec::new(),
-                    });
+                    };
+                    // Count-based pages overrun into stored slots; persisting a differing
+                    // value there would leave two rows for one slot in later reuse.
+                    if covered.contains(&opened)
+                        && !stored_values.contains(&(opened, &observation.content_digest))
+                    {
+                        revised.push(observation);
+                    } else {
+                        observations.push(observation);
+                    }
                 }
                 let page = CollectionPage {
                     request_id: request.request_id.clone(),
@@ -188,6 +208,7 @@ pub async fn prepare_collection(
         observations: &reused_observations,
         raw_objects: &reused_raw,
         api_calls: calls,
+        revised: &revised,
     };
     assemble_dataset(request, &all_pages, &raw_objects, &reuse)
 }

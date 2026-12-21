@@ -30,13 +30,13 @@ describe('overview notes in Korean', () => {
   it('translates the partial line, a gap line and the roster line from the server strings', () => {
     expect(translateNote(PARTIAL)).toMatchObject({
       group: 'excluded',
-      text: expect.stringContaining('일부 세션 3개(실투자 2, 모의투자 1)가 거래 통계에서 빠졌습니다'),
+      text: expect.stringContaining('일부 세션 3개(실거래 2, 모의투자 1)가 거래 통계에서 빠졌습니다'),
     });
     expect(translateNote('PAPER sessions excluded from trade statistics: PAPER_SCAN_BUDGET_EXHAUSTED:4.').text).toMatch(
       /^모의투자 세션 4개가 거래 통계에서 빠졌습니다\. .*다시 시도합니다/,
     );
     expect(translateNote(ROSTER)).toMatchObject({ group: 'excluded', kind: 'roster' });
-    expect(translateNote(ROSTER).text).toContain('실투자 세션이 100개를 넘어');
+    expect(translateNote(ROSTER).text).toContain('실거래 세션이 100개를 넘어');
   });
 
   it('knows the four fixed notes and every reason code, and never prints an English word for them', () => {

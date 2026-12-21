@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Submit independent verification, optionally including deterministic replay.",
+  "properties": {
+    "artifact_id": {
+      "type": "string"
+    },
+    "replay": {
+      "type": "boolean"
+    },
+    "request_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "request_id",
+    "artifact_id",
+    "replay"
+  ],
+  "title": "VerifyRunParams",
+  "type": "object"
+}

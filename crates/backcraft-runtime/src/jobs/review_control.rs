@@ -184,7 +184,9 @@ impl JobService {
                 .clone()
                 .try_acquire_owned()
                 .map_err(|_| {
-                    LabError::ResourceLimit("saved review compute capacity is full".into())
+                    LabError::ResourceLimit(
+                        crate::contracts::SAVED_REVIEW_CAPACITY_FULL_MESSAGE.into(),
+                    )
                 })?,
         );
         let storage_permit = Arc::clone(&permit);

@@ -1,8 +1,12 @@
 //! `mcp-selfcheck`: an MCP client round trip against a running server.
 
-use crate::args::{flag_value, parse_count};
-use backcraft_cli::contracts::{CandleInterval, LabError};
+use crate::args::flag_value;
+use backcraft_cli::contracts::LabError;
 use backcraft_interface::mcp;
+
+/// The one tool a tokenless client can call. Selfcheck sends no token, so it only passes
+/// against a Local server's `/mcp`; an OAuth `/mcp` answers 401.
+const SELFCHECK_TOOL: &str = "realtime_status";
 
 /// Real MCP client round trip (initialize -> tools/list -> tools/call) using
 /// the official SDK client transport against a running server URL.
@@ -10,10 +14,6 @@ pub(super) async fn run_mcp_selfcheck(args: &[String]) -> Result<(), LabError> {
     use rmcp::model::CallToolRequestParams;
 
     let url = flag_value(args, "--url").unwrap_or_else(|| "http://127.0.0.1:8130/mcp".into());
-    let market = flag_value(args, "--market").unwrap_or_else(|| "KRW-BTC".into());
-    let interval = flag_value(args, "--interval").unwrap_or_else(|| "h1".into());
-    CandleInterval::parse_code(&interval)?;
-    let count = parse_count(args)?;
 
     let client = backcraft_cli::cli_endpoint::client::connect(&url, None)
         .await
@@ -42,33 +42,16 @@ pub(super) async fn run_mcp_selfcheck(args: &[String]) -> Result<(), LabError> {
             .await
             .map_err(|error| LabError::NetworkUnavailable(format!("mcp tools/list: {error}")))?;
         let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
-        require_selfcheck_tools(&names)?;
         println!("tools/list: {}", names.join(", "));
+        require_selfcheck_tool(&names)?;
 
-        for name in ["lab_status", "probe_upbit"] {
-            let arguments = (name == "probe_upbit").then(|| {
-                let mut object = serde_json::Map::new();
-                object.insert(
-                    "market".to_owned(),
-                    serde_json::Value::String(market.clone()),
-                );
-                object.insert(
-                    "interval".to_owned(),
-                    serde_json::Value::String(interval.clone()),
-                );
-                object.insert("count".to_owned(), serde_json::Value::from(count.get()));
-                object
-            });
-            let mut params = CallToolRequestParams::default();
-            params.name = name.into();
-            params.arguments = arguments;
-            let result = client.call_tool(params).await.map_err(|error| {
-                LabError::NetworkUnavailable(format!("mcp call {name}: {error}"))
-            })?;
-            let is_error = result.is_error.unwrap_or(false);
-            let text = require_tool_success(name, result)?;
-            println!("tools/call {name} (is_error={is_error}):\n{text}");
-        }
+        let mut params = CallToolRequestParams::default();
+        params.name = SELFCHECK_TOOL.into();
+        let result = client.call_tool(params).await.map_err(|error| {
+            LabError::NetworkUnavailable(format!("mcp call {SELFCHECK_TOOL}: {error}"))
+        })?;
+        let text = require_tool_success(SELFCHECK_TOOL, result)?;
+        println!("tools/call {SELFCHECK_TOOL}:\n{text}");
         Ok(())
     }
     .await;
@@ -86,17 +69,12 @@ pub(super) async fn run_mcp_selfcheck(args: &[String]) -> Result<(), LabError> {
     }
 }
 
-fn require_selfcheck_tools(names: &[&str]) -> Result<(), LabError> {
-    let missing: Vec<&str> = ["lab_status", "probe_upbit"]
-        .into_iter()
-        .filter(|expected| !names.contains(expected))
-        .collect();
-    if missing.is_empty() {
+fn require_selfcheck_tool(names: &[&str]) -> Result<(), LabError> {
+    if names.contains(&SELFCHECK_TOOL) {
         Ok(())
     } else {
         Err(LabError::BlockedEvidence(format!(
-            "mcp tools/list missing expected tools: {}",
-            missing.join(", ")
+            "mcp tools/list does not list {SELFCHECK_TOOL}"
         )))
     }
 }
@@ -122,15 +100,17 @@ mod tests {
     use rmcp::model::{CallToolResult, ContentBlock};
 
     #[test]
-    fn selfcheck_requires_expected_tools_and_successful_results() {
-        assert!(require_selfcheck_tools(&["lab_status"]).is_err());
-        assert!(require_selfcheck_tools(&["probe_upbit", "lab_status"]).is_ok());
+    fn selfcheck_requires_realtime_status_and_a_successful_call() {
+        assert!(require_selfcheck_tool(&["realtime_status"]).is_ok());
+        assert!(require_selfcheck_tool(&["lab_status", "realtime_status"]).is_ok());
+        assert!(require_selfcheck_tool(&[]).is_err());
+        assert!(require_selfcheck_tool(&["lab_status", "probe_upbit"]).is_err());
 
         let failed = CallToolResult::error(vec![ContentBlock::text("typed failure")]);
-        assert!(require_tool_success("probe_upbit", failed).is_err());
+        assert!(require_tool_success("realtime_status", failed).is_err());
         let succeeded = CallToolResult::success(vec![ContentBlock::text("ok")]);
         assert!(matches!(
-            require_tool_success("probe_upbit", succeeded).as_deref(),
+            require_tool_success("realtime_status", succeeded).as_deref(),
             Ok("ok")
         ));
     }

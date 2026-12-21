@@ -1,0 +1,400 @@
+{
+  "$defs": {
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "DeleteBlocker": {
+      "additionalProperties": false,
+      "description": "One live reference that makes a non-cascade delete impossible.",
+      "properties": {
+        "class": {
+          "$ref": "#/$defs/DeleteBlockerClass",
+          "description": "Active/protected references refuse even cascade; live references allow cascade."
+        },
+        "reason": {
+          "type": "string"
+        },
+        "reference": {
+          "description": "Opaque label of the referencing resource.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "class",
+        "reference",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "DeleteBlockerClass": {
+      "oneOf": [
+        {
+          "const": "active_job",
+          "description": "A queued/running job in scope; execution never kills live work.",
+          "type": "string"
+        },
+        {
+          "const": "live_reference",
+          "description": "A surviving resource still references the scope.",
+          "type": "string"
+        },
+        {
+          "const": "protected_reference",
+          "description": "Durable automation lineage must be released by deleting its parent first.",
+          "type": "string"
+        }
+      ]
+    },
+    "DeleteCascadeGroup": {
+      "additionalProperties": false,
+      "description": "Counted group of resources removed together under explicit cascade.",
+      "properties": {
+        "count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "examples": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "$ref": "#/$defs/DeleteEntryKind"
+        }
+      },
+      "required": [
+        "kind",
+        "count",
+        "examples"
+      ],
+      "type": "object"
+    },
+    "DeleteEntryKind": {
+      "description": "Kinds of rows counted in preview/execution scopes.",
+      "enum": [
+        "policy",
+        "policy_revision",
+        "plan",
+        "job",
+        "attempt",
+        "run",
+        "dataset",
+        "evidence_snapshot",
+        "artifact",
+        "raw_object",
+        "observation",
+        "collection",
+        "collection_page",
+        "validation",
+        "suite",
+        "schedule",
+        "backup",
+        "paper_session"
+      ],
+      "type": "string"
+    },
+    "DeletePreview": {
+      "additionalProperties": false,
+      "description": "First step of the two-step contract: compute and disclose the exact scope.",
+      "properties": {
+        "blockers": {
+          "items": {
+            "$ref": "#/$defs/DeleteBlocker"
+          },
+          "type": "array"
+        },
+        "cascade": {
+          "description": "Resources removed together when cascade is requested (empty when blocked).",
+          "items": {
+            "$ref": "#/$defs/DeleteCascadeGroup"
+          },
+          "type": "array"
+        },
+        "cascade_required": {
+          "description": "True when the scope only deletes with `cascade=true`.",
+          "type": "boolean"
+        },
+        "confirmation_token": {
+          "$ref": "#/$defs/ContentHash",
+          "description": "Binding token over `(scope_digest, expires_at, cascade_required)`, where\n`scope_digest` and `cascade_required` are recomputed by the server at\nexecution; the echoed preview is valid only while this token still matches."
+        },
+        "db_row_estimate": {
+          "description": "Business rows inside the computed scope.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "exclusive_file_count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "expires_at": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "irreversible": {
+          "description": "Always true: hard deletion cannot be undone through this API.",
+          "type": "boolean"
+        },
+        "reclaimable_file_bytes": {
+          "description": "Bytes of exclusive files removed by execution; `None` when unmeasured.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "resource": {
+          "$ref": "#/$defs/DeleteResource"
+        },
+        "retained_shared": {
+          "description": "Shared resources kept after deletion.",
+          "items": {
+            "$ref": "#/$defs/DeleteRetainedGroup"
+          },
+          "type": "array"
+        },
+        "scope_digest": {
+          "$ref": "#/$defs/ContentHash",
+          "description": "Digest over the full computed scope (not the truncated examples)."
+        }
+      },
+      "required": [
+        "resource",
+        "cascade_required",
+        "blockers",
+        "cascade",
+        "retained_shared",
+        "exclusive_file_count",
+        "db_row_estimate",
+        "scope_digest",
+        "expires_at",
+        "confirmation_token",
+        "irreversible"
+      ],
+      "type": "object"
+    },
+    "DeleteResource": {
+      "description": "Registered resource kinds eligible for hard deletion.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "policy",
+              "type": "string"
+            },
+            "policy_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "policy_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "dataset_id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "dataset",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "dataset_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "job_id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "job",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "job_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "run",
+              "type": "string"
+            },
+            "run_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "run_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "evidence_snapshot",
+              "type": "string"
+            },
+            "snapshot_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "snapshot_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "artifact_id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "artifact",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "artifact_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "suite",
+              "type": "string"
+            },
+            "suite_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "suite_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "schedule",
+              "type": "string"
+            },
+            "schedule_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "schedule_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "backup_id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "backup",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "backup_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "paper_session",
+              "type": "string"
+            },
+            "session_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "session_id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DeleteRetainedGroup": {
+      "additionalProperties": false,
+      "description": "Counted group of shared resources that survive the deletion.",
+      "properties": {
+        "count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/DeleteEntryKind"
+        }
+      },
+      "required": [
+        "kind",
+        "count"
+      ],
+      "type": "object"
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Second step: execute a previously previewed scope before it expires.\n\nThe caller echoes the `DeletePreview` it is confirming; callers that cannot\ncompute digests (LLM clients) return it verbatim. The server recomputes the\nscope of `resource` and deletes exactly that scope. Only `resource`,\n`scope_digest`, `expires_at` and `confirmation_token` are bound: a changed\nscope, an expired preview, or a changed `scope_digest`, `expires_at` or\n`confirmation_token` is refused. The other preview fields are informational\nand are not checked, so changing them is accepted but never changes what is\ndeleted. The token is an unkeyed digest of the bound values: it catches a\nstale or altered confirmation, not a caller that recomputes it.",
+  "properties": {
+    "cascade": {
+      "description": "Remove live-reference dependents disclosed by the preview.",
+      "type": "boolean"
+    },
+    "preview": {
+      "$ref": "#/$defs/DeletePreview",
+      "description": "Verbatim copy of the preview being confirmed."
+    }
+  },
+  "required": [
+    "preview",
+    "cascade"
+  ],
+  "title": "HardDeleteRequest",
+  "type": "object"
+}

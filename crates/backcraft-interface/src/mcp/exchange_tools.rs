@@ -1,5 +1,5 @@
-//! Private Upbit account and order tools behind the trading-read grant, the
-//! official non-executing test order, and their provider error diagnostics.
+//! Private Upbit account and order tools behind the trading-read grant, and
+//! their provider error diagnostics.
 
 use super::LabMcpService;
 use super::tool_result::{
@@ -7,7 +7,7 @@ use super::tool_result::{
     upbit_invalid_params,
 };
 use crate::contracts::{LabError, McpDiagnosticError, McpDiagnosticErrorCode};
-use backcraft_upbit::upbit::client::{UpbitOrderDetail, UpbitTestOrderRequest};
+use backcraft_upbit::upbit::client::UpbitOrderDetail;
 use backcraft_upbit::upbit::reconciliation::reconcile_order_detail;
 use rmcp::{
     ErrorData as McpError, RoleServer,
@@ -96,21 +96,6 @@ struct UpbitOrdersPage {
     snapshot_fence: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     snapshot_digest: Option<String>,
-}
-
-/// Tool input for `upbit_order_test`.
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct UpbitOrderTestParams {
-    pub market: String,
-    pub side: String,
-    pub ord_type: String,
-    #[serde(default)]
-    pub volume: Option<String>,
-    #[serde(default)]
-    pub price: Option<String>,
-    #[serde(default)]
-    pub identifier: Option<String>,
 }
 
 /// Tool input for `upbit_order_reconcile`.
@@ -322,7 +307,7 @@ impl LabMcpService {
         if let Err(error) = self.require_trading_read(&context) {
             return self.trading_permission_error(error);
         }
-        let params: UpbitOrderChanceParams = parse_arguments(arguments)?;
+        let params: UpbitOrderChanceParams = parse_arguments("upbit_order_chance", arguments)?;
         match self
             .upbit_exchange
             .client()
@@ -353,7 +338,7 @@ impl LabMcpService {
         if let Err(error) = self.require_trading_read(&context) {
             return self.trading_permission_error(error);
         }
-        let params: UpbitOrderGetParams = parse_arguments(arguments)?;
+        let params: UpbitOrderGetParams = parse_arguments("upbit_order_get", arguments)?;
         match self
             .upbit_exchange
             .client()
@@ -384,7 +369,7 @@ impl LabMcpService {
         if let Err(error) = self.require_trading_read(&context) {
             return self.trading_permission_error(error);
         }
-        let params: UpbitOpenOrdersParams = parse_arguments(arguments)?;
+        let params: UpbitOpenOrdersParams = parse_arguments("upbit_orders_open", arguments)?;
         let page = params.page.unwrap_or(1);
         let limit = params.limit.unwrap_or(100);
         match self
@@ -443,7 +428,7 @@ impl LabMcpService {
         if let Err(error) = self.require_trading_read(&context) {
             return self.trading_permission_error(error);
         }
-        let params: UpbitClosedOrdersParams = parse_arguments(arguments)?;
+        let params: UpbitClosedOrdersParams = parse_arguments("upbit_orders_closed", arguments)?;
         let page = params.page.unwrap_or(1);
         let explicit_snapshot_paging = params.page.is_some()
             || params.snapshot_end_time_utc.is_some()
@@ -552,36 +537,6 @@ impl LabMcpService {
     }
 
     #[tool(
-        description = "Send official non-executing test order to POST /v1/orders/test (zero execution, zero balance change)",
-        input_schema = rmcp::handler::server::common::schema_for_type::<UpbitOrderTestParams>(),
-        annotations(
-            title = "Upbit Order Test",
-            read_only_hint = false,
-            destructive_hint = false,
-            idempotent_hint = false,
-            open_world_hint = true
-        )
-    )]
-    async fn upbit_order_test(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        if let Err(error) = self.require_private_exchange_access() {
-            return tool_error(&error);
-        }
-        let params: UpbitOrderTestParams = parse_arguments(arguments)?;
-        let req = UpbitTestOrderRequest {
-            market: params.market,
-            side: params.side,
-            ord_type: params.ord_type,
-            volume: params.volume,
-            price: params.price,
-            identifier: params.identifier,
-        };
-        match self.upbit_exchange.client().post_order_test(&req).await {
-            Ok(response) => text_result(&response),
-            Err(error) => Ok(upbit_tool_error(&error)),
-        }
-    }
-
-    #[tool(
         description = "Reconcile order state, fills, partials, and residuals against exchange order details",
         input_schema = rmcp::handler::server::common::schema_for_type::<UpbitOrderReconcileParams>(),
         annotations(
@@ -599,7 +554,8 @@ impl LabMcpService {
         if let Err(error) = self.require_private_exchange_access() {
             return tool_error(&error);
         }
-        let params: UpbitOrderReconcileParams = parse_arguments(arguments)?;
+        let params: UpbitOrderReconcileParams =
+            parse_arguments("upbit_order_reconcile", arguments)?;
         let expected_volume = params
             .expected_volume
             .parse::<rust_decimal::Decimal>()

@@ -5,12 +5,8 @@ P&L and closed-trade statistics. Read-only. The desktop portfolio view reads the
 
 ## Access
 
-- Route: MCP with an OAuth grant that includes `trading:read` (`lab_status.scope.private_api` is
-  `SCOPED_OAUTH_TRADING_READ` or `SCOPED_OAUTH_TRADING_READ_AND_CONTROL`), or the native desktop.
-- CLI: `backcraft tools` and `backcraft tool-schema portfolio_overview` list it, but
-  `backcraft call portfolio_overview` is refused by design (private trading reads are not served on the
-  loopback CLI lane). The error is `CONFLICT` with `private Upbit account, order and control tools require
-  the native desktop capability or an explicitly scoped OAuth trading grant`. Use the MCP route.
+- Route: MCP only, with an OAuth grant that includes `trading:read`, or the native desktop.
+- CLI: not served (private trading reads are MCP-only), so `backcraft tools` does not list it. Use the MCP route.
 
 ## Request
 

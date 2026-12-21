@@ -1,0 +1,309 @@
+{
+  "$defs": {
+    "CandleInterval": {
+      "description": "Candle width of raw observation data. Batch A probes `H1`; `M1`/`M5` stay\nopt-in for fine execution research, per the three-resolution contract.",
+      "enum": [
+        "m1",
+        "m5",
+        "m15",
+        "h1",
+        "h4",
+        "d1"
+      ],
+      "type": "string"
+    },
+    "CollectionScheduleRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "cadence_seconds": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "freshness_policy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FreshnessPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional freshness classification knobs; absent uses the interval defaults."
+        },
+        "interval": {
+          "$ref": "#/$defs/CandleInterval"
+        },
+        "lookback_bars": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "markets": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "retry": {
+          "$ref": "#/$defs/ScheduleRetryPolicy"
+        }
+      },
+      "required": [
+        "request_id",
+        "markets",
+        "interval",
+        "lookback_bars",
+        "cadence_seconds",
+        "retry"
+      ],
+      "type": "object"
+    },
+    "FreshnessPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "consecutive_gap_threshold": {
+          "description": "Consecutive absent historical boundaries (after the source delay)\nrequired before classifying `TRUE_GAP`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "grace_seconds": {
+          "description": "A boundary younger than this is still publishing, never a gap.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "source_delay_seconds": {
+          "description": "Maximum plausible source publication lag before a missing boundary\nbecomes a candidate true gap.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "grace_seconds",
+        "source_delay_seconds",
+        "consecutive_gap_threshold"
+      ],
+      "type": "object"
+    },
+    "ScheduleRetryPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "backoff_seconds": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_retries": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_retries",
+        "backoff_seconds"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "oneOf": [
+    {
+      "properties": {
+        "action": {
+          "const": "create",
+          "type": "string"
+        },
+        "request": {
+          "$ref": "#/$defs/CollectionScheduleRequest"
+        }
+      },
+      "required": [
+        "action",
+        "request"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "get",
+          "type": "string"
+        },
+        "schedule_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "schedule_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "list",
+          "type": "string"
+        },
+        "cursor": {
+          "description": "The previous answer's `next_cursor`, unchanged; absent for the first page.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "limit": {
+          "default": 50,
+          "description": "Page size; 50 when omitted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "description": "Deprecated name of `cursor`; send one of them, not both.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "pause",
+          "type": "string"
+        },
+        "schedule_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "schedule_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "resume",
+          "type": "string"
+        },
+        "schedule_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "schedule_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "freshness",
+          "type": "string"
+        },
+        "probe_source": {
+          "default": false,
+          "description": "Probe the live source to distinguish collector delay from source delay.",
+          "type": "boolean"
+        },
+        "schedule_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "schedule_id"
+      ],
+      "type": "object"
+    }
+  ],
+  "properties": {
+    "action": {
+      "anyOf": [
+        {
+          "const": "create",
+          "type": "string"
+        },
+        {
+          "const": "get",
+          "type": "string"
+        },
+        {
+          "const": "list",
+          "type": "string"
+        },
+        {
+          "const": "pause",
+          "type": "string"
+        },
+        {
+          "const": "resume",
+          "type": "string"
+        },
+        {
+          "const": "freshness",
+          "type": "string"
+        }
+      ]
+    },
+    "cursor": {
+      "description": "The previous answer's `next_cursor`, unchanged; absent for the first page.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "limit": {
+      "default": 50,
+      "description": "Page size; 50 when omitted.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "offset": {
+      "description": "Deprecated name of `cursor`; send one of them, not both.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "probe_source": {
+      "default": false,
+      "description": "Probe the live source to distinguish collector delay from source delay.",
+      "type": "boolean"
+    },
+    "request": {
+      "$ref": "#/$defs/CollectionScheduleRequest"
+    },
+    "schedule_id": {
+      "type": "string"
+    }
+  },
+  "title": "CollectionScheduleAction",
+  "type": "object"
+}

@@ -1,5 +1,5 @@
 import { memo, useMemo, useState } from 'react';
-import { Layers, Search, Sparkles, Trash2 } from 'lucide-react';
+import { Layers, Search, Sparkles } from 'lucide-react';
 import type { PolicyOverviewEntry } from '@/lib/contracts';
 import { StatusBadge } from '@/components/ui/Primitives';
 import { QueryState, type QueryStateStatus } from '@/components/ui/QueryState';
@@ -15,11 +15,8 @@ interface PolicyCatalogRailProps {
   runsLoaded: boolean;
   runsCount: number;
   selectedPolicyId: string | null;
-  actionBusy: boolean;
   onSelectAllRuns: () => void;
   onSelectPolicy: (policyId: string) => void;
-  onRequestPrune: () => void;
-  onRequestDeletePolicy: (policy: PolicyOverviewEntry) => void;
 }
 
 export const PolicyCatalogRail = memo(function PolicyCatalogRail({
@@ -32,11 +29,8 @@ export const PolicyCatalogRail = memo(function PolicyCatalogRail({
   runsLoaded,
   runsCount,
   selectedPolicyId,
-  actionBusy,
   onSelectAllRuns,
   onSelectPolicy,
-  onRequestPrune,
-  onRequestDeletePolicy,
 }: PolicyCatalogRailProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [originFilter, setOriginFilter] = useState<OriginFilter>('all');
@@ -67,7 +61,7 @@ export const PolicyCatalogRail = memo(function PolicyCatalogRail({
 
   const filterOptions: Array<[OriginFilter, string]> = [
     ['all', `전체 ${policiesLoaded ? policies.length : '—'}`],
-    ['user', `내 전략(USER) ${policiesLoaded ? userPolicyCount : '—'}`],
+    ['user', `내 전략 ${policiesLoaded ? userPolicyCount : '—'}`],
     ['builtin', `기본 내장 ${policiesLoaded ? builtinPolicyCount : '—'}`],
   ];
 
@@ -114,16 +108,6 @@ export const PolicyCatalogRail = memo(function PolicyCatalogRail({
             </button>
           ))}
         </div>
-
-        <button
-          type="button"
-          disabled={actionBusy}
-          onClick={onRequestPrune}
-          className="w-full h-7 px-2 rounded border border-[var(--border-strong)] bg-[var(--background)] hover:border-[var(--error)] hover:text-[var(--error)] text-caption font-medium inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-40"
-        >
-          <Trash2 className="w-3 h-3" />
-          <span>미참조 전략·백테스트 정리</span>
-        </button>
       </div>
 
       {/* Top "전체 백테스트 보기" option */}
@@ -177,9 +161,7 @@ export const PolicyCatalogRail = memo(function PolicyCatalogRail({
                 key={policy.policy_id}
                 policy={policy}
                 isSelected={selectedPolicyId === policy.policy_id}
-                actionBusy={actionBusy}
                 onSelect={onSelectPolicy}
-                onRequestDelete={onRequestDeletePolicy}
               />
             ))}
           </>
@@ -192,18 +174,12 @@ export const PolicyCatalogRail = memo(function PolicyCatalogRail({
 function PolicyCatalogCard({
   policy,
   isSelected,
-  actionBusy,
   onSelect,
-  onRequestDelete,
 }: {
   policy: PolicyOverviewEntry;
   isSelected: boolean;
-  actionBusy: boolean;
   onSelect: (policyId: string) => void;
-  onRequestDelete: (policy: PolicyOverviewEntry) => void;
 }) {
-  const canDelete = policy.origin === 'USER' && !policy.referenced;
-
   return (
     <div
       data-selected={isSelected}
@@ -222,20 +198,6 @@ function PolicyCatalogCard({
         <div className="font-semibold text-[var(--foreground)] leading-snug break-words min-w-0">
           {policy.name}
         </div>
-        {canDelete ? (
-          <button
-            type="button"
-            disabled={actionBusy}
-            onClick={(e) => {
-              e.stopPropagation();
-              onRequestDelete(policy);
-            }}
-            aria-label={`${policy.name} 삭제`}
-            className="shrink-0 h-6 px-1.5 rounded badge-err text-caption hover:opacity-90 disabled:opacity-40"
-          >
-            삭제
-          </button>
-        ) : null}
       </div>
 
       <div className="flex flex-wrap items-center gap-1">

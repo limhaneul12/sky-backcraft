@@ -1,0 +1,15 @@
+{
+  "request_id": "example-collect-20260927",
+  "markets": [
+    "KRW-BTC",
+    "KRW-ETH",
+    "KRW-XRP"
+  ],
+  "range": {
+    "start": "2026-09-20T00:00:00Z",
+    "end": "2026-09-27T00:00:00Z"
+  },
+  "data_resolution": "h1",
+  "warmup_bars": 256,
+  "completed_only": true
+}

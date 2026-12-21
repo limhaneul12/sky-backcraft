@@ -1,7 +1,7 @@
 SHELL := /bin/sh
 HELPER ?= $(if $(CARGO_TARGET_DIR),$(CARGO_TARGET_DIR),target)/debug/backcraft
 
-.PHONY: ci ci-cold check scripts-check hooks hooks-run rebuild package verify-install native-check verify-helper
+.PHONY: ci ci-cold check scripts-check hooks hooks-run package verify-install native-check verify-helper
 
 ci ci-cold:
 	@set -eu; image_id_file=$$(mktemp "$${TMPDIR:-/tmp}/sky-backcraft-ci-image.XXXXXX"); \
@@ -48,9 +48,6 @@ hooks-run:
 	@command -v pre-commit >/dev/null 2>&1 || { \
 	  printf 'pre-commit is not installed; install it (https://pre-commit.com) and rerun make hooks-run\n' >&2; exit 1; }
 	pre-commit run --all-files
-
-rebuild:
-	./scripts/shell/docker-rebuild.sh
 
 package:
 	./scripts/shell/package.sh

@@ -1,0 +1,233 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EvidenceImport",
+  "type": "object",
+  "properties": {
+    "public_non_sensitive_ack": {
+      "type": "boolean"
+    },
+    "versions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/EvidenceVersion"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "public_non_sensitive_ack",
+    "versions"
+  ],
+  "$defs": {
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "EvidenceProvenance": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "captured_at": {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            "captured_body_hash": {
+              "$ref": "#/$defs/ContentHash"
+            },
+            "kind": {
+              "type": "string",
+              "const": "FORWARD_CAPTURED"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "captured_at",
+            "captured_body_hash"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "archive_ref": {
+              "type": "string"
+            },
+            "archived_at": {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            "archived_body_hash": {
+              "$ref": "#/$defs/ContentHash"
+            },
+            "kind": {
+              "type": "string",
+              "const": "ARCHIVED_PUBLICATION"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "archived_at",
+            "archive_ref",
+            "archived_body_hash"
+          ]
+        },
+        {
+          "description": "Does not establish historical PIT; only explicit proxy mode can use this.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "DECLARED_LATEST"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "EvidencePurpose": {
+      "type": "string",
+      "enum": [
+        "POSTHOC_CONTEXT",
+        "STRATEGY_INPUT"
+      ]
+    },
+    "EvidenceVersion": {
+      "type": "object",
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "body_hash": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "category": {
+          "type": "string"
+        },
+        "content_updated_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "declared_available_at": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "event_id": {
+          "type": "string"
+        },
+        "event_time": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evidence_id": {
+          "type": "string"
+        },
+        "first_seen_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mapping_version": {
+          "type": "string"
+        },
+        "markets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "provenance": {
+          "$ref": "#/$defs/EvidenceProvenance"
+        },
+        "published_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "purpose": {
+          "$ref": "#/$defs/EvidencePurpose"
+        },
+        "regime_label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "registered_at": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "revision_id": {
+          "type": "string"
+        },
+        "source_refs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "supersedes_revision_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "valid_until": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "weight_multiplier": {
+          "$ref": "#/$defs/Weight"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "evidence_id",
+        "revision_id",
+        "event_id",
+        "purpose",
+        "category",
+        "markets",
+        "source_refs",
+        "body",
+        "body_hash",
+        "declared_available_at",
+        "registered_at",
+        "valid_until",
+        "provenance",
+        "mapping_version",
+        "weight_multiplier"
+      ]
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "Weight": {
+      "description": "Portfolio target weight in `[0, 1]`. Long/cash only.",
+      "type": "string"
+    }
+  }
+}

@@ -165,14 +165,11 @@ export const BacktestSummaryAndChart = memo(function BacktestSummaryAndChart({
                 label: '비용 귀속 단위',
                 value: bundle?.model_costs?.price_cost_attribution_unit ?? null,
               },
-              // B6: fee rate, slippage model, fill assumption and data period are not in the
-              // result projection. They render as missing until the backend supplies them.
-              { label: '수수료율', value: null },
-              { label: '슬리피지', value: null },
-              { label: '체결 가정', value: null },
-              { label: '데이터 기간', value: null },
             ]}
           />
+          {/* B6: fee rate, slippage model, fill assumption and data period are not in the result
+              projection, so one sentence says so; per-field dashes would only repeat it. */}
+          <span>· 수수료율 · 슬리피지 · 체결 가정 · 데이터 기간은 이 실행에 기록되지 않았습니다</span>
         </div>
       </div>
 

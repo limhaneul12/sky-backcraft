@@ -1,0 +1,610 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AutomationAccountDailySettlement",
+  "description": "Account-level composite KST `[00:00, next 00:00)` daily settlement with independent\n4-way equity decomposition and multi-session Alexandria receipt verification.\n\n`account_equity_change_krw` is decomposed into four independently computed components:\n1. `strategy_net_pnl_total_krw`: exact sum of session-attributed `intraday_net_pnl_krw`.\n2. `net_external_flows_krw`: exact net acknowledged external KRW + coin flows.\n3. `non_strategy_valuation_delta_krw`: opening user-held quantities plus acknowledged external\n   coin flows re-marked to closing prices (never derived by subtracting from closing equity).\n4. `reconciliation_residual_krw`: `account_equity_change - (1 + 2 + 3)`.",
+  "type": "object",
+  "properties": {
+    "account_equity_change_krw": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "account_identity": {
+      "type": "string"
+    },
+    "alexandria_receipt": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AlexandriaDebriefReceipt"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "amendment_required": {
+      "type": "boolean"
+    },
+    "balance_reconciled": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "completeness": {
+      "$ref": "#/$defs/AutomationDailyDebriefCompleteness"
+    },
+    "executed_fill_count": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "kst_date": {
+      "type": "string"
+    },
+    "kst_day_end_utc": {
+      "$ref": "#/$defs/UtcTimestamp"
+    },
+    "kst_day_start_utc": {
+      "$ref": "#/$defs/UtcTimestamp"
+    },
+    "late_received_fill_count": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "missing_from_utc": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "mode": {
+      "$ref": "#/$defs/AutomationSessionMode"
+    },
+    "net_external_flows_krw": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "non_strategy_valuation_delta_krw": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "observed_equity_at_utc": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "observed_equity_krw": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "observed_until_utc": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "opening_equity_krw": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "prior_verified_source_digest": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ContentHash"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "reconciliation_residual_krw": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "schema_version": {
+      "type": "string"
+    },
+    "sessions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AutomationSessionDailySettlementItem"
+      }
+    },
+    "source_digest": {
+      "$ref": "#/$defs/ContentHash"
+    },
+    "source_digest_version": {
+      "$ref": "#/$defs/DebriefSourceDigestVersion"
+    },
+    "strategy_fees_total_krw": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "strategy_net_pnl_total_krw": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "strategy_realized_pnl_total_krw": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "superseded_alexandria_receipt": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AlexandriaDebriefReceipt"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "unavailable_reasons": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AutomationDailyDebriefUnavailableReason"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "account_identity",
+    "mode",
+    "kst_date",
+    "kst_day_start_utc",
+    "kst_day_end_utc",
+    "completeness",
+    "source_digest",
+    "source_digest_version",
+    "executed_fill_count",
+    "late_received_fill_count",
+    "sessions",
+    "unavailable_reasons",
+    "amendment_required"
+  ],
+  "$defs": {
+    "AlexandriaDebriefReceipt": {
+      "description": "Operator-imported Alexandria receipt bound to one exact daily debrief or composite settlement.\n\nProvider flags are independent observations. `None` means the provider did not\nsupply that evidence; it must not be interpreted as `false` or inferred from\nanother flag. `source_digest` identifies the local debrief or composite settlement\nfacts, while `note_content_hash` identifies the bytes stored by Alexandria.",
+      "type": "object",
+      "properties": {
+        "account_identity": {
+          "type": "string"
+        },
+        "canonical_identity_resolved": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "duplicate_safe": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "graph_linked": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "indexed": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "kst_date": {
+          "type": "string"
+        },
+        "logical_key": {
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/AutomationSessionMode"
+        },
+        "note_content_hash": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "note_id": {
+          "type": "string"
+        },
+        "observed_at_utc": {
+          "description": "Time at which this receipt was read/imported into the local projection.",
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "provider_verified_at_utc": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_digests": {
+          "description": "Canonical ascending `(session_id, source_digest)` bindings covering every session\nof `(mode, account_identity, kst_date)` for composite settlement receipts.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AlexandriaSessionDigest"
+          }
+        },
+        "source_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "source_digest_version": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DebriefSourceDigestVersion"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_readable": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "supersedes_source_digest": {
+          "description": "Optional prior `source_digest` superseded when a late fill produces an amended revision.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContentHash"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "temporal_linked": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "vector_indexed": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "account_identity",
+        "kst_date",
+        "logical_key",
+        "source_digest",
+        "note_id",
+        "note_content_hash",
+        "observed_at_utc"
+      ]
+    },
+    "AlexandriaSessionDigest": {
+      "description": "Per-session source digest entry bound inside a composite Alexandria receipt.",
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "source_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "source_digest_version": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DebriefSourceDigestVersion"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "source_digest"
+      ]
+    },
+    "AssetQuantity": {
+      "description": "Base asset quantity. Non-negative.",
+      "type": "string"
+    },
+    "AutomationDailyDebriefCompleteness": {
+      "description": "Capture state for an operational KST daily debrief.",
+      "type": "string",
+      "enum": [
+        "COMPLETE_WITH_TRADES",
+        "COMPLETE_ZERO_TRADES",
+        "PARTIAL_CUTOFF",
+        "NOT_CAPTURED"
+      ]
+    },
+    "AutomationDailyDebriefUnavailableReason": {
+      "description": "Specific reason an operational debrief metric could not be supported.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "MISSING_OPENING_EQUITY_OBSERVATION",
+            "MISSING_CURRENT_EQUITY_OBSERVATION",
+            "OPENING_EQUITY_OBSERVATION_NOT_AT_KST_BOUNDARY",
+            "EQUITY_OBSERVATION_IDENTITY_MISMATCH",
+            "EQUITY_OBSERVATION_MODE_MISMATCH",
+            "EQUITY_OBSERVATION_AFTER_CUTOFF",
+            "EQUITY_OBSERVATION_UNVERIFIED",
+            "SESSION_ATTRIBUTION_UNAVAILABLE",
+            "SESSION_ATTRIBUTION_HAS_INHERITED_INVENTORY",
+            "SESSION_ATTRIBUTION_HAS_UNRESOLVED_ORDERS_OR_FEES",
+            "SESSION_FILL_AT_KST_BOUNDARY",
+            "SESSION_BOUNDARY_MARK_MISSING",
+            "SESSION_BOUNDARY_MARK_MISMATCH",
+            "ASSET_VALUATION_MISMATCH",
+            "NO_MATCHING_ALEXANDRIA_RECEIPT"
+          ]
+        },
+        {
+          "description": "A saved receipt for this `(account_identity, mode, kst_date)` matches the legacy\npre-migration-0031 fill projection (without `receipt_sequence`) rather than the\npost-0031 digest. The historical receipt is preserved untouched and fails closed.",
+          "type": "string",
+          "const": "ALEXANDRIA_RECEIPT_PRE_V31_DIGEST_BOUNDARY"
+        },
+        {
+          "description": "A saved receipt for this `(account_identity, mode, kst_date)` does not bind every\nsession on the account for that day, so it cannot verify this debrief or settlement.",
+          "type": "string",
+          "const": "ALEXANDRIA_RECEIPT_PARTIAL_SESSION_COVERAGE"
+        },
+        {
+          "description": "Non-strategy valuation could not be computed independently because a held or flowed\nnon-KRW currency lacked a verified opening or closing mark.",
+          "type": "string",
+          "const": "NON_STRATEGY_ASSET_MARK_MISSING"
+        },
+        {
+          "description": "Opening account asset balance is smaller than the sum of session opening holdings or\nwould underflow after acknowledged external flows.",
+          "type": "string",
+          "const": "NON_STRATEGY_POSITION_UNDERFLOW"
+        },
+        {
+          "description": "Acknowledged external flow evidence for `(opening_snapshot_sequence, observed_snapshot_sequence]`\nis missing or unverifiable.",
+          "type": "string",
+          "const": "EXTERNAL_FLOW_EVIDENCE_UNAVAILABLE"
+        },
+        {
+          "description": "The operator released part of the session's position: the app never\nsold it, so the day's P&L for that quantity has no exit price.",
+          "type": "string",
+          "const": "POSITION_RELEASED_UNPRICED"
+        }
+      ]
+    },
+    "AutomationSessionDailySettlementItem": {
+      "description": "Per-session attributed daily settlement slice inside [`AutomationAccountDailySettlement`].\n\nContains only this session's own attributed `PnL`, fees, fill counts, and `source_digest` —\nwhole-account equity changes and sibling `PnL` are never copied onto individual sessions.",
+      "type": "object",
+      "properties": {
+        "bounded_fallback_used": {
+          "type": "boolean"
+        },
+        "cumulative_session_net_pnl_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignedAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "executed_fill_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "intraday_fees_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "intraday_net_pnl_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignedAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "intraday_realized_pnl_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignedAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "late_received_fill_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "market": {
+          "type": "string"
+        },
+        "opening_strategy_quantity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssetQuantity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "session_mark_at_utc": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "source_digest_version": {
+          "$ref": "#/$defs/DebriefSourceDigestVersion"
+        },
+        "unavailable_reasons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AutomationDailyDebriefUnavailableReason"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "market",
+        "source_digest",
+        "source_digest_version",
+        "bounded_fallback_used",
+        "executed_fill_count",
+        "late_received_fill_count",
+        "unavailable_reasons"
+      ]
+    },
+    "AutomationSessionMode": {
+      "type": "string",
+      "enum": [
+        "MOCK",
+        "LIVE"
+      ]
+    },
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "DebriefSourceDigestVersion": {
+      "description": "Version boundary for daily debrief and settlement `source_digest` calculations.\n\nMigration `0031` persisted `receipt_sequence` and `receipt_order_inferred` on fills,\nchanging the canonical fill projection for dates that contain fills. This version\nboundary lets readers distinguish pre-0031 historical receipts without rewriting them.",
+      "oneOf": [
+        {
+          "description": "Legacy pre-migration-0031 fill projection (no `receipt_sequence` / `receipt_order_inferred`,\nsorted by `(stored_trade_time_utc, trade_uuid)`).",
+          "type": "string",
+          "const": "PRE_V31_FILL_ORDER"
+        },
+        {
+          "description": "Post-migration-0031 per-session fill projection ordered by `execution_order()`.",
+          "type": "string",
+          "const": "V31_RECEIPT_SEQUENCE"
+        },
+        {
+          "description": "Bounded streaming per-session KST-day projection for sessions exceeding snapshot caps.",
+          "type": "string",
+          "const": "BOUNDED_V1"
+        },
+        {
+          "description": "Account-level composite settlement binding all sessions, equity observations, and external flows.",
+          "type": "string",
+          "const": "ACCOUNT_COMPOSITE_V1"
+        }
+      ]
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "SignedAmount": {
+      "description": "Signed exact decimal amount used for profit/loss and residuals.",
+      "type": "string"
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

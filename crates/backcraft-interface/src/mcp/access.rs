@@ -3,10 +3,12 @@
 
 use super::tool_result::tool_error;
 use super::{
-    CLI_ONLY_TOOL_NAMES, CLI_TOOL_NAMES, DESKTOP_TOOL_NAMES, LabMcpService,
-    TRADING_ACCESS_DENIED_MESSAGE,
+    DESKTOP_ONLY_TOOL_NAMES, DESKTOP_TOOL_NAMES, LabMcpService, PRIVATE_FEED_TOOL_NAME,
+    TRADING_ACCESS_DENIED_MESSAGE, TRADING_CONTROL_TOOL_NAMES, TRADING_READ_TOOL_NAMES,
 };
-use crate::contracts::{LabError, McpDiagnosticError, McpDiagnosticErrorCode};
+use crate::contracts::{
+    LabError, McpDiagnosticError, McpDiagnosticErrorCode, PRIVATE_EXCHANGE_DESKTOP_ONLY_MESSAGE,
+};
 use crate::oauth::OAuthPermissions;
 use rmcp::{
     ErrorData as McpError, RoleServer,
@@ -20,8 +22,6 @@ use rmcp::{
 pub enum McpExposure {
     Local,
     Desktop,
-    PublicNoAuth,
-    Bearer,
     OAuth,
     /// Loopback-only listener for the local `backcraft call` thin client.
     Cli,
@@ -32,48 +32,69 @@ impl McpExposure {
     #[must_use]
     pub const fn auth_name(self) -> &'static str {
         match self {
-            Self::Local | Self::PublicNoAuth => "none",
+            Self::Local => "none",
             Self::Desktop => "desktop_bearer",
-            Self::Bearer => "bearer",
             Self::OAuth => "oauth",
             Self::Cli => "cli_bearer",
         }
     }
-
-    /// Whether the server owns an explicitly isolated public research root.
-    #[must_use]
-    pub const fn public_no_auth(self) -> bool {
-        matches!(self, Self::PublicNoAuth)
-    }
 }
 
-/// Local, public no-auth, Bearer and OAuth exposures do not serve
-/// [`CLI_ONLY_TOOL_NAMES`]; the desktop and the CLI endpoint do.
+/// Local and OAuth exposures leave the authoring and maintenance tools to the
+/// desktop and the CLI endpoint.
 pub(super) const fn removes_cli_only_tools(exposure: McpExposure) -> bool {
     !matches!(exposure, McpExposure::Desktop | McpExposure::Cli)
 }
 
+fn needs_trading_grant(name: &str) -> bool {
+    TRADING_READ_TOOL_NAMES.contains(&name) || TRADING_CONTROL_TOOL_NAMES.contains(&name)
+}
+
+/// Whether `exposure` serves the tool `name`. One function lives on one endpoint:
+/// the MCP lanes of a server that publishes the CLI endpoint (OAuth, Local) serve
+/// only what needs the verified trading grant or shows the private feed, and the
+/// CLI lane serves every other tool but the desktop-only ones. The grant tools are
+/// listed only on OAuth with `remote_trading`; everywhere else but the desktop they
+/// always refuse.
+pub(super) fn serves(exposure: McpExposure, remote_trading: bool, name: &str) -> bool {
+    let feed = name == PRIVATE_FEED_TOOL_NAME;
+    match exposure {
+        McpExposure::Desktop => DESKTOP_TOOL_NAMES.contains(&name),
+        McpExposure::OAuth => feed || (remote_trading && needs_trading_grant(name)),
+        McpExposure::Local => feed,
+        McpExposure::Cli => {
+            !feed && !needs_trading_grant(name) && !DESKTOP_ONLY_TOOL_NAMES.contains(&name)
+        }
+    }
+}
+
+/// The tools the CLI lane serves and `exposure` does not, sorted.
+pub(super) fn cli_only_tool_names(exposure: McpExposure) -> Vec<String> {
+    // The registry is fixed per process; building the router for it is not free.
+    static REGISTRY: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+        let mut names = LabMcpService::tool_router()
+            .map
+            .into_keys()
+            .map(String::from)
+            .collect::<Vec<_>>();
+        names.sort_unstable();
+        names
+    });
+    REGISTRY
+        .iter()
+        .filter(|name| serves(McpExposure::Cli, false, name) && !serves(exposure, true, name))
+        .cloned()
+        .collect()
+}
+
 pub(super) fn apply_tool_exposure_policy(
     exposure: McpExposure,
+    remote_trading: bool,
     tool_router: &mut ToolRouter<LabMcpService>,
 ) {
-    if matches!(exposure, McpExposure::Desktop) {
-        tool_router
-            .map
-            .retain(|name, _route| DESKTOP_TOOL_NAMES.contains(&name.as_ref()));
-    } else {
-        tool_router.map.remove("realtime_private_restart");
-    }
-    if removes_cli_only_tools(exposure) {
-        tool_router
-            .map
-            .retain(|name, _route| !CLI_ONLY_TOOL_NAMES.contains(&name.as_ref()));
-    }
-    if matches!(exposure, McpExposure::Cli) {
-        tool_router
-            .map
-            .retain(|name, _route| CLI_TOOL_NAMES.contains(&name.as_ref()));
-    }
+    tool_router
+        .map
+        .retain(|name, _route| serves(exposure, remote_trading, name));
     if matches!(exposure, McpExposure::OAuth) {
         for route in tool_router.map.values_mut() {
             declare_oauth_tool_scopes(route, &["mcp"]);
@@ -81,21 +102,15 @@ pub(super) fn apply_tool_exposure_policy(
     }
 }
 
-/// Append the CLI pointer for the authoring/maintenance tools this exposure removed.
+/// Append the CLI pointer for the tools this exposure leaves to the CLI lane.
 pub(super) fn server_instructions(exposure: McpExposure, base: &str) -> String {
-    if !removes_cli_only_tools(exposure) {
+    let count = cli_only_tool_names(exposure).len();
+    if count == 0 {
         return base.to_owned();
     }
-    let tools = CLI_ONLY_TOOL_NAMES.join(", ");
-    if exposure.public_no_auth() {
-        format!(
-            "{base} Authoring and maintenance tools ({tools}) are not served on this public no-auth exposure; a server started without --public-no-auth runs them with `backcraft call <tool> --request <file>` on its own machine, listed by `backcraft tools` and described by `backcraft tool-schema <tool>`."
-        )
-    } else {
-        format!(
-            "{base} Authoring and maintenance tools ({tools}) are not served over this MCP endpoint: run them with `backcraft call <tool> --request <file>` on the machine that runs this server, list them with `backcraft tools` and show a schema with `backcraft tool-schema <tool>`."
-        )
-    }
+    format!(
+        "{base} This MCP endpoint serves only the tools that need the verified trading grant or show the private feed. The other {count} tools, lab_status included, are CLI-only: on the machine that runs this server, list them with `backcraft tools`, show a tool's actions with `backcraft tool-schema <tool> --actions` and run one with `backcraft call <tool> --request <file>`."
+    )
 }
 
 pub(super) fn declare_oauth_tool_scopes<S>(
@@ -231,7 +246,7 @@ impl LabMcpService {
             Ok(())
         } else {
             Err(LabError::Conflict(
-                "private Upbit account, order and control tools require the native desktop capability".into(),
+                PRIVATE_EXCHANGE_DESKTOP_ONLY_MESSAGE.into(),
             ))
         }
     }

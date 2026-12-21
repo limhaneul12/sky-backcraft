@@ -28,7 +28,7 @@ function Unmask() {
 function shell(node: React.ReactNode, { unmasked = false }: { unmasked?: boolean } = {}) {
   return render(
     <QueryClientProvider client={new QueryClient()}>
-      <WorkbenchProvider disableAutoBootstrap>
+      <WorkbenchProvider initialBalanceMasked disableAutoBootstrap>
         {unmasked ? <Unmask /> : null}
         {node}
       </WorkbenchProvider>

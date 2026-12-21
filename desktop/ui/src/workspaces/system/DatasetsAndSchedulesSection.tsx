@@ -159,13 +159,13 @@ export const DatasetsAndSchedulesSection = memo(function DatasetsAndSchedulesSec
   return (
     <section
       id="sys-collection"
-      aria-label="데이터셋 · 수집 스케줄"
+      aria-label="수집 · 데이터셋 · 스케줄"
       className="scroll-mt-2 bg-[var(--card)] border border-[var(--border)] rounded p-4 space-y-3"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 font-semibold text-section">
           <Database className="w-4 h-4 text-[var(--primary)]" />
-          <span>수집 데이터셋 · 정기 수집 현황</span>
+          <span>수집 · 데이터셋 · 스케줄</span>
         </div>
         <button
           type="button"

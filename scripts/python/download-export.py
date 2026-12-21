@@ -1,32 +1,73 @@
 #!/usr/bin/env python3
-"""Receive a completed export over MCP; verify and save every complete file."""
+"""Receive a completed export through the server's CLI endpoint; verify and save every complete file.
+
+job_control and artifact_query are CLI-only tools: the loopback endpoint and bearer come from
+<data-root>/.cli-endpoint.json, so this runs on the machine that runs the server.
+"""
 import argparse
 import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import stat
 import tempfile
 import time
 import urllib.error
 import urllib.request
 
 
+def cli_endpoint(data_root):
+    """Read the loopback URL and bearer the running server published for this data root.
+
+    Mirrors scripts/python/cli_endpoint.py: this file ships alone, so the checks are copied.
+    """
+    path = Path(data_root) / ".cli-endpoint.json"
+    try:
+        # One open that refuses symlinks and cannot block on a FIFO; every check uses that descriptor.
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as error:
+        raise ValueError(f"{path}: no CLI endpoint (is a server running on this data root?): {error.strerror}") from None
+    with os.fdopen(descriptor, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o177 or info.st_size > 4096:
+            raise ValueError(f"{path} must be a small regular file owned by you with permissions 0600 or stricter")
+        record = json.loads(handle.read(4097).decode("utf-8"))
+    record = record if isinstance(record, dict) else {}
+    url, token = record.get("url"), record.get("token")
+    match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})/mcp", url) if isinstance(url, str) else None
+    if record.get("schema_version") != "spot-lab-cli-endpoint-v1" or match is None or int(match.group(1)) > 65535 \
+            or not isinstance(token, str) or not re.fullmatch(r"[0-9A-Fa-f]{64}", token):
+        raise ValueError(f"{path} is not a CLI endpoint record")
+    return url, token
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """The bearer must never follow a redirect: urllib would forward Authorization."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
+
+
 class Client:
-    def __init__(self, url):
+    def __init__(self, url, bearer):
         self.url = url
+        self.bearer = bearer
+        # The bearer must reach only the loopback listener, never an environment proxy.
+        self.open = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect()).open
         self.sequence = 0
         self.protocol = None
         self.last_request_at = 0.0
         initialized = self.rpc("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "backcraft-export-receiver", "version": "1"}})
         self.protocol = initialized["protocolVersion"]
-        notification = urllib.request.Request(self.url, data=json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}).encode(), headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": self.protocol})
-        with urllib.request.urlopen(notification, timeout=30) as response:
+        notification = urllib.request.Request(self.url, data=json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}).encode(), headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": self.protocol, "Authorization": f"Bearer {self.bearer}"})
+        with self.open(notification, timeout=30) as response:
             response.read(1024)
 
     def rpc(self, method, params):
         self.sequence += 1
-        headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+        headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "Authorization": f"Bearer {self.bearer}"}
         if self.protocol:
             headers["MCP-Protocol-Version"] = self.protocol
         request = urllib.request.Request(self.url, data=json.dumps({"jsonrpc": "2.0", "id": self.sequence, "method": method, "params": params}).encode(), headers=headers)
@@ -35,7 +76,7 @@ class Client:
         for attempt in range(4):
             self.last_request_at = time.monotonic()
             try:
-                with urllib.request.urlopen(request, timeout=30) as response:
+                with self.open(request, timeout=30) as response:
                     body = response.read(524289)
                 break
             except urllib.error.HTTPError as error:
@@ -233,11 +274,11 @@ def receive_job(client, job, destination):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mcp-url", required=True)
+    parser.add_argument("--data-root", required=True, type=Path, help="data root of the running server")
     parser.add_argument("--job-id", required=True, help="completed export_report job ID")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
-    client = Client(args.mcp_url)
+    client = Client(*cli_endpoint(args.data_root))
     job = client.tool("job_control", {"action": "get", "job_id": args.job_id})
     result = receive_job(client, job, args.output)
     print(json.dumps({"job_id": args.job_id, **result}, indent=2))

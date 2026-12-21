@@ -9,6 +9,7 @@ use super::schema::tagged_schema;
 use super::tool_result::{invalid_params, parse_arguments, result_or_error, tool_error};
 use crate::contracts::{
     ArtifactId, JobPayload, JobSubmission, LabError, MarketId, RequestId, ResultQuery, RunId,
+    page_cursor,
 };
 use backcraft_storage::storage::ResultPage;
 use rmcp::{
@@ -53,17 +54,32 @@ pub enum ResultQueryParams {
     },
     PortfolioEquity {
         run_id: RunId,
-        offset: u64,
+        /// The previous answer's `next_cursor`, unchanged; absent for the first page.
+        cursor: Option<u64>,
+        /// Deprecated name of `cursor`; send one of them, not both.
+        offset: Option<u64>,
+        /// Page size; 50 when omitted.
+        #[serde(default = "crate::contracts::default_page_limit")]
         limit: u32,
     },
     PortfolioAllocations {
         run_id: RunId,
-        offset: u64,
+        /// The previous answer's `next_cursor`, unchanged; absent for the first page.
+        cursor: Option<u64>,
+        /// Deprecated name of `cursor`; send one of them, not both.
+        offset: Option<u64>,
+        /// Page size; 50 when omitted.
+        #[serde(default = "crate::contracts::default_page_limit")]
         limit: u32,
     },
     PortfolioRebalances {
         run_id: RunId,
-        offset: u64,
+        /// The previous answer's `next_cursor`, unchanged; absent for the first page.
+        cursor: Option<u64>,
+        /// Deprecated name of `cursor`; send one of them, not both.
+        offset: Option<u64>,
+        /// Page size; 50 when omitted.
+        #[serde(default = "crate::contracts::default_page_limit")]
         limit: u32,
     },
     PortfolioContributions {
@@ -71,7 +87,12 @@ pub enum ResultQueryParams {
     },
     RegimeTimeline {
         run_id: RunId,
-        offset: u64,
+        /// The previous answer's `next_cursor`, unchanged; absent for the first page.
+        cursor: Option<u64>,
+        /// Deprecated name of `cursor`; send one of them, not both.
+        offset: Option<u64>,
+        /// Page size; 50 when omitted.
+        #[serde(default = "crate::contracts::default_page_limit")]
         limit: u32,
     },
     RegimeSummary {
@@ -132,15 +153,15 @@ fn result_page_value(
         ResultPage::OrderEvents(page) => ("order_events", serde_json::to_value(page)?),
         ResultPage::Fills(page) => {
             let mut value = serde_json::to_value(&page)?;
-            let records = value["records"].as_array_mut().ok_or_else(|| {
+            let records = value["items"].as_array_mut().ok_or_else(|| {
                 LabError::Internal("serialized fill page has no record array".into())
             })?;
-            if records.len() != page.records.len() {
+            if records.len() != page.items.len() {
                 return Err(LabError::Internal(
                     "serialized fill page count changed".into(),
                 ));
             }
-            for (value, fill) in records.iter_mut().zip(&page.records) {
+            for (value, fill) in records.iter_mut().zip(&page.items) {
                 value["price_cost_attribution_unit"] = serde_json::json!("KRW_PER_BASE_UNIT");
                 value["price_difference_per_unit"] =
                     serde_json::to_value(fill.price_cost_attribution)?;
@@ -153,15 +174,15 @@ fn result_page_value(
         }
         ResultPage::Episodes(page) => {
             let mut value = serde_json::to_value(&page)?;
-            let records = value["records"].as_array_mut().ok_or_else(|| {
+            let records = value["items"].as_array_mut().ok_or_else(|| {
                 LabError::Internal("serialized episode page has no record array".into())
             })?;
-            if records.len() != page.records.len() {
+            if records.len() != page.items.len() {
                 return Err(LabError::Internal(
                     "serialized episode page count changed".into(),
                 ));
             }
-            for (value, episode) in records.iter_mut().zip(&page.records) {
+            for (value, episode) in records.iter_mut().zip(&page.items) {
                 value["exit_reason_meaning"] = serde_json::json!("EXECUTION_RESULT_LEGACY_NAME");
                 value["exit_details"] = serde_json::to_value(store.episode_exit_details(episode)?)?;
             }
@@ -186,26 +207,41 @@ fn portfolio_result_value(
             .transpose(),
         ResultQueryParams::PortfolioEquity {
             run_id,
+            cursor,
             offset,
             limit,
         } => store
-            .portfolio_equity(&run_id, offset, limit)?
+            .portfolio_equity(
+                &run_id,
+                page_cursor(cursor, offset, "offset")?.unwrap_or(0),
+                limit,
+            )?
             .map(serde_json::to_value)
             .transpose(),
         ResultQueryParams::PortfolioAllocations {
             run_id,
+            cursor,
             offset,
             limit,
         } => store
-            .portfolio_allocations(&run_id, offset, limit)?
+            .portfolio_allocations(
+                &run_id,
+                page_cursor(cursor, offset, "offset")?.unwrap_or(0),
+                limit,
+            )?
             .map(serde_json::to_value)
             .transpose(),
         ResultQueryParams::PortfolioRebalances {
             run_id,
+            cursor,
             offset,
             limit,
         } => store
-            .portfolio_rebalances(&run_id, offset, limit)?
+            .portfolio_rebalances(
+                &run_id,
+                page_cursor(cursor, offset, "offset")?.unwrap_or(0),
+                limit,
+            )?
             .map(serde_json::to_value)
             .transpose(),
         ResultQueryParams::PortfolioContributions { run_id } => store
@@ -214,10 +250,15 @@ fn portfolio_result_value(
             .transpose(),
         ResultQueryParams::RegimeTimeline {
             run_id,
+            cursor,
             offset,
             limit,
         } => store
-            .portfolio_regime_timeline(&run_id, offset, limit)?
+            .portfolio_regime_timeline(
+                &run_id,
+                page_cursor(cursor, offset, "offset")?.unwrap_or(0),
+                limit,
+            )?
             .map(serde_json::to_value)
             .transpose(),
         ResultQueryParams::RegimeSummary { run_id } => store
@@ -254,14 +295,11 @@ impl LabMcpService {
         &self,
         arguments: JsonObject,
     ) -> Result<CallToolResult, McpError> {
-        let params: ResultQueryParams = parse_arguments(arguments)?;
+        let params: ResultQueryParams = parse_arguments("result_query", arguments)?;
         match params {
             ResultQueryParams::Ledger { query } => {
-                if query.limit == 0 || query.limit > 100 {
-                    return Err(invalid_params(&LabError::InvalidConfig(
-                        "result limit must be in 1..=100".into(),
-                    )));
-                }
+                crate::contracts::validate_page_limit(query.limit, 100)
+                    .map_err(|error| invalid_params(&error))?;
                 let start_offset = query.cursor.as_ref().map_or(0, |cursor| cursor.offset);
                 let result = self
                     .database
@@ -343,6 +381,14 @@ impl LabMcpService {
             | ResultQueryParams::PortfolioContributions { .. }
             | ResultQueryParams::RegimeTimeline { .. }
             | ResultQueryParams::RegimeSummary { .. }) => {
+                if let ResultQueryParams::PortfolioEquity { limit, .. }
+                | ResultQueryParams::PortfolioAllocations { limit, .. }
+                | ResultQueryParams::PortfolioRebalances { limit, .. }
+                | ResultQueryParams::RegimeTimeline { limit, .. } = &query
+                {
+                    super::research_tools::validate_portfolio_page_limit(*limit)
+                        .map_err(|error| invalid_params(&error))?;
+                }
                 let result = self
                     .database
                     .call("mcp_portfolio_result", move |store| {
@@ -366,12 +412,7 @@ impl LabMcpService {
         )
     )]
     async fn export_report(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        let params: ExportReportParams = parse_arguments(arguments)?;
-        if self.exposure.public_no_auth() {
-            return tool_error(&LabError::Conflict(
-                "export job submission is disabled when public_no_auth is enabled; authenticated local or bearer access required".into(),
-            ));
-        }
+        let params: ExportReportParams = parse_arguments("export_report", arguments)?;
         let submission = JobSubmission {
             request_id: params.request_id,
             payload: JobPayload::Export {
@@ -392,19 +433,22 @@ impl LabMcpService {
             ArtifactChunk, ArtifactEncoding, ArtifactQuery, ArtifactQueryResult,
             MAX_ARTIFACT_CHUNK_BYTES,
         };
-        let query: ArtifactQuery = parse_arguments(arguments)?;
+        let query: ArtifactQuery = parse_arguments("artifact_query", arguments)?;
         match query {
             ArtifactQuery::List { run_id } => {
                 let result = self
                     .database
                     .call("artifact_catalog", move |store| {
-                        let artifacts = store.artifact_catalog(&run_id)?;
+                        let items = store.artifact_catalog(&run_id)?;
+                        let returned_count = u64::try_from(items.len()).map_err(|_| {
+                            LabError::ResourceLimit("artifact count overflow".into())
+                        })?;
                         Ok(ArtifactQueryResult::Catalog {
                             run_id,
-                            returned_count: u64::try_from(artifacts.len()).map_err(|_| {
-                                LabError::ResourceLimit("artifact count overflow".into())
-                            })?,
-                            artifacts,
+                            items,
+                            returned_count,
+                            total_count: returned_count,
+                            next_cursor: None,
                         })
                     })
                     .await;
@@ -460,12 +504,7 @@ impl LabMcpService {
         )
     )]
     async fn verify_run(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        let params: VerifyRunParams = parse_arguments(arguments)?;
-        if self.exposure.public_no_auth() {
-            return tool_error(&LabError::Conflict(
-                "verification job submission is disabled when public_no_auth is enabled; authenticated local or bearer access required".into(),
-            ));
-        }
+        let params: VerifyRunParams = parse_arguments("verify_run", arguments)?;
         let submission = JobSubmission {
             request_id: params.request_id,
             payload: JobPayload::Verify {

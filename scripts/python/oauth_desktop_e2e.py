@@ -19,7 +19,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from mcp_desktop_smoke import smoke
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -140,8 +139,17 @@ def run(binary):
                 token = tokens["access_token"]
                 replay, _, _ = http("/token", token_request, form=True)
                 assert replay == 400, f"authorization code replay returned {replay}"
-                result = smoke(f"{base}/mcp", token)
-                assert result["transport"]["auth"] == "oauth"
+                # lab_status is CLI-only; an OAuth caller learns its grant from realtime_status.caller.
+                from mcp_desktop_smoke import request as mcp_request
+                rpc_status, body = mcp_request(f"{base}/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                               "params": {"name": "realtime_status", "arguments": {}}}, token=token)
+                assert rpc_status == 200 and not body["result"].get("isError"), f"realtime_status returned {rpc_status}"
+                caller = json.loads(next(c["text"] for c in body["result"]["content"] if c["type"] == "text"))["caller"]
+                assert caller["auth"] == "oauth", caller
+                invalid, _ = mcp_request(f"{base}/mcp", {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                                         token=token, extra_headers={"Host": "untrusted.invalid"})
+                assert invalid == 403, f"unexpected Host was not rejected: HTTP {invalid}"
+                result = {"url": f"{base}/mcp", "caller": caller, "host_rejection": "PASS"}
                 refresh_request = {"grant_type": "refresh_token", "client_id": client,
                                    "refresh_token": tokens["refresh_token"], "resource": resource}
                 refreshed, _, raw = http("/token", refresh_request, form=True)

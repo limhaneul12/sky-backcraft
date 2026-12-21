@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PolicyDeleteItemStatus",
+  "type": "string",
+  "enum": [
+    "PENDING",
+    "DELETED",
+    "BLOCKED",
+    "STALE",
+    "FAILED",
+    "INTERRUPTED_NOT_APPLIED"
+  ]
+}

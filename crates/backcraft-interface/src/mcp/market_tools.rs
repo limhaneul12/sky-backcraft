@@ -105,7 +105,7 @@ impl LabMcpService {
         &self,
         arguments: JsonObject,
     ) -> Result<CallToolResult, McpError> {
-        let query: MarketCatalogQuery = parse_arguments(arguments)?;
+        let query: MarketCatalogQuery = parse_arguments("market_catalog_query", arguments)?;
         query.validate().map_err(|error| invalid_params(&error))?;
         result_or_error(self.jobs.query_market_catalog(&query).await)
     }
@@ -125,7 +125,8 @@ impl LabMcpService {
         &self,
         arguments: JsonObject,
     ) -> Result<CallToolResult, McpError> {
-        let query: MarketMicrostructureQuery = parse_arguments(arguments)?;
+        let query: MarketMicrostructureQuery =
+            parse_arguments("market_microstructure_query", arguments)?;
         query.validate().map_err(|error| invalid_params(&error))?;
         result_or_error(self.jobs.query_market_microstructure(&query).await)
     }
@@ -225,7 +226,7 @@ impl LabMcpService {
         )
     )]
     async fn upbit_order_preview(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        let params: UpbitOrderPreviewParams = parse_arguments(arguments)?;
+        let params: UpbitOrderPreviewParams = parse_arguments("upbit_order_preview", arguments)?;
         let guard = OrderbookLiquidityGuard {
             max_spread_bps: params.max_spread_bps,
             max_estimated_slippage_bps: params.max_estimated_slippage_bps,

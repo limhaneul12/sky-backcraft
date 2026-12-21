@@ -190,6 +190,8 @@ fn build_router(state: DesktopApiState) -> Router {
         )
         .route("/desktop/ui/market-catalog", post(market_catalog))
         .route("/desktop/ui/portfolio-overview", get(portfolio_overview))
+        .route("/desktop/ui/session-chart", post(session_chart))
+        .route("/desktop/ui/pnl-waveform", post(pnl_waveform))
         .route("/desktop/ui/datasets-catalog", get(datasets_catalog))
         .route("/desktop/ui/storage-prune", post(storage_prune))
         .route("/desktop/ui/resource-delete", post(resource_delete))
@@ -377,6 +379,52 @@ async fn portfolio_overview(State(state): State<DesktopApiState>) -> Response {
     };
     match jobs.portfolio_overview().await {
         Ok(overview) => json_response(StatusCode::OK, &overview),
+        Err(error) => lab_error_response(&error),
+    }
+}
+
+/// `POST /desktop/ui/session-chart`: one session's stored candles plus every fill as a marker.
+async fn session_chart(State(state): State<DesktopApiState>, body: Bytes) -> Response {
+    let request: crate::contracts::SessionChartRequest = match serde_json::from_slice(&body) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "INVALID_REQUEST",
+                &format!("invalid session-chart payload: {error}"),
+            );
+        }
+    };
+    let Some(jobs) = &state.jobs else {
+        return lab_error_response(&LabError::BlockedEvidence(
+            "SESSION_CHART_UNAVAILABLE: service has no active job runtime".into(),
+        ));
+    };
+    match jobs.session_chart(request).await {
+        Ok(chart) => json_response(StatusCode::OK, &chart),
+        Err(error) => lab_error_response(&error),
+    }
+}
+
+/// `POST /desktop/ui/pnl-waveform`: the paper book's intraday P&L per KST day.
+async fn pnl_waveform(State(state): State<DesktopApiState>, body: Bytes) -> Response {
+    let request: crate::contracts::PnlWaveformRequest = match serde_json::from_slice(&body) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "INVALID_REQUEST",
+                &format!("invalid pnl-waveform payload: {error}"),
+            );
+        }
+    };
+    let Some(jobs) = &state.jobs else {
+        return lab_error_response(&LabError::BlockedEvidence(
+            "PNL_WAVEFORM_UNAVAILABLE: service has no active job runtime".into(),
+        ));
+    };
+    match jobs.pnl_waveform(request).await {
+        Ok(waveform) => json_response(StatusCode::OK, &waveform),
         Err(error) => lab_error_response(&error),
     }
 }
@@ -921,6 +969,111 @@ mod tests {
             .expect("updated user policy");
         assert_eq!(updated_user["active_paper_count"], 1);
         assert_eq!(updated_user["referenced"], true);
+
+        owner.shutdown().expect("shutdown owner");
+    }
+
+    #[tokio::test]
+    async fn policy_detail_serves_a_named_revision_and_refuses_another_policys_revision() {
+        use crate::contracts::{PolicyWrite, RequestId};
+
+        let root = ApiTempRoot::new("policy-detail-revision");
+        let owner = DatabaseOwner::open(root.0.clone()).expect("open owner");
+        let now = UtcTimestamp::parse_rfc3339("2026-10-10T00:00:00Z").expect("valid time");
+        let (first, head, other) = owner
+            .handle()
+            .call("seed_policy_revisions", move |store| {
+                let first = store.write_policy(
+                    &PolicyWrite::Create {
+                        request_id: RequestId::new("detail-create")?,
+                        definition: sample_rules_policy_definition(),
+                    },
+                    now,
+                )?;
+                let mut revised = sample_rules_policy_definition();
+                revised.description = "개정본".to_owned();
+                let head = store.write_policy(
+                    &PolicyWrite::Revise {
+                        request_id: RequestId::new("detail-revise")?,
+                        policy_id: first.snapshot.reference.policy_id.clone(),
+                        expected_parent_revision_id: first.snapshot.reference.revision_id.clone(),
+                        definition: revised,
+                    },
+                    now,
+                )?;
+                let mut other_definition = sample_rules_policy_definition();
+                other_definition.name = "다른 정책".to_owned();
+                let other = store.write_policy(
+                    &PolicyWrite::Create {
+                        request_id: RequestId::new("detail-other")?,
+                        definition: other_definition,
+                    },
+                    now,
+                )?;
+                Ok((
+                    first.snapshot.reference,
+                    head.snapshot.reference,
+                    other.snapshot.reference,
+                ))
+            })
+            .await
+            .expect("seed policy revisions");
+        assert_ne!(first.revision_id, head.revision_id);
+        let app = router(owner.handle(), None);
+        let detail = |revision_id: Option<&str>| {
+            serde_json::json!({
+                "policy_id": first.policy_id.as_str(),
+                "revision_id": revision_id,
+            })
+            .to_string()
+        };
+
+        let (status, body) = call_route(
+            app.clone(),
+            TestMethod::Post,
+            "/desktop/ui/policy-detail",
+            detail(Some(first.revision_id.as_str())).as_bytes(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body["snapshot"]["reference"]["revision_id"],
+            first.revision_id.as_str()
+        );
+        assert_eq!(
+            body["snapshot"]["definition"]["description"],
+            "4시간 추세 필터 기반 진입"
+        );
+
+        let (head_status, head_body) = call_route(
+            app.clone(),
+            TestMethod::Post,
+            "/desktop/ui/policy-detail",
+            detail(None).as_bytes(),
+        )
+        .await;
+        assert_eq!(head_status, StatusCode::OK);
+        assert_eq!(
+            head_body["snapshot"]["reference"]["revision_id"],
+            head.revision_id.as_str()
+        );
+
+        let (refused, refusal) = call_route(
+            app,
+            TestMethod::Post,
+            "/desktop/ui/policy-detail",
+            detail(Some(other.revision_id.as_str())).as_bytes(),
+        )
+        .await;
+        assert_eq!(refused, StatusCode::BAD_REQUEST);
+        assert_eq!(refusal["error"]["category"], "INVALID_CONFIG");
+        assert!(
+            refusal["error"]["message"]
+                .as_str()
+                .expect("message")
+                .contains("unknown policy revision"),
+            "{refusal}"
+        );
 
         owner.shutdown().expect("shutdown owner");
     }

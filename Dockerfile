@@ -23,25 +23,3 @@ RUN apt-get update \
     && command -v flock \
     && cargo fetch --locked
 CMD ["sh", "scripts/shell/ci.sh"]
-
-FROM source AS builder
-RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
-    cargo build --locked --release --package backcraft-cli
-
-FROM debian:bookworm-slim AS runtime
-
-RUN apt-get update \
-    && apt-get install --yes --no-install-recommends ca-certificates \
-    && rm -rf /var/lib/apt/lists/* \
-    && groupadd --gid 10001 spotlab \
-    && useradd --uid 10001 --gid spotlab --no-create-home --shell /usr/sbin/nologin spotlab \
-    && install --directory --owner spotlab --group spotlab /var/lib/spot-lab
-
-COPY --from=builder /workspace/target/release/backcraft /usr/local/bin/backcraft
-COPY --chmod=755 scripts/shell/container-entrypoint.sh /usr/local/bin/backcraft-entrypoint
-
-USER 10001:10001
-WORKDIR /var/lib/spot-lab
-EXPOSE 8130
-ENTRYPOINT ["/usr/local/bin/backcraft-entrypoint"]

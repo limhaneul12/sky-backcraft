@@ -1,0 +1,3135 @@
+{
+  "$defs": {
+    "AssetQuantity": {
+      "description": "Base asset quantity. Non-negative.",
+      "type": "string"
+    },
+    "BasisPoints": {
+      "description": "Nonnegative rate in basis points; one basis point is 1/10000.",
+      "type": "string"
+    },
+    "BoolExpr": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "comparison": {
+              "$ref": "#/$defs/CompareOp"
+            },
+            "left": {
+              "$ref": "#/$defs/NumericExpr"
+            },
+            "op": {
+              "const": "COMPARE",
+              "type": "string"
+            },
+            "right": {
+              "$ref": "#/$defs/NumericExpr"
+            }
+          },
+          "required": [
+            "op",
+            "comparison",
+            "left",
+            "right"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "conditions": {
+              "items": {
+                "$ref": "#/$defs/BoolExpr"
+              },
+              "type": "array"
+            },
+            "op": {
+              "const": "AND",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "conditions"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "conditions": {
+              "items": {
+                "$ref": "#/$defs/BoolExpr"
+              },
+              "type": "array"
+            },
+            "op": {
+              "const": "OR",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "conditions"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "condition": {
+              "$ref": "#/$defs/BoolExpr"
+            },
+            "op": {
+              "const": "NOT",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "condition"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "left": {
+              "$ref": "#/$defs/NumericExpr"
+            },
+            "op": {
+              "const": "CROSSES_ABOVE",
+              "type": "string"
+            },
+            "right": {
+              "$ref": "#/$defs/NumericExpr"
+            }
+          },
+          "required": [
+            "op",
+            "left",
+            "right"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "left": {
+              "$ref": "#/$defs/NumericExpr"
+            },
+            "op": {
+              "const": "CROSSES_BELOW",
+              "type": "string"
+            },
+            "right": {
+              "$ref": "#/$defs/NumericExpr"
+            }
+          },
+          "required": [
+            "op",
+            "left",
+            "right"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "POSITION_IS",
+              "type": "string"
+            },
+            "state": {
+              "$ref": "#/$defs/PositionState"
+            }
+          },
+          "required": [
+            "op",
+            "state"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CandleInterval": {
+      "description": "Candle width of raw observation data. Batch A probes `H1`; `M1`/`M5` stay\nopt-in for fine execution research, per the three-resolution contract.",
+      "enum": [
+        "m1",
+        "m5",
+        "m15",
+        "h1",
+        "h4",
+        "d1"
+      ],
+      "type": "string"
+    },
+    "CapitalMode": {
+      "description": "Explicit capital accounting mode. Absent means the legacy\nindependent-per-model accounts, so existing plans need no migration.",
+      "oneOf": [
+        {
+          "const": "INDEPENDENT_MODELS",
+          "description": "Every model runs its own cash account (legacy, fully reproducible).",
+          "type": "string"
+        },
+        {
+          "const": "SHARED_PORTFOLIO",
+          "description": "One shared cash pool; execution goes through the portfolio runner.",
+          "type": "string"
+        }
+      ]
+    },
+    "CausalExecutionPolicy": {
+      "oneOf": [
+        {
+          "const": "DECLARED_POLICY_WARMUP",
+          "description": "Admit only the declared policy warmup and evaluation range into decision state.",
+          "type": "string"
+        }
+      ]
+    },
+    "CompactIndicatorSpec": {
+      "additionalProperties": false,
+      "description": "Compact indicator specification using expression syntax such as\n`ema(close, 20, interval=h1)` or `rsi(14, market=KRW-BTC)`.",
+      "properties": {
+        "expr": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "expr"
+      ],
+      "type": "object"
+    },
+    "CompactPolicySpec": {
+      "additionalProperties": false,
+      "description": "Compact Policy DSL specification compiled into a canonical [`PolicyDefinition`].",
+      "properties": {
+        "description": {
+          "default": "",
+          "type": "string"
+        },
+        "fallback": {
+          "type": "string"
+        },
+        "indicators": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/CompactIndicatorSpec"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "rules": {
+          "items": {
+            "$ref": "#/$defs/CompactRuleSpec"
+          },
+          "type": "array"
+        },
+        "signal_expiry": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PolicySignalExpiry"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "states": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/CompactStateSpec"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "rules",
+        "fallback"
+      ],
+      "type": "object"
+    },
+    "CompactRuleSpec": {
+      "additionalProperties": false,
+      "description": "Compact ordered rule specification with optional semantic condition role.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "role": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PolicyConditionRole"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "target": {
+          "type": "string"
+        },
+        "when": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "when",
+        "target"
+      ],
+      "type": "object"
+    },
+    "CompactStateSpec": {
+      "additionalProperties": false,
+      "description": "Compact state slot specification with a numeric expression for `next`.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "initial": {
+          "format": "double",
+          "type": "number"
+        },
+        "next": {
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/PolicyStateScope",
+          "default": "GLOBAL"
+        }
+      },
+      "required": [
+        "id",
+        "initial",
+        "next"
+      ],
+      "type": "object"
+    },
+    "CompareOp": {
+      "enum": [
+        "GT",
+        "GTE",
+        "LT",
+        "LTE",
+        "EQ"
+      ],
+      "type": "string"
+    },
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "CostPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "assumption_label": {
+          "type": "string"
+        },
+        "buy_fee_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        },
+        "dynamic": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DynamicCostModel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional OHLCV-proxy dynamic adjustment of the slippage component.\nAbsent keeps the fixed-bps model byte-compatible with prior plans."
+        },
+        "half_spread_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        },
+        "impact_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        },
+        "maker_fee_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        },
+        "sell_fee_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        },
+        "slippage_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        }
+      },
+      "required": [
+        "buy_fee_bps",
+        "sell_fee_bps",
+        "maker_fee_bps",
+        "half_spread_bps",
+        "slippage_bps",
+        "impact_bps",
+        "assumption_label"
+      ],
+      "type": "object"
+    },
+    "CostSweep": {
+      "additionalProperties": false,
+      "description": "Exact frozen parameter tuples cross with these fee/slippage axes.",
+      "properties": {
+        "fee_bps": {
+          "items": {
+            "$ref": "#/$defs/BasisPoints"
+          },
+          "type": "array"
+        },
+        "slippage_bps": {
+          "items": {
+            "$ref": "#/$defs/BasisPoints"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "fee_bps",
+        "slippage_bps"
+      ],
+      "type": "object"
+    },
+    "DynamicCostModel": {
+      "description": "OHLCV-proxy dynamic slippage adjustments; never an orderbook claim.\n\nEvery variant computes `effective_slippage_bps` from the completed\nliquidity-source bar that precedes the execution instant, so no future\ncandle high/low can enter a next-bar-open cost.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "base_slippage_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "kind": {
+              "const": "VOLATILITY_AWARE",
+              "type": "string"
+            },
+            "max_slippage_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "range_weight": {
+              "description": "Slippage bps added per unit of prior-bar range fraction `(high-low)/close`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "base_slippage_bps",
+            "range_weight",
+            "max_slippage_bps"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "base_slippage_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "kind": {
+              "const": "TURNOVER_AWARE",
+              "type": "string"
+            },
+            "max_excess_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "turnover_floor": {
+              "$ref": "#/$defs/QuoteAmount",
+              "description": "Quote turnover below which the excess component rises linearly to `max_excess_bps`."
+            }
+          },
+          "required": [
+            "kind",
+            "base_slippage_bps",
+            "turnover_floor",
+            "max_excess_bps"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "base_slippage_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "kind": {
+              "const": "PARTICIPATION_AWARE",
+              "type": "string"
+            },
+            "max_slippage_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "participation_weight": {
+              "description": "Slippage bps added per unit of `sqrt(requested_notional / quote_turnover)`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "base_slippage_bps",
+            "participation_weight",
+            "max_slippage_bps"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "EvidenceUnavailablePolicy": {
+      "enum": [
+        "CASH_WITH_MATCHED_CONTROL"
+      ],
+      "type": "string"
+    },
+    "ExecutionPolicy": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "NEXT_BAR_OPEN",
+              "type": "string"
+            },
+            "participation_cap": {
+              "$ref": "#/$defs/Weight"
+            }
+          },
+          "required": [
+            "kind",
+            "participation_cap"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "fill_fraction": {
+              "$ref": "#/$defs/PassiveFraction"
+            },
+            "kind": {
+              "const": "PASSIVE_BUY",
+              "type": "string"
+            },
+            "offset_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "participation_cap": {
+              "$ref": "#/$defs/Weight"
+            },
+            "penetration_ticks": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ttl_execution_bars": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "offset_bps",
+            "penetration_ticks",
+            "fill_fraction",
+            "ttl_execution_bars",
+            "participation_cap"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "buy_offset_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "fill_fraction": {
+              "$ref": "#/$defs/PassiveFraction"
+            },
+            "kind": {
+              "const": "PASSIVE_LIMIT",
+              "type": "string"
+            },
+            "participation_cap": {
+              "$ref": "#/$defs/Weight"
+            },
+            "penetration_ticks": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sell_offset_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "ttl_execution_bars": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "buy_offset_bps",
+            "sell_offset_bps",
+            "penetration_ticks",
+            "fill_fraction",
+            "ttl_execution_bars",
+            "participation_cap"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ExperimentSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "capital_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CapitalMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Explicit capital accounting mode; `None` keeps the legacy\nindependent-per-model accounts byte-compatible with old plans."
+        },
+        "causal_execution": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CausalExecutionPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "costs": {
+          "$ref": "#/$defs/CostPolicy"
+        },
+        "dataset_ids": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "decision_interval": {
+          "$ref": "#/$defs/CandleInterval"
+        },
+        "evidence_snapshot_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "evidence_unavailable": {
+          "$ref": "#/$defs/EvidenceUnavailablePolicy"
+        },
+        "execution": {
+          "$ref": "#/$defs/ExecutionPolicy"
+        },
+        "execution_resolution": {
+          "$ref": "#/$defs/CandleInterval"
+        },
+        "initial_cash": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "latency_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "market_rules": {
+          "$ref": "#/$defs/MarketRuleSnapshot"
+        },
+        "market_rules_history": {
+          "description": "Optional point-in-time rule history. When present it must exactly tile\nthe evaluation range with adjacent, non-overlapping segments, and\n`market_rules` must equal the first segment so legacy readers keep a\nmeaningful projection. Empty preserves the single-snapshot contract.",
+          "items": {
+            "$ref": "#/$defs/MarketRuleSnapshot"
+          },
+          "type": "array"
+        },
+        "markets": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "pit_policy": {
+          "$ref": "#/$defs/PitPolicy"
+        },
+        "policy_selections": {
+          "items": {
+            "$ref": "#/$defs/PolicyRevisionRef"
+          },
+          "type": "array"
+        },
+        "protection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PositionProtectionPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "range": {
+          "$ref": "#/$defs/RangeInput"
+        },
+        "report_clock": {
+          "$ref": "#/$defs/ReportClock"
+        },
+        "schema_version": {
+          "type": "string"
+        },
+        "seed": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "strategies": {
+          "items": {
+            "$ref": "#/$defs/StrategySpec"
+          },
+          "type": "array"
+        },
+        "terminal_policy": {
+          "$ref": "#/$defs/TerminalPolicy"
+        }
+      },
+      "required": [
+        "schema_version",
+        "dataset_ids",
+        "markets",
+        "range",
+        "strategies",
+        "decision_interval",
+        "execution_resolution",
+        "latency_ms",
+        "initial_cash",
+        "costs",
+        "execution",
+        "market_rules",
+        "terminal_policy",
+        "pit_policy",
+        "evidence_unavailable",
+        "report_clock",
+        "seed"
+      ],
+      "type": "object"
+    },
+    "HistoricalFeeSchedule": {
+      "additionalProperties": false,
+      "description": "Fees verified to be in effect for one historical rule segment.\n\nPresence overrides [`CostPolicy`] fee fields for that segment only when the\nsnapshot provenance is [`RuleProvenance::VerifiedHistorical`]; explicit\nscenarios keep [`CostPolicy`] as their single fee authority.",
+      "properties": {
+        "assumption_label": {
+          "type": "string"
+        },
+        "maker_fee_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        },
+        "taker_fee_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        }
+      },
+      "required": [
+        "taker_fee_bps",
+        "maker_fee_bps",
+        "assumption_label"
+      ],
+      "type": "object"
+    },
+    "IntrabarPathPolicy": {
+      "oneOf": [
+        {
+          "const": "PESSIMISTIC_FIRST",
+          "description": "For a Long position, visits Open -> Low -> High -> Close so adverse\nstop triggers before optimistic take-profit on ambiguous bars.",
+          "type": "string"
+        },
+        {
+          "const": "ADAPTIVE_OPEN_PROXIMITY",
+          "description": "Visits whichever of High or Low is closer to Open first, breaking\nties conservatively toward Low first.",
+          "type": "string"
+        }
+      ]
+    },
+    "MarketRuleSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "assumption_label": {
+          "type": "string"
+        },
+        "fee_schedule": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HistoricalFeeSchedule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Verified fee schedule for this segment; rejected on explicit scenarios."
+        },
+        "id": {
+          "type": "string"
+        },
+        "maintenance_windows": {
+          "description": "Bounded maintenance/interruption windows inside `valid_range`.",
+          "items": {
+            "$ref": "#/$defs/RangeInput"
+          },
+          "type": "array"
+        },
+        "min_notional": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "observed_at": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "provenance": {
+          "$ref": "#/$defs/RuleProvenance"
+        },
+        "quantity_step": {
+          "$ref": "#/$defs/AssetQuantity"
+        },
+        "source_refs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "ticks": {
+          "description": "Ascending lower bounds, first bound zero; last band has no upper bound.",
+          "items": {
+            "$ref": "#/$defs/TickBand"
+          },
+          "type": "array"
+        },
+        "trading_state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MarketTradingState"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Declared market availability; absent means active (no claim about history)."
+        },
+        "valid_range": {
+          "$ref": "#/$defs/RangeInput"
+        }
+      },
+      "required": [
+        "id",
+        "provenance",
+        "valid_range",
+        "observed_at",
+        "source_refs",
+        "assumption_label",
+        "min_notional",
+        "quantity_step",
+        "ticks"
+      ],
+      "type": "object"
+    },
+    "MarketTradingState": {
+      "description": "Exchange-side market availability declared for one historical rule segment.",
+      "enum": [
+        "ACTIVE",
+        "SUSPENDED"
+      ],
+      "type": "string"
+    },
+    "NumericExpr": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "CONSTANT",
+              "type": "string"
+            },
+            "value": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "op",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "INDICATOR",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "const": "STATE",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "ACTUAL_WEIGHT",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "ACTUAL_QTY",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "HELD_BARS",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "HELD_SECONDS",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "ENTRY_PRICE",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "UNREALIZED_RETURN_BPS",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "TRAILING_DRAWDOWN_BPS",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "AVG_ENTRY_PRICE",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "AVG_COST_PRICE",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "COST_BASIS_KRW",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "ALLOCATED_ENTRY_FEE_KRW",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "TOTAL_COST_BASIS_KRW",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "COST_RETURN_BPS",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "GROSS_UNREALIZED_PNL_KRW",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "NET_UNREALIZED_PNL_KRW",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "NET_UNREALIZED_RETURN_BPS",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "LIQUIDATION_NET_PNL_KRW",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "LIQUIDATION_NET_RETURN_BPS",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "ROUND_TRIP_COST_KRW",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "ROUND_TRIP_COST_BPS",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "EPISODE_PEAK_CLOSE",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "EPISODE_TROUGH_CLOSE",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "PEAK_COST_RETURN_BPS",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "COST_TRAILING_DRAWDOWN_BPS",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "PEAK_LIQUIDATION_NET_PNL_KRW",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "PEAK_LIQUIDATION_RETURN_BPS",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "BAR_RANGE_BPS",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "BAR_BODY_BPS",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "CLOSE_LOCATION",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "EPISODE_FILL_COUNT",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "LAST_FILL_PRICE",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "SECONDS_SINCE_LAST_FILL",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "MOVE_SINCE_LAST_FILL_BPS",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "UTC_HOUR",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "UTC_MINUTE",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "EVIDENCE_MULTIPLIER",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "EVIDENCE_COVERAGE",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "left": {
+              "$ref": "#/$defs/NumericExpr"
+            },
+            "op": {
+              "const": "ADD",
+              "type": "string"
+            },
+            "right": {
+              "$ref": "#/$defs/NumericExpr"
+            }
+          },
+          "required": [
+            "op",
+            "left",
+            "right"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "left": {
+              "$ref": "#/$defs/NumericExpr"
+            },
+            "op": {
+              "const": "SUB",
+              "type": "string"
+            },
+            "right": {
+              "$ref": "#/$defs/NumericExpr"
+            }
+          },
+          "required": [
+            "op",
+            "left",
+            "right"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "left": {
+              "$ref": "#/$defs/NumericExpr"
+            },
+            "op": {
+              "const": "MUL",
+              "type": "string"
+            },
+            "right": {
+              "$ref": "#/$defs/NumericExpr"
+            }
+          },
+          "required": [
+            "op",
+            "left",
+            "right"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "left": {
+              "$ref": "#/$defs/NumericExpr"
+            },
+            "op": {
+              "const": "DIV",
+              "type": "string"
+            },
+            "right": {
+              "$ref": "#/$defs/NumericExpr"
+            }
+          },
+          "required": [
+            "op",
+            "left",
+            "right"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "left": {
+              "$ref": "#/$defs/NumericExpr"
+            },
+            "op": {
+              "const": "MIN",
+              "type": "string"
+            },
+            "right": {
+              "$ref": "#/$defs/NumericExpr"
+            }
+          },
+          "required": [
+            "op",
+            "left",
+            "right"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "left": {
+              "$ref": "#/$defs/NumericExpr"
+            },
+            "op": {
+              "const": "MAX",
+              "type": "string"
+            },
+            "right": {
+              "$ref": "#/$defs/NumericExpr"
+            }
+          },
+          "required": [
+            "op",
+            "left",
+            "right"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "ABS",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/NumericExpr"
+            }
+          },
+          "required": [
+            "op",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "max": {
+              "$ref": "#/$defs/NumericExpr"
+            },
+            "min": {
+              "$ref": "#/$defs/NumericExpr"
+            },
+            "op": {
+              "const": "CLAMP",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/NumericExpr"
+            }
+          },
+          "required": [
+            "op",
+            "value",
+            "min",
+            "max"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "condition": {
+              "$ref": "#/$defs/BoolExpr"
+            },
+            "else_value": {
+              "$ref": "#/$defs/NumericExpr"
+            },
+            "op": {
+              "const": "IF",
+              "type": "string"
+            },
+            "then_value": {
+              "$ref": "#/$defs/NumericExpr"
+            }
+          },
+          "required": [
+            "op",
+            "condition",
+            "then_value",
+            "else_value"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ParameterSweepMode": {
+      "description": "Explicit tuple or cartesian grid sweep mode.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "tuples",
+              "type": "string"
+            },
+            "tuples": {
+              "items": {
+                "additionalProperties": {
+                  "$ref": "#/$defs/SweepValue"
+                },
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "tuples"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "axes": {
+              "additionalProperties": {
+                "items": {
+                  "$ref": "#/$defs/SweepValue"
+                },
+                "type": "array"
+              },
+              "type": "object"
+            },
+            "kind": {
+              "const": "grid",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "axes"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PassiveFraction": {
+      "enum": [
+        "QUARTER",
+        "HALF",
+        "FULL"
+      ],
+      "type": "string"
+    },
+    "PitPolicy": {
+      "enum": [
+        "STRICT_PIT",
+        "LATEST_VERSION_PROXY"
+      ],
+      "type": "string"
+    },
+    "PolicyConditionRole": {
+      "oneOf": [
+        {
+          "enum": [
+            "ENTRY",
+            "FILTER",
+            "EXIT",
+            "CLASSIFICATION"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "UNSPECIFIED",
+          "description": "No explicit role metadata was supplied for this AST node.",
+          "type": "string"
+        },
+        {
+          "const": "ENTRY_QUOTA",
+          "description": "A declared exclusive entry-count ceiling evaluated as `used < limit`.",
+          "type": "string"
+        }
+      ]
+    },
+    "PolicyConditionRoleDeclaration": {
+      "additionalProperties": false,
+      "properties": {
+        "ast_path": {
+          "description": "Stable evaluator AST path, rooted at `rule:{id}:when`.",
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/PolicyConditionRole",
+          "description": "Role labels are metadata only; the evaluator never branches on them."
+        }
+      },
+      "required": [
+        "ast_path",
+        "role"
+      ],
+      "type": "object"
+    },
+    "PolicyDefinition": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "program": {
+          "$ref": "#/$defs/PolicyProgram"
+        },
+        "schema_version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "name",
+        "description",
+        "program"
+      ],
+      "type": "object"
+    },
+    "PolicyIndicator": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "indicator": {
+          "$ref": "#/$defs/PolicyIndicatorKind"
+        },
+        "source_interval": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CandleInterval"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Source candle interval for this indicator. Absent (or equal to the\ndecision interval) uses the decision stream; a different interval\ndeclares a multi-timeframe source fed from completed bars of that\ninterval whose close time is at or before each decision time."
+        },
+        "source_market": {
+          "description": "Source market for this indicator. Absent (or equal to the evaluated\nmarket) uses the evaluated market's stream; a different market declares\na cross-market reference feed fed from completed bars of that market\nwhose close time is at or before each decision time.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "indicator"
+      ],
+      "type": "object"
+    },
+    "PolicyIndicatorKind": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "OPEN",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "HIGH",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "LOW",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "CLOSE",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "VOLUME",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "QUOTE_TURNOVER",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "SMA",
+              "type": "string"
+            },
+            "window": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "window"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "EMA",
+              "type": "string"
+            },
+            "window": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "window"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "RSI",
+              "type": "string"
+            },
+            "window": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "window"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "SAMPLE_VOL",
+              "type": "string"
+            },
+            "window": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "window"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "ANNUAL_VOL",
+              "type": "string"
+            },
+            "window": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "window"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "PRIOR_HIGH",
+              "type": "string"
+            },
+            "window": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "window"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "PRIOR_LOW",
+              "type": "string"
+            },
+            "window": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "window"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "ATR",
+              "type": "string"
+            },
+            "window": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "window"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "BOLLINGER_UPPER",
+              "type": "string"
+            },
+            "multiplier": {
+              "format": "double",
+              "type": "number"
+            },
+            "window": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "window",
+            "multiplier"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "BOLLINGER_LOWER",
+              "type": "string"
+            },
+            "multiplier": {
+              "format": "double",
+              "type": "number"
+            },
+            "window": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "window",
+            "multiplier"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "BOLLINGER_BANDWIDTH",
+              "type": "string"
+            },
+            "multiplier": {
+              "format": "double",
+              "type": "number"
+            },
+            "window": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "window",
+            "multiplier"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "BOLLINGER_PERCENT_B",
+              "type": "string"
+            },
+            "multiplier": {
+              "format": "double",
+              "type": "number"
+            },
+            "window": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "window",
+            "multiplier"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "fast_window": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "MACD_LINE",
+              "type": "string"
+            },
+            "slow_window": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "fast_window",
+            "slow_window"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "fast_window": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "MACD_SIGNAL",
+              "type": "string"
+            },
+            "signal_window": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "slow_window": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "fast_window",
+            "slow_window",
+            "signal_window"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "fast_window": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "MACD_HISTOGRAM",
+              "type": "string"
+            },
+            "signal_window": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "slow_window": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "fast_window",
+            "slow_window",
+            "signal_window"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "Z_SCORE",
+              "type": "string"
+            },
+            "window": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "window"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "ROC",
+              "type": "string"
+            },
+            "window": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "window"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "DRAWDOWN_FROM_HIGH",
+              "type": "string"
+            },
+            "window": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "window"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PolicyProgram": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "BUILTIN",
+              "type": "string"
+            },
+            "strategy": {
+              "$ref": "#/$defs/StrategySpec"
+            }
+          },
+          "required": [
+            "kind",
+            "strategy"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "RULES",
+              "type": "string"
+            },
+            "program": {
+              "$ref": "#/$defs/RulesProgram"
+            }
+          },
+          "required": [
+            "kind",
+            "program"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PolicyRevisionRef": {
+      "additionalProperties": false,
+      "properties": {
+        "definition_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "policy_id": {
+          "type": "string"
+        },
+        "revision_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "policy_id",
+        "revision_id",
+        "definition_digest"
+      ],
+      "type": "object"
+    },
+    "PolicyRule": {
+      "additionalProperties": false,
+      "properties": {
+        "condition": {
+          "$ref": "#/$defs/BoolExpr"
+        },
+        "id": {
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/PolicyTarget"
+        }
+      },
+      "required": [
+        "id",
+        "condition",
+        "target"
+      ],
+      "type": "object"
+    },
+    "PolicySignalExpiry": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "END_OF_RANGE",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "bars": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "DECISION_BARS",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "bars"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PolicyState": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "initial": {
+          "format": "double",
+          "type": "number"
+        },
+        "next": {
+          "$ref": "#/$defs/NumericExpr"
+        },
+        "scope": {
+          "$ref": "#/$defs/PolicyStateScope"
+        }
+      },
+      "required": [
+        "id",
+        "initial",
+        "next"
+      ],
+      "type": "object"
+    },
+    "PolicyStateScope": {
+      "description": "Lifecycle scope for a policy state slot.",
+      "oneOf": [
+        {
+          "const": "GLOBAL",
+          "description": "Persistent across bars and holding episodes (legacy default).",
+          "type": "string"
+        },
+        {
+          "const": "EPISODE",
+          "description": "Scoped to the active holding episode: automatically resets to `initial`\nwhile `PositionState::Cash` or when a new episode opens, and evaluates\nsequentially on `PositionState::Long` bars so subsequent `Episode` states\nand rules on the same bar observe updated values.",
+          "type": "string"
+        }
+      ]
+    },
+    "PolicyTarget": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "HOLD",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "WEIGHT",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/NumericExpr"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PositionProtectionPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "hard_stop_loss_bps": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "intrabar_path": {
+          "$ref": "#/$defs/IntrabarPathPolicy",
+          "default": "PESSIMISTIC_FIRST"
+        },
+        "reentry_cooldown_bars": {
+          "description": "Decision bars after a hard-stop exit during which no entry is made, at\nmost 1440; absent or 0: no cooldown. Requires `hard_stop_loss_bps`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "take_profit_bps": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "trailing_stop_bps": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "PositionState": {
+      "enum": [
+        "CASH",
+        "LONG"
+      ],
+      "type": "string"
+    },
+    "PriceKrw": {
+      "description": "Price in `KRW` quote currency. Strictly positive.",
+      "type": "string"
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "RangeInput": {
+      "additionalProperties": false,
+      "properties": {
+        "end": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "start": {
+          "$ref": "#/$defs/UtcTimestamp"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
+    "ReportClock": {
+      "additionalProperties": false,
+      "properties": {
+        "min_annualization_days": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "risk_free_annual": {
+          "format": "double",
+          "type": "number"
+        },
+        "timezone": {
+          "description": "Initial supported aggregation clock: UTC calendar day.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "timezone",
+        "min_annualization_days",
+        "risk_free_annual"
+      ],
+      "type": "object"
+    },
+    "ResearchDesign": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "batch",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "embargo_bars": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "evaluation_bars": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "walk_forward",
+              "type": "string"
+            },
+            "selection_bars": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "step_bars": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "selection_bars",
+            "evaluation_bars",
+            "step_bars",
+            "embargo_bars"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RuleProvenance": {
+      "enum": [
+        "VERIFIED_HISTORICAL",
+        "EXPLICIT_SCENARIO"
+      ],
+      "type": "string"
+    },
+    "RulesProgram": {
+      "additionalProperties": false,
+      "properties": {
+        "condition_roles": {
+          "description": "Explicit semantic roles for rule-condition nodes. Empty preserves the\noriginal policy definition bytes and leaves observed roles unspecified.",
+          "items": {
+            "$ref": "#/$defs/PolicyConditionRoleDeclaration"
+          },
+          "type": "array"
+        },
+        "fallback": {
+          "$ref": "#/$defs/PolicyTarget"
+        },
+        "indicators": {
+          "items": {
+            "$ref": "#/$defs/PolicyIndicator"
+          },
+          "type": "array"
+        },
+        "rules": {
+          "items": {
+            "$ref": "#/$defs/PolicyRule"
+          },
+          "type": "array"
+        },
+        "signal_expiry": {
+          "$ref": "#/$defs/PolicySignalExpiry"
+        },
+        "states": {
+          "items": {
+            "$ref": "#/$defs/PolicyState"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "indicators",
+        "states",
+        "rules",
+        "fallback",
+        "signal_expiry"
+      ],
+      "type": "object"
+    },
+    "StateParameters": {
+      "additionalProperties": false,
+      "properties": {
+        "ema_length": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "k": {
+          "format": "double",
+          "type": "number"
+        },
+        "vol_length": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ema_length",
+        "vol_length",
+        "k"
+      ],
+      "type": "object"
+    },
+    "StrategyKind": {
+      "enum": [
+        "S1",
+        "S2",
+        "S3",
+        "S4",
+        "S5",
+        "BUY_AND_HOLD",
+        "S1_COVERAGE_CONTROL",
+        "OTHER"
+      ],
+      "type": "string"
+    },
+    "StrategySpec": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "S1",
+              "type": "string"
+            },
+            "state": {
+              "$ref": "#/$defs/StateParameters"
+            }
+          },
+          "required": [
+            "kind",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "entry_length": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "exit_length": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "S2",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "entry_length",
+            "exit_length"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "entry_threshold": {
+              "format": "double",
+              "type": "number"
+            },
+            "exit_threshold": {
+              "format": "double",
+              "type": "number"
+            },
+            "kind": {
+              "const": "S3",
+              "type": "string"
+            },
+            "max_holding_bars": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rsi_length": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "signal_expiry_bars": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "trend_length": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "trend_length",
+            "rsi_length",
+            "entry_threshold",
+            "exit_threshold",
+            "max_holding_bars",
+            "signal_expiry_bars"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "S4",
+              "type": "string"
+            },
+            "rebalance_band": {
+              "$ref": "#/$defs/Weight"
+            },
+            "state": {
+              "$ref": "#/$defs/StateParameters"
+            },
+            "target_annual_vol": {
+              "format": "double",
+              "type": "number"
+            },
+            "vol_floor": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "state",
+            "target_annual_vol",
+            "vol_floor",
+            "rebalance_band"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "S5",
+              "type": "string"
+            },
+            "state": {
+              "$ref": "#/$defs/StateParameters"
+            }
+          },
+          "required": [
+            "kind",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "BUY_AND_HOLD",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "S1_COVERAGE_CONTROL",
+              "type": "string"
+            },
+            "state": {
+              "$ref": "#/$defs/StateParameters"
+            }
+          },
+          "required": [
+            "kind",
+            "state"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SweepResearchContext": {
+      "additionalProperties": false,
+      "description": "Optional suite geometry evaluated together with a policy sweep. The\nexperiment must be structurally valid; its policy selections are replaced\nby one deterministic nonpersisted placeholder while the shared planner uses\nthe separately supplied candidate count.",
+      "properties": {
+        "cost_sweep": {
+          "$ref": "#/$defs/CostSweep"
+        },
+        "design": {
+          "$ref": "#/$defs/ResearchDesign"
+        },
+        "experiment": {
+          "$ref": "#/$defs/ExperimentSpec"
+        }
+      },
+      "required": [
+        "experiment",
+        "design",
+        "cost_sweep"
+      ],
+      "type": "object"
+    },
+    "SweepValue": {
+      "description": "One parameter value in a sweep axis. Lookback-style parameters take\nintegers, statistical thresholds take finite floats; decimal weights are\nnot sweepable in this first version.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "integer": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "integer"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "float": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "float"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "TerminalPolicy": {
+      "enum": [
+        "MARK_TO_MARKET",
+        "LIQUIDATE_SCENARIO"
+      ],
+      "type": "string"
+    },
+    "TickBand": {
+      "additionalProperties": false,
+      "properties": {
+        "lower_bound": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "tick": {
+          "$ref": "#/$defs/PriceKrw"
+        }
+      },
+      "required": [
+        "lower_bound",
+        "tick"
+      ],
+      "type": "object"
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "Weight": {
+      "description": "Portfolio target weight in `[0, 1]`. Long/cash only.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "oneOf": [
+    {
+      "properties": {
+        "action": {
+          "const": "create",
+          "type": "string"
+        },
+        "definition": {
+          "$ref": "#/$defs/PolicyDefinition"
+        },
+        "request_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "request_id",
+        "definition"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "revise",
+          "type": "string"
+        },
+        "definition": {
+          "$ref": "#/$defs/PolicyDefinition"
+        },
+        "expected_parent_revision_id": {
+          "type": "string"
+        },
+        "policy_id": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "request_id",
+        "policy_id",
+        "expected_parent_revision_id",
+        "definition"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Expand a deterministic parameter sweep into one immutable policy per\ncandidate; identical parameter sets reuse the existing policy.",
+      "properties": {
+        "action": {
+          "const": "sweep",
+          "type": "string"
+        },
+        "family": {
+          "$ref": "#/$defs/StrategyKind"
+        },
+        "mode": {
+          "$ref": "#/$defs/ParameterSweepMode"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "research": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SweepResearchContext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "template": {
+          "$ref": "#/$defs/StrategySpec"
+        }
+      },
+      "required": [
+        "action",
+        "request_id",
+        "family",
+        "template",
+        "mode"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Calculate candidate and optional research-suite resource counts without\ncreating policy revisions.",
+      "properties": {
+        "action": {
+          "const": "preflight",
+          "type": "string"
+        },
+        "family": {
+          "$ref": "#/$defs/StrategyKind"
+        },
+        "mode": {
+          "$ref": "#/$defs/ParameterSweepMode"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "research": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SweepResearchContext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "template": {
+          "$ref": "#/$defs/StrategySpec"
+        }
+      },
+      "required": [
+        "action",
+        "request_id",
+        "family",
+        "template",
+        "mode"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Compile a compact human/AI-readable expression spec into a validated\ncanonical `PolicyDefinition`, compute per-stream required warmups, and\nrun static lints without writing to storage.",
+      "properties": {
+        "action": {
+          "const": "compile_preview",
+          "type": "string"
+        },
+        "decision_interval": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CandleInterval"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "spec": {
+          "$ref": "#/$defs/CompactPolicySpec"
+        }
+      },
+      "required": [
+        "action",
+        "spec"
+      ],
+      "type": "object"
+    }
+  ],
+  "properties": {
+    "action": {
+      "anyOf": [
+        {
+          "const": "create",
+          "type": "string"
+        },
+        {
+          "const": "revise",
+          "type": "string"
+        },
+        {
+          "const": "sweep",
+          "type": "string"
+        },
+        {
+          "const": "preflight",
+          "type": "string"
+        },
+        {
+          "const": "compile_preview",
+          "type": "string"
+        }
+      ]
+    },
+    "decision_interval": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CandleInterval"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "definition": {
+      "$ref": "#/$defs/PolicyDefinition"
+    },
+    "expected_parent_revision_id": {
+      "type": "string"
+    },
+    "family": {
+      "$ref": "#/$defs/StrategyKind"
+    },
+    "mode": {
+      "$ref": "#/$defs/ParameterSweepMode"
+    },
+    "policy_id": {
+      "type": "string"
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "research": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SweepResearchContext"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "spec": {
+      "$ref": "#/$defs/CompactPolicySpec"
+    },
+    "template": {
+      "$ref": "#/$defs/StrategySpec"
+    }
+  },
+  "title": "PolicyWrite",
+  "type": "object"
+}

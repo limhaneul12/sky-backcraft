@@ -23,13 +23,7 @@ pub const MAX_RESEARCH_PAGE: u32 = 100;
 /// # Errors
 /// Rejects zero or oversized pages without accessing storage.
 pub fn validate_research_page(limit: u32) -> Result<(), super::LabError> {
-    if (1..=MAX_RESEARCH_PAGE).contains(&limit) {
-        Ok(())
-    } else {
-        Err(super::LabError::InvalidConfig(
-            "research page limit must be in 1..=100".into(),
-        ))
-    }
+    super::validate_page_limit(limit, MAX_RESEARCH_PAGE)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -361,9 +355,31 @@ pub struct SuiteStabilityMetrics {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ResearchPage<T> {
-    pub records: Vec<T>,
+    #[serde(alias = "records")]
+    pub items: Vec<T>,
+    pub returned_count: u64,
     pub total_count: u64,
+    /// Send back unchanged as `cursor` for the next page; null at the last page.
+    pub next_cursor: Option<u64>,
+    /// Deprecated: the same value as `next_cursor`.
     pub next_offset: Option<u64>,
+}
+
+impl<T> ResearchPage<T> {
+    /// The page of `items` read at `offset` out of `total_count` matching records.
+    #[must_use]
+    pub fn at_offset(items: Vec<T>, offset: u64, total_count: u64) -> Self {
+        let returned_count = u64::try_from(items.len()).unwrap_or(u64::MAX);
+        let next = offset.saturating_add(returned_count);
+        let next_offset = (next < total_count).then_some(next);
+        Self {
+            items,
+            returned_count,
+            total_count,
+            next_cursor: next_offset,
+            next_offset,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -380,17 +396,38 @@ pub enum ResearchSuiteAction {
         suite_id: SuiteId,
     },
     List {
-        offset: u64,
+        /// The previous answer's `next_cursor`, unchanged; absent for the first page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<u64>,
+        /// Deprecated name of `cursor`; send one of them, not both.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u64>,
+        /// Page size; 50 when omitted.
+        #[serde(default = "super::default_page_limit")]
         limit: u32,
     },
     Cases {
         suite_id: SuiteId,
-        offset: u64,
+        /// The previous answer's `next_cursor`, unchanged; absent for the first page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<u64>,
+        /// Deprecated name of `cursor`; send one of them, not both.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u64>,
+        /// Page size; 50 when omitted.
+        #[serde(default = "super::default_page_limit")]
         limit: u32,
     },
     Comparisons {
         suite_id: SuiteId,
-        offset: u64,
+        /// The previous answer's `next_cursor`, unchanged; absent for the first page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<u64>,
+        /// Deprecated name of `cursor`; send one of them, not both.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u64>,
+        /// Page size; 50 when omitted.
+        #[serde(default = "super::default_page_limit")]
         limit: u32,
     },
     Pause {
@@ -511,7 +548,7 @@ pub fn plan_suite_shape(
             estimates_saturated: false,
         })
     };
-    if let Err(error) = request.template.validate() {
+    if let Err(error) = request.template.validate_admission() {
         return invalid(failure_message(&error));
     }
     if request.template.costs.dynamic.is_some() {

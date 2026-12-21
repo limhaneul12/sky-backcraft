@@ -4,14 +4,14 @@
 mod diagnostics;
 
 use super::LabMcpService;
-use super::schema::{
-    DecisionAnalysisDetailFormat, DecisionAnalysisToolInput, decision_analysis_tool_input_schema,
-    paper_review_tool_input_schema, tagged_schema,
-};
+use super::schema::tagged_schema;
 use super::tool_result::{
     invalid_params, parse_arguments, result_or_error, tool_error, validate_history_limit,
 };
-use crate::contracts::{LabError, PaperReviewQuery, PaperSessionQuery, PaperSessionWrite};
+use crate::contracts::{
+    DecisionAnalysisDetailFormat, DecisionAnalysisQuery, LabError, PaperReviewQuery,
+    PaperSessionQuery, PaperSessionWrite,
+};
 use diagnostics::{
     PaperQueryDiagnosticTool, complete_paper_query_dispatch, parse_and_validate_paper_query,
 };
@@ -100,7 +100,7 @@ fn update_decision_analysis_response_bytes(value: &mut serde_json::Value) -> Res
 #[tool_router(router = paper_tool_router, vis = "pub(super)")]
 impl LabMcpService {
     #[tool(
-        description = "Read paper start options, sessions, receipts or events. For query-only saved facts use review_events: pins as_of_sequence, returns original configuration and bounded events without polling/reconciliation. Echo as_of_sequence with after_sequence on continuation. Legacy list/get/events may advance paper processing. Policy AST is resolved by exact configuration.policy_ref; condition evaluation and independent strategy/indicator audits are not provided by review_events.",
+        description = "Read paper start options, sessions, receipts or events. For query-only saved facts use review_events: pins as_of_sequence, returns original configuration and bounded events without polling/reconciliation. Send next_cursor unchanged to continue: it carries the as_of_sequence fence, so no other field is needed (an explicit as_of_sequence must match it). Pages are cut at 128 KiB, so fewer than limit items with a next_cursor is normal. Closed episodes on a page are explained in episode_exits (closing signal, strategy_exit_rule_id) even when that signal is on another page. Legacy list/get/events may advance paper processing. Policy AST is resolved by exact configuration.policy_ref; condition evaluation and independent strategy/indicator audits are not provided by review_events.",
         input_schema = tagged_schema::<PaperSessionQuery>(),
         annotations(
             title = "Paper Session Query",
@@ -128,7 +128,7 @@ impl LabMcpService {
 
     #[tool(
         description = "Read-only saved paper decisions, audits, virtual counterfactuals and policy shadow comparison. Shadow pins a paper session sequence, baseline revision and latest finalized market cutoff, then replays a candidate in a separate virtual account. Decision review pins event_sequence/as_of_sequence; missing trace remains unknown. compare_contract takes caller expectations and resolves observed facts from storage. No polling, reconciliation, policy writes or order admission.",
-        input_schema = paper_review_tool_input_schema(),
+        input_schema = tagged_schema::<PaperReviewQuery>(),
         annotations(
             title = "Paper Saved Evidence Review",
             read_only_hint = true,
@@ -155,7 +155,7 @@ impl LabMcpService {
 
     #[tool(
         description = "Read complete bounded period decision counts, exact matching saved decisions, original explanation, or previous/selected recorded-decision comparisons. Uses one explicit PAPER or AUTOMATION session and immutable policy identity. Follow-ups require the overview selection fence: paper event prefix or unchanged saved automation snapshot digest. Changed automation evidence requires explicit refresh. On the decision action, detail=trace (default) returns full condition rows; detail=summary keeps the unified rationale and capture status while omitting raw condition rows. No AI, replay, polling, reconciliation or order effects. AUTOMATION requires the existing private trading-read permission.",
-        input_schema = decision_analysis_tool_input_schema(),
+        input_schema = tagged_schema::<DecisionAnalysisQuery>(),
         annotations(
             title = "Saved Decision Analysis",
             read_only_hint = true,
@@ -169,8 +169,11 @@ impl LabMcpService {
         arguments: JsonObject,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
-        let input: DecisionAnalysisToolInput = parse_arguments(arguments)?;
-        let (query, detail) = input.into_query();
+        let query: DecisionAnalysisQuery = parse_arguments("decision_analysis_query", arguments)?;
+        let detail = match &query {
+            DecisionAnalysisQuery::Decision { detail, .. } => *detail,
+            _ => DecisionAnalysisDetailFormat::Trace,
+        };
         query.validate().map_err(|error| invalid_params(&error))?;
         if query.requires_trading_read()
             && let Err(error) = self.require_trading_read(&context)
@@ -201,12 +204,7 @@ impl LabMcpService {
         &self,
         arguments: JsonObject,
     ) -> Result<CallToolResult, McpError> {
-        let write: PaperSessionWrite = parse_arguments(arguments)?;
-        if self.exposure.public_no_auth() {
-            return tool_error(&LabError::Conflict(
-                "paper session mutation is disabled when public_no_auth is enabled; authenticated local, desktop, or bearer access required".into(),
-            ));
-        }
+        let write: PaperSessionWrite = parse_arguments("paper_session_write", arguments)?;
         result_or_error(self.jobs.paper_session_write(write).await)
     }
 }

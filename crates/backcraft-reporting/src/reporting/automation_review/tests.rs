@@ -739,6 +739,7 @@ fn export_review_wire_fixture() {
             .collect(),
     };
     let page = AutomationDecisionPage {
+        next_cursor: None,
         session_id: snapshot.session.session_id.clone(),
         mode: snapshot.session.mode,
         policy_ref: snapshot.session.policy_ref.clone(),

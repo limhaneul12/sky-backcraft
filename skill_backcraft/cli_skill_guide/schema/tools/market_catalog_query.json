@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Read-only query filter over the full Upbit `KRW-*` spot market catalog.",
+  "examples": [
+    {
+      "limit": 50
+    }
+  ],
+  "properties": {
+    "exclude_investment_warnings": {
+      "default": false,
+      "type": "boolean"
+    },
+    "include_instruments": {
+      "default": false,
+      "type": "boolean"
+    },
+    "limit": {
+      "default": 250,
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "markets": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "search": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "title": "MarketCatalogQuery",
+  "type": "object"
+}

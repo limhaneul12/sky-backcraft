@@ -192,13 +192,13 @@ export const StorageAndBackupSection = memo(function StorageAndBackupSection({
   return (
     <section
       id="sys-storage"
-      aria-label="저장소"
+      aria-label="저장소 · 백업"
       className="scroll-mt-2 bg-[var(--card)] border border-[var(--border)] rounded p-4 space-y-3"
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 font-semibold text-section">
           <HardDrive className="w-4 h-4 text-[var(--primary)]" />
-          <span>SQLite 저장소 헬스 · 쿼터</span>
+          <span>저장소 · 백업 · 용량</span>
         </div>
         <span className="num font-medium">
           {usage ? `${formatBytes(usage.sqlite.effective_db_bytes)} / ${formatBytes(limitBytes)}` : '—'}

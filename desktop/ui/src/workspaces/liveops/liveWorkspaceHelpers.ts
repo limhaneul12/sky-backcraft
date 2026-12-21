@@ -270,7 +270,7 @@ export function buildSessionEvidenceRecord(
 ): EvidenceRecord {
   const debrief = dashboard?.daily_debrief ?? null;
   return {
-    kind: '실투자 세션',
+    kind: '실거래 세션',
     title: `${activeSession.market} · ${labelOfSessionMode(activeSession.mode, liveSendEnabled)}`,
     immutableIds: [
       { label: 'session_id', value: activeSession.session_id },

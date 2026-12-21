@@ -1,0 +1,56 @@
+{
+  "$defs": {
+    "LiveOrderControlAction": {
+      "enum": [
+        "status",
+        "enable",
+        "disable",
+        "request"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "examples": [
+    {
+      "action": "status"
+    }
+  ],
+  "properties": {
+    "action": {
+      "$ref": "#/$defs/LiveOrderControlAction"
+    },
+    "confirmation": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expected_epoch": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expected_sequence": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "request_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "title": "LiveOrderControlRequest",
+  "type": "object"
+}

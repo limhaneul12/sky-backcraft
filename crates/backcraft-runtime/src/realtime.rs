@@ -1734,6 +1734,20 @@ impl PublicMarketFeed {
         }
     }
 
+    /// The bar still forming on the WebSocket for one subscription, if the feed holds one.
+    pub(crate) fn forming_candle(
+        &self,
+        market: &MarketId,
+        interval: CandleInterval,
+    ) -> Option<crate::contracts::CandleRecord> {
+        self.shared.cache.lock().ok().and_then(|cache| {
+            cache.forming_candle(&PublicMarketSubscription {
+                market: market.clone(),
+                interval,
+            })
+        })
+    }
+
     pub(crate) fn latest_ws_orderbook(&self, market: &MarketId) -> Option<OrderbookSnapshot> {
         self.shared
             .cache

@@ -4,6 +4,14 @@ use super::{LabError, LimitItem, LimitReport};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Every saved-review compute permit is held; the same request may succeed shortly.
+pub const SAVED_REVIEW_CAPACITY_FULL_MESSAGE: &str = "saved review compute capacity is full";
+/// A non-desktop caller without an OAuth trading grant asked for a private tool.
+pub const TRADING_ACCESS_DENIED_MESSAGE: &str = "private Upbit account, order and control tools require the native desktop capability or an explicitly scoped OAuth trading grant";
+/// A non-desktop caller asked for a private exchange read that only the desktop serves.
+pub const PRIVATE_EXCHANGE_DESKTOP_ONLY_MESSAGE: &str =
+    "private Upbit account, order and control tools require the native desktop capability";
+
 /// Machine-readable error remediation payload for CLI, MCP, and agent callers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -584,6 +592,32 @@ pub fn actionable_error_hint(error: &LabError) -> ActionableErrorHint {
     }
 }
 
+/// Hint for tool arguments that do not deserialize: the field the parser
+/// names, and the command that prints the request schema of `tool` (and of
+/// its `action`, when the request names one).
+#[must_use]
+pub fn argument_parse_hint(
+    parse_message: &str,
+    tool: &str,
+    action: Option<&str>,
+) -> ActionableErrorHint {
+    let offending_field = ["missing field `", "unknown field `", "duplicate field `"]
+        .iter()
+        .find_map(|marker| {
+            let (_, rest) = parse_message.split_once(marker)?;
+            rest.split_once('`').map(|(field, _)| field.to_owned())
+        });
+    let schema = action.map_or_else(
+        || format!("backcraft tool-schema {tool}"),
+        |action| format!("backcraft tool-schema {tool} --action {action}"),
+    );
+    let mut hint = HINT_CONTRACT_PARSE.instantiate(parse_message);
+    hint.offending_field = offending_field;
+    hint.minimal_fix_hint =
+        format!("Read the request shape with `{schema}` and fix the arguments ({parse_message}).");
+    hint
+}
+
 fn storage_pressure_hint(message: &str) -> ActionableErrorHint {
     let field = if message.contains("WAL") {
         "wal_storage"
@@ -614,28 +648,61 @@ fn invalid_config_hint(message: &str) -> ActionableErrorHint {
             reason_code: None,
         };
     }
+    if let Some((requested, allowed)) = crate::envelope::page_limit_parts(message) {
+        return ActionableErrorHint {
+            error_code: "INVALID_CONFIG".into(),
+            retryable: false,
+            offending_field: Some("limit".into()),
+            requested: Some(requested.into()),
+            allowed: Some(allowed.into()),
+            minimal_fix_hint: format!(
+                "Send limit in {allowed}, or leave it out for the default page size ({message})."
+            ),
+            reason_code: None,
+        };
+    }
+    if let Some(legacy) = crate::envelope::cursor_conflict_field(message) {
+        return ActionableErrorHint {
+            error_code: "INVALID_CONFIG".into(),
+            retryable: false,
+            offending_field: Some("cursor".into()),
+            requested: Some(format!("cursor and {legacy}")),
+            allowed: Some(format!("cursor or {legacy}")),
+            minimal_fix_hint: format!(
+                "Send only cursor (the previous answer's next_cursor, unchanged) and drop \
+                 {legacy} ({message})."
+            ),
+            reason_code: None,
+        };
+    }
     let lower = message.to_ascii_lowercase();
-    let (offending_field, allowed) = if lower.contains("candle interval") {
-        (Some("interval".into()), Some("m1|m5|m15|h1|h4|d1".into()))
-    } else if lower.contains("market code") || lower.contains("asset symbol") {
-        (Some("market".into()), Some("KRW-<ASSET>".into()))
-    } else if lower.contains("indicator window") {
-        (Some("indicators".into()), Some("1..=5000".into()))
-    } else if lower.contains("z_score") {
-        (Some("indicators".into()), Some("2..=5000".into()))
-    } else if lower.contains("bollinger multiplier") {
-        (Some("indicators".into()), Some("(0, 100]".into()))
-    } else if lower.contains("condition role") || lower.contains("entry_quota") {
-        (Some("condition_roles".into()), None)
-    } else if lower.contains("expiry") {
-        (Some("signal_expiry".into()), Some("1..=5000".into()))
-    } else if lower.contains("count must be in 1..=199") {
-        (Some("count".into()), Some("1..=199".into()))
-    } else if lower.contains("policy") {
-        (Some("definition".into()), None)
-    } else {
-        (None, None)
-    };
+    let (offending_field, allowed) =
+        if message.contains(crate::TERMINAL_LIQUIDATION_LATENCY_MESSAGE) {
+            (
+                Some("latency_ms".into()),
+                Some("0 with LIQUIDATE_SCENARIO, or terminal_policy MARK_TO_MARKET".into()),
+            )
+        } else if lower.contains("candle interval") {
+            (Some("interval".into()), Some("m1|m5|m15|h1|h4|d1".into()))
+        } else if lower.contains("market code") || lower.contains("asset symbol") {
+            (Some("market".into()), Some("KRW-<ASSET>".into()))
+        } else if lower.contains("indicator window") {
+            (Some("indicators".into()), Some("1..=5000".into()))
+        } else if lower.contains("z_score") {
+            (Some("indicators".into()), Some("2..=5000".into()))
+        } else if lower.contains("bollinger multiplier") {
+            (Some("indicators".into()), Some("(0, 100]".into()))
+        } else if lower.contains("condition role") || lower.contains("entry_quota") {
+            (Some("condition_roles".into()), None)
+        } else if lower.contains("expiry") {
+            (Some("signal_expiry".into()), Some("1..=5000".into()))
+        } else if lower.contains("count must be in 1..=199") {
+            (Some("count".into()), Some("1..=199".into()))
+        } else if lower.contains("policy") {
+            (Some("definition".into()), None)
+        } else {
+            (None, None)
+        };
 
     ActionableErrorHint {
         error_code: "INVALID_CONFIG".into(),
@@ -665,21 +732,31 @@ fn conflict_hint(message: &str) -> ActionableErrorHint {
             reason_code: None,
         };
     }
-    let lower = message.to_ascii_lowercase();
-    if lower.contains("public_no_auth") {
+    let trading_grant = message == TRADING_ACCESS_DENIED_MESSAGE;
+    if trading_grant || message == PRIVATE_EXCHANGE_DESKTOP_ONLY_MESSAGE {
+        let (field, allowed, route) = if trading_grant {
+            (
+                "trading_grant",
+                "native desktop capability or OAuth trading scope",
+                "an MCP connection authorized with a trading scope or the desktop app",
+            )
+        } else {
+            ("exposure", "native desktop capability", "the desktop app")
+        };
         return ActionableErrorHint {
             error_code: "CONFLICT".into(),
             retryable: false,
-            offending_field: Some("auth".into()),
+            offending_field: Some(field.into()),
             requested: None,
-            allowed: Some("authenticated local or bearer access".into()),
+            allowed: Some(allowed.into()),
             minimal_fix_hint: format!(
-                "Use an authenticated local or bearer session before invoking write tools ({message})."
+                "This connection lacks the {allowed}; retrying or a new `request_id` will not \
+                 help. Use {route} ({message})."
             ),
             reason_code: None,
         };
     }
-
+    let lower = message.to_ascii_lowercase();
     // Only a stale policy parent revision is answered with policy wording; every
     // other conflict (delete, paper session, research suite, ...) gets the
     // generic re-read instruction.
@@ -717,6 +794,20 @@ fn conflict_hint(message: &str) -> ActionableErrorHint {
 }
 
 fn resource_limit_hint(message: &str) -> ActionableErrorHint {
+    if message == SAVED_REVIEW_CAPACITY_FULL_MESSAGE {
+        return ActionableErrorHint {
+            error_code: "RESOURCE_LIMIT".into(),
+            retryable: true,
+            offending_field: None,
+            requested: None,
+            allowed: None,
+            minimal_fix_hint: format!(
+                "Saved-review compute is busy with other reviews; retry the same request \
+                 unchanged after a short wait ({message})."
+            ),
+            reason_code: None,
+        };
+    }
     let lower = message.to_ascii_lowercase();
     let (offending_field, allowed) = if lower.contains("ast") || lower.contains("depth") {
         (Some("rules".into()), Some("nodes<=128, depth<=12".into()))
@@ -881,6 +972,37 @@ mod tests {
         assert_eq!(unknown_hint.offending_field.as_deref(), Some("request_id"));
         assert!(unknown_hint.minimal_fix_hint.contains("reconcile"));
         assert!(unknown_hint.minimal_fix_hint.contains("job_control(get)"));
+    }
+
+    #[test]
+    fn busy_saved_review_capacity_is_retryable_without_changing_the_request() {
+        let hint =
+            LabError::ResourceLimit(SAVED_REVIEW_CAPACITY_FULL_MESSAGE.into()).actionable_hint();
+        assert_eq!(hint.error_code, "RESOURCE_LIMIT");
+        assert!(hint.retryable);
+        assert!(
+            hint.minimal_fix_hint
+                .contains("retry the same request unchanged")
+        );
+        assert!(!hint.minimal_fix_hint.starts_with("Reduce"));
+    }
+
+    #[test]
+    fn missing_trading_access_is_not_answered_with_a_new_request_id() {
+        for (message, field) in [
+            (TRADING_ACCESS_DENIED_MESSAGE, "trading_grant"),
+            (PRIVATE_EXCHANGE_DESKTOP_ONLY_MESSAGE, "exposure"),
+        ] {
+            let hint = LabError::Conflict(message.into()).actionable_hint();
+            assert_eq!(hint.error_code, "CONFLICT");
+            assert!(!hint.retryable);
+            assert_eq!(hint.offending_field.as_deref(), Some(field));
+            assert!(hint.minimal_fix_hint.contains("will not help"), "{message}");
+            assert!(!hint.minimal_fix_hint.starts_with("Re-read"), "{message}");
+        }
+        let desktop_only =
+            LabError::Conflict(PRIVATE_EXCHANGE_DESKTOP_ONLY_MESSAGE.into()).actionable_hint();
+        assert!(!desktop_only.minimal_fix_hint.contains("OAuth"));
     }
 
     #[test]

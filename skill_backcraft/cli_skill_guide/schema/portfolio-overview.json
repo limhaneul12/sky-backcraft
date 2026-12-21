@@ -1,0 +1,253 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PortfolioOverview",
+  "type": "object",
+  "properties": {
+    "as_of_utc": {
+      "$ref": "#/$defs/UtcTimestamp"
+    },
+    "live": {
+      "$ref": "#/$defs/ModeOverview"
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "paper": {
+      "$ref": "#/$defs/ModeOverview"
+    },
+    "partial": {
+      "description": "True when at least one session could not be folded in; totals cover the rest only.",
+      "type": "boolean"
+    },
+    "roster_truncated": {
+      "description": "True when more sessions exist than the bounded roster read.",
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "as_of_utc",
+    "live",
+    "paper",
+    "partial",
+    "roster_truncated",
+    "notes"
+  ],
+  "$defs": {
+    "AutomationReviewMetric": {
+      "description": "Nullable numeric metric with a mandatory explanation when unavailable.",
+      "type": "object",
+      "properties": {
+        "unavailable_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unit": {
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignedAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "unit"
+      ]
+    },
+    "ModeOverview": {
+      "type": "object",
+      "properties": {
+        "pnl": {
+          "$ref": "#/$defs/ModePnl"
+        },
+        "sessions_needing_attention": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sessions_paused": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sessions_running": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sessions_total": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "trades": {
+          "$ref": "#/$defs/TradeStats"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessions_total",
+        "sessions_running",
+        "sessions_paused",
+        "sessions_needing_attention",
+        "pnl",
+        "trades"
+      ]
+    },
+    "ModePnl": {
+      "type": "object",
+      "properties": {
+        "realized_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignedAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "total_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignedAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unavailable_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unrealized_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignedAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "SignedAmount": {
+      "description": "Signed exact decimal amount used for profit/loss and residuals.",
+      "type": "string"
+    },
+    "TradeStats": {
+      "description": "Closed-trade statistics over net-of-fee episode results.",
+      "type": "object",
+      "properties": {
+        "breakeven": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "closed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "expectancy_krw": {
+          "$ref": "#/$defs/AutomationReviewMetric"
+        },
+        "gross_loss_krw": {
+          "description": "Absolute sum of losing net results.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "gross_profit_krw": {
+          "description": "Sum of winning net results.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "losses": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "net_realized_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignedAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "payoff_ratio": {
+          "$ref": "#/$defs/AutomationReviewMetric"
+        },
+        "profit_factor": {
+          "description": "`gross_profit / gross_loss`; null with a reason when there is no loss.",
+          "$ref": "#/$defs/AutomationReviewMetric"
+        },
+        "unavailable_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "win_rate_ratio": {
+          "$ref": "#/$defs/AutomationReviewMetric"
+        },
+        "wins": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "closed",
+        "wins",
+        "losses",
+        "breakeven",
+        "win_rate_ratio",
+        "profit_factor",
+        "payoff_ratio",
+        "expectancy_krw"
+      ]
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

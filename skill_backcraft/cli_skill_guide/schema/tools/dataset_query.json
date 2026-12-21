@@ -1,0 +1,70 @@
+{
+  "$defs": {
+    "DatasetQueryAction": {
+      "description": "Dataset catalog or bounded observation-page query.",
+      "oneOf": [
+        {
+          "enum": [
+            "list",
+            "get"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "quality_summary",
+          "description": "Aggregate the manifest's quality issues by UTC date, market, kind and severity.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Explicit dataset action with a bounded page and no path input.",
+  "examples": [
+    {
+      "action": "list"
+    }
+  ],
+  "properties": {
+    "action": {
+      "$ref": "#/$defs/DatasetQueryAction"
+    },
+    "cursor": {
+      "description": "The previous answer's `next_cursor`, unchanged; absent for the first page.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "dataset_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "limit": {
+      "default": 50,
+      "description": "Page size; 50 when omitted.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "offset": {
+      "description": "Deprecated name of `cursor`; send one of them, not both.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "title": "DatasetQueryParams",
+  "type": "object"
+}

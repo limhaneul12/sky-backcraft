@@ -208,6 +208,10 @@ fn lookback(value: usize) -> Result<(), LabError> {
     }
 }
 
+/// Plan-admission refusal; the engine's run-time refusal uses the same text.
+pub const TERMINAL_LIQUIDATION_LATENCY_MESSAGE: &str =
+    "terminal close liquidation requires zero configured latency";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum TerminalPolicy {
@@ -1043,6 +1047,23 @@ impl ExperimentSpec {
         Ok(())
     }
 
+    /// [`Self::validate`] plus checks for a freshly submitted spec only.
+    ///
+    /// Stored plans and suites are re-checked with `validate` alone, so a rule
+    /// added here never makes a saved object unreadable.
+    /// # Errors
+    /// Returns the `validate` errors, then rejects terminal liquidation with latency.
+    pub fn validate_admission(&self) -> Result<(), LabError> {
+        self.validate()?;
+        // The engine refuses this only when a position is still open at the end.
+        if self.terminal_policy == TerminalPolicy::LiquidateScenario && self.latency_ms != 0 {
+            return Err(LabError::InvalidConfig(
+                TERMINAL_LIQUIDATION_LATENCY_MESSAGE.into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Resolve the exact rule snapshot governing `at`.
     ///
     /// Single-snapshot specs always return `market_rules`; historical specs
@@ -1517,6 +1538,30 @@ mod tests {
                 .expect("valid range");
         spec.validate()
             .expect("zero fixed slippage is the dynamic model's contract");
+    }
+
+    #[test]
+    fn admission_rejects_terminal_liquidation_with_latency_but_stored_specs_still_load() {
+        let mut spec = reference_spec_for_rules();
+        spec.market_rules.valid_range = spec.range;
+        spec.terminal_policy = TerminalPolicy::LiquidateScenario;
+        spec.latency_ms = 1_000;
+        spec.validate()
+            .expect("a stored spec with this pair stays readable");
+        let error = spec
+            .validate_admission()
+            .expect_err("a fresh spec with this pair is refused at plan time");
+        assert_eq!(
+            error.to_string(),
+            LabError::InvalidConfig(TERMINAL_LIQUIDATION_LATENCY_MESSAGE.into()).to_string()
+        );
+        assert_eq!(
+            error.actionable_hint().offending_field.as_deref(),
+            Some("latency_ms")
+        );
+        spec.latency_ms = 0;
+        spec.validate_admission()
+            .expect("zero latency admits terminal liquidation");
     }
 
     #[test]

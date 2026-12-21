@@ -1,0 +1,154 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ProbeReport",
+  "description": "Result of one actual `Upbit` public API probe.",
+  "type": "object",
+  "properties": {
+    "candles": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/CandleRecord"
+      }
+    },
+    "fetched_at": {
+      "$ref": "#/$defs/UtcTimestamp"
+    },
+    "http_status": {
+      "type": "integer",
+      "format": "uint16",
+      "maximum": 65535,
+      "minimum": 0
+    },
+    "interval": {
+      "$ref": "#/$defs/CandleInterval"
+    },
+    "market": {
+      "type": "string"
+    },
+    "origin": {
+      "$ref": "#/$defs/MarketDataOrigin"
+    },
+    "raw_file": {
+      "description": "Path of the preserved raw response (absolute when `data_root` is absolute).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "raw_sha256": {
+      "type": "string"
+    },
+    "remaining_req": {
+      "description": "`Upbit` rate-limit accounting header, when present.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "requested_completed_count": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "source_url": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "market",
+    "interval",
+    "requested_completed_count",
+    "fetched_at",
+    "source_url",
+    "http_status",
+    "raw_sha256",
+    "origin",
+    "candles"
+  ],
+  "$defs": {
+    "CandleInterval": {
+      "description": "Candle width of raw observation data. Batch A probes `H1`; `M1`/`M5` stay\nopt-in for fine execution research, per the three-resolution contract.",
+      "type": "string",
+      "enum": [
+        "m1",
+        "m5",
+        "m15",
+        "h1",
+        "h4",
+        "d1"
+      ]
+    },
+    "CandleRecord": {
+      "description": "One normalized completed-candle record (Batch A probe shape).",
+      "type": "object",
+      "properties": {
+        "close": {
+          "type": "string"
+        },
+        "close_time_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "completed": {
+          "description": "True only when `close_time` <= `fetched_at` at parse time.",
+          "type": "boolean"
+        },
+        "high": {
+          "type": "string"
+        },
+        "interval": {
+          "$ref": "#/$defs/CandleInterval"
+        },
+        "low": {
+          "type": "string"
+        },
+        "market": {
+          "type": "string"
+        },
+        "open": {
+          "type": "string"
+        },
+        "open_time_utc": {
+          "description": "Candle half-open interval `[open_time, close_time)`.",
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "quote_turnover": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "volume": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "market",
+        "interval",
+        "open_time_utc",
+        "close_time_utc",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_turnover",
+        "completed"
+      ]
+    },
+    "MarketDataOrigin": {
+      "description": "Origin of market data observations (F02 state vocabulary).",
+      "type": "string",
+      "enum": [
+        "exchange_observed",
+        "synthetic_test_only"
+      ]
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

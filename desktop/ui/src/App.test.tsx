@@ -36,6 +36,7 @@ vi.mock('lightweight-charts', () => {
 import App from './App';
 import { McpDesktopClient } from './lib/api';
 import type { DesktopBootstrapDto, RealtimeStatus } from './lib/contracts';
+import { liveStatus } from '@/lib/liveops/liveStatus.fixture';
 
 function createTestQueryClient() {
   return new QueryClient({
@@ -145,7 +146,7 @@ function createMockDesktopClient(
 }
 
 describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
-  it('exposes explicit OFFLINE / DISCONNECTED state outside Tauri and defaults balance privacy masking ON', () => {
+  it('exposes explicit OFFLINE / DISCONNECTED state outside Tauri and shows amounts by default', () => {
     render(
       <App
         queryClient={createTestQueryClient()}
@@ -153,10 +154,10 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
       />,
     );
 
-    expect(screen.getByText('OFFLINE / DISCONNECTED')).toBeInTheDocument();
+    expect(screen.getByText('서버 연결 끊김')).toBeInTheDocument();
     expect(screen.getByText('DESKTOP TRANSPORT OFFLINE')).toBeInTheDocument();
-    // Privacy masking defaults ON and inspector defaults closed
-    expect(screen.getByText('금액 숨김')).toBeInTheDocument();
+    // Amounts are visible on open (owner decision 2026-12-19) and the inspector starts closed
+    expect(screen.getByText('금액 표시')).toBeInTheDocument();
     expect(document.querySelector('aside[aria-label="상세 원문 보기"]')).toBeNull();
   });
 
@@ -233,13 +234,12 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
     // Footer chip opens the 웹소켓 workspace -> immediately displays backend 3-bucket history
     fireEvent.click(screen.getByTitle('연결 상태 보기'));
     const drawer = screen.getByRole('region', { name: '전역 WebSocket 실시간 헬스 모니터' });
-    expect(within(drawer).getByRole('heading', { name: '웹소켓' })).toBeInTheDocument();
+    expect(within(drawer).getByRole('heading', { name: '연결' })).toBeInTheDocument();
     // Each feed draws its own lane from its own history: 3 market buckets, 1 account bucket.
-    expect(within(drawer).getByText('분당 이벤트 유입')).toBeInTheDocument();
     expect(drawer.querySelectorAll('[title*="건/분"]')).toHaveLength(4);
     expect(screen.getByText('14,820')).toBeInTheDocument();
     expect(screen.getByText('Remote EOF')).toBeInTheDocument();
-    expect(screen.getByText('KRW-BTC · h1')).toBeInTheDocument();
+    expect(screen.getByText('KRW-BTC · 1시간봉')).toBeInTheDocument();
 
     // Cmd+K opens command palette
     fireEvent.keyDown(window, { key: 'k', metaKey: true });
@@ -324,7 +324,7 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
     expect(estopSubmit).not.toHaveFocus();
   });
 
-  it('assembles Live Ops supervision console with 6-cell gate, Korean decision rows + 5-section EvidenceRecord.decision, lazy baseline/account reads, and single can_cancel_order gate', async () => {
+  it('shows the live activity screen: server status band, decision evidence, read-only orders and lazy account reads', async () => {
     const nowIso = new Date().toISOString();
     const policyRef = {
       policy_id: 'pol-1',
@@ -815,6 +815,7 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
             },
           ],
           active_session: sessionFixture,
+          live_status: liveStatus(),
           active_strategy_name: 'S3 RSI 눌림목',
           dashboard: {
             session: sessionFixture,
@@ -1115,87 +1116,29 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
         workbenchProps={{
           initialClient: client,
           initialTransportMode: 'TAURI_CONNECTED',
-          initialWorkspace: 'live',
+          initialWorkspace: 'activity',
           initialRealtimeStatus: realtimeStatus,
           disableAutoBootstrap: true,
         }}
       />,
     );
 
+    // 활동 shows the server's status band first; the AI's decisions and orders follow, read-only.
+    expect(await screen.findByTestId('live-status-band')).toHaveTextContent('정상 운용 중입니다');
+    expect(await screen.findByLabelText('주문')).toBeInTheDocument();
+    // 자세히 holds the entry-readiness table and the server's raw codes.
     fireEvent.click(await screen.findByTestId('live-details-toggle'));
-    // 1. Readiness Gate: 6 cells + entry quota '2 / 3회' + global switch hold '신규 진입 보류 · 사유 1건 — 실주문 전송 꺼짐'
-    await waitFor(
-      () => expect(screen.getByText('2 / 3회')).toBeInTheDocument(),
-    );
-    const gateSection = screen.getByLabelText('신규 진입 준비도');
-    expect(within(gateSection).getByText('2 / 3회')).toBeInTheDocument();
-    await waitFor(() =>
-      expect(
-        within(gateSection).getByText('근본 원인 · 실주문 전송이 꺼져 있습니다'),
-      ).toBeInTheDocument(),
-    );
-
-    // 2. Decision Detail: Korean builtin name + concrete config formula + unmet inequality '71.2 ≮ 68.0' (no raw ast_path in body)
-    const decisionSection = screen.getByLabelText('판단 상세');
-    await waitFor(() =>
-      expect(
-        within(decisionSection).getAllByText(/RSI 눌림목 진입 \(RSI\(14\) < 68\)/).length,
-      ).toBeGreaterThan(0),
-    );
-    expect(within(decisionSection).getByText('71.2 ≮ 68.0')).toBeInTheDocument();
-    expect(within(decisionSection).queryByText('builtin:entry:rsi_lt_entry_threshold')).not.toBeInTheDocument();
-
-    // Lazy query invariants: neither baseline nor Upbit balances have been queried on initial mount!
+    await waitFor(() => expect(screen.getByText('2 / 3회')).toBeInTheDocument());
+    expect(within(screen.getByLabelText('신규 진입 준비도')).getByText('근본 원인 · 실주문 전송이 꺼져 있습니다')).toBeInTheDocument();
+    // The order is not cancellable from the app: the gate is the server's single can_cancel_order flag.
+    await waitFor(() => expect(screen.getByText('앱에서 취소 불가')).toBeInTheDocument());
+    expect(screen.queryByText('주문 취소')).not.toBeInTheDocument();
+    // Opening a decision row hands its evidence to the inspector.
+    fireEvent.click(await screen.findByText(/RSI 진입 기준 미달/));
+    await waitFor(() => expect(screen.getByLabelText('판단 식별')).toBeInTheDocument());
+    // Nothing reads the account or the baseline until someone asks for it.
     expect(baselineCalls).toBe(0);
     expect(balanceCalls).toBe(0);
-
-    // 3. Inspector starts closed by default -> open via button -> verifies 5-section EvidenceRecord.decision
-    const inspectorToggle = screen.getByTitle('상세 원문 보기 (⌘I)');
-    expect(inspectorToggle.getAttribute('aria-pressed')).toBe('false');
-    fireEvent.click(inspectorToggle);
-    const evidenceAside = document.querySelector('aside[aria-label="상세 원문 보기"]') as HTMLElement;
-    expect(evidenceAside).not.toBeNull();
-    expect(within(evidenceAside).getByLabelText('표시 이름 ↔ 조건 원문')).toBeInTheDocument();
-    expect(within(evidenceAside).getByLabelText('판정 원문')).toBeInTheDocument();
-    expect(within(evidenceAside).getByLabelText('근거 원문')).toBeInTheDocument();
-    expect(within(evidenceAside).getByLabelText('정책 리비전')).toBeInTheDocument();
-    expect(within(evidenceAside).getByLabelText('판단 식별')).toBeInTheDocument();
-    expect(within(evidenceAside).getByText('builtin:entry:rsi_lt_entry_threshold')).toBeInTheDocument();
-    expect(within(evidenceAside).getByText('intent-btc-01')).toBeInTheDocument();
-
-    // 4. Session Orders tab: capabilities.can_cancel_order === false hides cancel button and shows LIVE private READY copy
-    const blotterSection = screen.getByLabelText('블로터');
-    fireEvent.click(within(blotterSection).getByText('세션 주문'));
-    await waitFor(() => expect(within(blotterSection).getByText('앱에서 취소 불가')).toBeInTheDocument());
-    expect(within(blotterSection).getByText(/업비트에서 취소하면 자동 반영/)).toBeInTheDocument();
-    expect(within(blotterSection).queryByText('주문 취소')).not.toBeInTheDocument();
-
-    // 5. Daily Review tab: triggers baseline query ONLY now, keeps session PnL & account equity separate, preserves Alexandria null as 미제공, masks balances by default
-    fireEvent.click(within(blotterSection).getByText('일일 복기'));
-    await waitFor(() => expect(baselineCalls).toBe(1));
-    await waitFor(() =>
-      expect(within(blotterSection).getByText(/시장 국면: 상승 추세 · 산출됨/)).toBeInTheDocument(),
-    );
-    expect(within(blotterSection).getByText('거래소 개시 시점 관측')).toBeInTheDocument();
-    expect(within(blotterSection).getByText('색인 반영: 미제공')).toBeInTheDocument();
-    expect(within(blotterSection).getByText('원본 읽기: 예')).toBeInTheDocument();
-
-    // Balance masked by default
-    expect(within(blotterSection).queryByText('+₩79,150.00')).not.toBeInTheDocument();
-    expect(within(blotterSection).queryByText('₩9,950,000')).not.toBeInTheDocument();
-
-    // Toggle privacy mask OFF -> reveals exact Decimal KRW figures (nested baseline + session PnL + account equity)
-    fireEvent.click(screen.getByText('금액 숨김'));
-    expect(within(blotterSection).getByText('+₩79,150.00')).toBeInTheDocument();
-    expect(within(blotterSection).getByText('+₩94,300.00')).toBeInTheDocument();
-    expect(within(blotterSection).getByText('₩9,950,000')).toBeInTheDocument();
-
-    // 6. Live Account Read & Reconcile tab: NO fetch on tab open, fetches ONLY when [지금 조회] is clicked
-    fireEvent.click(within(blotterSection).getByText('실계좌 조회·대조'));
-    expect(balanceCalls).toBe(0);
-    fireEvent.click(within(blotterSection).getByText('지금 조회'));
-    await waitFor(() => expect(within(blotterSection).getByText('₩4,820,450')).toBeInTheDocument());
-    expect(balanceCalls).toBe(1);
   });
 
   it('switches across all 4 pure observer workspaces with WS/REST continuity in Paper and dataset/schedule observer in System', async () => {
@@ -1496,7 +1439,7 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
           initialClient: client,
           initialTransportMode: 'TAURI_CONNECTED',
           initialRealtimeStatus: realtimeStatus,
-          initialWorkspace: 'strategy',
+          initialWorkspace: 'research',
           disableAutoBootstrap: true,
         }}
       />,
@@ -1505,8 +1448,9 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
     // 1. 전략 · 백테스트 (홈이 기본 화면이라 명시적으로 연다)
     await waitFor(() => expect(screen.getAllByText('BTC 모멘텀 돌파').length).toBeGreaterThan(0));
 
-    // 2. Tab 2: 모의투자 — pure observer backed by 1-trip /desktop/ui/paper-overview
-    const nav = screen.getByRole('navigation', { name: '워크스페이스 탐색' });
+    // 2. 모의투자 is its own section, not a tab of 연구: pure observer backed by 1-trip /desktop/ui/paper-overview
+    const nav = screen.getByRole('navigation', { name: '화면 탐색' });
+    expect(screen.queryByRole('tab', { name: '모의투자' })).not.toBeInTheDocument();
     fireEvent.click(within(nav).getByRole('button', { name: /모의투자/ }));
     expect(screen.getByText(/VIRTUAL \/ SIMULATED · 실주문 없음/)).toBeInTheDocument();
     await waitFor(() => expect(screen.getByText(/실시간 Upbit WebSocket 수신 중/)).toBeInTheDocument());
@@ -1520,16 +1464,16 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
     expect(screen.queryByText(/PAPER_INDEPENDENT_VERIFICATION_PASS/)).not.toBeInTheDocument();
 
     // 3. Tab 4: 서버 · 시스템 — OAuth grants + Dataset/Schedule observer (no manual 2-step delete form)
-    fireEvent.click(within(nav).getByRole('button', { name: /서버 · 시스템/ }));
+    fireEvent.click(within(nav).getByRole('button', { name: /설정/ }));
     await waitFor(() => expect(screen.getByText('Claude Desktop')).toBeInTheDocument());
     expect(screen.getByText('mcp trading:read')).toBeInTheDocument();
-    expect(screen.getByText('수집 데이터셋 · 정기 수집 현황')).toBeInTheDocument();
+    expect(screen.getByText('수집 · 데이터셋 · 스케줄')).toBeInTheDocument();
     await waitFor(() => expect(screen.getByText('전체 2건 · 미참조 1건')).toBeInTheDocument());
     expect(screen.getByText('비활성 스케줄 정리')).toBeInTheDocument();
     expect(screen.queryByText(/리소스 2단계 삭제/)).not.toBeInTheDocument();
   });
 
-  it('shows REST backfill progress banner during Paper disconnect recovery and calls direct deleteResource & stopAllPaperSessions', async () => {
+  it('shows REST backfill progress banner during Paper disconnect recovery and offers no write', async () => {
     const nowIso = new Date().toISOString();
     const deleteCalls: unknown[] = [];
     let stopAllCalls = 0;
@@ -1663,31 +1607,16 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
     expect(screen.getAllByText('ETH 스윙 전략').length).toBeGreaterThan(0);
     expect(screen.getByText('REST 구간 보충 중')).toBeInTheDocument();
 
-    // 1-trip stop-all without client-side paper_session_write loop. It lives in the roster menu
-    // and names the count in a confirmation before anything is sent.
-    fireEvent.click(screen.getByRole('button', { name: '세션 목록 정리' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: /진행 중 세션 전체 종료 \(1건\)/ }));
+    // 연구 is read-only: stop-all, delete and prune live in 설정 now, and the session writes belong
+    // to AI. Nothing on this screen may send a write.
+    expect(screen.queryByRole('button', { name: '세션 목록 정리' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '세션 관리' })).not.toBeInTheDocument();
     expect(stopAllCalls).toBe(0);
-    const stopDialog = screen.getByRole('dialog');
-    expect(within(stopDialog).getByText('1건')).toBeInTheDocument();
-    fireEvent.click(within(stopDialog).getByRole('button', { name: '세션 1건 종료' }));
-    await waitFor(() => expect(stopAllCalls).toBe(1));
-    expect(paperWriteStopCalls).toBe(0);
-
-    // Delete is not beside 종료: it is in the session menu and confirmed. Direct deleteResource
-    // without preliminary paper_session_write(stop).
-    expect(screen.queryByRole('button', { name: '삭제' })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '세션 관리' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: '세션 삭제…' }));
     expect(deleteCalls).toEqual([]);
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '세션 1건 삭제' }));
-    await waitFor(() =>
-      expect(deleteCalls).toEqual([{ kind: 'paper_session', id: 'paper-session-recover-01' }]),
-    );
     expect(paperWriteStopCalls).toBe(0);
   });
 
-  it('binds Strategy & Backtest tab directly to 1-trip bundle, policy-detail, atomic strategies_and_runs prune, and server CSV export', async () => {
+  it('binds Strategy & Backtest tab directly to 1-trip bundle, policy-detail and server CSV export', async () => {
     const nowIso = '2026-12-07T06:00:00Z';
     const bundleCalls: unknown[] = [];
     const policyDetailCalls: unknown[] = [];
@@ -1892,7 +1821,7 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
           workbenchProps={{
             initialClient: client,
             initialTransportMode: 'TAURI_CONNECTED',
-            initialWorkspace: 'strategy',
+            initialWorkspace: 'research',
             disableAutoBootstrap: true,
           }}
         />,
@@ -1910,8 +1839,7 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
       // Evidence and assumptions: what the projection carries is shown, the rest is missing.
       const assumptions = screen.getByLabelText('백테스트 가정');
       expect(assumptions).toHaveTextContent('초기 자본');
-      expect(assumptions).toHaveTextContent('수수료율 —');
-      expect(assumptions).toHaveTextContent('데이터 기간 —');
+      expect(assumptions).toHaveTextContent('이 실행에 기록되지 않았습니다');
       expect(screen.getAllByTestId('evidence-line')[0]).toHaveTextContent('model-btc-trend');
       expect(screen.getAllByTestId('evidence-line')[0]).toHaveTextContent('pol-trend@rev-1');
       expect(bundleCalls).toHaveLength(1);
@@ -1924,8 +1852,7 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
       ]);
       expect(chartMarkerCalls.length).toBeGreaterThan(0);
 
-      // Reveal privacy mask to verify backend net_pnl
-      fireEvent.click(screen.getByText('금액 숨김'));
+      // Amounts are visible by default: the backend net_pnl prints as is
       expect(screen.getByText('+₩450,000.00')).toBeInTheDocument();
 
       // Server-side CSV export in 1 call
@@ -1944,17 +1871,9 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
       );
       expect(policyDetailCalls).toEqual([{ policy_id: 'pol-trend', run_id: 'run-btc-01' }]);
 
-      // 1-call atomic strategies_and_runs prune
-      fireEvent.click(screen.getByRole('button', { name: '미참조 전략·백테스트 정리' }));
+      // The prune lives in 설정 now; this screen offers no destructive control.
+      expect(screen.queryByRole('button', { name: '미참조 전략·백테스트 정리' })).not.toBeInTheDocument();
       expect(pruneCalls).toEqual([]);
-      fireEvent.click(
-        within(screen.getByRole('dialog')).getByRole('button', { name: '미참조 전략·백테스트 삭제' }),
-      );
-      await waitFor(() =>
-        expect(pruneCalls).toEqual([
-          { target: 'strategies_and_runs', keep_recent: 0, compact: false },
-        ]),
-      );
     } finally {
       anchorClickSpy.mockRestore();
       URL.createObjectURL = origCreateObjectURL;
@@ -2005,20 +1924,20 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
         workbenchProps={{
           initialClient: standaloneClient,
           initialTransportMode: 'STANDALONE_CONNECTED',
-          initialWorkspace: 'strategy',
+          initialWorkspace: 'research',
           disableAutoBootstrap: true,
         }}
       />,
     );
 
     await waitFor(() => expect(tradingControlCalls).toBe(1));
-    const nav = screen.getByRole('navigation', { name: '워크스페이스 탐색' });
-    fireEvent.click(within(nav).getByRole('button', { name: /서버 · 시스템/ }));
+    const nav = screen.getByRole('navigation', { name: '화면 탐색' });
+    fireEvent.click(within(nav).getByRole('button', { name: /설정/ }));
 
     const standaloneStrip = await screen.findByTestId('system-connectivity-strip');
     expect(within(standaloneStrip).getByText('루프백 진단 모드')).toHaveClass('badge-muted');
-    expect(within(standaloneStrip).getByText('실계좌 조회 모드')).toHaveClass('badge-ok');
-    expect(within(standaloneStrip).queryByRole('group', { name: '업비트 API 키 관리' })).toBeNull();
+    expect(screen.getByText('실계좌 조회 모드')).toHaveClass('badge-ok');
+    expect(screen.queryByRole('group', { name: '업비트 API 키 관리' })).toBeNull();
     expect(within(standaloneStrip).getByText('http://127.0.0.1:49200')).toBeInTheDocument();
     // Shared TanStack Query cache: switching to Tab 4 adds zero redundant trading_control requests
     expect(tradingControlCalls).toBe(1);
@@ -2119,7 +2038,7 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
         <App
           queryClient={createTestQueryClient()}
           workbenchProps={{
-            initialWorkspace: 'system',
+            initialWorkspace: 'settings',
             bootstrapLoader: tauriLiveBootstrap,
             clientFetchFn: tauriLiveFetch,
             sseFetchFn: makeIdleSseFetch(),
@@ -2130,11 +2049,11 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
       const tauriLiveStrip = await screen.findByTestId('system-connectivity-strip');
       await waitFor(() =>
         expect(
-          within(tauriLiveStrip).getByText('실계좌 조회 모드'),
+          screen.getByText('실계좌 조회 모드'),
         ).toHaveClass('badge-ok'),
       );
       expect(within(tauriLiveStrip).getByText('터널 연결됨 (외부 데몬)')).toHaveClass('badge-ok');
-      expect(within(tauriLiveStrip).getByRole('button', { name: 'API 키 교체' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'API 키 교체' })).toBeDisabled();
       expect(within(tauriLiveStrip).getByText('https://skybackcraft.store')).toBeInTheDocument();
       expect(within(tauriLiveStrip).getByText('Desktop 루프백 127.0.0.1:49200')).toBeInTheDocument();
       tauriLiveRender.unmount();
@@ -2191,7 +2110,7 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
         <App
           queryClient={createTestQueryClient()}
           workbenchProps={{
-            initialWorkspace: 'system',
+            initialWorkspace: 'settings',
             bootstrapLoader: tauriMockBootstrap,
             clientFetchFn: tauriMockFetch,
             sseFetchFn: makeIdleSseFetch(),
@@ -2204,8 +2123,8 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
         expect(within(tauriMockStrip).getByText('Desktop 루프백 127.0.0.1:49201')).toBeInTheDocument(),
       );
       expect(within(tauriMockStrip).getByText('터널 미감지')).toHaveClass('badge-muted');
-      expect(await within(tauriMockStrip).findByText('실계좌 조회 꺼짐')).toHaveClass('badge-warn');
-      expect(within(tauriMockStrip).getByRole('button', { name: 'API 키 등록' })).toBeDisabled();
+      expect(await screen.findByText('실계좌 조회 꺼짐')).toHaveClass('badge-warn');
+      expect(screen.getByRole('button', { name: 'API 키 등록' })).toBeDisabled();
       tauriMockRender.unmount();
 
       // 4. Tauri host mode with child-managed tunnel (tunnelRunning: true, externalTunnelDetected: false)
@@ -2234,7 +2153,7 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
         <App
           queryClient={createTestQueryClient()}
           workbenchProps={{
-            initialWorkspace: 'system',
+            initialWorkspace: 'settings',
             bootstrapLoader: tauriChildTunnelBootstrap,
             clientFetchFn: tauriLiveFetch,
             sseFetchFn: makeIdleSseFetch(),
@@ -2274,7 +2193,7 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
         workbenchProps={{
           initialClient: client,
           initialTransportMode: 'TAURI_CONNECTED',
-          initialWorkspace: 'system',
+          initialWorkspace: 'settings',
           disableAutoBootstrap: true,
         }}
       />,
@@ -2343,7 +2262,7 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
         <App
           queryClient={createTestQueryClient()}
           workbenchProps={{
-            initialWorkspace: 'system',
+            initialWorkspace: 'settings',
             bootstrapLoader: loader,
             clientFetchFn: fetchFn,
             sseFetchFn: idleSse(),
@@ -2358,7 +2277,6 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
       await waitFor(() =>
         expect(within(oauthRow).getByTestId('system-data-root-value')).toHaveTextContent(oauthRoot),
       );
-      expect(within(oauthRow).getByText('데이터 루트')).toBeInTheDocument();
       expect(within(oauthRow).getByTestId('system-data-root-value')).toHaveAttribute('title', oauthRoot);
       expect(within(oauthRow).getByTestId('system-data-root-helper')).toHaveTextContent(
         'backcraft CLI가 이 경로를 자동으로 사용합니다 (BACKCRAFT_DATA_ROOT로 바꿀 수 있음)',
@@ -2367,14 +2285,14 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
       await waitFor(() => expect(writeText).toHaveBeenCalledWith(oauthRoot));
       oauthRender.unmount();
 
-      const noneRoot = '/Users/operator/Library/Application Support/Sky Backcraft/data/public-no-auth';
+      const noneRoot = '/Users/operator/Library/Application Support/Sky Backcraft/public-research';
       const noneRender = renderSystem(bootstrapFor('none', noneRoot));
       const noneRow = await screen.findByTestId('system-data-root-row');
       await waitFor(() =>
         expect(within(noneRow).getByTestId('system-data-root-value')).toHaveTextContent(noneRoot),
       );
       expect(within(noneRow).getByTestId('system-data-root-helper')).toHaveTextContent(
-        '공개(no-auth) 모드에서는 CLI 통로가 열리지 않습니다',
+        'CLI는 이 데이터 루트를 자동으로 찾습니다. 찾지 못하면 BACKCRAFT_DATA_ROOT 또는 --data-root에 위 전체 경로를 지정하십시오.',
       );
       noneRender.unmount();
 

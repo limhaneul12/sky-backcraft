@@ -1,0 +1,189 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PortfolioProjection",
+  "description": "Availability is explicit so old rows never acquire invented projections.",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/PortfolioProjectionPage"
+        },
+        "status": {
+          "type": "string",
+          "const": "AVAILABLE"
+        }
+      },
+      "required": [
+        "status",
+        "data"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/PortfolioProjectionUnavailableReason"
+        },
+        "status": {
+          "type": "string",
+          "const": "UNAVAILABLE"
+        }
+      },
+      "required": [
+        "status",
+        "reason"
+      ]
+    }
+  ],
+  "$defs": {
+    "PortfolioProjectionPage": {
+      "description": "One bounded page with an exact total and continuation offset.",
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PortfolioRebalancePoint"
+          }
+        },
+        "next_cursor": {
+          "description": "Send back unchanged as `cursor` for the next page; null at the last page.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "next_offset": {
+          "description": "Deprecated: the same value as `next_cursor`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "returned_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "total_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "items",
+        "returned_count",
+        "total_count"
+      ]
+    },
+    "PortfolioProjectionUnavailableReason": {
+      "description": "Why a durable projection cannot be returned for a known run.",
+      "oneOf": [
+        {
+          "description": "The run predates the projection migration. Its legacy facts remain\nqueryable, but missing research facts are never reconstructed.",
+          "type": "string",
+          "const": "LEGACY_PROJECTION_MISSING"
+        },
+        {
+          "description": "This run did not freeze a regime classifier/gate.",
+          "type": "string",
+          "const": "REGIME_NOT_CONFIGURED"
+        }
+      ]
+    },
+    "PortfolioRebalancePoint": {
+      "description": "One actual rebalance fill against the shared pool.",
+      "type": "object",
+      "properties": {
+        "cash_after": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "decision_time": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "embedded_cost": {
+          "description": "Diagnostic cost already included in the fill price (in KRW).",
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "execution_time": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "fee": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "market": {
+          "type": "string"
+        },
+        "notional": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "price_difference_per_unit": {
+          "description": "Per-unit price difference: rounded executed price minus decision close price (in KRW per base unit).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignedAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "side": {
+          "$ref": "#/$defs/Side"
+        },
+        "target_weight": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Weight"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "decision_time",
+        "execution_time",
+        "market",
+        "side",
+        "notional",
+        "fee",
+        "embedded_cost",
+        "cash_after"
+      ]
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "Side": {
+      "type": "string",
+      "enum": [
+        "BUY",
+        "SELL"
+      ]
+    },
+    "SignedAmount": {
+      "description": "Signed exact decimal amount used for profit/loss and residuals.",
+      "type": "string"
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "Weight": {
+      "description": "Portfolio target weight in `[0, 1]`. Long/cash only.",
+      "type": "string"
+    }
+  }
+}

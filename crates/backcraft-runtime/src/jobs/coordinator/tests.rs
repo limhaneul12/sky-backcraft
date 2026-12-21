@@ -661,6 +661,7 @@ async fn shared_public_feed_drives_paper_and_mock_from_one_confirmed_candle()
             let paper_page: crate::contracts::PaperSessionEventPage = serde_json::from_value(
                 service
                     .paper_session_query(PaperSessionQuery::Events {
+                        cursor: None,
                         session_id: paper_session_id.clone(),
                         after_sequence: None,
                         limit: 100,
@@ -670,6 +671,7 @@ async fn shared_public_feed_drives_paper_and_mock_from_one_confirmed_candle()
             let mock_ledger: crate::contracts::AutomationLedgerPage = serde_json::from_value(
                 service
                     .automation_session_query(AutomationSessionQuery::Ledger {
+                        cursor: None,
                         session_id: automation_session_id.clone(),
                         after_sequence: None,
                         limit: 100,
@@ -2033,7 +2035,7 @@ async fn real_runtime_runs_shared_capital_portfolio_and_publishes_ledger()
                 store.portfolio_rebalances(&projection_run_id, 0, 500)?,
                 store.portfolio_contributions(&projection_run_id)?,
             ))?;
-            Ok((summary, (marks.len(), fills.len()), projections))
+            Ok((summary, (marks.items.len(), fills.items.len()), projections))
         })
         .await?;
     assert_eq!(summary.status, "completed");

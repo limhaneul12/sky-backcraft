@@ -410,7 +410,24 @@ fn cli_commands_drive_a_running_server_through_the_loopback_endpoint() -> TestRe
         assert_eq!(fields.len(), 3, "malformed listing line {line}");
         assert!(["read", "write", "destructive"].contains(&fields[1]));
         assert!(
-            !fields[0].starts_with("upbit_"),
+            ![
+                "automation_adoption_write",
+                "automation_capital_write",
+                "automation_session_query",
+                "automation_session_write",
+                "live_order_control",
+                "live_status",
+                "portfolio_overview",
+                "realtime_status",
+                "trading_control",
+                "upbit_account_balances",
+                "upbit_order_chance",
+                "upbit_order_get",
+                "upbit_order_reconcile",
+                "upbit_orders_closed",
+                "upbit_orders_open",
+            ]
+            .contains(&fields[0]),
             "private tool listed: {line}"
         );
         assert!(
@@ -516,11 +533,11 @@ fn cli_commands_drive_a_running_server_through_the_loopback_endpoint() -> TestRe
     )?;
     assert_eq!(invalid.status.code(), Some(1));
     assert!(invalid.stdout.is_empty(), "{}", text(&invalid.stdout));
-    assert!(
-        single_json_line(&invalid.stderr)?
-            .to_string()
-            .contains("policy_query")
-    );
+    let refusal = single_json_line(&invalid.stderr)?;
+    assert_eq!(refusal["tool"], "policy_query", "{refusal}");
+    assert_eq!(refusal["code"], -32602, "{refusal}");
+    assert!(refusal["error"].is_string(), "{refusal}");
+    assert_eq!(refusal["hint"]["error_code"], "CONTRACT_PARSE", "{refusal}");
 
     // A moved authoring tool runs end to end through the CLI lane.
     let created = cli(
@@ -560,7 +577,8 @@ fn cli_commands_drive_a_running_server_through_the_loopback_endpoint() -> TestRe
     assert_eq!(listed_status, 200);
     eprintln!("main Local tools/list body bytes: {}", listed.len());
     let main_names = listed_names(&listed)?;
-    assert!(main_names.iter().any(|name| name == "lab_status"));
+    // Local `/mcp` serves only `realtime_status`; `lab_status` ran above on the CLI lane.
+    assert_eq!(main_names, ["realtime_status"]);
     for moved in CLI_ONLY_TOOLS {
         assert!(
             !main_names.iter().any(|name| name == moved),
@@ -824,21 +842,6 @@ fn oauth_server_keeps_main_mcp_protected_while_cli_endpoint_uses_its_file_token(
     let log = server.stop_gracefully("-INT")?;
     assert!(!log.contains(&token));
     assert!(!root.join(DESCRIPTOR).exists());
-    Ok(())
-}
-
-#[test]
-fn public_no_auth_server_never_publishes_a_cli_endpoint() -> TestResult {
-    require_production_binary();
-    let workspace = Workspace::new("public")?;
-    let root = workspace.0.join("public-root");
-    let mut server = Server::spawn(&workspace, &root, &["--public-no-auth"], &[])?;
-    server.wait_for_main_http()?;
-    assert!(!root.join(DESCRIPTOR).exists());
-    let tools = cli(&root, &["tools"], None)?;
-    assert_eq!(tools.status.code(), Some(1));
-    assert!(text(&tools.stderr).contains("no running backcraft server owns data root"));
-    server.stop_gracefully("-TERM")?;
     Ok(())
 }
 

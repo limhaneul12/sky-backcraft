@@ -175,6 +175,19 @@ impl Account {
     /// # Errors
     /// Propagates checked-arithmetic failures and accounting invariant breaches.
     pub fn mark(&mut self, price: PriceKrw) -> Result<MarkedAccount, LabError> {
+        let marked = self.value_at(price)?;
+        self.peak_equity = marked.peak_equity;
+        Ok(marked)
+    }
+
+    /// Value the account at `price` without moving the running peak.
+    ///
+    /// Use for valuations that are not recorded as marks: the independent
+    /// ledger check rebuilds the peak from recorded marks only.
+    ///
+    /// # Errors
+    /// Propagates checked-arithmetic failures and accounting invariant breaches.
+    pub fn value_at(&self, price: PriceKrw) -> Result<MarkedAccount, LabError> {
         let position_value = checked_mul(self.qty, price.get(), "position value")?;
         let gross_unrealized = checked_sub(position_value, self.price_basis, "gross unrealized")?;
         let equity = checked_add(self.cash_total, position_value, "equity")?;
@@ -197,18 +210,18 @@ impl Account {
                 self.cumulative_fees,
             )));
         }
-        self.peak_equity = self.peak_equity.max(equity);
+        let peak_equity = self.peak_equity.max(equity);
         let actual_weight = if equity.is_zero() {
             Decimal::ZERO
         } else {
             checked_div(position_value, equity, "actual weight")?
         };
-        let drawdown = if self.peak_equity.is_zero() {
+        let drawdown = if peak_equity.is_zero() {
             Decimal::ZERO
         } else {
             checked_div(
-                checked_sub(self.peak_equity, equity, "drawdown amount")?,
-                self.peak_equity,
+                checked_sub(peak_equity, equity, "drawdown amount")?,
+                peak_equity,
                 "drawdown",
             )?
         };
@@ -217,7 +230,7 @@ impl Account {
             gross_unrealized,
             equity,
             actual_weight,
-            peak_equity: self.peak_equity,
+            peak_equity,
             drawdown,
         })
     }

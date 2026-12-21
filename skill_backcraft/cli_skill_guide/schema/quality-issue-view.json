@@ -1,0 +1,160 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "QualityIssueView",
+  "type": "object",
+  "properties": {
+    "cause": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/QualityCause"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "cause_basis": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/QualityCauseBasis"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "count": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "detail": {
+      "type": "string"
+    },
+    "end": {
+      "$ref": "#/$defs/UtcTimestamp"
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/QualityEvidence"
+      }
+    },
+    "explanation": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "kind": {
+      "$ref": "#/$defs/QualityKind"
+    },
+    "market": {
+      "type": "string"
+    },
+    "raw_object_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "severity": {
+      "$ref": "#/$defs/QualitySeverity"
+    },
+    "start": {
+      "$ref": "#/$defs/UtcTimestamp"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "kind",
+    "severity",
+    "market",
+    "start",
+    "end",
+    "count",
+    "raw_object_ids",
+    "detail",
+    "evidence"
+  ],
+  "$defs": {
+    "QualityCause": {
+      "type": "string",
+      "enum": [
+        "CONFIRMED_TRADING_INTERRUPTION",
+        "COLLECTION_FAILURE",
+        "UNKNOWN"
+      ]
+    },
+    "QualityCauseBasis": {
+      "type": "string",
+      "enum": [
+        "OFFICIAL_COMPLETED_MAINTENANCE_MATCH",
+        "PARTIAL_MAINTENANCE_OVERLAP",
+        "SOURCE_CORRUPTION",
+        "UNEXPLAINED"
+      ]
+    },
+    "QualityEvidence": {
+      "type": "object",
+      "properties": {
+        "announced_start": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "confirmed_resume": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "confirmed_start": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "exact_start_unconfirmed": {
+          "type": "boolean"
+        },
+        "source_url": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source_url",
+        "announced_start",
+        "confirmed_resume",
+        "exact_start_unconfirmed"
+      ]
+    },
+    "QualityKind": {
+      "type": "string",
+      "enum": [
+        "UNKNOWN_SOURCE_GAP",
+        "DUPLICATE_CONFLICT",
+        "INVALID_OHLC",
+        "INCOMPLETE_CANDLE",
+        "INSUFFICIENT_WARMUP",
+        "DATA_UNAVAILABLE",
+        "SOURCE_CORRUPT",
+        "DUPLICATE_IDENTICAL",
+        "ZERO_VOLUME"
+      ]
+    },
+    "QualitySeverity": {
+      "type": "string",
+      "enum": [
+        "INFO",
+        "WARNING",
+        "ERROR"
+      ]
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

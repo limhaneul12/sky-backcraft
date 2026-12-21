@@ -1,0 +1,210 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AutomationLedgerPage",
+  "type": "object",
+  "properties": {
+    "fills": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AutomationFillView"
+      }
+    },
+    "next_cursor": {
+      "description": "Send back unchanged as `cursor` for the next page; null at the last page.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 0
+    },
+    "next_sequence": {
+      "description": "Deprecated: the same value as `next_cursor`.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 0
+    },
+    "orders": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AutomationOrderView"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "orders",
+    "fills"
+  ],
+  "$defs": {
+    "AssetQuantity": {
+      "description": "Base asset quantity. Non-negative.",
+      "type": "string"
+    },
+    "AutomationFillView": {
+      "type": "object",
+      "properties": {
+        "client_identifier": {
+          "$ref": "#/$defs/AutomationOrderIdentifier"
+        },
+        "funds_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "market": {
+          "type": "string"
+        },
+        "observed_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "price_krw": {
+          "$ref": "#/$defs/PriceKrw"
+        },
+        "side": {
+          "$ref": "#/$defs/AutomationSide"
+        },
+        "trade_uuid": {
+          "type": "string"
+        },
+        "volume": {
+          "$ref": "#/$defs/AssetQuantity"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "trade_uuid",
+        "client_identifier",
+        "market",
+        "side",
+        "price_krw",
+        "volume",
+        "funds_krw",
+        "observed_at_utc"
+      ]
+    },
+    "AutomationOrderIdentifier": {
+      "description": "A client identifier that Upbit accepts for durable order readback.\n\nValues are account-wide and must never be reused. Only the storage owner\nallocates identifiers for accepted automation intents.",
+      "type": "string"
+    },
+    "AutomationOrderState": {
+      "type": "string",
+      "enum": [
+        "RESERVED",
+        "SUBMITTED_UNKNOWN",
+        "OPEN",
+        "PARTIALLY_FILLED",
+        "FILLED",
+        "CANCELLED",
+        "REJECTED",
+        "NEEDS_RECONCILIATION"
+      ]
+    },
+    "AutomationOrderView": {
+      "type": "object",
+      "properties": {
+        "client_identifier": {
+          "$ref": "#/$defs/AutomationOrderIdentifier"
+        },
+        "created_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "executed_volume": {
+          "$ref": "#/$defs/AssetQuantity"
+        },
+        "intent_id": {
+          "type": "string"
+        },
+        "locked_base": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssetQuantity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "locked_quote_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "market": {
+          "type": "string"
+        },
+        "paid_fee_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "requested_notional_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "reserved_fee_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "side": {
+          "$ref": "#/$defs/AutomationSide"
+        },
+        "state": {
+          "$ref": "#/$defs/AutomationOrderState"
+        },
+        "trade_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "updated_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "venue_order_uuid": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "client_identifier",
+        "intent_id",
+        "market",
+        "side",
+        "state",
+        "requested_notional_krw",
+        "reserved_fee_krw",
+        "executed_volume",
+        "paid_fee_krw",
+        "trade_count",
+        "created_at_utc",
+        "updated_at_utc"
+      ]
+    },
+    "AutomationSide": {
+      "description": "Buy/sell direction before conversion to Upbit's `bid` / `ask` wire values.",
+      "type": "string",
+      "enum": [
+        "BID",
+        "ASK"
+      ]
+    },
+    "PriceKrw": {
+      "description": "Price in `KRW` quote currency. Strictly positive.",
+      "type": "string"
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

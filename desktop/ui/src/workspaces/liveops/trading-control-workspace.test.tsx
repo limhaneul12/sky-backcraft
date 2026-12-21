@@ -135,7 +135,7 @@ function mount(fx: Fixture) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={queryClient}>
-      <WorkbenchProvider initialClient={clientFor(fx)} initialTransportMode="TAURI_CONNECTED" initialWorkspace="live" disableAutoBootstrap>
+      <WorkbenchProvider initialClient={clientFor(fx)} initialTransportMode="TAURI_CONNECTED" initialWorkspace="activity" disableAutoBootstrap>
         <LiveOpsWorkspace />
       </WorkbenchProvider>
     </QueryClientProvider>,

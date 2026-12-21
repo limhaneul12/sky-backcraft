@@ -1,0 +1,413 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CollectionScheduleRecord",
+  "type": "object",
+  "properties": {
+    "backfill_job_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "created_at": {
+      "$ref": "#/$defs/UtcTimestamp"
+    },
+    "failure": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FailureRecord"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "failure_class": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ScheduleFailureClass"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "in_flight": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ScheduleFire"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "input_digest": {
+      "$ref": "#/$defs/ContentHash"
+    },
+    "last_probe_at": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "last_recovery_at": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "last_success_boundary": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "last_success_coverage": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RangeInput"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "last_success_dataset_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "next_action_at": {
+      "$ref": "#/$defs/UtcTimestamp"
+    },
+    "next_recovery_at": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "pending_gap": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RangeInput"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "recovery_attempt_count": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "recovery_state": {
+      "$ref": "#/$defs/ScheduleRecoveryState"
+    },
+    "request": {
+      "$ref": "#/$defs/CollectionScheduleRequest"
+    },
+    "status": {
+      "$ref": "#/$defs/CollectionScheduleStatus"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "request",
+    "input_digest",
+    "status",
+    "created_at",
+    "next_action_at",
+    "recovery_state",
+    "recovery_attempt_count"
+  ],
+  "$defs": {
+    "CandleInterval": {
+      "description": "Candle width of raw observation data. Batch A probes `H1`; `M1`/`M5` stay\nopt-in for fine execution research, per the three-resolution contract.",
+      "type": "string",
+      "enum": [
+        "m1",
+        "m5",
+        "m15",
+        "h1",
+        "h4",
+        "d1"
+      ]
+    },
+    "CollectionScheduleRequest": {
+      "type": "object",
+      "properties": {
+        "cadence_seconds": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "freshness_policy": {
+          "description": "Optional freshness classification knobs; absent uses the interval defaults.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FreshnessPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "interval": {
+          "$ref": "#/$defs/CandleInterval"
+        },
+        "lookback_bars": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "markets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "retry": {
+          "$ref": "#/$defs/ScheduleRetryPolicy"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "request_id",
+        "markets",
+        "interval",
+        "lookback_bars",
+        "cadence_seconds",
+        "retry"
+      ]
+    },
+    "CollectionScheduleStatus": {
+      "type": "string",
+      "enum": [
+        "active",
+        "paused",
+        "blocked"
+      ]
+    },
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "FailureRecord": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "FreshnessPolicy": {
+      "type": "object",
+      "properties": {
+        "consecutive_gap_threshold": {
+          "description": "Consecutive absent historical boundaries (after the source delay)\nrequired before classifying `TRUE_GAP`.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "grace_seconds": {
+          "description": "A boundary younger than this is still publishing, never a gap.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "source_delay_seconds": {
+          "description": "Maximum plausible source publication lag before a missing boundary\nbecomes a candidate true gap.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "grace_seconds",
+        "source_delay_seconds",
+        "consecutive_gap_threshold"
+      ]
+    },
+    "RangeInput": {
+      "type": "object",
+      "properties": {
+        "end": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "start": {
+          "$ref": "#/$defs/UtcTimestamp"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "start",
+        "end"
+      ]
+    },
+    "ScheduleFailureClass": {
+      "description": "Stable classification of the failure currently governing automatic\nschedule recovery. Absence means the schedule has no recovery failure.",
+      "type": "string",
+      "enum": [
+        "recoverable",
+        "operator_required"
+      ]
+    },
+    "ScheduleFire": {
+      "type": "object",
+      "properties": {
+        "attempt_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "boundary": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "created_at": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "dataset_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "failure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FailureRecord"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "job_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "retry_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retry_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "schedule_id": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/ScheduleFireStatus"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "schedule_id",
+        "boundary",
+        "request_id",
+        "status",
+        "created_at",
+        "retry_count"
+      ]
+    },
+    "ScheduleFireStatus": {
+      "type": "string",
+      "enum": [
+        "planned",
+        "queued",
+        "running",
+        "retry_wait",
+        "completed",
+        "blocked",
+        "cancelled"
+      ]
+    },
+    "ScheduleRecoveryState": {
+      "description": "Durable scheduler recovery lifecycle. This is independent from the owner\npause status: pausing stops/cancels work while preserving the exact recovery\ncheckpoint for a later resume.",
+      "type": "string",
+      "enum": [
+        "active",
+        "degraded",
+        "recovery_wait",
+        "probing",
+        "backfilling",
+        "verifying_freshness",
+        "operator_required"
+      ]
+    },
+    "ScheduleRetryPolicy": {
+      "type": "object",
+      "properties": {
+        "backoff_seconds": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_retries": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "max_retries",
+        "backoff_seconds"
+      ]
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

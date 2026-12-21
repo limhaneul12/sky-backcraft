@@ -72,6 +72,7 @@ export const ORDER_STATUS_KO: Record<string, string> = {
 export const ORDER_TYPE_KO: Record<string, string> = {
   MARKET: '시장가',
   PASSIVE_BUY_LIMIT: '지정가 매수',
+  PASSIVE_SELL_LIMIT: '지정가 매도',
 };
 
 export const EPISODE_STATUS_KO: Record<string, string> = {
@@ -79,19 +80,93 @@ export const EPISODE_STATUS_KO: Record<string, string> = {
   CLOSED: '청산 완료',
 };
 
+/** Every `SignalOutcome` variant in crates/backcraft-contracts/src/ledger.rs. */
 export const SIGNAL_OUTCOME_KO: Record<string, string> = {
   EXECUTED: '체결',
-  ADMITTED: '승인',
-  ORDER_CREATED: '주문 생성',
-  NO_OP: '유지',
-  HOLD: '관망',
-  BLOCKED: '차단',
-  BLOCKED_RISK: '위험 차단',
-  BLOCKED_DATA: '데이터 차단',
-  BLOCKED_EVIDENCE: '근거 차단',
-  REJECTED: '거부',
-  EXPIRED: '만료',
+  NO_ACTION: '조치 없음',
+  CAPITAL_BLOCKED: '자금 차단',
+  RULE_BLOCKED: '규칙 차단',
+  EVIDENCE_UNAVAILABLE: '근거 없음',
+  ORDER_UNFILLED: '미체결',
+  SIGNAL_EXPIRED: '신호 만료',
 };
+
+/** A code this client does not know reads as unknown, never as a guess. The raw code goes in the title. */
+export function signalOutcomeLabel(code: unknown): { text: string; known: boolean } {
+  const upper = String(code ?? '').toUpperCase();
+  const text = SIGNAL_OUTCOME_KO[upper];
+  return text ? { text, known: true } : { text: '결과 미상', known: false };
+}
+
+/** Every `ReasonCode` variant in the same file, worded from its name and doc comment. */
+export const SIGNAL_REASON_KO: Record<string, string> = {
+  START_FROM_CASH: '현금에서 시작',
+  BAND_ENTRY: '밴드 진입',
+  BAND_EXIT: '밴드 청산',
+  BREAKOUT: '상향 돌파',
+  BREAKDOWN: '하향 이탈',
+  HOLD_STATE: '보유 상태 유지',
+  TREND_PULLBACK_ENTRY: '추세 눌림 진입',
+  TREND_INVALIDATED: '추세 무효화',
+  RSI_RECOVERY: 'RSI 회복',
+  HOLDING_TIMEOUT: '보유 시간 초과',
+  EVIDENCE_UNAVAILABLE: '근거 없음',
+  EVIDENCE_OVERLAY: '근거 오버레이',
+  REBALANCE_BAND: '리밸런스 밴드',
+  NO_ACTION: '조치 없음',
+  CAPITAL_BLOCKED: '자금 차단',
+  RULE_BLOCKED: '규칙 차단',
+  QUANTITY_ROUNDED_TO_ZERO: '수량이 0으로 반올림됨',
+  SIGNAL_EXPIRED: '신호 만료',
+  WOULD_TAKE_OR_UNKNOWN: '체결 가능 또는 불명',
+  PASSIVE_NOT_PENETRATED: '지정가 호가 미관통',
+  PASSIVE_PARTIAL: '지정가 부분 체결',
+  PASSIVE_REMAINDER_CANCELLED: '지정가 잔량 취소',
+  MARKET_FILLED: '시장가 체결',
+  VOLUME_CAP: '거래량 상한',
+  TERMINAL_MARK: '종료 시점 평가',
+  ARTIFICIAL_TERMINAL_EXIT: '종료 시점 인위 청산',
+  CANCELLED: '취소',
+  POLICY_RULE: '정책 규칙',
+  POLICY_FALLBACK: '정책 기본 동작',
+  PROTECTION_STOP_LOSS: '손절 보호',
+  PROTECTION_TAKE_PROFIT: '익절 보호',
+  PROTECTION_TRAILING_STOP: '트레일링 스톱 보호',
+  REENTRY_COOLDOWN: '손절 뒤 재진입 대기 시간 중 진입 보류',
+  OUTSIDE_ACTIVE_WINDOW: '활동 시간 밖이라 보류',
+};
+
+/** The reason codes of a signal row as the server sent them. */
+export function signalReasonCodes(row: Record<string, unknown>): string[] {
+  if (typeof row.reason === 'string' && row.reason) return [row.reason];
+  if (!Array.isArray(row.reasons)) return [];
+  return row.reasons
+    .map((item) => {
+      if (typeof item === 'string') return item;
+      const obj = asRecord(item);
+      return obj ? String(obj.code ?? obj.reason ?? obj.label_ko ?? '') : String(item);
+    })
+    .filter(Boolean);
+}
+
+/** Known codes in Korean, unknown ones as the code itself. */
+export function formatSignalReasons(row: Record<string, unknown>): string {
+  const codes = signalReasonCodes(row);
+  return codes.length === 0 ? '—' : codes.map((code) => SIGNAL_REASON_KO[code] ?? code).join(', ');
+}
+
+/** Why a ledger page stopped short, in one sentence. An unknown reason is shown as the server sent it. */
+export function ledgerTruncationSentence(reason: string | null | undefined): string | null {
+  if (!reason) return null;
+  if (reason === 'LIMIT') return `한 번에 ${LEDGER_PAGE_LIMIT}건까지만 불러오기 때문에 일부만 표시합니다.`;
+  if (reason.includes('BYTE_BUDGET')) return '응답 크기 한도를 넘지 않도록 서버가 일부만 보냈습니다.';
+  return `서버가 일부만 보냈습니다 (${reason}).`;
+}
+
+/** A long id keeps its head and its distinguishing tail. The full id belongs in the title. */
+export function middleEllipsis(id: string, head = 6, tail = 7): string {
+  return id.length <= head + tail + 1 ? id : `${id.slice(0, head)}…${id.slice(-tail)}`;
+}
 
 export function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' ? (value as Record<string, unknown>) : null;
@@ -166,24 +241,6 @@ export function extractRowMarket(row: Record<string, unknown>, fallbackMarket: s
   return fallbackMarket || '—';
 }
 
-export function formatSignalReasons(row: Record<string, unknown>): string {
-  if (typeof row.reason === 'string' && row.reason) return row.reason;
-  if (Array.isArray(row.reasons) && row.reasons.length > 0) {
-    return row.reasons
-      .map((item) => {
-        if (typeof item === 'string') return item;
-        const obj = asRecord(item);
-        if (obj) {
-          return String(obj.label_ko ?? obj.code ?? obj.reason ?? '');
-        }
-        return String(item);
-      })
-      .filter(Boolean)
-      .join(', ');
-  }
-  return '—';
-}
-
 export function formatRunOptionLabel(
   run: RunHistoryEntry,
   policyNameById: Map<string, string>,
@@ -218,7 +275,7 @@ export function buildStrategyConfirmCopy(
     return {
       title: '미참조 전략과 백테스트를 정리',
       description:
-        '어떤 모의투자·실투자도 쓰지 않는 사용자 전략과 그 백테스트 기록을 이 기기에서 지웁니다. 기본 내장 전략과 사용 중인 전략은 남습니다.',
+        '어떤 모의투자·실거래도 쓰지 않는 사용자 전략과 그 백테스트 기록을 이 기기에서 지웁니다. 기본 내장 전략과 사용 중인 전략은 남습니다.',
       count: unreferencedUserCount,
       countUnit: '개 전략',
       confirmLabel: '미참조 전략·백테스트 삭제',

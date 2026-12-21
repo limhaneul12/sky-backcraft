@@ -219,7 +219,7 @@ export function overlayBand(input: OverlayInput): LiveStatusBand | null {
     return unknownBand('stale', '읽은 상태가 오래되었습니다. 새로 불러온 뒤에 판단하십시오', refreshing);
   }
   // A server that sends no status reads as unknown, never as calm.
-  if (!status) return unknownBand('missing', '실투자 세션 상태를 아직 읽지 못했습니다', refreshing);
+  if (!status) return unknownBand('missing', '실거래 세션 상태를 아직 읽지 못했습니다', refreshing);
   if (status.state === 'RUNNING' && (input.send === 'unknown' || input.send === 'disagree' || input.send === 'settling')) {
     return unknownBand('send', '실주문 전송 스위치의 상태를 확인하지 못했습니다. 상단 칩의 값과 이 화면의 값이 같아질 때까지 기다리십시오', refreshing);
   }

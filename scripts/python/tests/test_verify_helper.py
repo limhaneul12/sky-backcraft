@@ -1,10 +1,13 @@
 """Behavior tests for the isolated packaged-helper gate."""
 
 from pathlib import Path
+import http.server
+import json
 import re
 import sqlite3
 import sys
 import tempfile
+import threading
 import unittest
 from contextlib import closing
 from unittest.mock import patch
@@ -33,6 +36,44 @@ def migration_fixture(root, count=2):
 
 
 class HelperGateTests(unittest.TestCase):
+    def test_bearer_client_refuses_redirects_and_never_forwards_the_token(self):
+        seen = []
+
+        class Target(http.server.BaseHTTPRequestHandler):
+            def handle_any(self):
+                seen.append((self.command, self.headers.get("Authorization")))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"id":1,"result":{}}')
+
+            do_GET = do_POST = handle_any
+
+            def log_message(self, *args):
+                pass
+
+        target = http.server.HTTPServer(("127.0.0.1", 0), Target)
+
+        class Redirect(Target):
+            # 302 (not 307): stock urllib would re-issue the POST as a GET and forward Authorization.
+            def do_POST(self):
+                self.send_response(302)
+                self.send_header("Content-Length", "0")
+                self.send_header("Location", "http://127.0.0.1:%d/mcp" % target.server_address[1])
+                self.end_headers()
+
+        redirector = http.server.HTTPServer(("127.0.0.1", 0), Redirect)
+        for server in (target, redirector):
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            client = research_mcp_e2e.McpClient("http://127.0.0.1:%d/mcp" % redirector.server_address[1], bearer="a" * 64)
+            with self.assertRaises(research_mcp_e2e.urllib.error.HTTPError):
+                client.rpc("initialize")
+            self.assertEqual(seen, [])
+        finally:
+            for server in (target, redirector):
+                server.shutdown()
+                server.server_close()
+
     def test_source_digest_covers_the_crates_the_build_script_hashes(self):
         workspace = Path(__file__).resolve().parents[3]
         build = (workspace / "crates/backcraft-cli/build.rs").read_text(encoding="utf-8")
@@ -102,7 +143,7 @@ class HelperGateTests(unittest.TestCase):
                 return {"source_digest": source_digest, "lockfile_digest": lock_digest}
 
         class Server:
-            def __init__(self, binary, root, log_path, public_no_auth, environment):
+            def __init__(self, binary, root, log_path, environment):
                 self.root = Path(root)
                 self.database_path = self.root / "lab.sqlite"
                 roots.append(self.root)
@@ -119,7 +160,7 @@ class HelperGateTests(unittest.TestCase):
                              for version, name, _, checksum in migrations],
                         )
 
-            def start(self):
+            def start_cli(self):
                 return Client()
 
             def stop(self):

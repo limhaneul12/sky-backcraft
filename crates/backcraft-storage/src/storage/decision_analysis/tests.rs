@@ -138,7 +138,8 @@ fn saved_source_journeys_share_fences_complete_counts_and_read_only_store_state(
     let paper_page_query = DecisionAnalysisQuery::Decisions {
         selection: paper_selection.clone(),
         page: DecisionAnalysisPageRequest {
-            offset: 0,
+            cursor: None,
+            offset: Some(0),
             limit: 1,
         },
         filter: Some(backcraft_contracts::DecisionAnalysisDecisionFilter {
@@ -167,6 +168,7 @@ fn saved_source_journeys_share_fences_complete_counts_and_read_only_store_state(
     let paper_detail_query = DecisionAnalysisQuery::Decision {
         selection: paper_selection.clone(),
         decision_id: fixture.paper_selected.clone(),
+        detail: backcraft_contracts::DecisionAnalysisDetailFormat::Trace,
     };
     let DecisionAnalysisResponse::Decision {
         decision: paper_detail,
@@ -292,7 +294,8 @@ fn saved_source_journeys_share_fences_complete_counts_and_read_only_store_state(
     let automation_list_query = DecisionAnalysisQuery::Decisions {
         selection: selection(&automation_snapshot),
         page: DecisionAnalysisPageRequest {
-            offset: 0,
+            cursor: None,
+            offset: Some(0),
             limit: 10,
         },
         filter: None,
@@ -324,6 +327,7 @@ fn saved_source_journeys_share_fences_complete_counts_and_read_only_store_state(
     let automation_detail_query = DecisionAnalysisQuery::Decision {
         selection: automation_selection.clone(),
         decision_id: fixture.automation_previous.clone(),
+        detail: backcraft_contracts::DecisionAnalysisDetailFormat::Trace,
     };
     let DecisionAnalysisResponse::Decision {
         decision: automation_detail,
@@ -614,7 +618,8 @@ fn paper_prefix_fence_ignores_later_event_appends() -> Result<(), LabError> {
     let page_query = DecisionAnalysisQuery::Decisions {
         selection: old_selection,
         page: DecisionAnalysisPageRequest {
-            offset: 0,
+            cursor: None,
+            offset: Some(0),
             limit: 10,
         },
         filter: None,
@@ -672,6 +677,7 @@ fn automation_order_change_invalidates_the_saved_analysis_fence() -> Result<(), 
     let query = DecisionAnalysisQuery::Decision {
         selection: selection(&source_snapshot),
         decision_id: fixture.automation_previous.clone(),
+        detail: backcraft_contracts::DecisionAnalysisDetailFormat::Trace,
     };
     let stale_order = store.decision_analysis_snapshot(&query);
     assert!(
@@ -709,6 +715,7 @@ fn automation_order_change_invalidates_the_saved_analysis_fence() -> Result<(), 
     let late_fill_query = DecisionAnalysisQuery::Decision {
         selection: selection(&fresh_snapshot),
         decision_id: fixture.automation_previous,
+        detail: backcraft_contracts::DecisionAnalysisDetailFormat::Trace,
     };
     assert!(matches!(
         store.decision_analysis_snapshot(&late_fill_query),
@@ -731,7 +738,8 @@ fn source_family_fence_and_saved_policy_filter_fail_closed() -> Result<(), LabEr
     let wrong_fence_query = DecisionAnalysisQuery::Decisions {
         selection: wrong_fence,
         page: DecisionAnalysisPageRequest {
-            offset: 0,
+            cursor: None,
+            offset: Some(0),
             limit: 10,
         },
         filter: None,

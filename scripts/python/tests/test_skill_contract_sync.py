@@ -17,11 +17,11 @@ SKILL_NAMES = (
     "backcraft-results",
 )
 MIRRORED_DOCS = (
-    "live-trading-mcp.md",
-    "operator-guide.md",
-    "realtime-feeds.md",
-    "data-dictionary.md",
-    "json-review.md",
+    "mcp_guide/live-trading-mcp.md",
+    "operator/operator-guide.md",
+    "mcp_guide/realtime-feeds.md",
+    "operator/data-dictionary.md",
+    "operator/json-review.md",
 )
 
 SKILL_BACKCRAFT_ROOT = REPOSITORY / "skill_backcraft"
@@ -32,6 +32,10 @@ PLUGIN_SKILLS_ROOT = PLUGIN_ROOT / "skills"
 PLUGIN_DOCS_ROOT = PLUGIN_ROOT / "references/docs"
 DOCS_ROOT = REPOSITORY / "docs"
 MCP_RUST_SOURCE = REPOSITORY / "crates/backcraft-interface/src/mcp.rs"
+LANE_RUST_SOURCE = REPOSITORY / "crates/backcraft-interface/src/mcp/cli_exposure_tests.rs"
+# Shared reference folder beside the skills (not a skill): the CLI.md index, <tool>.md pages, schema/.
+CLI_PAGES_ROOT = SKILL_BACKCRAFT_ROOT / "cli_skill_guide"
+CLI_MANUAL = CLI_PAGES_ROOT / "CLI.md"
 PACKAGE_PLUGIN_SCRIPT = REPOSITORY / "scripts/python/package-plugin.py"
 
 MARKDOWN_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
@@ -39,6 +43,9 @@ CLI_ONLY_ARRAY_RE = re.compile(
     r"const\s+CLI_ONLY_TOOL_NAMES:\s*&\[&str\]\s*=\s*&\[(?P<body>[^\]]+)\];",
     re.DOTALL,
 )
+CLI_PAGE_LINK_RE = re.compile(r"\]\(\.\./cli_skill_guide/([a-z0-9_]+)\.md(?:#[^)]*)?\)")
+BACKCRAFT_CALL_RE = re.compile(r"backcraft call ([a-z0-9_]+)")
+MCP_LABEL_RE = re.compile(r"\bMCP\s+`([a-z0-9_]+)`")
 STALE_PRE_10P0_PATTERNS = (
     re.compile(r"Even when a client asks\s+for omitted scope,\s*`mcp`,\s*or\s*`mcp trading:read`", re.IGNORECASE),
     re.compile(r"Even if the client\s+requests only\s*`mcp`,\s*the approval screen", re.IGNORECASE),
@@ -50,10 +57,11 @@ STALE_MOCK_START_RE = re.compile(
 )
 
 
-def _normalize_skill_links(text: str, *, docs_prefix: str, scripts_prefix: str) -> str:
-    """Normalize only intentional depth-dependent doc/script relative link prefixes."""
+def _normalize_skill_links(text: str, *, docs_prefix: str, scripts_prefix: str, guide_prefix: str) -> str:
+    """Normalize only intentional depth-dependent doc/script/CLI-skill-guide relative link prefixes."""
     return (
-        text.replace(f"]({docs_prefix}", "](<DOCS>/")
+        text.replace(f"]({guide_prefix}", "](<GUIDE>/")
+        .replace(f"]({docs_prefix}", "](<DOCS>/")
         .replace(f"]({scripts_prefix}", "](<SCRIPTS>/")
     )
 
@@ -65,6 +73,15 @@ def _parse_rust_cli_only_tools() -> tuple[str, ...]:
     if match is None:
         raise AssertionError("CLI_ONLY_TOOL_NAMES not found in crates/backcraft-interface/src/mcp.rs")
     return tuple(re.findall(r'"([a-z0-9_]+)"', match.group("body")))
+
+
+def _parse_rust_lane(const_name: str) -> frozenset[str]:
+    """Read a literal lane list (MCP_TOOLS, CLI_TOOLS) from the Rust exposure tests."""
+    source = LANE_RUST_SOURCE.read_text(encoding="utf-8")
+    match = re.search(rf"const\s+{const_name}:\s*&\[&str\]\s*=\s*&\[(?P<body>[^\]]+)\];", source)
+    if match is None:
+        raise AssertionError(f"{const_name} not found in {LANE_RUST_SOURCE.relative_to(REPOSITORY)}")
+    return frozenset(re.findall(r'"([a-z0-9_]+)"', match.group("body")))
 
 
 def _relative_markdown_links(markdown_path: Path) -> list[str]:
@@ -131,8 +148,14 @@ class SkillContractSyncTests(unittest.TestCase):
     def test_canonical_skills_cover_rust_cli_only_tools_and_safety_invariants(self) -> None:
         cli_only_tools = _parse_rust_cli_only_tools()
         self.assertGreater(len(cli_only_tools), 0)
+        mcp_lane = _parse_rust_lane("MCP_TOOLS")
+        cli_lane = _parse_rust_lane("CLI_TOOLS")
+        self.assertEqual(len(mcp_lane), 14)
+        self.assertFalse(mcp_lane & cli_lane, "MCP and CLI lanes must be disjoint")
+        self.assertTrue(set(cli_only_tools) <= cli_lane)
+        self.assertTrue(CLI_MANUAL.is_file(), "skill_backcraft/cli_skill_guide/CLI.md is the tracked CLI user manual")
 
-        referenced_cli_docs: set[str] = set()
+        linked_cli_pages: set[str] = set()
         for skill in SKILL_NAMES:
             skill_dir = SKILL_BACKCRAFT_ROOT / skill
             skill_md = skill_dir / "SKILL.md"
@@ -141,8 +164,6 @@ class SkillContractSyncTests(unittest.TestCase):
 
             # Universal capability, CLI separation, secret-free handoff, and idempotency checks.
             self.assertIn("lab_status", body, skill)
-            self.assertIn("scope.private_api", body, skill)
-            self.assertIn("cli_only_tools", body, skill)
             self.assertIn("backcraft tools", body, skill)
             self.assertIn("backcraft tool-schema", body, skill)
             self.assertIn("backcraft call", body, skill)
@@ -154,29 +175,43 @@ class SkillContractSyncTests(unittest.TestCase):
             )
             _assert_no_mock_start_recipe(self, body, f"skill_backcraft/{skill}/SKILL.md")
 
+            # CLI detail lives in cli_skill_guide/<tool>.md; skill references hold only MCP-tool pages.
             references_dir = skill_dir / "references"
             if references_dir.is_dir():
-                for ref_file in references_dir.glob("cli-*.md"):
-                    tool_name = ref_file.stem.removeprefix("cli-")
-                    referenced_cli_docs.add(tool_name)
+                for ref_file in references_dir.iterdir():
+                    if ref_file.name == ".DS_Store":
+                        continue
+                    self.assertRegex(ref_file.name, r"^mcp-[a-z0-9_]+\.md$", str(ref_file))
+                    tool_name = ref_file.stem.removeprefix("mcp-")
+                    self.assertIn(tool_name, mcp_lane, f"{ref_file} documents a non-MCP tool")
                     _assert_no_mock_start_recipe(
                         self,
                         ref_file.read_text(encoding="utf-8"),
                         str(ref_file.relative_to(REPOSITORY)),
                     )
 
-            # Validate link targets inside skill_backcraft (docs links checked when docs/ is provisioned).
+            # Every linked CLI page is a CLI-lane tool with an existing cli_skill_guide/<tool>.md page.
+            for tool_name in CLI_PAGE_LINK_RE.findall(body):
+                self.assertIn(tool_name, cli_lane, f"{skill} links cli_skill_guide/{tool_name}.md for a non-CLI tool")
+                self.assertTrue(
+                    (CLI_PAGES_ROOT / f"{tool_name}.md").is_file(), f"{skill}: missing cli_skill_guide/{tool_name}.md")
+                linked_cli_pages.add(tool_name)
+            # A skill never presents a CLI-lane tool as an MCP tool, or the reverse.
+            for tool_name in BACKCRAFT_CALL_RE.findall(body):
+                self.assertNotIn(tool_name, mcp_lane, f"{skill} runs MCP tool {tool_name} through the CLI")
+            for tool_name in MCP_LABEL_RE.findall(body):
+                self.assertNotIn(tool_name, cli_lane, f"{skill} presents CLI tool {tool_name} as MCP")
+
+            # Validate link targets inside skill_backcraft (docs links checked when docs/ is present; the Docker CI context excludes it).
             for target in _relative_markdown_links(skill_md):
                 resolved = (skill_md.parent / target).resolve()
-                if target.startswith("../../docs/") and not (DOCS_ROOT / "live-trading-mcp.md").is_file():
+                if target.startswith("../../docs/") and not (DOCS_ROOT / "mcp_guide/live-trading-mcp.md").is_file():
                     continue
                 self.assertTrue(resolved.is_file(), f"broken link in {skill_md}: {target}")
 
-        self.assertEqual(
-            referenced_cli_docs,
-            set(cli_only_tools),
-            "CLI reference files in skill_backcraft must match Rust CLI_ONLY_TOOL_NAMES exactly",
-        )
+        missing = set(cli_only_tools) - linked_cli_pages
+        self.assertFalse(
+            missing, f"authoring/maintenance tools without a linked cli_skill_guide/<tool>.md page: {sorted(missing)}")
 
         # Skill-specific contracts: backcraft-connect + Stages A-D (01-10) across all 5 canonical skills.
         connect_body = (SKILL_BACKCRAFT_ROOT / "backcraft-connect/SKILL.md").read_text(encoding="utf-8")
@@ -185,8 +220,7 @@ class SkillContractSyncTests(unittest.TestCase):
         for tool in cli_only_tools:
             self.assertIn(f"`{tool}`", connect_body, f"backcraft-connect missing CLI-only tool {tool}")
         for required_token in (
-            "lab_status.scope.private_api",
-            "lab_status.cli_only_tools",
+            "realtime_status.caller.private_api",
             "FEED_GAP",
             "PROVIDER_GAP",
             "protection_availability",
@@ -267,11 +301,13 @@ class SkillContractSyncTests(unittest.TestCase):
                     canonical_md.read_text(encoding="utf-8"),
                     docs_prefix="../../docs/",
                     scripts_prefix="../../scripts/",
+                    guide_prefix="../cli_skill_guide/",
                 ),
                 _normalize_skill_links(
                     agents_md.read_text(encoding="utf-8"),
                     docs_prefix="../../../docs/",
                     scripts_prefix="../../../scripts/",
+                    guide_prefix="../../../skill_backcraft/cli_skill_guide/",
                 ),
                 f".agents/skills/{skill}/SKILL.md drifted from skill_backcraft/{skill}/SKILL.md",
             )
@@ -319,11 +355,13 @@ class SkillContractSyncTests(unittest.TestCase):
                     canonical_md.read_text(encoding="utf-8"),
                     docs_prefix="../../docs/",
                     scripts_prefix="../../scripts/",
+                    guide_prefix="../cli_skill_guide/",
                 ),
                 _normalize_skill_links(
                     plugin_md.read_text(encoding="utf-8"),
                     docs_prefix="../../references/docs/",
                     scripts_prefix="../../references/scripts/",
+                    guide_prefix="../../references/skill_backcraft/cli_skill_guide/",
                 ),
                 f"plugin-marketplace/{skill}/SKILL.md drifted from skill_backcraft/{skill}/SKILL.md",
             )
@@ -353,14 +391,14 @@ class SkillContractSyncTests(unittest.TestCase):
                     self.assertTrue(resolved.is_file(), f"broken link in {md}: {target}")
 
     def test_operational_docs_and_marketplace_mirrors_stay_identical_and_accurate(self) -> None:
-        live_doc = DOCS_ROOT / "live-trading-mcp.md"
+        live_doc = DOCS_ROOT / "mcp_guide/live-trading-mcp.md"
         if not live_doc.is_file():
-            self.skipTest("private operational docs are locally provisioned and excluded from clean checkouts")
+            self.skipTest("docs/ is excluded from the Docker CI context")
 
         live_body = live_doc.read_text(encoding="utf-8")
-        _assert_read_only_oauth_invariants(self, live_body, "docs/live-trading-mcp.md")
-        _assert_set_window_invariants(self, live_body, "docs/live-trading-mcp.md")
-        _assert_no_mock_start_recipe(self, live_body, "docs/live-trading-mcp.md")
+        _assert_read_only_oauth_invariants(self, live_body, "docs/mcp_guide/live-trading-mcp.md")
+        _assert_set_window_invariants(self, live_body, "docs/mcp_guide/live-trading-mcp.md")
+        _assert_no_mock_start_recipe(self, live_body, "docs/mcp_guide/live-trading-mcp.md")
         self.assertIn("period_review", live_body)
         self.assertIn("trade_episodes", live_body)
         self.assertIn("daily_settlement", live_body)
@@ -375,17 +413,17 @@ class SkillContractSyncTests(unittest.TestCase):
         self.assertIn("paper_session_write", live_body)
         self.assertIn("paper_review_query", live_body)
 
-        operator_doc = DOCS_ROOT / "operator-guide.md"
+        operator_doc = DOCS_ROOT / "operator/operator-guide.md"
         self.assertTrue(operator_doc.is_file())
         operator_body = operator_doc.read_text(encoding="utf-8")
         self.assertIn("lab_status.cli_only_tools", operator_body)
         self.assertIn("daily_debrief_receipt", operator_body)
         self.assertIn("automation_adoption_write", operator_body)
         self.assertIn("automation_capital_write", operator_body)
-        self.assertIn("DISABLED_IN_PUBLIC_NO_AUTH", operator_body)
+        self.assertNotIn("--public-no-auth", operator_body)
         self.assertNotIn("\n- `evidence_register`\n", operator_body)
 
-        strategy_doc = DOCS_ROOT / "strategy-automation.md"
+        strategy_doc = DOCS_ROOT / "operator/strategy-automation.md"
         if strategy_doc.is_file():
             strategy_body = strategy_doc.read_text(encoding="utf-8")
             self.assertIn("SCOPED_OAUTH_TRADING_READ", strategy_body)
@@ -397,7 +435,7 @@ class SkillContractSyncTests(unittest.TestCase):
             self.assertIn("automation_adoption_write", strategy_body)
             self.assertIn("automation_capital_write", strategy_body)
             self.assertIn("paper_session_write", strategy_body)
-            _assert_no_mock_start_recipe(self, strategy_body, "docs/strategy-automation.md")
+            _assert_no_mock_start_recipe(self, strategy_body, "docs/operator/strategy-automation.md")
 
         if PLUGIN_DOCS_ROOT.is_dir():
             for doc_name in MIRRORED_DOCS:

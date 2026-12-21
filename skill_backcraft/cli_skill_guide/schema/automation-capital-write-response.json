@@ -1,0 +1,453 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AutomationCapitalWriteResponse",
+  "description": "Typed response returned by [`AutomationCapitalWrite`].",
+  "type": "object",
+  "properties": {
+    "account_cap": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AutomationAccountCapitalCapView"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "allocation": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AutomationStrategyCapitalAllocationView"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "event": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AutomationCapitalLedgerEvent"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "receipt": {
+      "$ref": "#/$defs/AutomationCapitalWriteReceipt"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "receipt"
+  ],
+  "$defs": {
+    "AutomationAccountCapitalCapView": {
+      "description": "Durable account-wide shared capital cap and held-funds configuration.",
+      "type": "object",
+      "properties": {
+        "account_held_funds_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "account_identity": {
+          "type": "string"
+        },
+        "max_account_asset_exposure_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_account_capital_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_account_daily_loss_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_account_daily_notional_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_account_order_notional_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "mode": {
+          "$ref": "#/$defs/AutomationSessionMode"
+        },
+        "operator_note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "updated_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "version": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "account_identity",
+        "mode",
+        "max_account_capital_krw",
+        "max_account_order_notional_krw",
+        "max_account_daily_notional_krw",
+        "max_account_asset_exposure_krw",
+        "max_account_daily_loss_krw",
+        "account_held_funds_krw",
+        "version",
+        "updated_at_utc",
+        "request_id"
+      ]
+    },
+    "AutomationApprovalId": {
+      "description": "Bounded opaque identity for a durable strategy adoption approval record.",
+      "type": "string"
+    },
+    "AutomationCapitalAllocationId": {
+      "description": "Bounded opaque identity for a durable strategy capital allocation record.",
+      "type": "string"
+    },
+    "AutomationCapitalAllocationState": {
+      "description": "Lifecycle state of one strategy capital allocation.",
+      "type": "string",
+      "enum": [
+        "ACTIVE",
+        "RECALLED"
+      ]
+    },
+    "AutomationCapitalEventKind": {
+      "description": "Kind of append-only capital ledger event.",
+      "type": "string",
+      "enum": [
+        "ACCOUNT_CAP_SET",
+        "CAPITAL_ALLOCATED",
+        "CAPITAL_UPDATED",
+        "CAPITAL_RECALLED",
+        "ALLOCATION_SESSION_BOUND"
+      ]
+    },
+    "AutomationCapitalLedgerEvent": {
+      "description": "One append-only durable capital allocation or recall ledger entry.",
+      "type": "object",
+      "properties": {
+        "account_identity": {
+          "type": "string"
+        },
+        "allocated_after_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "allocation_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutomationCapitalAllocationId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "approval_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutomationApprovalId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "delta_allocated_krw": {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "detail_json": true,
+        "event_kind": {
+          "$ref": "#/$defs/AutomationCapitalEventKind"
+        },
+        "event_sequence": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "held_funds_after_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "mode": {
+          "$ref": "#/$defs/AutomationSessionMode"
+        },
+        "observed_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "valid_from_utc": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "valid_until_utc": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "version": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "event_sequence",
+        "event_kind",
+        "account_identity",
+        "mode",
+        "request_id",
+        "version",
+        "delta_allocated_krw",
+        "allocated_after_krw",
+        "held_funds_after_krw",
+        "detail_json",
+        "observed_at_utc"
+      ]
+    },
+    "AutomationCapitalWriteAction": {
+      "description": "Governance write action kind recorded on capital command receipts.",
+      "type": "string",
+      "enum": [
+        "SET_ACCOUNT_CAP",
+        "ALLOCATE_CAPITAL",
+        "UPDATE_ALLOCATION",
+        "RECALL_CAPITAL",
+        "BIND_ALLOCATION_SESSION"
+      ]
+    },
+    "AutomationCapitalWriteOutcome": {
+      "description": "Outcome of a capital governance write request.",
+      "type": "string",
+      "enum": [
+        "APPLIED",
+        "REPLAYED",
+        "NO_OP"
+      ]
+    },
+    "AutomationCapitalWriteReceipt": {
+      "description": "Receipt returned by every [`AutomationCapitalWrite`] command.",
+      "type": "object",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/AutomationCapitalWriteAction"
+        },
+        "observed_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "outcome": {
+          "$ref": "#/$defs/AutomationCapitalWriteOutcome"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "request_id",
+        "action",
+        "outcome",
+        "version",
+        "observed_at_utc"
+      ]
+    },
+    "AutomationSessionMode": {
+      "type": "string",
+      "enum": [
+        "MOCK",
+        "LIVE"
+      ]
+    },
+    "AutomationStrategyCapitalAllocationView": {
+      "description": "Durable read projection for one strategy capital allocation record.",
+      "type": "object",
+      "properties": {
+        "account_identity": {
+          "type": "string"
+        },
+        "allocated_amount_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "allocation_id": {
+          "$ref": "#/$defs/AutomationCapitalAllocationId"
+        },
+        "approval_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "approval_id": {
+          "$ref": "#/$defs/AutomationApprovalId"
+        },
+        "created_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "last_request_id": {
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/AutomationSessionMode"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "policy_ref": {
+          "$ref": "#/$defs/PolicyRevisionRef"
+        },
+        "risk_limits": {
+          "$ref": "#/$defs/AutomationStrategyRiskLimits"
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/AutomationCapitalAllocationState"
+        },
+        "strategy_held_funds_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "updated_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "valid_from_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "valid_until_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "version": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "allocation_id",
+        "account_identity",
+        "mode",
+        "policy_ref",
+        "approval_id",
+        "approval_digest",
+        "allocated_amount_krw",
+        "strategy_held_funds_krw",
+        "risk_limits",
+        "valid_from_utc",
+        "valid_until_utc",
+        "version",
+        "state",
+        "created_at_utc",
+        "updated_at_utc",
+        "last_request_id"
+      ]
+    },
+    "AutomationStrategyRiskLimits": {
+      "description": "Strategy-specific risk limits separated from the account-wide cap.\nEvery limit must remain at or below the corresponding account cap.",
+      "type": "object",
+      "properties": {
+        "hard_stop_loss_bps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_asset_exposure_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_loss_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_order_notional_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "max_order_notional_krw",
+        "max_asset_exposure_krw",
+        "max_loss_krw"
+      ]
+    },
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "PolicyRevisionRef": {
+      "type": "object",
+      "properties": {
+        "definition_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "policy_id": {
+          "type": "string"
+        },
+        "revision_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policy_id",
+        "revision_id",
+        "definition_digest"
+      ]
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "SignedAmount": {
+      "description": "Signed exact decimal amount used for profit/loss and residuals.",
+      "type": "string"
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

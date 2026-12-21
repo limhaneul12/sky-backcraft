@@ -153,3 +153,15 @@ export interface RunLedgerCsvResponse {
   csv: string;
   row_count: number;
 }
+
+/** `result_query` action `ledger`: `{ section, page }`. The page may be cut by the response byte budget (`next_cursor`). */
+export interface RunLedgerResult {
+  section: string;
+  page: {
+    items: Array<Record<string, unknown>>;
+    returned_count: number;
+    total_count: number;
+    next_cursor: { model_id: string; offset: number } | null;
+    truncated_reason: string | null;
+  };
+}

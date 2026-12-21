@@ -1,0 +1,164 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PortfolioProjection",
+  "description": "Availability is explicit so old rows never acquire invented projections.",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/PortfolioRegimeResult"
+        },
+        "status": {
+          "type": "string",
+          "const": "AVAILABLE"
+        }
+      },
+      "required": [
+        "status",
+        "data"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/PortfolioProjectionUnavailableReason"
+        },
+        "status": {
+          "type": "string",
+          "const": "UNAVAILABLE"
+        }
+      },
+      "required": [
+        "status",
+        "reason"
+      ]
+    }
+  ],
+  "$defs": {
+    "PortfolioProjectionUnavailableReason": {
+      "description": "Why a durable projection cannot be returned for a known run.",
+      "oneOf": [
+        {
+          "description": "The run predates the projection migration. Its legacy facts remain\nqueryable, but missing research facts are never reconstructed.",
+          "type": "string",
+          "const": "LEGACY_PROJECTION_MISSING"
+        },
+        {
+          "description": "This run did not freeze a regime classifier/gate.",
+          "type": "string",
+          "const": "REGIME_NOT_CONFIGURED"
+        }
+      ]
+    },
+    "PortfolioRegimeMetrics": {
+      "description": "Exact bounded metrics for one market/regime bucket.",
+      "type": "object",
+      "properties": {
+        "embedded_cost": {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "fees": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "market": {
+          "type": "string"
+        },
+        "max_drawdown": {
+          "description": "Largest whole-portfolio drawdown observed while this market carried\nthe label; it is descriptive and is not summed across markets.",
+          "$ref": "#/$defs/Weight"
+        },
+        "pnl": {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "regime": {
+          "$ref": "#/$defs/RegimeLabel"
+        },
+        "time_seconds": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "trade_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "transition_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "turnover": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "market",
+        "regime",
+        "time_seconds",
+        "pnl",
+        "max_drawdown",
+        "trade_count",
+        "turnover",
+        "fees",
+        "embedded_cost",
+        "transition_count"
+      ]
+    },
+    "PortfolioRegimeResult": {
+      "description": "Whole-run regime research projection.",
+      "type": "object",
+      "properties": {
+        "buckets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PortfolioRegimeMetrics"
+          }
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "transitions": {
+          "description": "Counts by stable `MARKET:PREVIOUS->CURRENT` key.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "buckets",
+        "transitions"
+      ]
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "RegimeLabel": {
+      "description": "Trend regime label; `Unknown` marks insufficient warmup, never a guess.",
+      "type": "string",
+      "enum": [
+        "TREND_UP",
+        "TREND_DOWN",
+        "CHOP",
+        "UNKNOWN"
+      ]
+    },
+    "SignedAmount": {
+      "description": "Signed exact decimal amount used for profit/loss and residuals.",
+      "type": "string"
+    },
+    "Weight": {
+      "description": "Portfolio target weight in `[0, 1]`. Long/cash only.",
+      "type": "string"
+    }
+  }
+}

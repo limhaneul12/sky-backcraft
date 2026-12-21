@@ -1,0 +1,190 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ActionableErrorHint",
+  "description": "Machine-readable error remediation payload for CLI, MCP, and agent callers.",
+  "type": "object",
+  "properties": {
+    "allowed": {
+      "description": "Allowed ceiling or valid shape for the violated constraint, when known.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "error_code": {
+      "description": "Stable domain error code matching [`LabError`] taxonomy.",
+      "type": "string"
+    },
+    "minimal_fix_hint": {
+      "description": "Concrete minimal remediation step an operator or agent can execute next.",
+      "type": "string"
+    },
+    "offending_field": {
+      "description": "Best-effort offending request field or resource axis when identifiable.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reason_code": {
+      "description": "Stable cause of a refused command, when the refusal is one of the\nclassified causes. Absent means the cause is not classified, not that\nthere was none.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RefusalReasonCode"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "requested": {
+      "description": "Requested value or size that violated a constraint, when known.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "retryable": {
+      "description": "Whether retrying without mutating request parameters may succeed after backoff.",
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "error_code",
+    "retryable",
+    "minimal_fix_hint"
+  ],
+  "$defs": {
+    "RefusalReasonCode": {
+      "description": "Stable machine-readable cause of a refused command. A classified refusal's\nmessage starts with the code (`\"CODE: detail\"`, or just `\"CODE\"`), so the\nmessage text and `reason_code` cannot disagree.",
+      "oneOf": [
+        {
+          "description": "`confirmation` is not the literal the command requires.",
+          "type": "string",
+          "const": "CONFIRMATION_REQUIRED"
+        },
+        {
+          "description": "The named automation session does not exist.",
+          "type": "string",
+          "const": "UNKNOWN_SESSION"
+        },
+        {
+          "description": "The command applies only to LIVE sessions.",
+          "type": "string",
+          "const": "NOT_LIVE_SESSION"
+        },
+        {
+          "description": "LIVE trading is not enabled on this server.",
+          "type": "string",
+          "const": "LIVE_TRADING_DISABLED"
+        },
+        {
+          "description": "The selected venue adapter does not serve the session's mode.",
+          "type": "string",
+          "const": "VENUE_MODE_MISMATCH"
+        },
+        {
+          "description": "The account adapter is not the account the session is scoped to.",
+          "type": "string",
+          "const": "ACCOUNT_IDENTITY_MISMATCH"
+        },
+        {
+          "description": "`expected_sequence` is not the session's current sequence; re-read it.",
+          "type": "string",
+          "const": "SESSION_SEQUENCE_CONFLICT"
+        },
+        {
+          "description": "The trading emergency latch is set.",
+          "type": "string",
+          "const": "EMERGENCY_LATCHED"
+        },
+        {
+          "description": "The session's state does not accept the command.",
+          "type": "string",
+          "const": "SESSION_STATE_NOT_ACKNOWLEDGEABLE"
+        },
+        {
+          "description": "The account has open, unresolved or reserved orders.",
+          "type": "string",
+          "const": "OPEN_OR_RESERVED_ORDERS"
+        },
+        {
+          "description": "The account has no LIVE activation reference.",
+          "type": "string",
+          "const": "LIVE_ACTIVATION_REFERENCE_MISSING"
+        },
+        {
+          "description": "The account's LIVE activation reference is not VERIFIED yet.",
+          "type": "string",
+          "const": "LIVE_ACTIVATION_REFERENCE_MARKS_PENDING"
+        },
+        {
+          "description": "A currency other than KRW differs from the ledger and the request\nnames no asset difference.",
+          "type": "string",
+          "const": "NON_KRW_CURRENCY_DIFFERS"
+        },
+        {
+          "description": "The fresh account read reconciles; there is no flow to acknowledge.",
+          "type": "string",
+          "const": "NO_KRW_DIFFERENCE"
+        },
+        {
+          "description": "A named difference (`expected_delta_krw` or `expected_asset_deltas`)\ndiffers from the fresh read's difference.",
+          "type": "string",
+          "const": "ACCOUNT_FLOW_DELTA_MISMATCH"
+        },
+        {
+          "description": "A session on the account changed while the command was applied.",
+          "type": "string",
+          "const": "SESSION_CHANGED"
+        },
+        {
+          "description": "The exchange holds less of an asset than the sessions' ledger\npositions in it; stop the named sessions' positions first.",
+          "type": "string",
+          "const": "NON_KRW_POSITION_SHORTFALL"
+        },
+        {
+          "description": "No fresh finalized mark values an acknowledged asset.",
+          "type": "string",
+          "const": "ASSET_MARK_UNAVAILABLE"
+        },
+        {
+          "description": "The emergency latch is not set; there is nothing to clear.",
+          "type": "string",
+          "const": "EMERGENCY_NOT_LATCHED"
+        },
+        {
+          "description": "`expected_sequence` is not the trading control's current sequence.",
+          "type": "string",
+          "const": "TRADING_CONTROL_SEQUENCE_CONFLICT"
+        },
+        {
+          "description": "A position release needs a STOPPED session.",
+          "type": "string",
+          "const": "SESSION_NOT_STOPPED"
+        },
+        {
+          "description": "The session holds no position to release.",
+          "type": "string",
+          "const": "NO_POSITION_TO_RELEASE"
+        },
+        {
+          "description": "`expected_quantity` is not the session's remaining position.",
+          "type": "string",
+          "const": "POSITION_RELEASE_QUANTITY_MISMATCH"
+        },
+        {
+          "description": "Another session on the market already sold coins this session's\nfills bought, so the account's books no longer hold that much.",
+          "type": "string",
+          "const": "RELEASE_EXCEEDS_ACCOUNT_POSITION"
+        },
+        {
+          "description": "A LIVE approval's locally stored backtest evidence is older than the\nfreshness limit; re-run the evidence and register again.",
+          "type": "string",
+          "const": "APPROVAL_EVIDENCE_STALE"
+        }
+      ]
+    }
+  }
+}

@@ -8,10 +8,12 @@ mod market_microstructure;
 #[cfg(any(test, feature = "test-support"))]
 mod mock_venue;
 mod operations_dashboard;
+mod pnl_waveform;
 mod portfolio_overview;
 mod realtime_runtime;
 mod research_control;
 mod review_control;
+mod session_chart;
 mod shadow;
 
 pub use automation_service::AccountReadReceipt;

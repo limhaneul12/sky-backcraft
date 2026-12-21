@@ -130,7 +130,7 @@ function mount(server: Server) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const { unmount } = render(
     <QueryClientProvider client={queryClient}>
-      <WorkbenchProvider initialClient={clientFor(server)} initialTransportMode="TAURI_CONNECTED" initialWorkspace="live" disableAutoBootstrap>
+      <WorkbenchProvider initialClient={clientFor(server)} initialTransportMode="TAURI_CONNECTED" initialWorkspace="activity" disableAutoBootstrap>
         <LiveOpsWorkspace />
       </WorkbenchProvider>
     </QueryClientProvider>,
@@ -223,7 +223,7 @@ describe('the LIVE workspace send badge', () => {
   it('shows the roster count as 100+ when the roster was cut short', async () => {
     mount({ shell: { enabled: true }, bundleOrder: { enabled: true }, rosterTruncated: true, rows: { word: 'ON' } });
     await screen.findByTestId('roster-truncated');
-    expect(screen.getByRole('navigation', { name: '실투자 세션' })).toHaveTextContent('실투자 세션 1+');
+    expect(screen.getByRole('navigation', { name: '실거래 세션' })).toHaveTextContent('실거래 세션 1+');
   });
 
   it('says the roster completeness is unknown, and the answer unknown, for an older server', async () => {

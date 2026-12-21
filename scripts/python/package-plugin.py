@@ -25,6 +25,14 @@ SKILLS = (
     "backcraft-maintenance",
 )
 LINK = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
+# Shared reference folder beside the skills, not a skill: no SKILL.md, never in SKILLS.
+CLI_GUIDE = SKILL_ROOT / "cli_skill_guide"
+CLI_MANUAL = CLI_GUIDE / "CLI.md"
+
+
+def in_reference_boundary(target):
+    """Operational docs and the CLI skill guide (CLI.md, <tool>.md, linked schema) are the only packaged references."""
+    return target.is_relative_to(ROOT / "docs") or target.is_relative_to(CLI_GUIDE)
 
 
 def render_marketplace_readme(marketplace: Path, mcp_url: str) -> str:
@@ -58,13 +66,13 @@ On a server with the financial MCP setting on, every valid OAuth request (`mcp`,
 `mcp trading:read trading:control`) resolves to full control (`SCOPED_OAUTH_TRADING_READ_AND_CONTROL`) once the owner
 approves, and completing PKCE enables the managed send switch; refresh rotation never does. Approve a connection only
 when full control is intended.
-A new server starts with order sending OFF; a server with financial MCP off is research-only. Installing the package
+A new server starts with order sending OFF; a server with financial MCP off lists only `realtime_status` on MCP (research and results run through the `backcraft` CLI). Installing the package
 alone does not start a login or orders. `MOCK` automation start is retired (real-time paper trading uses CLI
 `paper_session_write`/`paper_review_query`).
 For the contract of `start`/`pause`/`resume`/`stop`/`set_window`, strategy adoption approvals
 (`automation_adoption_write`), account/strategy capital allocations (`automation_capital_write`),
 bounded `period_review`, `trade_episodes`, `daily_settlement`, server-owner `daily_debrief_receipt`,
-real fill records, and loss basis see the [trading MCP guide](plugins/sky-backcraft/references/docs/live-trading-mcp.md).
+real fill records, and loss basis see the [trading MCP guide](plugins/sky-backcraft/references/docs/mcp_guide/live-trading-mcp.md).
 Building the package does not mean replacing a running server, adding OAuth permission or enabling live trading.
 
 Regenerate: `python3 scripts/python/package-plugin.py --mcp-url {mcp_url}`
@@ -111,25 +119,29 @@ def main():
         write_json(path, value)
         outputs.add(path)
 
-    references = {ROOT / "docs/live-trading-mcp.md", ROOT / "docs/realtime-feeds.md",
-                  ROOT / "docs/recorded-decisions-and-input-lifetime-2026-10-24.md"}
+    references = {ROOT / "docs/mcp_guide/live-trading-mcp.md", ROOT / "docs/mcp_guide/realtime-feeds.md",
+                  ROOT / "docs/mcp_guide/recorded-decisions-and-input-lifetime-2026-10-24.md", CLI_MANUAL}
+    # The whole CLI manual ships, not only the pages a skill links; schema files ship when linked.
+    references.update(CLI_GUIDE.glob("*.md"))
     for name in SKILLS:
         source = SKILL_ROOT / name / "SKILL.md"
         body = source.read_text()
         source_hashes[str(source.relative_to(ROOT))] = hashlib.sha256(source.read_bytes()).hexdigest()
         for link in LINK.findall(body):
-            if link.startswith("../../"):
+            if link.startswith(("../../", "../cli_skill_guide/")):  # ../<skill>/ links stay in skills/
                 target = (source.parent / link.split("#", 1)[0]).resolve()
-                if not target.is_relative_to(ROOT / "docs") and target != ROOT / "scripts/python/download-export.py":
+                if not in_reference_boundary(target) and target != ROOT / "scripts/python/download-export.py":
                     raise ValueError(f"Unexpected support-file boundary: {link}")
                 references.add(target)
         body = body.replace("../../docs/", "../../references/docs/")
         body = body.replace("../../scripts/", "../../references/scripts/")
+        # References keep their repository layout under references/, so docs links into the guide resolve unchanged.
+        body = body.replace("](../cli_skill_guide/", "](../../references/skill_backcraft/cli_skill_guide/")
         write(plugin / "skills" / name / "SKILL.md", body)
         ui = source.parent / "agents/openai.yaml"
         if ui.is_file():
             write(plugin / "skills" / name / "agents/openai.yaml", ui.read_text())
-        # Per-tool CLI references travel with their skill; they link only within skills/.
+        # MCP-tool references travel with their skill; they link only within skills/.
         references_dir = source.parent / "references"
         if references_dir.is_dir():
             for reference in sorted(references_dir.glob("*.md")):
@@ -138,7 +150,8 @@ def main():
                 source_hashes[str(reference.relative_to(ROOT))] = hashlib.sha256(reference.read_bytes()).hexdigest()
                 write(plugin / "skills" / name / "references" / reference.name, reference.read_text())
 
-    # Include only the operational reference closure, never Harnesses or runtime data.
+    # Include only the operational reference closure (docs and the CLI manual, which keep their
+    # repository-relative layout under references/), never Harnesses or runtime data.
     pending = list(references)
     seen = set()
     while pending:
@@ -159,14 +172,14 @@ def main():
                 if "://" in link or link.startswith("#"):
                     continue
                 target = (source.parent / link.split("#", 1)[0]).resolve()
-                if not target.is_relative_to(ROOT / "docs"):
-                    raise ValueError(f"Operational documentation leaves docs boundary: {link}")
+                if not in_reference_boundary(target):
+                    raise ValueError(f"Operational documentation leaves docs boundary: {source}: {link}")
                 pending.append(target)
 
     interface = {
         "displayName": "Sky Backcraft",
         "shortDescription": "Research, live trading, review",
-        "longDescription": "Connects strategy research, backtests, live trading control, fill ledgers and review to the Sky Backcraft MCP. Owner approval grants full trading control for any valid OAuth scope.",
+        "longDescription": "Skills for strategy research and review (run through the backcraft CLI) plus the Sky Backcraft MCP for live trading control and fill ledgers. Owner approval grants full trading control for any valid OAuth scope.",
         "developerName": "Sky Backcraft",
         "category": "Productivity",
         "defaultPrompt": "Check the Sky Backcraft connection, then carry out the requested strategy research or result analysis.",
@@ -211,7 +224,8 @@ def main():
             json.loads(path.read_text())
         skill_reference = path.suffix == ".md" and path.parent.name == "references" \
             and path.parent.parent.parent == plugin / "skills"
-        if path.name == "SKILL.md" or skill_reference:
+        cli_manual = path.suffix == ".md" and path.is_relative_to(plugin / "references/skill_backcraft/cli_skill_guide")
+        if path.name == "SKILL.md" or skill_reference or cli_manual:
             body = path.read_text()
             if path.name == "SKILL.md":
                 assert body.startswith("---\n") and "\ndescription:" in body
@@ -244,7 +258,7 @@ def main():
         "marketplace_root": str(marketplace), "skill_count": len(SKILLS),
         "source_hashes": source_hashes,
         "packaged_files": [str(p.relative_to(marketplace)) for p in sorted(outputs)],
-        "validation": "JSON/frontmatter/contained skill and skill-reference link closure PASS",
+        "validation": "JSON/frontmatter/contained skill, skill-reference and CLI-manual link closure PASS",
         "host_install_and_oauth": "NOT_RUN", "real_exchange_effects": "NOT_RUN",
     })
     print(json.dumps({"archive": str(destination), "files": len(outputs), "skills": len(SKILLS)}))

@@ -115,7 +115,7 @@ fn ledger_projection_preserves_page_metadata_cost_units_and_open_exit()
         let model = &bundle.models[0];
         let fill = model.fills[0].clone();
         let fill_page = Page {
-            records: vec![fill.clone()],
+            items: vec![fill.clone()],
             returned_count: 1,
             total_count: 3,
             next_cursor: Some(QueryCursor {
@@ -125,7 +125,7 @@ fn ledger_projection_preserves_page_metadata_cost_units_and_open_exit()
             truncated_reason: Some("LIMIT".into()),
         };
         let mut expected = serde_json::to_value(&fill_page)?;
-        let record = &mut expected["records"][0];
+        let record = &mut expected["items"][0];
         record["price_cost_attribution_unit"] = serde_json::json!("KRW_PER_BASE_UNIT");
         record["price_difference_per_unit"] = serde_json::to_value(fill.price_cost_attribution)?;
         record["embedded_price_cost_quote"] = serde_json::to_value(
@@ -142,16 +142,16 @@ fn ledger_projection_preserves_page_metadata_cost_units_and_open_exit()
         episode.closed_at = None;
         episode.exit_reason = None;
         let episode_page = Page {
-            records: vec![episode],
+            items: vec![episode],
             returned_count: 1,
             total_count: 1,
             next_cursor: None,
             truncated_reason: None,
         };
         let mut expected = serde_json::to_value(&episode_page)?;
-        expected["records"][0]["exit_reason_meaning"] =
+        expected["items"][0]["exit_reason_meaning"] =
             serde_json::json!("EXECUTION_RESULT_LEGACY_NAME");
-        expected["records"][0]["exit_details"] = serde_json::json!({
+        expected["items"][0]["exit_details"] = serde_json::json!({
             "execution_result":null, "closing_signal_id":null, "strategy_exit_reasons":[],
         });
         assert_eq!(

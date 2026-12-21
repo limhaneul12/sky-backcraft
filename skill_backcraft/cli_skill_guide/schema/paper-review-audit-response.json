@@ -1,0 +1,262 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PaperReviewAuditResponse",
+  "description": "Bind an independent calculation to the selected immutable saved event.",
+  "type": "object",
+  "properties": {
+    "original_event_digest": {
+      "$ref": "#/$defs/ContentHash"
+    },
+    "report": {
+      "$ref": "#/$defs/ReviewAuditReport"
+    },
+    "schema_version": {
+      "type": "string"
+    },
+    "selection": {
+      "description": "An immutable event inside an explicitly selected saved prefix.",
+      "type": "object",
+      "properties": {
+        "as_of_sequence": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "event_sequence": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "signal_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "event_sequence",
+        "as_of_sequence"
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "selection",
+    "original_event_digest",
+    "report"
+  ],
+  "$defs": {
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "MachineContractApprovalOrigin": {
+      "description": "Origin recorded separately from the comparison result; caller-declared\nconsent is never elevated into a durable approval fact.",
+      "type": "string",
+      "enum": [
+        "CALLER_DECLARED"
+      ]
+    },
+    "ReviewAuditBasis": {
+      "description": "Limits the claim made by an audit, especially for reconstructed rule state.",
+      "type": "string",
+      "enum": [
+        "RECONSTRUCTED_FROM_SAVED_SNAPSHOT",
+        "RECOMPUTED_FROM_RETAINED_SOURCE_BARS",
+        "COMPARED_EXPLICIT_MACHINE_FACTS"
+      ]
+    },
+    "ReviewAuditDiagnostic": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ReviewAuditDiagnosticCode"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "path"
+      ]
+    },
+    "ReviewAuditDiagnosticCode": {
+      "type": "string",
+      "enum": [
+        "BUILTIN_POLICY_UNSUPPORTED",
+        "UNSUPPORTED_AUDIT_SHAPE",
+        "UNSUPPORTED_ARITHMETIC",
+        "UNSUPPORTED_MACHINE_FACT",
+        "MISSING_REQUIRED_EVIDENCE",
+        "MISSING_CROSS_PRIOR_SNAPSHOT",
+        "MISSING_SOURCE_SERIES",
+        "MISSING_SOURCE_SEED",
+        "SOURCE_HISTORY_GAP",
+        "TRUNCATED_SOURCE_HISTORY",
+        "INCOMPLETE_WARMUP",
+        "MISSING_MULTI_TIMEFRAME_CLOSURE",
+        "MISSING_MACHINE_FACT",
+        "EXPLICIT_APPROVAL_REQUIRED",
+        "POLICY_REVISION_MISMATCH",
+        "MATCHED_RULE_MISMATCH",
+        "TARGET_WEIGHT_MISMATCH",
+        "STATE_TRANSITION_MISMATCH",
+        "INDICATOR_VALUE_MISMATCH",
+        "MACHINE_FACT_MISMATCH"
+      ]
+    },
+    "ReviewAuditExactResidual": {
+      "description": "Exact decimal comparison used for target weights and other decimal facts.",
+      "type": "object",
+      "properties": {
+        "absolute_difference": {
+          "type": "string"
+        },
+        "expected": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "recomputed": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "expected",
+        "recomputed",
+        "absolute_difference"
+      ]
+    },
+    "ReviewAuditKind": {
+      "description": "Audit kind is explicit in every returned report and wire payload.",
+      "type": "string",
+      "enum": [
+        "SNAPSHOT_RULE_AUDIT",
+        "SOURCE_INDICATOR_AUDIT",
+        "MACHINE_CONTRACT_COMPARISON"
+      ]
+    },
+    "ReviewAuditReport": {
+      "description": "Stable diagnostics and immutable evidence/result digests for one pure audit.",
+      "type": "object",
+      "properties": {
+        "approval_evidence_origin": {
+          "description": "Provenance of the comparison request, separate from its fact-match status.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MachineContractApprovalOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "basis": {
+          "$ref": "#/$defs/ReviewAuditBasis"
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReviewAuditDiagnostic"
+          }
+        },
+        "evidence_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "evidence_digests": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ContentHash"
+          }
+        },
+        "exact_residuals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReviewAuditExactResidual"
+          }
+        },
+        "kind": {
+          "$ref": "#/$defs/ReviewAuditKind"
+        },
+        "residuals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReviewAuditResidual"
+          }
+        },
+        "result_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "status": {
+          "$ref": "#/$defs/ReviewAuditStatus"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "basis",
+        "status",
+        "evidence_digest",
+        "evidence_digests",
+        "diagnostics",
+        "residuals",
+        "result_digest"
+      ]
+    },
+    "ReviewAuditResidual": {
+      "description": "One numeric reconstruction residual with the tolerance that governed it.",
+      "type": "object",
+      "properties": {
+        "absolute_difference": {
+          "type": "number",
+          "format": "double"
+        },
+        "expected": {
+          "type": "number",
+          "format": "double"
+        },
+        "path": {
+          "type": "string"
+        },
+        "recomputed": {
+          "type": "number",
+          "format": "double"
+        },
+        "tolerance": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "expected",
+        "recomputed",
+        "absolute_difference",
+        "tolerance"
+      ]
+    },
+    "ReviewAuditStatus": {
+      "description": "A passing result means only that the supplied bounded evidence agrees.",
+      "type": "string",
+      "enum": [
+        "VERIFIED",
+        "CONTRADICTION",
+        "UNSUPPORTED",
+        "INSUFFICIENT_EVIDENCE"
+      ]
+    }
+  }
+}

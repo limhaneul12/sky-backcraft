@@ -156,7 +156,7 @@ fn recorded_backup_with_missing_directory_is_listed_marked_and_deletable() {
         .expect("stale record does not fail the list");
     assert_eq!(page.total_count, 1);
     assert_eq!(
-        page.records[0].unverifiable_reason,
+        page.items[0].unverifiable_reason,
         Some(ManagedBackupUnverifiableReason::DirectoryMissing)
     );
 
@@ -384,13 +384,13 @@ fn retention_listing_is_pure_deterministic_and_excludes_suite_lineage() {
         serde_json::to_value(&first).expect("serialize"),
         serde_json::to_value(&second).expect("serialize")
     );
-    assert!(first.records.iter().any(|candidate| {
+    assert!(first.items.iter().any(|candidate| {
         candidate.resource
             == DeleteResource::Job {
                 job_id: backcraft_contracts::JobId::new("job-old").expect("job ID"),
             }
     }));
-    assert!(!first.records.iter().any(|candidate| {
+    assert!(!first.items.iter().any(|candidate| {
         candidate.resource
             == DeleteResource::Job {
                 job_id: backcraft_contracts::JobId::new("job-protected").expect("job ID"),
@@ -667,11 +667,11 @@ fn stopped_paper_sessions_rank_in_retention_and_reclaim_exclusive_observations()
         session_id: backcraft_contracts::PaperSessionId::new("paper-old").expect("session ID"),
     };
     let candidate = page
-        .records
+        .items
         .iter()
         .find(|item| item.resource == old_resource)
         .expect("old stopped paper session is a retention candidate");
-    assert!(!page.records.iter().any(|item| {
+    assert!(!page.items.iter().any(|item| {
         item.resource
             == DeleteResource::PaperSession {
                 session_id: backcraft_contracts::PaperSessionId::new("paper-running")

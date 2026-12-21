@@ -60,6 +60,21 @@ impl fmt::Display for ContentHash {
     }
 }
 
+/// What is wrong with an opaque identifier, naming the length or the first
+/// offending character; `None` when it is acceptable.
+fn identifier_violation(value: &str) -> Option<String> {
+    if value.is_empty() {
+        return Some("got an empty value".into());
+    }
+    if value.len() > 96 {
+        return Some(format!("got {} bytes", value.len()));
+    }
+    value
+        .char_indices()
+        .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+        .map(|(at, c)| format!("found {c:?} at byte {at}"))
+}
+
 macro_rules! identifier {
     ($name:ident, $prefix:literal) => {
         #[derive(
@@ -73,19 +88,11 @@ macro_rules! identifier {
             /// # Errors
             /// Rejects empty, oversized or unsafe identifier characters.
             pub fn validate_str(value: &str) -> Result<(), LabError> {
-                if value.is_empty()
-                    || value.len() > 96
-                    || !value
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-                {
-                    return Err(LabError::InvalidConfig(
-                        concat!(
-                            stringify!($name),
-                            " must contain 1..96 ASCII letters, digits, hyphens or underscores"
-                        )
-                        .into(),
-                    ));
+                if let Some(found) = identifier_violation(value) {
+                    return Err(LabError::InvalidConfig(format!(
+                        "{} must contain 1..96 ASCII letters, digits, hyphens or underscores ({found}); e.g. review-20261221-01",
+                        stringify!($name)
+                    )));
                 }
                 Ok(())
             }
@@ -165,5 +172,31 @@ impl ArtifactId {
     #[must_use]
     pub fn for_file(run_id: &RunId, relative_path: &str, sha256: &ContentHash) -> Self {
         Self::from_seed(&format!("{run_id}:{relative_path}:{sha256}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_identifier_message_names_the_character_length_and_an_example() {
+        let colon = RequestId::new("review:1")
+            .expect_err("colon is rejected")
+            .to_string();
+        assert!(colon.contains("RequestId must contain 1..96"), "{colon}");
+        assert!(colon.contains("':' at byte 6"), "{colon}");
+        assert!(colon.contains("e.g. review-20261221-01"), "{colon}");
+        let long = RunId::new("a".repeat(97))
+            .expect_err("too long")
+            .to_string();
+        assert!(long.contains("got 97 bytes"), "{long}");
+        assert!(
+            RunId::new("")
+                .expect_err("empty")
+                .to_string()
+                .contains("empty")
+        );
+        assert!(RequestId::new("review-20261221-01").is_ok());
     }
 }

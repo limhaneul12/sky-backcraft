@@ -493,6 +493,9 @@ pub struct AutomationAdoptionApprovalPage {
     pub items: Vec<AutomationAdoptionApproval>,
     pub returned_count: u64,
     pub total_count: u64,
+    /// Send back unchanged as `cursor` for the next page; null at the last page.
+    pub next_cursor: Option<u32>,
+    /// Deprecated: the same value as `next_cursor`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_offset: Option<u32>,
 }
@@ -541,6 +544,9 @@ pub struct AutomationAdoptionAuditPage {
     pub items: Vec<AutomationAdoptionAuditEvent>,
     pub returned_count: u64,
     pub total_count: u64,
+    /// Send back unchanged as `cursor` for the next page; null at the last page.
+    pub next_cursor: Option<u32>,
+    /// Deprecated: the same value as `next_cursor`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_offset: Option<u32>,
 }

@@ -2,10 +2,13 @@
 import copy
 import gzip
 import hashlib
+import http.server
 import json
+import os
 from pathlib import Path
 import runpy
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -65,6 +68,56 @@ class Client:
 
 
 class ReceiverRegression(unittest.TestCase):
+    def test_descriptor_must_be_a_private_regular_file_and_never_redirects_the_bearer(self):
+        record = {'schema_version': 'spot-lab-cli-endpoint-v1', 'url': 'http://127.0.0.1:43210/mcp', 'token': 'a' * 64, 'pid': 1}
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / '.cli-endpoint.json'
+            path.write_text(json.dumps(record))
+            os.chmod(path, 0o640)
+            with self.assertRaises(ValueError):
+                receiver['cli_endpoint'](root)
+            os.chmod(path, 0o600)
+            self.assertEqual(receiver['cli_endpoint'](root), (record['url'], record['token']))
+            link_root = Path(root) / 'linked'
+            link_root.mkdir()
+            (link_root / '.cli-endpoint.json').symlink_to(path)
+            with self.assertRaises(ValueError):
+                receiver['cli_endpoint'](link_root)
+        seen = []
+
+        class Target(http.server.BaseHTTPRequestHandler):
+            def handle_any(self):
+                seen.append((self.command, self.headers.get('Authorization')))
+                self.send_response(200)
+                self.end_headers()
+
+            do_GET = do_POST = handle_any
+
+            def log_message(self, *args):
+                pass
+
+        target = http.server.HTTPServer(('127.0.0.1', 0), Target)
+
+        class Redirect(Target):
+            # 302 (not 307): stock urllib would re-issue the POST as a GET and forward Authorization.
+            def do_POST(self):
+                self.send_response(302)
+                self.send_header('Content-Length', '0')
+                self.send_header('Location', 'http://127.0.0.1:%d/mcp' % target.server_address[1])
+                self.end_headers()
+
+        redirector = http.server.HTTPServer(('127.0.0.1', 0), Redirect)
+        for server in (target, redirector):
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with self.assertRaises(receiver['urllib'].error.HTTPError):
+                receiver['Client']('http://127.0.0.1:%d/mcp' % redirector.server_address[1], 'a' * 64)
+            self.assertEqual(seen, [])
+        finally:
+            for server in (target, redirector):
+                server.shutdown()
+                server.server_close()
+
     def test_manifest_identity_scope_and_metadata_are_not_substituted(self):
         job, data = fixture()
         with tempfile.TemporaryDirectory() as root:

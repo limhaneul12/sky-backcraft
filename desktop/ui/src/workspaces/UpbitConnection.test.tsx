@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DesktopBootstrapDto, RuntimeStatusDto } from '@/lib/contracts';
 import { WorkbenchProvider } from '@/state/workbench';
-import { SystemGuardStorageWorkspace } from './SystemGuardStorageWorkspace';
+import { SettingsWorkspace } from './settings/SettingsWorkspace';
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));
@@ -35,8 +35,8 @@ function settings(runtime: Partial<RuntimeStatusDto>, desktop = true) {
   };
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <WorkbenchProvider initialWorkspace="system" bootstrapLoader={async () => ({ ...bootstrap })}>
-        <SystemGuardStorageWorkspace />
+      <WorkbenchProvider initialWorkspace="settings" bootstrapLoader={async () => ({ ...bootstrap })}>
+        <SettingsWorkspace />
       </WorkbenchProvider>
     </QueryClientProvider>,
   );
@@ -115,7 +115,7 @@ describe('업비트 API 키 관리', () => {
 
   it('does not expose native actions outside Tauri even if the bootstrap reports a stored key', async () => {
     settings({ upbitCredentialState: 'stored' }, false);
-    await screen.findByText(/공개\(no-auth\) 모드에서는 CLI/);
+    await screen.findByText(/CLI는 이 데이터 루트를 자동으로 찾습니다/);
     expect(screen.queryByRole('group', { name: '업비트 API 키 관리' })).toBeNull();
   });
 });

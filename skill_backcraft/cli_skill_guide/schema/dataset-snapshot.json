@@ -1,0 +1,496 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DatasetSnapshot",
+  "type": "object",
+  "properties": {
+    "manifest": {
+      "$ref": "#/$defs/DatasetManifest"
+    },
+    "observations": {
+      "description": "Stable market-code/open-time order. READY requires the full expected grid.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/CandleObservation"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "manifest",
+    "observations"
+  ],
+  "$defs": {
+    "CandleInterval": {
+      "description": "Candle width of raw observation data. Batch A probes `H1`; `M1`/`M5` stay\nopt-in for fine execution research, per the three-resolution contract.",
+      "type": "string",
+      "enum": [
+        "m1",
+        "m5",
+        "m15",
+        "h1",
+        "h4",
+        "d1"
+      ]
+    },
+    "CandleObservation": {
+      "type": "object",
+      "properties": {
+        "candle": {
+          "$ref": "#/$defs/CandleRecord"
+        },
+        "constituent_ids": {
+          "description": "Resampling preserves constituent observation identity rather than fabricating prices.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "content_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "id": {
+          "type": "string"
+        },
+        "raw_object_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "candle",
+        "content_digest",
+        "raw_object_ids",
+        "constituent_ids"
+      ]
+    },
+    "CandleRecord": {
+      "description": "One normalized completed-candle record (Batch A probe shape).",
+      "type": "object",
+      "properties": {
+        "close": {
+          "type": "string"
+        },
+        "close_time_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "completed": {
+          "description": "True only when `close_time` <= `fetched_at` at parse time.",
+          "type": "boolean"
+        },
+        "high": {
+          "type": "string"
+        },
+        "interval": {
+          "$ref": "#/$defs/CandleInterval"
+        },
+        "low": {
+          "type": "string"
+        },
+        "market": {
+          "type": "string"
+        },
+        "open": {
+          "type": "string"
+        },
+        "open_time_utc": {
+          "description": "Candle half-open interval `[open_time, close_time)`.",
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "quote_turnover": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "volume": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "market",
+        "interval",
+        "open_time_utc",
+        "close_time_utc",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "quote_turnover",
+        "completed"
+      ]
+    },
+    "CollectRequest": {
+      "type": "object",
+      "properties": {
+        "completed_only": {
+          "type": "boolean"
+        },
+        "data_resolution": {
+          "$ref": "#/$defs/CandleInterval"
+        },
+        "markets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "range": {
+          "$ref": "#/$defs/RangeInput"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "warmup_bars": {
+          "description": "Number of data-resolution bars before range.start (not decision bars).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "request_id",
+        "markets",
+        "range",
+        "data_resolution",
+        "warmup_bars",
+        "completed_only"
+      ]
+    },
+    "CollectionReuse": {
+      "description": "Retrieval bookkeeping for one collection that reused stored observations.\n\nDeliberately excluded from every dataset digest: reuse changes how data was\nobtained, never which economic values the snapshot contains.",
+      "type": "object",
+      "properties": {
+        "api_calls": {
+          "description": "Upbit API calls actually issued by this request.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "fetched_observations": {
+          "description": "Observations fetched from the exchange for this request.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "reused_observations": {
+          "description": "Observations taken from previously stored collections.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "reused_observations",
+        "fetched_observations",
+        "api_calls"
+      ]
+    },
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "DatasetManifest": {
+      "type": "object",
+      "properties": {
+        "coverage": {
+          "$ref": "#/$defs/RangeInput"
+        },
+        "gap_policy": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "normalizer_version": {
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/MarketDataOrigin"
+        },
+        "provenance_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "quality_issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/QualityIssue"
+          }
+        },
+        "raw_objects": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RawObjectRef"
+          }
+        },
+        "request": {
+          "$ref": "#/$defs/CollectRequest"
+        },
+        "reuse": {
+          "description": "Present when part of the coverage came from previously stored observations.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CollectionReuse"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "row_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "schema_version": {
+          "type": "string"
+        },
+        "semantic_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "status": {
+          "$ref": "#/$defs/DatasetStatus"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "id",
+        "request",
+        "coverage",
+        "status",
+        "row_count",
+        "normalizer_version",
+        "gap_policy",
+        "semantic_digest",
+        "provenance_digest",
+        "origin",
+        "raw_objects",
+        "quality_issues"
+      ]
+    },
+    "DatasetStatus": {
+      "type": "string",
+      "enum": [
+        "READY",
+        "BLOCKED_DATA"
+      ]
+    },
+    "MarketDataOrigin": {
+      "description": "Origin of market data observations (F02 state vocabulary).",
+      "type": "string",
+      "enum": [
+        "exchange_observed",
+        "synthetic_test_only"
+      ]
+    },
+    "QualityIssue": {
+      "type": "object",
+      "properties": {
+        "count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "detail": {
+          "type": "string"
+        },
+        "end": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "kind": {
+          "$ref": "#/$defs/QualityKind"
+        },
+        "market": {
+          "type": "string"
+        },
+        "raw_object_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "severity": {
+          "$ref": "#/$defs/QualitySeverity"
+        },
+        "start": {
+          "$ref": "#/$defs/UtcTimestamp"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "severity",
+        "market",
+        "start",
+        "end",
+        "count",
+        "raw_object_ids",
+        "detail"
+      ]
+    },
+    "QualityKind": {
+      "type": "string",
+      "enum": [
+        "UNKNOWN_SOURCE_GAP",
+        "DUPLICATE_CONFLICT",
+        "INVALID_OHLC",
+        "INCOMPLETE_CANDLE",
+        "INSUFFICIENT_WARMUP",
+        "DATA_UNAVAILABLE",
+        "SOURCE_CORRUPT",
+        "DUPLICATE_IDENTICAL",
+        "ZERO_VOLUME"
+      ]
+    },
+    "QualitySeverity": {
+      "type": "string",
+      "enum": [
+        "INFO",
+        "WARNING",
+        "ERROR"
+      ]
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "RangeInput": {
+      "type": "object",
+      "properties": {
+        "end": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "start": {
+          "$ref": "#/$defs/UtcTimestamp"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "start",
+        "end"
+      ]
+    },
+    "RawObjectRef": {
+      "type": "object",
+      "properties": {
+        "compressed_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "compressed_sha256": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "fetched_at": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "http_status": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "id": {
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/MarketDataOrigin"
+        },
+        "persisted_at": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "raw_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "raw_sha256": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "relative_path": {
+          "description": "Relative object directory below the configured data root.",
+          "type": "string"
+        },
+        "remaining_req": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_url": {
+          "type": "string"
+        },
+        "transport": {
+          "description": "Absent for historical HTTP evidence. For WebSocket evidence `http_status`\nrecords the actual upgrade response, not a fabricated per-message response.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawWebSocketTransport"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "relative_path",
+        "source_url",
+        "fetched_at",
+        "persisted_at",
+        "http_status",
+        "raw_sha256",
+        "compressed_sha256",
+        "raw_bytes",
+        "compressed_bytes",
+        "origin"
+      ]
+    },
+    "RawWebSocketTransport": {
+      "description": "Provenance of one received WebSocket data message, excluding auth/control frames.\nEpoch and message sequence are scoped to the managed connection owner; they\nare evidence coordinates, not a durable business-event or SSE replay cursor.",
+      "type": "object",
+      "properties": {
+        "connection_epoch": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "message_sequence": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "provider_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "received_at": {
+          "$ref": "#/$defs/UtcTimestamp"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "connection_epoch",
+        "message_sequence",
+        "received_at"
+      ]
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

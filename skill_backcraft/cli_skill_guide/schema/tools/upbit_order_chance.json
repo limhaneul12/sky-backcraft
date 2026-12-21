@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Tool input for `upbit_order_chance`.",
+  "properties": {
+    "market": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "market"
+  ],
+  "title": "UpbitOrderChanceParams",
+  "type": "object"
+}

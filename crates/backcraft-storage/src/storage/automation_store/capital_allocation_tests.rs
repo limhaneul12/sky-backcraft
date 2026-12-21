@@ -2474,10 +2474,11 @@ fn five_way_segregation_buckets_and_zero_historical_backfill_for_legacy_sessions
 
     let allocs_json = store.automation_query_with_policy(
         AutomationSessionQuery::CapitalAllocations {
+            cursor: None,
             account_identity: Some(account.clone()),
             mode: Some(AutomationSessionMode::Live),
             include_recalled: true,
-            offset: 0,
+            offset: Some(0),
             limit: 10,
         },
         t5,
@@ -2488,10 +2489,11 @@ fn five_way_segregation_buckets_and_zero_historical_backfill_for_legacy_sessions
 
     let events_json = store.automation_query_with_policy(
         AutomationSessionQuery::CapitalEvents {
+            cursor: None,
             account_identity: Some(account),
             allocation_id: None,
             session_id: None,
-            offset: 0,
+            offset: Some(0),
             limit: 10,
         },
         t5,

@@ -1,4 +1,4 @@
-//! The native picker chooses a parent. The authenticated and public roots
+//! The native picker chooses a parent. The OAuth and Local None roots
 //! always remain distinct, including after a mode change or app restart.
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -100,9 +100,10 @@ fn check_directory(root: &Path, mode: AuthenticationMode) -> Result<(), HostErro
             _ => {}
         }
     }
+    // A Local None server no longer writes the marker; an old marked root keeps
+    // live trading off it.
     match mode {
         AuthenticationMode::Oauth if public.exists() => Err(occupied()),
-        AuthenticationMode::None if !public.is_file() => Err(occupied()),
         _ if !root.join("lab.sqlite").is_file() || !root.join(".lab-owner.lock").is_file() => {
             Err(occupied())
         }
@@ -273,5 +274,23 @@ mod tests {
             fs::read(root.join("keep")).expect("preserved"),
             b"unrelated"
         );
+    }
+
+    #[test]
+    fn local_none_root_without_marker_restarts_and_old_marker_is_kept() {
+        let tmp = tempdir().expect("fixture");
+        let parent = tmp.path().canonicalize().expect("parent");
+        let root = parent.join("public-research");
+        ensure(&parent, AuthenticationMode::None).expect("initialize");
+        fs::write(root.join(".lab-owner.lock"), b"").expect("lock");
+        fs::write(root.join("lab.sqlite"), b"fixture").expect("DB");
+        ensure(&parent, AuthenticationMode::None).expect("second start without marker");
+        fs::write(
+            root.join(".public-no-auth"),
+            b"PUBLIC_UPBIT_RESEARCH_ONLY\n",
+        )
+        .expect("old marker");
+        ensure(&parent, AuthenticationMode::None).expect("old marked root still starts");
+        assert!(root.join(".public-no-auth").is_file());
     }
 }

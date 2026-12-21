@@ -1,0 +1,162 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LimitReport",
+  "type": "object",
+  "properties": {
+    "active_limits": {
+      "$ref": "#/$defs/ActiveLimits"
+    },
+    "exceeded": {
+      "$ref": "#/$defs/ExceededLimit"
+    },
+    "request_size": {
+      "$ref": "#/$defs/RequestSize"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "request_size",
+    "active_limits",
+    "exceeded"
+  ],
+  "$defs": {
+    "ActiveLimits": {
+      "type": "object",
+      "properties": {
+        "collection_evaluation_days": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "collection_evaluation_seconds": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "collection_rows": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "model_events": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "run_events": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "collection_evaluation_days",
+        "collection_evaluation_seconds",
+        "collection_rows",
+        "model_events",
+        "run_events"
+      ]
+    },
+    "ExceededLimit": {
+      "type": "object",
+      "properties": {
+        "allowed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "excess": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "item": {
+          "$ref": "#/$defs/LimitItem"
+        },
+        "reduction_conditions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "requested": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "item",
+        "requested",
+        "allowed",
+        "excess",
+        "reduction_conditions"
+      ]
+    },
+    "LimitItem": {
+      "type": "string",
+      "enum": [
+        "COLLECTION_EVALUATION_SECONDS",
+        "COLLECTION_ROWS",
+        "MODEL_EVENTS",
+        "RUN_EVENTS"
+      ]
+    },
+    "RequestSize": {
+      "type": "object",
+      "properties": {
+        "collection_rows": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "evaluation_days": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "evaluation_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "max_model_events": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "model_count": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "run_events": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

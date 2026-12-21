@@ -4,7 +4,7 @@
 use super::{DesktopApiState, error_response, json_response, lab_error_response};
 use crate::contracts::{
     CandleInterval, EpisodeRecord, FillRecord, FillTiming, LabError, LedgerSection, ModelId,
-    OrderRecord, PaperFreshness, PaperSessionState, PaperSessionView, PolicyId,
+    OrderRecord, PaperFreshness, PaperSessionState, PaperSessionView, PolicyId, PolicyRevisionId,
     ProviderRecoveryProgressSummary, RealtimeConnectionState, RealtimeFeedStatus,
     RealtimeReconnectSample, RealtimeStatus, RunId, Side, SignalRecord, StrategyKind, UtcTimestamp,
 };
@@ -95,6 +95,9 @@ pub struct PolicyDetailRequest {
     pub policy_id: PolicyId,
     #[serde(default)]
     pub run_id: Option<RunId>,
+    /// Exact revision of `policy_id`; takes precedence over `run_id` and never falls back.
+    #[serde(default)]
+    pub revision_id: Option<PolicyRevisionId>,
 }
 
 /// WebSocket continuity banner summary for the Paper Arena header.
@@ -316,7 +319,8 @@ pub(super) async fn run_ledger_csv(State(state): State<DesktopApiState>, body: B
     }
 }
 
-/// `POST /desktop/ui/policy-detail`: load exact run-bound or head `PolicyRevision` in 1 DB call.
+/// `POST /desktop/ui/policy-detail`: load the requested, run-bound or head `PolicyRevision` in
+/// 1 DB call.
 pub(super) async fn policy_detail(State(state): State<DesktopApiState>, body: Bytes) -> Response {
     let request: PolicyDetailRequest = match serde_json::from_slice(&body) {
         Ok(parsed) => parsed,
@@ -330,9 +334,19 @@ pub(super) async fn policy_detail(State(state): State<DesktopApiState>, body: By
     };
     let policy_id = request.policy_id;
     let run_id = request.run_id;
+    let revision_id = request.revision_id;
     let result = state
         .database
         .call("desktop_ui_policy_detail", move |store| {
+            if let Some(revision_id) = revision_id {
+                return store
+                    .load_policy_revision_of(&policy_id, &revision_id)?
+                    .ok_or_else(|| {
+                        LabError::InvalidConfig(format!(
+                            "unknown policy revision: {policy_id} {revision_id}"
+                        ))
+                    });
+            }
             if let Some(run_id) = run_id
                 && let Some(header) = store.load_run_header(&run_id)?
                 && let Some(plan) = store.load_plan(&header.plan_id)?

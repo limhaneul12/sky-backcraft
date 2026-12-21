@@ -538,9 +538,12 @@ impl RuntimeManager {
         };
         self.notify_status();
 
-        let effective_host = if config.domain.is_empty() {
+        // Local None is a loopback-only server: no tunnel and no public URL.
+        let effective_host = if config.authentication_mode == AuthenticationMode::None {
+            None
+        } else if config.domain.is_empty() {
             match self.start_quick_tunnel_locked(&config, generation) {
-                Ok(host) => host,
+                Ok(host) => Some(host),
                 Err(err) => {
                     self.stop_locked(Some(err.to_string()));
                     return Err(err);
@@ -555,7 +558,7 @@ impl RuntimeManager {
                 self.stop_locked(Some(err.to_string()));
                 return Err(err);
             }
-            config.domain.clone()
+            Some(config.domain.clone())
         };
 
         let data_root = match self.store.ensure_data_directory(&config) {
@@ -566,15 +569,30 @@ impl RuntimeManager {
             }
         };
 
-        let args =
-            match build_backend_arguments(&config, &data_root, desktop_port, Some(&effective_host))
-            {
-                Ok(args) => args,
-                Err(err) => {
-                    self.stop_locked(Some(err.to_string()));
-                    return Err(err);
-                }
-            };
+        let pair = match self.load_launch_credentials(&config) {
+            Ok(pair) => pair,
+            Err(err) => {
+                self.stop_locked(Some(err.to_string()));
+                return Err(err);
+            }
+        };
+        // This launch only: the stored setting keeps the owner's choice.
+        let launch_config = AppConfiguration {
+            trading_mcp_enabled: config.trading_mcp_enabled && pair.is_some(),
+            ..config.clone()
+        };
+        let args = match build_backend_arguments(
+            &launch_config,
+            &data_root,
+            desktop_port,
+            effective_host.as_deref(),
+        ) {
+            Ok(args) => args,
+            Err(err) => {
+                self.stop_locked(Some(err.to_string()));
+                return Err(err);
+            }
+        };
 
         let desktop_token = match SecretToken::generate_hex_64() {
             Ok(token) => token,
@@ -596,13 +614,10 @@ impl RuntimeManager {
         };
 
         let mut command = Command::new(&helper_bin);
-        let pair = match self.prepare_credentials(&config, &mut command) {
-            Ok(pair) => pair,
-            Err(err) => {
-                self.stop_locked(Some(err.to_string()));
-                return Err(err);
-            }
-        };
+        if let Err(err) = credentials::prepare(&mut command, pair.as_ref()) {
+            self.stop_locked(Some(err.to_string()));
+            return Err(err);
+        }
         command.args(&args);
         let (child, stdout, stderr) =
             match credentials::launch(&command, &desktop_token, owner_code.as_ref(), pair) {
@@ -624,12 +639,13 @@ impl RuntimeManager {
                 guard.desktop_port = Some(desktop_port);
                 guard.desktop_token = Some(desktop_token);
                 guard.owner_code = owner_code;
-                guard.public_url = Some(format!("https://{effective_host}"));
+                guard.public_url = effective_host.as_ref().map(|h| format!("https://{h}"));
             }
         }
         self.append_log_line(&format!(
-            "backcraft 시작: pid={pid}, public=127.0.0.1:{}, desktop=127.0.0.1:{desktop_port}, host={effective_host}",
-            config.port
+            "backcraft 시작: pid={pid}, public=127.0.0.1:{}, desktop=127.0.0.1:{desktop_port}, host={}",
+            config.port,
+            effective_host.as_deref().unwrap_or("loopback")
         ));
         self.notify_status();
 
@@ -645,34 +661,37 @@ impl RuntimeManager {
         Ok(self.status())
     }
 
-    fn prepare_credentials(
+    /// A missing or unreadable key starts the backend without trading for this
+    /// launch only; public data and paper sessions need no key.
+    fn load_launch_credentials(
         &self,
         config: &AppConfiguration,
-        command: &mut Command,
     ) -> Result<Option<credentials::Pair>, HostError> {
-        let pair = if config.authentication_mode == AuthenticationMode::Oauth {
+        let loaded = if config.authentication_mode == AuthenticationMode::Oauth {
             credentials::load()
         } else {
             Ok(None)
         };
-        let state = match &pair {
-            Ok(Some(_)) => CredentialState::Stored,
-            // Malformed records must be replaceable even after an OAuth
-            // autostart failure. Metadata lookup never reads the key bytes.
-            Ok(None) | Err(HostError::Configuration(_)) => credentials::state(),
-            Err(_) => CredentialState::Unavailable,
-        };
+        let (pair, state) = launch_credentials(loaded, credentials::state);
         self.state
             .write()
             .map_err(|_| HostError::Runtime("runtime state lock poisoned".into()))?
             .credential_state = state;
         let pair = pair?;
-        if config.trading_mcp_enabled && pair.is_none() {
-            return Err(HostError::Configuration(
-                "Trading MCP를 켜려면 먼저 업비트 API 키를 등록하세요.".into(),
-            ));
+        let degraded = (config.trading_mcp_enabled && pair.is_none()).then(|| {
+            if state == CredentialState::Unavailable {
+                "키체인에서 업비트 키를 읽을 수 없어 실거래 연동 없이 시작했습니다. 키체인을 잠금 해제하거나 키를 다시 등록한 뒤 앱을 다시 시작하면 연동이 켜집니다."
+            } else {
+                "업비트 키를 찾을 수 없어 실거래 연동 없이 시작했습니다. 키를 등록한 뒤 앱을 다시 시작하면 연동이 켜집니다."
+            }
+        });
+        if let Some(reason) = degraded {
+            // Running phase never renders last_error as a failure; it carries the reason.
+            if let Ok(mut guard) = self.state.write() {
+                guard.last_error = Some(reason.to_string());
+            }
+            self.append_log_line(reason);
         }
-        credentials::prepare(command, pair.as_ref())?;
         Ok(pair)
     }
 
@@ -1287,6 +1306,25 @@ pub fn ensure_port_available(port: u16) -> Result<(), HostError> {
     Ok(())
 }
 
+/// Maps a Keychain read to the pair this launch may use and the state to show.
+/// A malformed record stays fatal; an unreadable Keychain launches without a key.
+fn launch_credentials(
+    loaded: Result<Option<credentials::Pair>, HostError>,
+    metadata_state: impl FnOnce() -> CredentialState,
+) -> (
+    Result<Option<credentials::Pair>, HostError>,
+    CredentialState,
+) {
+    match loaded {
+        Ok(Some(pair)) => (Ok(Some(pair)), CredentialState::Stored),
+        // Malformed records must be replaceable even after an OAuth
+        // autostart failure. Metadata lookup never reads the key bytes.
+        Ok(None) => (Ok(None), metadata_state()),
+        Err(err @ HostError::Configuration(_)) => (Err(err), metadata_state()),
+        Err(_) => (Ok(None), CredentialState::Unavailable),
+    }
+}
+
 /// Builds the exact `backcraft mcp-serve` CLI argument list.
 ///
 /// Invariants:
@@ -1294,6 +1332,7 @@ pub fn ensure_port_available(port: u16) -> Result<(), HostError> {
 /// - NEVER emits `--allow-live-orders`.
 /// - Emits `--trading-mcp --live-order-control` ONLY when `authentication_mode == Oauth`
 ///   and `trading_mcp_enabled == true`.
+/// - `None` is a plain loopback Local server: no auth flag and no `--allow-host`.
 pub fn build_backend_arguments(
     configuration: &AppConfiguration,
     data_directory: &Path,
@@ -1317,20 +1356,16 @@ pub fn build_backend_arguments(
         "--data-root".to_string(),
         data_directory.to_string_lossy().into_owned(),
     ];
-    if let Some(h) = host {
-        args.push("--allow-host".to_string());
-        args.push(h.to_string());
-    }
     match config.authentication_mode {
-        AuthenticationMode::None => {
-            args.push("--public-no-auth".to_string());
-        }
+        AuthenticationMode::None => {}
         AuthenticationMode::Oauth => {
             let Some(h) = host else {
                 return Err(HostError::Configuration(
                     "OAuth 모드에는 도메인 또는 Quick Tunnel 호스트가 필요합니다.".to_string(),
                 ));
             };
+            args.push("--allow-host".to_string());
+            args.push(h.to_string());
             args.push("--oauth".to_string());
             args.push("--public-url".to_string());
             args.push(format!("https://{h}"));
@@ -1769,9 +1804,15 @@ mod tests {
         assert!(none_args.contains(&"mcp-serve".to_string()));
         assert!(none_args.contains(&"--desktop-port".to_string()));
         assert!(none_args.contains(&"49152".to_string()));
-        assert!(none_args.contains(&"--public-no-auth".to_string()));
-        assert!(none_args.contains(&"--allow-host".to_string()));
-        assert!(none_args.contains(&"skybackcraft.store".to_string()));
+        for absent in [
+            "--public-no-auth",
+            "--allow-host",
+            "skybackcraft.store",
+            "--oauth",
+            "--public-url",
+        ] {
+            assert!(!none_args.contains(&absent.to_string()), "{absent}");
+        }
         assert!(!none_args.contains(&"--trading-mcp".to_string()));
         assert!(!none_args.contains(&"--allow-live-orders".to_string()));
 
@@ -1792,6 +1833,8 @@ mod tests {
         .expect("oauth args");
         assert!(oauth_args.contains(&"--oauth".to_string()));
         assert!(oauth_args.contains(&"https://oauth.example".to_string()));
+        assert!(oauth_args.contains(&"--allow-host".to_string()));
+        assert!(oauth_args.contains(&"oauth.example".to_string()));
         assert!(!oauth_args.contains(&"--public-no-auth".to_string()));
         assert!(!oauth_args.contains(&"--trading-mcp".to_string()));
         assert!(!oauth_args.contains(&"--live-order-control".to_string()));
@@ -1911,6 +1954,143 @@ mod tests {
         let bootstrap_after = manager.bootstrap();
         assert!(bootstrap_after.desktop_token.is_empty());
         assert!(bootstrap_after.desktop_base_url.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn missing_key_launches_without_trading_and_keeps_stored_choice() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().expect("tempdir");
+        let fake_helper = dir.path().join("fake-backcraft-nokey.sh");
+        let args_file = dir.path().join("args.txt");
+        let script = format!(
+            "#!/bin/sh\n\
+             echo \"$@\" > \"{}\"\n\
+             trap 'exit 0' TERM\n\
+             echo '{{\"fields\":{{\"event\":\"desktop_mcp_listening\",\"desktop_port\":54323}}}}' >&2\n\
+             echo '{{\"fields\":{{\"event\":\"mcp_listening\",\"port\":8130}}}}' >&2\n\
+             while true; do sleep 1; done\n",
+            args_file.display()
+        );
+        fs::write(&fake_helper, script).expect("write helper");
+        fs::set_permissions(&fake_helper, fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let public_port = allocate_loopback_port().expect("free port");
+        let store = ConfigurationStore::new(Some(dir.path().to_path_buf())).expect("store");
+        store
+            .save(&AppConfiguration {
+                data_root_base: None,
+                domain: "local.test".to_string(),
+                port: public_port,
+                authentication_mode: AuthenticationMode::Oauth,
+                trading_mcp_enabled: true,
+                balance_privacy_masked: true,
+            })
+            .expect("save config");
+
+        let manager = Arc::new(RuntimeManager::with_overrides(
+            store.clone(),
+            Some(fake_helper),
+            None,
+            Duration::from_secs(5),
+            Duration::from_secs(3),
+        ));
+
+        // cfg!(test) makes credentials::load() return Ok(None): no stored key.
+        let status = manager.start().expect("start without a key");
+        assert_eq!(status.state, "running");
+        assert_eq!(status.upbit_credential_state, CredentialState::Missing);
+        assert!(
+            status
+                .last_error
+                .as_deref()
+                .is_some_and(|reason| reason.contains("업비트 키를 찾을 수 없어"))
+        );
+        let args = fs::read_to_string(&args_file).expect("helper args");
+        assert!(args.contains("--oauth"));
+        assert!(!args.contains("--trading-mcp"));
+        assert!(!args.contains("--live-order-control"));
+        assert!(store.load().expect("reload").trading_mcp_enabled);
+        assert!(manager.bootstrap().trading_mcp_enabled);
+
+        manager.stop().expect("stop");
+        assert!(store.load().expect("reload").trading_mcp_enabled);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_none_starts_plain_loopback_server_without_tunnel_or_public_url() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().expect("tempdir");
+        let fake_helper = dir.path().join("fake-backcraft-local.sh");
+        let args_file = dir.path().join("args.txt");
+        let script = format!(
+            "#!/bin/sh\n\
+             echo \"$@\" > \"{}\"\n\
+             trap 'exit 0' TERM\n\
+             echo '{{\"fields\":{{\"event\":\"desktop_mcp_listening\",\"desktop_port\":54324}}}}' >&2\n\
+             echo '{{\"fields\":{{\"event\":\"mcp_listening\",\"port\":8130}}}}' >&2\n\
+             while true; do sleep 1; done\n",
+            args_file.display()
+        );
+        fs::write(&fake_helper, script).expect("write helper");
+        fs::set_permissions(&fake_helper, fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let store = ConfigurationStore::new(Some(dir.path().to_path_buf())).expect("store");
+        // An empty domain used to start a Quick Tunnel even in None mode.
+        store
+            .save(&AppConfiguration {
+                domain: String::new(),
+                port: allocate_loopback_port().expect("free port"),
+                ..AppConfiguration::default()
+            })
+            .expect("save config");
+
+        let manager = Arc::new(RuntimeManager::with_overrides(
+            store,
+            Some(fake_helper),
+            None,
+            Duration::from_secs(5),
+            Duration::from_secs(3),
+        ));
+
+        let status = manager.start().expect("start local none");
+        assert_eq!(status.state, "running");
+        assert!(status.public_url.is_none());
+        assert!(!status.tunnel_running);
+        assert!(!status.oauth_owner_code_available);
+        let args = fs::read_to_string(&args_file).expect("helper args");
+        for absent in [
+            "--public-no-auth",
+            "--allow-host",
+            "--oauth",
+            "--public-url",
+        ] {
+            assert!(!args.contains(absent), "{absent} in {args}");
+        }
+        assert!(args.contains("mcp-serve"));
+        assert!(args.contains("--desktop-port"));
+
+        manager.stop().expect("stop");
+    }
+
+    #[test]
+    fn keychain_error_degrades_but_malformed_key_stays_fatal() {
+        let (pair, state) =
+            launch_credentials(Err(HostError::Runtime("keychain locked".into())), || {
+                CredentialState::Missing
+            });
+        assert!(pair.expect("unavailable keychain degrades").is_none());
+        assert_eq!(state, CredentialState::Unavailable);
+
+        let (pair, state) =
+            launch_credentials(Err(HostError::Configuration("malformed".into())), || {
+                CredentialState::Stored
+            });
+        assert!(matches!(pair, Err(HostError::Configuration(_))));
+        assert_eq!(state, CredentialState::Stored);
     }
 
     #[cfg(unix)]
