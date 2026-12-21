@@ -1,0 +1,311 @@
+{
+  "action": "create",
+  "request_id": "docs-daytrader-mtf-orb-v1",
+  "definition": {
+    "schema_version": "1.0",
+    "name": "DayTrader MTF Opening-Range Breakout (Exit-First 2R)",
+    "description": "Exit-First intraday RULES template: evaluates stop-loss (-80 bps), ATR(14) stop relative to ENTRY_PRICE, trailing drawdown stop (60 bps after +80 bps gain), 2R take-profit (+160 bps), and UTC session / held-bars flat-by-close before entering long on D1 SMA(20) trend alignment + M15 opening-range high breakout.",
+    "program": {
+      "kind": "RULES",
+      "program": {
+        "indicators": [
+          {
+            "id": "close",
+            "indicator": {
+              "kind": "CLOSE"
+            }
+          },
+          {
+            "id": "atr14",
+            "indicator": {
+              "kind": "ATR",
+              "window": 14
+            }
+          },
+          {
+            "id": "m15_range_high",
+            "source_interval": "m15",
+            "indicator": {
+              "kind": "PRIOR_HIGH",
+              "window": 3
+            }
+          },
+          {
+            "id": "d1_close",
+            "source_interval": "d1",
+            "indicator": {
+              "kind": "CLOSE"
+            }
+          },
+          {
+            "id": "d1_sma20",
+            "source_interval": "d1",
+            "indicator": {
+              "kind": "SMA",
+              "window": 20
+            }
+          }
+        ],
+        "states": [],
+        "rules": [
+          {
+            "id": "exit_stop_loss",
+            "condition": {
+              "op": "AND",
+              "conditions": [
+                {
+                  "op": "POSITION_IS",
+                  "state": "LONG"
+                },
+                {
+                  "op": "COMPARE",
+                  "comparison": "LTE",
+                  "left": {
+                    "op": "UNREALIZED_RETURN_BPS"
+                  },
+                  "right": {
+                    "op": "CONSTANT",
+                    "value": -80.0
+                  }
+                }
+              ]
+            },
+            "target": {
+              "kind": "WEIGHT",
+              "value": {
+                "op": "CONSTANT",
+                "value": 0.0
+              }
+            }
+          },
+          {
+            "id": "exit_atr_stop",
+            "condition": {
+              "op": "AND",
+              "conditions": [
+                {
+                  "op": "POSITION_IS",
+                  "state": "LONG"
+                },
+                {
+                  "op": "COMPARE",
+                  "comparison": "LTE",
+                  "left": {
+                    "op": "INDICATOR",
+                    "id": "close"
+                  },
+                  "right": {
+                    "op": "SUB",
+                    "left": {
+                      "op": "ENTRY_PRICE"
+                    },
+                    "right": {
+                      "op": "MUL",
+                      "left": {
+                        "op": "CONSTANT",
+                        "value": 2.0
+                      },
+                      "right": {
+                        "op": "INDICATOR",
+                        "id": "atr14"
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            "target": {
+              "kind": "WEIGHT",
+              "value": {
+                "op": "CONSTANT",
+                "value": 0.0
+              }
+            }
+          },
+          {
+            "id": "exit_trailing_after_1r",
+            "condition": {
+              "op": "AND",
+              "conditions": [
+                {
+                  "op": "POSITION_IS",
+                  "state": "LONG"
+                },
+                {
+                  "op": "COMPARE",
+                  "comparison": "GTE",
+                  "left": {
+                    "op": "UNREALIZED_RETURN_BPS"
+                  },
+                  "right": {
+                    "op": "CONSTANT",
+                    "value": 80.0
+                  }
+                },
+                {
+                  "op": "COMPARE",
+                  "comparison": "GTE",
+                  "left": {
+                    "op": "TRAILING_DRAWDOWN_BPS"
+                  },
+                  "right": {
+                    "op": "CONSTANT",
+                    "value": 60.0
+                  }
+                }
+              ]
+            },
+            "target": {
+              "kind": "WEIGHT",
+              "value": {
+                "op": "CONSTANT",
+                "value": 0.0
+              }
+            }
+          },
+          {
+            "id": "exit_take_profit_2r",
+            "condition": {
+              "op": "AND",
+              "conditions": [
+                {
+                  "op": "POSITION_IS",
+                  "state": "LONG"
+                },
+                {
+                  "op": "COMPARE",
+                  "comparison": "GTE",
+                  "left": {
+                    "op": "UNREALIZED_RETURN_BPS"
+                  },
+                  "right": {
+                    "op": "CONSTANT",
+                    "value": 160.0
+                  }
+                }
+              ]
+            },
+            "target": {
+              "kind": "WEIGHT",
+              "value": {
+                "op": "CONSTANT",
+                "value": 0.0
+              }
+            }
+          },
+          {
+            "id": "exit_flat_by_held_bars",
+            "condition": {
+              "op": "AND",
+              "conditions": [
+                {
+                  "op": "POSITION_IS",
+                  "state": "LONG"
+                },
+                {
+                  "op": "OR",
+                  "conditions": [
+                    {
+                      "op": "COMPARE",
+                      "comparison": "GTE",
+                      "left": {
+                        "op": "HELD_BARS"
+                      },
+                      "right": {
+                        "op": "CONSTANT",
+                        "value": 72.0
+                      }
+                    },
+                    {
+                      "op": "AND",
+                      "conditions": [
+                        {
+                          "op": "COMPARE",
+                          "comparison": "EQ",
+                          "left": {
+                            "op": "UTC_HOUR"
+                          },
+                          "right": {
+                            "op": "CONSTANT",
+                            "value": 23.0
+                          }
+                        },
+                        {
+                          "op": "COMPARE",
+                          "comparison": "GTE",
+                          "left": {
+                            "op": "UTC_MINUTE"
+                          },
+                          "right": {
+                            "op": "CONSTANT",
+                            "value": 55.0
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            "target": {
+              "kind": "WEIGHT",
+              "value": {
+                "op": "CONSTANT",
+                "value": 0.0
+              }
+            }
+          },
+          {
+            "id": "enter_mtf_orb",
+            "condition": {
+              "op": "AND",
+              "conditions": [
+                {
+                  "op": "POSITION_IS",
+                  "state": "CASH"
+                },
+                {
+                  "op": "COMPARE",
+                  "comparison": "GT",
+                  "left": {
+                    "op": "INDICATOR",
+                    "id": "d1_close"
+                  },
+                  "right": {
+                    "op": "INDICATOR",
+                    "id": "d1_sma20"
+                  }
+                },
+                {
+                  "op": "COMPARE",
+                  "comparison": "GT",
+                  "left": {
+                    "op": "INDICATOR",
+                    "id": "close"
+                  },
+                  "right": {
+                    "op": "INDICATOR",
+                    "id": "m15_range_high"
+                  }
+                }
+              ]
+            },
+            "target": {
+              "kind": "WEIGHT",
+              "value": {
+                "op": "CONSTANT",
+                "value": 1.0
+              }
+            }
+          }
+        ],
+        "fallback": {
+          "kind": "HOLD"
+        },
+        "signal_expiry": {
+          "kind": "END_OF_RANGE"
+        }
+      }
+    }
+  }
+}

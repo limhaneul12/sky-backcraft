@@ -306,7 +306,7 @@ recovery are ready, not sending ON or a `RUNNING` strategy.
   ask for a restart on a transient disconnect.
 - REST does history, closed-candle reconciliation, gap recovery and order sending. Never stream raw market
   data to an LLM or replace the strategy engine with LLM calls. A forming candle, Pong or connection count
-  proves no decision readiness or fill. Details: [realtime feed guide](../../docs/realtime-feeds.md).
+  proves no decision readiness or fill. Details: [realtime feed guide](../../docs/mcp_guide/realtime-feeds.md).
 
 ## Review pointers
 
@@ -317,7 +317,7 @@ sessions over the whole-session cap), `automation_session_query(action="trade_ep
 `ALEXANDRIA_RECEIPT_PRE_V31_DIGEST_BOUNDARY` boundary; receipts import through CLI
 `daily_debrief_receipt`). Paper recovery separates unconfirmed `FEED_GAP` from verified exchange absence
 (`PROVIDER_GAP`). Shared-capital `execution_constraints` and walk-forward provenance follow
-backcraft-research. Contract: [trading control and history guide](../../docs/live-trading-mcp.md).
+backcraft-research. Contract: [trading control and history guide](../../docs/mcp_guide/live-trading-mcp.md).
 
 ## Updates and stored reasons
 
@@ -328,7 +328,7 @@ backcraft-research. Contract: [trading control and history guide](../../docs/liv
 - Buy/no-buy reasons come only from stored `recorded_decision` (`automation_session_query(action="decision")`
   or CLI [paper_review_query](../cli_skill_guide/paper_review_query.md)); an absent trace is `NOT_CAPTURED`. Never
   recompute past reasons from current indicators. Contract:
-  [recorded decisions](../../docs/recorded-decisions-and-input-lifetime-2026-10-24.md).
+  [recorded decisions](../../docs/mcp_guide/recorded-decisions-and-input-lifetime-2026-10-24.md).
 
 ## Report
 

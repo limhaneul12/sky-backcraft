@@ -1,0 +1,185 @@
+{
+  "request_id": "example-plan-20260927",
+  "spec": {
+    "schema_version": "1.0",
+    "dataset_ids": [
+      "replace-with-collected-dataset-id"
+    ],
+    "markets": [
+      "KRW-BTC",
+      "KRW-ETH",
+      "KRW-XRP"
+    ],
+    "range": {
+      "start": "2026-09-20T00:00:00Z",
+      "end": "2026-09-27T00:00:00Z"
+    },
+    "strategies": [
+      {
+        "kind": "S1",
+        "state": {
+          "ema_length": 100,
+          "vol_length": 20,
+          "k": 0.5
+        }
+      },
+      {
+        "kind": "S2",
+        "entry_length": 55,
+        "exit_length": 20
+      },
+      {
+        "kind": "S3",
+        "trend_length": 200,
+        "rsi_length": 14,
+        "entry_threshold": 35.0,
+        "exit_threshold": 55.0,
+        "max_holding_bars": 20,
+        "signal_expiry_bars": 1
+      },
+      {
+        "kind": "S4",
+        "state": {
+          "ema_length": 100,
+          "vol_length": 20,
+          "k": 0.5
+        },
+        "target_annual_vol": 0.4,
+        "vol_floor": 0.01,
+        "rebalance_band": "0.01"
+      },
+      {
+        "kind": "S5",
+        "state": {
+          "ema_length": 100,
+          "vol_length": 20,
+          "k": 0.5
+        }
+      },
+      {
+        "kind": "BUY_AND_HOLD"
+      },
+      {
+        "kind": "S1_COVERAGE_CONTROL",
+        "state": {
+          "ema_length": 100,
+          "vol_length": 20,
+          "k": 0.5
+        }
+      }
+    ],
+    "decision_interval": "h1",
+    "execution_resolution": "h1",
+    "latency_ms": 0,
+    "initial_cash": "10000000",
+    "costs": {
+      "buy_fee_bps": "5",
+      "sell_fee_bps": "5",
+      "maker_fee_bps": "5",
+      "half_spread_bps": "0",
+      "slippage_bps": "0",
+      "impact_bps": "0",
+      "assumption_label": "Explicit scenario: 5bps each side, extra price costs zero; not an observed account fee"
+    },
+    "execution": {
+      "kind": "NEXT_BAR_OPEN",
+      "participation_cap": "0.01"
+    },
+    "market_rules": {
+      "id": "current-krw-ladder-explicit-scenario-20260927",
+      "provenance": "EXPLICIT_SCENARIO",
+      "valid_range": {
+        "start": "2026-09-20T00:00:00Z",
+        "end": "2026-09-27T00:00:00Z"
+      },
+      "observed_at": "2026-09-27T07:00:00Z",
+      "source_refs": [
+        "https://docs.upbit.com/kr/docs/krw-market-info",
+        "https://docs.upbit.com/kr/changelog/krw_tick_unit_change_250731"
+      ],
+      "assumption_label": "Current official KRW ladder retrieved 2026-09-27, explicitly assumed for historical replay; historical applicability unverified. Quantity precision 1e-8 is a research assumption.",
+      "min_notional": "5000",
+      "quantity_step": "0.00000001",
+      "ticks": [
+        {
+          "lower_bound": "0",
+          "tick": "0.00000001"
+        },
+        {
+          "lower_bound": "0.00001",
+          "tick": "0.0000001"
+        },
+        {
+          "lower_bound": "0.0001",
+          "tick": "0.000001"
+        },
+        {
+          "lower_bound": "0.001",
+          "tick": "0.00001"
+        },
+        {
+          "lower_bound": "0.01",
+          "tick": "0.0001"
+        },
+        {
+          "lower_bound": "0.1",
+          "tick": "0.001"
+        },
+        {
+          "lower_bound": "1",
+          "tick": "0.01"
+        },
+        {
+          "lower_bound": "10",
+          "tick": "0.1"
+        },
+        {
+          "lower_bound": "100",
+          "tick": "1"
+        },
+        {
+          "lower_bound": "1000",
+          "tick": "1"
+        },
+        {
+          "lower_bound": "5000",
+          "tick": "5"
+        },
+        {
+          "lower_bound": "10000",
+          "tick": "10"
+        },
+        {
+          "lower_bound": "50000",
+          "tick": "50"
+        },
+        {
+          "lower_bound": "100000",
+          "tick": "100"
+        },
+        {
+          "lower_bound": "500000",
+          "tick": "500"
+        },
+        {
+          "lower_bound": "1000000",
+          "tick": "1000"
+        },
+        {
+          "lower_bound": "2000000",
+          "tick": "1000"
+        }
+      ]
+    },
+    "terminal_policy": "MARK_TO_MARKET",
+    "evidence_snapshot_id": null,
+    "pit_policy": "STRICT_PIT",
+    "evidence_unavailable": "CASH_WITH_MATCHED_CONTROL",
+    "report_clock": {
+      "timezone": "UTC",
+      "min_annualization_days": 30,
+      "risk_free_annual": 0.0
+    },
+    "seed": 0
+  }
+}

@@ -19,17 +19,17 @@ CLI_ONLY_TOOLS = (
 
 
 def supply_test_references(root):
-    """Use the real private docs when provisioned, otherwise a portable fixture."""
+    """Use the tracked docs; the Docker CI context excludes docs/, so fall back to a portable fixture."""
     docs = REPOSITORY / "docs"
-    if docs.is_dir() and any(p.name not in {"research-automation.md", ".DS_Store"} for p in docs.iterdir()):
+    if docs.is_dir():
         shutil.copytree(docs, root / "docs")
         return
 
-    # Only operational docs are private. The real skills, CLI skill guide (tracked
-    # under skill_backcraft/), scripts, link rewriting and ZIP checks must run even in a clean checkout.
+    # The real skills, CLI skill guide, scripts, link rewriting and ZIP checks must run
+    # even without docs/.
     targets = {
-        "live-trading-mcp.md", "realtime-feeds.md",
-        "recorded-decisions-and-input-lifetime-2026-10-24.md",
+        "mcp_guide/live-trading-mcp.md", "mcp_guide/realtime-feeds.md",
+        "mcp_guide/recorded-decisions-and-input-lifetime-2026-10-24.md",
     }
     for skill in (root / "skill_backcraft").glob("*/SKILL.md"):
         targets.update(re.findall(r"\]\(\.\./\.\./docs/([^)#]+)", skill.read_text()))

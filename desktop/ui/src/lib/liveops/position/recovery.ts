@@ -38,7 +38,7 @@ export function describeRecoveryReason(code: string, orderControlAvailable?: boo
   return RECOVERY_REASON_KO[head] ?? `알 수 없는 복구 사유입니다 (${code})`;
 }
 
-/** Gap and evidence reasons the store will not resume (docs/live-trading-mcp.md, "Missing finalized candles"). */
+/** Gap and evidence reasons the store will not resume (docs/mcp_guide/live-trading-mcp.md, "Missing finalized candles"). */
 const NOT_RESUMABLE_RECOVERY: ReadonlySet<string> = new Set([
   'MISSING_FINALIZED_CANDLE_GAP',
   'FIRST_POST_START_CANDLE_MISSING',

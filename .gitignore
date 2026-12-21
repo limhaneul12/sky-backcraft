@@ -32,7 +32,6 @@ target
 .omx/
 
 freshdata/
-docs/
 # macOS Finder metadata
 .DS_Store
 # Preserved data from the retired browser setup runtime

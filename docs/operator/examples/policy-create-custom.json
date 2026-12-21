@@ -1,0 +1,82 @@
+{
+  "action": "create",
+  "request_id": "docs-custom-ema-cross-v1",
+  "definition": {
+    "schema_version": "1.0",
+    "name": "Custom EMA crossover",
+    "description": "Long on a fast EMA cross above a slow EMA; return to cash on the reverse cross.",
+    "program": {
+      "kind": "RULES",
+      "program": {
+        "indicators": [
+          {
+            "id": "fast",
+            "indicator": {
+              "kind": "EMA",
+              "window": 20
+            }
+          },
+          {
+            "id": "slow",
+            "indicator": {
+              "kind": "EMA",
+              "window": 50
+            }
+          }
+        ],
+        "states": [],
+        "rules": [
+          {
+            "id": "enter_long",
+            "condition": {
+              "op": "CROSSES_ABOVE",
+              "left": {
+                "op": "INDICATOR",
+                "id": "fast"
+              },
+              "right": {
+                "op": "INDICATOR",
+                "id": "slow"
+              }
+            },
+            "target": {
+              "kind": "WEIGHT",
+              "value": {
+                "op": "CONSTANT",
+                "value": 1.0
+              }
+            }
+          },
+          {
+            "id": "exit_to_cash",
+            "condition": {
+              "op": "CROSSES_BELOW",
+              "left": {
+                "op": "INDICATOR",
+                "id": "fast"
+              },
+              "right": {
+                "op": "INDICATOR",
+                "id": "slow"
+              }
+            },
+            "target": {
+              "kind": "WEIGHT",
+              "value": {
+                "op": "CONSTANT",
+                "value": 0.0
+              }
+            }
+          }
+        ],
+        "fallback": {
+          "kind": "HOLD"
+        },
+        "signal_expiry": {
+          "kind": "END_OF_RANGE"
+        }
+      }
+    }
+  }
+}
+

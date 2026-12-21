@@ -121,7 +121,7 @@ warm an H1 EMA50); a backtest referencing another market must include its datase
 - Read counts with `count_unit`; `null` is not 0. On a refusal read the hint (`error_code`, `retryable`,
   `offending_field`, `requested`, `allowed`, `minimal_fix_hint`) and apply the minimal fix; never bypass
   file/queue/event limits or replace missing inputs with empty ones. Inputs of queued/running jobs are
-  delete-protected ([input protection](../../docs/recorded-decisions-and-input-lifetime-2026-10-24.md)).
+  delete-protected ([input protection](../../docs/mcp_guide/recorded-decisions-and-input-lifetime-2026-10-24.md)).
 
 ## 4. Scheduled collection
 
@@ -183,9 +183,9 @@ unconfirmed scope; never call profitability verified.
 
 ## Reference material
 
-[Operator guide](../../docs/operator-guide.md), [plan schema](../cli_skill_guide/schema/tools/plan_backtest.json),
-[collection example](../../docs/examples/collect-h1.json), [experiment example](../../docs/examples/plan-h1.json),
-[EMA crossover policy](../../docs/examples/policy-create-custom.json),
-[Exit-First MTF policy](../../docs/examples/policy-create-daytrader-rules.json) (examples are not
+[Operator guide](../../docs/operator/operator-guide.md), [plan schema](../cli_skill_guide/schema/tools/plan_backtest.json),
+[collection example](../../docs/operator/examples/collect-h1.json), [experiment example](../../docs/operator/examples/plan-h1.json),
+[EMA crossover policy](../../docs/operator/examples/policy-create-custom.json),
+[Exit-First MTF policy](../../docs/operator/examples/policy-create-daytrader-rules.json) (examples are not
 recommendations), [schedule record](../cli_skill_guide/schema/collection-schedule-record.json),
 [freshness response](../cli_skill_guide/schema/collection-freshness.json).

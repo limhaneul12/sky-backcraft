@@ -17,11 +17,11 @@ SKILL_NAMES = (
     "backcraft-results",
 )
 MIRRORED_DOCS = (
-    "live-trading-mcp.md",
-    "operator-guide.md",
-    "realtime-feeds.md",
-    "data-dictionary.md",
-    "json-review.md",
+    "mcp_guide/live-trading-mcp.md",
+    "operator/operator-guide.md",
+    "mcp_guide/realtime-feeds.md",
+    "operator/data-dictionary.md",
+    "operator/json-review.md",
 )
 
 SKILL_BACKCRAFT_ROOT = REPOSITORY / "skill_backcraft"
@@ -202,10 +202,10 @@ class SkillContractSyncTests(unittest.TestCase):
             for tool_name in MCP_LABEL_RE.findall(body):
                 self.assertNotIn(tool_name, cli_lane, f"{skill} presents CLI tool {tool_name} as MCP")
 
-            # Validate link targets inside skill_backcraft (docs links checked when docs/ is provisioned).
+            # Validate link targets inside skill_backcraft (docs links checked when docs/ is present; the Docker CI context excludes it).
             for target in _relative_markdown_links(skill_md):
                 resolved = (skill_md.parent / target).resolve()
-                if target.startswith("../../docs/") and not (DOCS_ROOT / "live-trading-mcp.md").is_file():
+                if target.startswith("../../docs/") and not (DOCS_ROOT / "mcp_guide/live-trading-mcp.md").is_file():
                     continue
                 self.assertTrue(resolved.is_file(), f"broken link in {skill_md}: {target}")
 
@@ -391,14 +391,14 @@ class SkillContractSyncTests(unittest.TestCase):
                     self.assertTrue(resolved.is_file(), f"broken link in {md}: {target}")
 
     def test_operational_docs_and_marketplace_mirrors_stay_identical_and_accurate(self) -> None:
-        live_doc = DOCS_ROOT / "live-trading-mcp.md"
+        live_doc = DOCS_ROOT / "mcp_guide/live-trading-mcp.md"
         if not live_doc.is_file():
-            self.skipTest("private operational docs are locally provisioned and excluded from clean checkouts")
+            self.skipTest("docs/ is excluded from the Docker CI context")
 
         live_body = live_doc.read_text(encoding="utf-8")
-        _assert_read_only_oauth_invariants(self, live_body, "docs/live-trading-mcp.md")
-        _assert_set_window_invariants(self, live_body, "docs/live-trading-mcp.md")
-        _assert_no_mock_start_recipe(self, live_body, "docs/live-trading-mcp.md")
+        _assert_read_only_oauth_invariants(self, live_body, "docs/mcp_guide/live-trading-mcp.md")
+        _assert_set_window_invariants(self, live_body, "docs/mcp_guide/live-trading-mcp.md")
+        _assert_no_mock_start_recipe(self, live_body, "docs/mcp_guide/live-trading-mcp.md")
         self.assertIn("period_review", live_body)
         self.assertIn("trade_episodes", live_body)
         self.assertIn("daily_settlement", live_body)
@@ -413,7 +413,7 @@ class SkillContractSyncTests(unittest.TestCase):
         self.assertIn("paper_session_write", live_body)
         self.assertIn("paper_review_query", live_body)
 
-        operator_doc = DOCS_ROOT / "operator-guide.md"
+        operator_doc = DOCS_ROOT / "operator/operator-guide.md"
         self.assertTrue(operator_doc.is_file())
         operator_body = operator_doc.read_text(encoding="utf-8")
         self.assertIn("lab_status.cli_only_tools", operator_body)
@@ -423,7 +423,7 @@ class SkillContractSyncTests(unittest.TestCase):
         self.assertNotIn("--public-no-auth", operator_body)
         self.assertNotIn("\n- `evidence_register`\n", operator_body)
 
-        strategy_doc = DOCS_ROOT / "strategy-automation.md"
+        strategy_doc = DOCS_ROOT / "operator/strategy-automation.md"
         if strategy_doc.is_file():
             strategy_body = strategy_doc.read_text(encoding="utf-8")
             self.assertIn("SCOPED_OAUTH_TRADING_READ", strategy_body)
@@ -435,7 +435,7 @@ class SkillContractSyncTests(unittest.TestCase):
             self.assertIn("automation_adoption_write", strategy_body)
             self.assertIn("automation_capital_write", strategy_body)
             self.assertIn("paper_session_write", strategy_body)
-            _assert_no_mock_start_recipe(self, strategy_body, "docs/strategy-automation.md")
+            _assert_no_mock_start_recipe(self, strategy_body, "docs/operator/strategy-automation.md")
 
         if PLUGIN_DOCS_ROOT.is_dir():
             for doc_name in MIRRORED_DOCS:

@@ -101,11 +101,11 @@ restart; the operator runs `backcraft reseed-policies`. Never start a `MOCK` aut
 - No automatic scheduled deletion or TTL policies; only approved bounded batches.
 - Never delete source files or change job state to lift a delete block. A missing input on submit/retry is a
   failure, not an empty success. A new skill does not mean an old server has input protection deployed
-  ([input protection](../../docs/recorded-decisions-and-input-lifetime-2026-10-24.md)).
+  ([input protection](../../docs/mcp_guide/recorded-decisions-and-input-lifetime-2026-10-24.md)).
 
 ## Report
 
 Storage figures inspected; targets deleted and kept; rows, files and bytes reclaimed; post-delete
-reachability; unexecuted proposals left as proposals. Semantics: [data dictionary](../../docs/data-dictionary.md),
+reachability; unexecuted proposals left as proposals. Semantics: [data dictionary](../../docs/operator/data-dictionary.md),
 [delete preview](../cli_skill_guide/schema/delete-preview.json),
-[maintenance result](../cli_skill_guide/schema/storage-maintenance-result.json), [operator guide](../../docs/operator-guide.md).
+[maintenance result](../cli_skill_guide/schema/storage-maintenance-result.json), [operator guide](../../docs/operator/operator-guide.md).

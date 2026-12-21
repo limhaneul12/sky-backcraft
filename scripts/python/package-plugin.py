@@ -72,7 +72,7 @@ alone does not start a login or orders. `MOCK` automation start is retired (real
 For the contract of `start`/`pause`/`resume`/`stop`/`set_window`, strategy adoption approvals
 (`automation_adoption_write`), account/strategy capital allocations (`automation_capital_write`),
 bounded `period_review`, `trade_episodes`, `daily_settlement`, server-owner `daily_debrief_receipt`,
-real fill records, and loss basis see the [trading MCP guide](plugins/sky-backcraft/references/docs/live-trading-mcp.md).
+real fill records, and loss basis see the [trading MCP guide](plugins/sky-backcraft/references/docs/mcp_guide/live-trading-mcp.md).
 Building the package does not mean replacing a running server, adding OAuth permission or enabling live trading.
 
 Regenerate: `python3 scripts/python/package-plugin.py --mcp-url {mcp_url}`
@@ -119,8 +119,8 @@ def main():
         write_json(path, value)
         outputs.add(path)
 
-    references = {ROOT / "docs/live-trading-mcp.md", ROOT / "docs/realtime-feeds.md",
-                  ROOT / "docs/recorded-decisions-and-input-lifetime-2026-10-24.md", CLI_MANUAL}
+    references = {ROOT / "docs/mcp_guide/live-trading-mcp.md", ROOT / "docs/mcp_guide/realtime-feeds.md",
+                  ROOT / "docs/mcp_guide/recorded-decisions-and-input-lifetime-2026-10-24.md", CLI_MANUAL}
     # The whole CLI manual ships, not only the pages a skill links; schema files ship when linked.
     references.update(CLI_GUIDE.glob("*.md"))
     for name in SKILLS:

@@ -118,8 +118,8 @@ Use [backcraft-experiment](../backcraft-experiment/SKILL.md) or
 4. Stored decisions, rule/indicator audits, contract comparison, shadow and counterfactual replays come
    from read-only `paper_review_query` (no ledger side effects; shadow reports `real_orders_emitted: 0` and
    promotes nothing). If neither tool is available, report what the request and policy reads confirm and
-   that a newer server is needed. Contracts: [JSON review](../../docs/json-review.md),
-   [extended review](../../docs/json-review-extensions-2026-10-20.md).
+   that a newer server is needed. Contracts: [JSON review](../../docs/operator/json-review.md),
+   [extended review](../../docs/operator/json-review-extensions-2026-10-20.md).
 
 ## 6. LIVE review (MCP, `trading:read`)
 
@@ -179,7 +179,7 @@ Records are readable with sending OFF; never turn it ON for a query. Keep `LIVE`
 10. KST debrief: `backcraft daily-debrief` computes offline; store the Alexandria receipt through the
     server owner with CLI `daily_debrief_receipt`. Cross-session totals: `portfolio_overview` (LIVE and
     PAPER never summed; respect `partial`, `roster_truncated`, `notes`). Contract:
-    [trading and review guide](../../docs/live-trading-mcp.md).
+    [trading and review guide](../../docs/mcp_guide/live-trading-mcp.md).
 
 ## 7. Recorded buy and no-buy reasons
 
@@ -198,7 +198,7 @@ Records are readable with sending OFF; never turn it ON for a query. Keep `LIVE`
   order/fill result. Unvisited is `NOT_EVALUATED`, a missing value `UNKNOWN`, an unrecorded past
   `NOT_CAPTURED`; never FALSE or HOLD. `DECISION_DEFERRED` is neither a new decision nor a rejection. V1/V2
   backtests have no diagnostic capture. Never fill reasons with LLM review or re-evaluation. Contracts:
-  [recorded decisions](../../docs/recorded-decisions-and-input-lifetime-2026-10-24.md),
+  [recorded decisions](../../docs/mcp_guide/recorded-decisions-and-input-lifetime-2026-10-24.md),
   [explanation](../cli_skill_guide/schema/recorded-decision-explanation.json),
   [preparation wait](../cli_skill_guide/schema/decision-preparation.json),
   [admission wait](../cli_skill_guide/schema/admission-deferred-fact.json),
@@ -209,16 +209,16 @@ Records are readable with sending OFF; never turn it ON for a query. Keep `LIVE`
 - Build labels (`lab_status` `VERIFIED` bound to its `code_revision`/`source_digest`), CI, file-hash match,
   independent verification and replay are different evidence; none proves profitability.
   `cause=UNKNOWN` with a maintenance match does not confirm an outage start
-  ([gap criteria](../../docs/upbit-maintenance.md)).
+  ([gap criteria](../../docs/operator/upbit-maintenance.md)).
 - On an uncertain read-back reuse the original `request_id` (`job_control(get)`,
   `automation_session_query(action="request")`, `paper_session_query(action="request")`).
 - Report the comparison, run/policy identifiers, null and block reasons, verification actually performed,
   and the paths and hashes of files actually saved. No file, no link.
 
-Field meanings: [data dictionary](../../docs/data-dictionary.md),
+Field meanings: [data dictionary](../../docs/operator/data-dictionary.md),
 [result_query schema](../cli_skill_guide/schema/tools/result_query.json),
 [portfolio summary](../cli_skill_guide/schema/portfolio-result-summary.json),
 [contributions](../cli_skill_guide/schema/portfolio-contributions.json),
 [regime timeline](../cli_skill_guide/schema/portfolio-regime-timeline.json),
 [regime summary](../cli_skill_guide/schema/portfolio-regime-summary.json),
-[artifact response](../cli_skill_guide/schema/artifact-query-result.json), [operator guide](../../docs/operator-guide.md).
+[artifact response](../cli_skill_guide/schema/artifact-query-result.json), [operator guide](../../docs/operator/operator-guide.md).
