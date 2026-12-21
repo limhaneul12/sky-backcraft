@@ -4,11 +4,11 @@ use super::JobService;
 use crate::contracts::{
     AutomationAdoptionWrite, AutomationAdoptionWriteResponse, AutomationCapitalWrite,
     AutomationCapitalWriteResponse, AutomationSessionCommandResponse, AutomationSessionQuery,
-    AutomationSessionWrite, CollectionScheduleAction, JobId, LabError, PaperSessionCommandResponse,
-    PaperSessionQuery, PaperSessionState, PaperSessionWrite, ProbeCount, ResearchSuiteAction,
-    ResearchSuiteRequest, ScheduleId, ScheduleMutationOutcome, SourceProbeResult,
-    StorageMaintenanceAction, StorageMaintenanceResult, SuiteId, UtcTimestamp, page_cursor,
-    validate_page_limit, validate_research_page,
+    AutomationSessionWrite, CollectionScheduleAction, JobId, LabError, PaperEventCursor,
+    PaperSessionCommandResponse, PaperSessionQuery, PaperSessionState, PaperSessionWrite,
+    ProbeCount, ResearchSuiteAction, ResearchSuiteRequest, ScheduleId, ScheduleMutationOutcome,
+    SourceProbeResult, StorageMaintenanceAction, StorageMaintenanceResult, SuiteId, UtcTimestamp,
+    page_cursor, validate_page_limit, validate_research_page,
 };
 use backcraft_storage::storage::Store;
 use serde_json::Value;
@@ -815,17 +815,20 @@ impl JobService {
                         as_of_sequence,
                         limit,
                     } => {
+                        let fence =
+                            PaperEventCursor::review_fence(cursor.as_ref(), as_of_sequence)?;
                         let after = page_cursor(
-                            cursor.map(|cursor| cursor.sequence),
+                            cursor.map(|c| c.sequence),
                             after_sequence,
                             "after_sequence",
                         )?;
-                        Ok(serde_json::to_value(store.paper_review_events(
+                        let page = store.paper_review_events_with_exits(
                             &session_id,
                             after,
-                            as_of_sequence,
+                            fence,
                             limit,
-                        )?)?)
+                        )?;
+                        Ok(serde_json::to_value(page)?)
                     }
                     PaperSessionQuery::Request { request_id } => Ok(serde_json::to_value(
                         store.paper_readback_request(&request_id, now)?,

@@ -1,0 +1,672 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AutomationPerformanceReport",
+  "type": "object",
+  "properties": {
+    "buy_funds_krw": {
+      "$ref": "#/$defs/QuoteAmount"
+    },
+    "buy_signal_count": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "decision_count": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "episode_summary": {
+      "description": "Roll-forward additive summary of closed/open trade episodes and strategy statistics.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AutomationStrategyEpisodeSummary"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "fill_count": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "hold_signal_count": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "mark_at_utc": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "mark_content_digest": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ContentHash"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "mark_observation_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "mark_price_krw": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PriceKrw"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "max_drawdown_ratio": {
+      "$ref": "#/$defs/AutomationReviewMetric"
+    },
+    "methodology": {
+      "type": "string"
+    },
+    "net_quote_cashflow_krw": {
+      "$ref": "#/$defs/SignedAmount"
+    },
+    "opening_inventory": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AutomationReviewOpeningInventory"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "order_count": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "paid_fees_krw": {
+      "$ref": "#/$defs/QuoteAmount"
+    },
+    "position_releases": {
+      "description": "Released, unpriced quantity: excluded from the position, no exit and no realized P&L.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AutomationReviewPositionRelease"
+      }
+    },
+    "realized_pnl_krw": {
+      "$ref": "#/$defs/AutomationReviewMetric"
+    },
+    "rejected_intent_count": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "remaining_cost_krw": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "remaining_volume": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AssetQuantity"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "return_ratio": {
+      "$ref": "#/$defs/AutomationReviewMetric"
+    },
+    "schema_version": {
+      "type": "string"
+    },
+    "sell_funds_krw": {
+      "$ref": "#/$defs/QuoteAmount"
+    },
+    "sell_signal_count": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "session": {
+      "$ref": "#/$defs/AutomationReviewSession"
+    },
+    "snapshot_at_utc": {
+      "$ref": "#/$defs/UtcTimestamp"
+    },
+    "snapshot_digest": {
+      "$ref": "#/$defs/ContentHash"
+    },
+    "total_pnl_krw": {
+      "$ref": "#/$defs/AutomationReviewMetric"
+    },
+    "unrealized_pnl_krw": {
+      "$ref": "#/$defs/AutomationReviewMetric"
+    },
+    "warmup_record_count": {
+      "description": "Persisted replay warmup records, excluded from policy signal counts.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "session",
+    "snapshot_digest",
+    "snapshot_at_utc",
+    "decision_count",
+    "warmup_record_count",
+    "buy_signal_count",
+    "sell_signal_count",
+    "hold_signal_count",
+    "rejected_intent_count",
+    "order_count",
+    "fill_count",
+    "buy_funds_krw",
+    "sell_funds_krw",
+    "paid_fees_krw",
+    "net_quote_cashflow_krw",
+    "realized_pnl_krw",
+    "unrealized_pnl_krw",
+    "total_pnl_krw",
+    "return_ratio",
+    "max_drawdown_ratio",
+    "methodology",
+    "warnings"
+  ],
+  "$defs": {
+    "AssetQuantity": {
+      "description": "Base asset quantity. Non-negative.",
+      "type": "string"
+    },
+    "AutomationReviewMetric": {
+      "description": "Nullable numeric metric with a mandatory explanation when unavailable.",
+      "type": "object",
+      "properties": {
+        "unavailable_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unit": {
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignedAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "unit"
+      ]
+    },
+    "AutomationReviewOpeningInventory": {
+      "description": "Account evidence observed before the first owned order, not a current balance guess.",
+      "type": "object",
+      "properties": {
+        "balances_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "base_quantity": {
+          "$ref": "#/$defs/AssetQuantity"
+        },
+        "observed_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "snapshot_sequence": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "source_mode": {
+          "$ref": "#/$defs/AutomationSessionMode"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "snapshot_sequence",
+        "source_mode",
+        "observed_at_utc",
+        "base_quantity",
+        "balances_digest"
+      ]
+    },
+    "AutomationReviewPositionRelease": {
+      "description": "Session quantity the operator released after a sale outside the app: no fill, no price.",
+      "type": "object",
+      "properties": {
+        "quantity": {
+          "$ref": "#/$defs/AssetQuantity"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "released_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "request_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "request_id",
+        "quantity",
+        "released_at_utc",
+        "reason"
+      ]
+    },
+    "AutomationReviewSession": {
+      "description": "Frozen metadata without time-dependent account/authorization projections.",
+      "type": "object",
+      "properties": {
+        "created_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "decision_interval": {
+          "$ref": "#/$defs/CandleInterval"
+        },
+        "market": {
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/AutomationSessionMode"
+        },
+        "policy_ref": {
+          "$ref": "#/$defs/PolicyRevisionRef"
+        },
+        "risk": {
+          "$ref": "#/$defs/AutomationRiskPolicy"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/AutomationSessionState"
+        },
+        "updated_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "mode",
+        "state",
+        "policy_ref",
+        "market",
+        "decision_interval",
+        "risk",
+        "created_at_utc",
+        "updated_at_utc"
+      ]
+    },
+    "AutomationRiskPolicy": {
+      "description": "Shared account risk bounds frozen into every automation session.",
+      "type": "object",
+      "properties": {
+        "activation_loss_limit_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "block_warning_market_entries": {
+          "type": "boolean"
+        },
+        "hard_stop_loss_bps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_asset_exposure_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_balance_age_seconds": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_daily_loss_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_daily_notional_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_estimated_slippage_bps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_feed_age_seconds": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_open_orders": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_order_notional_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_orderbook_age_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_orders_per_interval": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_spread_bps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "reentry_cooldown_bars": {
+          "description": "Decision bars after a hard-stop exit during which no entry is made, at\nmost 1440; absent or 0: no cooldown. Requires `hard_stop_loss_bps`. A\nsession counts from the bar after its stop decision, one bar longer\nthan a backtest with the same count, and bars missed while paused or\nduring a feed outage do not count.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "max_order_notional_krw",
+        "max_daily_notional_krw",
+        "max_asset_exposure_krw",
+        "max_daily_loss_krw",
+        "max_open_orders",
+        "max_orders_per_interval",
+        "max_balance_age_seconds",
+        "max_feed_age_seconds"
+      ]
+    },
+    "AutomationSessionMode": {
+      "type": "string",
+      "enum": [
+        "MOCK",
+        "LIVE"
+      ]
+    },
+    "AutomationSessionState": {
+      "type": "string",
+      "enum": [
+        "RUNNING",
+        "PAUSED",
+        "STOPPED",
+        "NEEDS_RECONCILIATION",
+        "BLOCKED_APPROVAL",
+        "FAULTED"
+      ]
+    },
+    "AutomationStrategyEpisodeSummary": {
+      "description": "Strategy-level closed-episode statistics, period return, drawdown, and capital basis disclosure.",
+      "type": "object",
+      "properties": {
+        "breakeven_episode_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "capital_flow_adjustment_method": {
+          "type": "string"
+        },
+        "closed_episode_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "closed_gross_realized_pnl_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignedAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "closed_net_realized_pnl_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignedAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "closed_paid_fees_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "excluded_external_release_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "expectancy_krw": {
+          "$ref": "#/$defs/AutomationReviewMetric"
+        },
+        "losing_episode_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "losing_net_abs_total_krw": {
+          "description": "Absolute sum of losing closed episodes' net results.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max_drawdown_ratio": {
+          "$ref": "#/$defs/AutomationReviewMetric"
+        },
+        "open_episode_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "payoff_ratio": {
+          "$ref": "#/$defs/AutomationReviewMetric"
+        },
+        "period_return_ratio": {
+          "$ref": "#/$defs/AutomationReviewMetric"
+        },
+        "profit_factor": {
+          "description": "`winning_net_total / losing_net_abs_total`; null with a reason when nothing lost.\nA payload from before this field reads as null with `PROFIT_FACTOR_NOT_REPORTED`.",
+          "$ref": "#/$defs/AutomationReviewMetric",
+          "default": {
+            "unavailable_reason": "PROFIT_FACTOR_NOT_REPORTED",
+            "unit": "RATIO",
+            "value": null
+          }
+        },
+        "return_denominator_basis": {
+          "type": "string"
+        },
+        "return_denominator_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "total_episode_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "unavailable_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "win_rate_ratio": {
+          "$ref": "#/$defs/AutomationReviewMetric"
+        },
+        "winning_episode_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "winning_net_total_krw": {
+          "description": "Sum of winning closed episodes' net results; folded across sessions by the overview.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "total_episode_count",
+        "closed_episode_count",
+        "winning_episode_count",
+        "losing_episode_count",
+        "breakeven_episode_count",
+        "open_episode_count",
+        "excluded_external_release_count",
+        "period_return_ratio",
+        "max_drawdown_ratio",
+        "win_rate_ratio",
+        "payoff_ratio",
+        "expectancy_krw",
+        "return_denominator_basis",
+        "capital_flow_adjustment_method"
+      ]
+    },
+    "CandleInterval": {
+      "description": "Candle width of raw observation data. Batch A probes `H1`; `M1`/`M5` stay\nopt-in for fine execution research, per the three-resolution contract.",
+      "type": "string",
+      "enum": [
+        "m1",
+        "m5",
+        "m15",
+        "h1",
+        "h4",
+        "d1"
+      ]
+    },
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "PolicyRevisionRef": {
+      "type": "object",
+      "properties": {
+        "definition_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "policy_id": {
+          "type": "string"
+        },
+        "revision_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policy_id",
+        "revision_id",
+        "definition_digest"
+      ]
+    },
+    "PriceKrw": {
+      "description": "Price in `KRW` quote currency. Strictly positive.",
+      "type": "string"
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "SignedAmount": {
+      "description": "Signed exact decimal amount used for profit/loss and residuals.",
+      "type": "string"
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

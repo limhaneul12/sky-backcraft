@@ -154,7 +154,9 @@ fn verify_configuration_invariants(store: &ConfigurationStore) -> Result<(), Hos
         desktop_port,
         None,
     )?;
-    if !none_args.contains(&"--public-no-auth".to_string())
+    if none_args.contains(&"--public-no-auth".to_string())
+        || none_args.contains(&"--allow-host".to_string())
+        || none_args.contains(&"--oauth".to_string())
         || !none_args.contains(&"--desktop-port".to_string())
         || none_args.contains(&"--trading-mcp".to_string())
         || none_args.contains(&"--allow-live-orders".to_string())
@@ -184,11 +186,11 @@ fn verify_configuration_invariants(store: &ConfigurationStore) -> Result<(), Hos
         == store.data_directory(AuthenticationMode::None)
     {
         return Err(HostError::Runtime(
-            "no-auth public-data root must be isolated from authenticated data root".to_string(),
+            "None and OAuth roots are separate: the Local None root must differ from the OAuth root".to_string(),
         ));
     }
 
-    // Corrupt OAuth config must fail closed rather than downgrading to no-auth
+    // Corrupt OAuth config must fail closed rather than downgrading to Local None
     fs::write(
         store.config_path(),
         r#"{"domain":"oauth.example","port":0,"authenticationMode":"oauth"}"#,

@@ -416,7 +416,7 @@ impl Store {
                 "SELECT observation_json FROM candle_observations \
              WHERE market IN (SELECT value FROM json_each(?1)) AND interval=?2 AND completed=1 \
              AND open_time_ms>=?3 AND open_time_ms<?4 \
-             ORDER BY market, open_time_ms",
+             ORDER BY market, open_time_ms, id",
             )
             .map_err(sql_error)?;
         let rows = statement

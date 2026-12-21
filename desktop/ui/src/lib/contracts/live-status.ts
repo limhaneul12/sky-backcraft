@@ -3,7 +3,7 @@ import type { DecimalString, UtcTimestamp } from './common';
 /**
  * Server-computed LIVE status: the one answer to "what state is this and what do I do now" that
  * the desktop band and the AI agent both read. Mirrors `LiveStatusProjection`
- * (docs/schema/live-status-projection.json); the client renders it and derives nothing from it.
+ * (skill_backcraft/cli_skill_guide/schema/live-status-projection.json); the client renders it and derives nothing from it.
  */
 export type LiveStatusState =
   | 'RUNNING'

@@ -247,6 +247,7 @@ fn missing_times_capture_states_and_numeric_tie_identity_stay_distinct() -> Resu
     let unplaced_detail_query = DecisionAnalysisQuery::Decision {
         selection: source_snapshot.selection.clone(),
         decision_id: unplaced.row.decision_id.clone(),
+        detail: backcraft_contracts::DecisionAnalysisDetailFormat::Trace,
     };
     let DecisionAnalysisResponse::Decision {
         decision: unplaced_detail,
@@ -644,6 +645,7 @@ fn captured_condition_wire_corpus_preserves_enum_evidence_and_decimal_text() -> 
     let detail_query = DecisionAnalysisQuery::Decision {
         selection: left_source.selection.clone(),
         decision_id: left_id.clone(),
+        detail: backcraft_contracts::DecisionAnalysisDetailFormat::Trace,
     };
     let started = std::time::Instant::now();
     let detail_wire = with_measurement(analyze(snapshot.clone(), detail_query)?, &started)?;

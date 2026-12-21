@@ -1,5 +1,5 @@
 use super::*;
-use crate::contracts::{DatasetStatus, UtcRange};
+use crate::contracts::{DatasetStatus, QualityKind, QualitySeverity, UtcRange};
 use axum::extract::State;
 use axum::http::{StatusCode, Uri};
 use backcraft_storage::storage::owner::DatabaseOwner;
@@ -242,6 +242,84 @@ fn pagination_retry_raw_before_parse_and_durable_resume_cover_more_than_200_rows
     outcome
 }
 
+async fn collect_scripted(
+    database: &DatabaseHandle,
+    request: CollectRequest,
+    page: Vec<u8>,
+) -> Result<DatasetSnapshot, Box<dyn std::error::Error>> {
+    let server = start_server(vec![
+        (StatusCode::OK, br#"[{"market":"KRW-BTC"}]"#.to_vec()),
+        (StatusCode::OK, page),
+    ])
+    .await?;
+    let client = UpbitClient::synthetic_local(&server.base_url)?;
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        collect(&client, database, request, &CancellationToken::new()),
+    )
+    .await;
+    drop(client);
+    let _ignored = server.stop.send(());
+    tokio::time::timeout(Duration::from_secs(2), server.task)
+        .await
+        .map_err(|_| "scripted server did not stop")???;
+    Ok(result.map_err(|_| "collection exceeded test deadline")??)
+}
+
+#[test]
+fn consecutive_overrunning_collections_keep_one_stored_row_per_slot()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = TempRoot::new("overrun");
+    let owner = DatabaseOwner::open(root.0.clone())?;
+    let database = owner.handle();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let ranged = |id: &str, end: i64| CollectRequest {
+        range: UtcRange::new(time(0), time(end)).expect("range"),
+        ..collection_request(id)
+    };
+    let outcome: Result<(), Box<dyn std::error::Error>> = runtime.block_on(async {
+        let first = collect_scripted(&database, ranged("overrun-1", 10), wire_page(0, 10)).await?;
+        assert_eq!(first.manifest.status, DatasetStatus::Ready);
+        let stored_digest = first.observations[7].content_digest.clone();
+        // Count-based pages run past each missing segment into stored hour 7,
+        // whose exchange value was revised between collections.
+        for (id, end, opening) in [("overrun-2", 20, 101), ("overrun-3", 30, 102)] {
+            let page = wire_page_revised(5, end, Some((7, opening)));
+            let snapshot = collect_scripted(&database, ranged(id, end), page).await?;
+            assert_eq!(snapshot.manifest.status, DatasetStatus::Ready, "{id}");
+            let warnings: Vec<_> = snapshot
+                .manifest
+                .quality_issues
+                .iter()
+                .filter(|issue| issue.kind == QualityKind::DuplicateConflict)
+                .collect();
+            assert_eq!(warnings.len(), 1, "{id}");
+            assert_eq!(warnings[0].severity, QualitySeverity::Warning, "{id}");
+            assert_eq!(
+                snapshot.observations[7].content_digest, stored_digest,
+                "{id}"
+            );
+        }
+        Ok(())
+    });
+    owner.shutdown()?;
+    outcome?;
+    let connection = rusqlite::Connection::open_with_flags(
+        root.0.join("lab.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let duplicated_slots: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM (SELECT 1 FROM candle_observations \
+         GROUP BY market, interval, open_time_ms HAVING COUNT(*) > 1)",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(duplicated_slots, 0);
+    Ok(())
+}
+
 fn collection_request(id: &str) -> CollectRequest {
     CollectRequest {
         request_id: RequestId::new(id).expect("request ID"),
@@ -254,6 +332,10 @@ fn collection_request(id: &str) -> CollectRequest {
 }
 
 fn wire_page(start: i64, end: i64) -> Vec<u8> {
+    wire_page_revised(start, end, None)
+}
+
+fn wire_page_revised(start: i64, end: i64, revised: Option<(i64, i64)>) -> Vec<u8> {
     let rows: Vec<_> = (start..end)
         .rev()
         .map(|hour| {
@@ -265,7 +347,9 @@ fn wire_page(start: i64, end: i64) -> Vec<u8> {
             serde_json::json!({
                 "market": "KRW-BTC",
                 "candle_date_time_utc": opened,
-                "opening_price": 100,
+                "opening_price": revised
+                    .filter(|(revised_hour, _)| *revised_hour == hour)
+                    .map_or(100, |(_, opening)| opening),
                 "high_price": 110,
                 "low_price": 90,
                 "trade_price": 105,

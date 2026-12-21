@@ -1,0 +1,98 @@
+{
+  "$defs": {
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "PolicyDeleteItemRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "policy_id": {
+          "type": "string"
+        },
+        "preview": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PolicyDeletePreviewEcho"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "policy_id"
+      ],
+      "type": "object"
+    },
+    "PolicyDeletePreviewEcho": {
+      "additionalProperties": false,
+      "properties": {
+        "confirmation_token": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContentHash"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "expires_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "scope_digest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContentHash"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "type": "object"
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "confirmation_text": {
+      "type": "string"
+    },
+    "items": {
+      "items": {
+        "$ref": "#/$defs/PolicyDeleteItemRequest"
+      },
+      "type": "array"
+    },
+    "request_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "request_id",
+    "items",
+    "confirmation_text"
+  ],
+  "title": "PolicyDeleteWriteRequest",
+  "type": "object"
+}

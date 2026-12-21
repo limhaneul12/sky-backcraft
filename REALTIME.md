@@ -98,8 +98,8 @@ private 연결의 첫 계좌·미체결 주문 기준은 REST로 만듭니다. `
 `realtime_status` MCP 도구는 연결 상태, 연결·구독 수, 마지막 수신·대조 시각,
 재연결·유실 수와 판단 준비 여부를 반환합니다. private 상태는 기존 거래 읽기
 권한이 있는 호출자에게만 제공하며, 권한이 없으면 `UNAVAILABLE`과 0인 카운터로
-보여 줍니다. 로컬 CLI(`backcraft call realtime_status`)는 private 데이터를 읽을 수
-없으므로 항상 이렇게 보이고, 이는 연결 끊김이 아닙니다. 가격·계좌 식별자·잔고·인증
+보여 줍니다. `realtime_status`는 모든 `mcp` 토큰·로컬 MCP에 제공되며 로컬 CLI(`backcraft call`)는 제공하지 않습니다.
+private 상태만 `trading:read`로 제한되고, 응답의 `caller:{auth, private_api}`가 호출자의 권한을 알려 줍니다. 권한 없는 `UNAVAILABLE`은 연결 끊김이 아닙니다. 가격·계좌 식별자·잔고·인증
 정보는 이 상태 응답에 들어가지 않습니다. `Pong`은 연결 생존 확인이며 데이터 신선도
 증거와 다릅니다.
 
@@ -126,10 +126,9 @@ MCP와 스트림은 같은 요약 DTO를 사용합니다. 공백은 proof ID와 
 추가 HTTP 스트림은 다음과 같습니다.
 
 - `/realtime/events`: 서버 인증 방식에 따른 접근·권한 검사
-- `/public/realtime/events`: 공개 시장 상태만 제공
 - `/desktop/realtime/events`: 기존 로컬 Desktop bearer와 Host/Origin 검사
 
-세 경로는 관찰자 8개 예산을 공유하며 전역 HTTP 요청 한도도 함께 적용됩니다.
+두 경로는 관찰자 8개 예산을 공유하며 전역 HTTP 요청 한도도 함께 적용됩니다.
 일반 MCP 조회 자리를 최소 1개 남기므로 기본 전역 요청 한도 8개에서는 SSE를
 동시에 최대 7개까지 유지합니다. 최초 `snapshot`, 이후 `status` 이벤트로
 최신 상태를 합쳐 전달하며, 클라이언트별 큐는 1개입니다. 느린 전달에는 5초 제한을

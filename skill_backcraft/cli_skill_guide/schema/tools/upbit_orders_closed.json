@@ -1,0 +1,90 @@
+{
+  "$defs": {
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Tool input for `upbit_orders_closed`.",
+  "examples": [
+    {
+      "limit": 25,
+      "market": "KRW-BTC",
+      "page": 1,
+      "snapshot_end_time_utc": "2026-11-10T00:00:00Z"
+    }
+  ],
+  "properties": {
+    "cursor": {
+      "default": null,
+      "description": "Legacy alias for the provider end-time bound. Prefer `snapshot_end_time_utc`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "end_time": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expected_snapshot_digest": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ContentHash"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Digest returned by the previous page; required when `page` is greater than one."
+    },
+    "limit": {
+      "default": null,
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "market": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "page": {
+      "default": null,
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "snapshot_end_time_utc": {
+      "default": null,
+      "description": "Fixed creation-time upper bound to reuse while reading later pages.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "start_time": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "title": "UpbitClosedOrdersParams",
+  "type": "object"
+}

@@ -1,0 +1,142 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TradingControlStatus",
+  "type": "object",
+  "properties": {
+    "denied_code": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TradingControlDeniedCode"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "emergency_latched": {
+      "type": "boolean"
+    },
+    "exchange_read_mode": {
+      "$ref": "#/$defs/ExchangeReadMode"
+    },
+    "live_trading_enabled": {
+      "type": "boolean"
+    },
+    "observed_at_utc": {
+      "type": "string"
+    },
+    "order_admission_blocked": {
+      "type": "boolean"
+    },
+    "receipt": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TradingControlReceipt"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "sequence": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "state": {
+      "$ref": "#/$defs/TradingControlState"
+    }
+  },
+  "required": [
+    "exchange_read_mode",
+    "live_trading_enabled",
+    "state",
+    "sequence",
+    "observed_at_utc",
+    "order_admission_blocked",
+    "emergency_latched"
+  ],
+  "$defs": {
+    "ExchangeReadMode": {
+      "type": "string",
+      "enum": [
+        "LIVE_READ",
+        "MOCK"
+      ]
+    },
+    "TradingControlAction": {
+      "type": "string",
+      "enum": [
+        "status",
+        "start",
+        "resume",
+        "pause",
+        "emergency_stop"
+      ]
+    },
+    "TradingControlDeniedCode": {
+      "type": "string",
+      "enum": [
+        "LIVE_TRADING_DISABLED",
+        "APPROVAL_REQUIRED",
+        "INVALID_STATE"
+      ]
+    },
+    "TradingControlOutcome": {
+      "type": "string",
+      "enum": [
+        "ACKNOWLEDGED",
+        "DENIED"
+      ]
+    },
+    "TradingControlReceipt": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/TradingControlAction"
+        },
+        "denied_code": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TradingControlDeniedCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observed_at_utc": {
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/TradingControlOutcome"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "request_id",
+        "action",
+        "outcome",
+        "sequence",
+        "observed_at_utc"
+      ]
+    },
+    "TradingControlState": {
+      "type": "string",
+      "enum": [
+        "DISABLED_BY_CONFIG",
+        "STANDBY",
+        "RUNNING",
+        "PAUSED",
+        "EMERGENCY_STOP_ACTIVE"
+      ]
+    }
+  }
+}

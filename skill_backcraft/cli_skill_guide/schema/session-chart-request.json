@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SessionChartRequest",
+  "description": "`POST /desktop/ui/session-chart` request.",
+  "type": "object",
+  "properties": {
+    "end_utc": {
+      "description": "`RECENT` only: newest bars whose close is at or before this instant.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "kind": {
+      "$ref": "#/$defs/SessionChartKind"
+    },
+    "market": {
+      "description": "One of the session's markets (exact code); absent charts the first market.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "max_candles": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "default": null,
+      "minimum": 0
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "span": {
+      "description": "Absent means `RECENT`.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SessionChartSpan"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "kind",
+    "session_id"
+  ],
+  "$defs": {
+    "SessionChartKind": {
+      "type": "string",
+      "enum": [
+        "LIVE",
+        "PAPER"
+      ]
+    },
+    "SessionChartSpan": {
+      "description": "Which stretch of the session the chart covers.",
+      "oneOf": [
+        {
+          "description": "The newest `max_candles` native bars, optionally ending at `end_utc`.",
+          "type": "string",
+          "const": "RECENT"
+        },
+        {
+          "description": "The whole session, aggregated to the finest interval whose bar count fits `max_candles`.",
+          "type": "string",
+          "const": "SESSION"
+        }
+      ]
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
-"""Verify a running desktop MCP endpoint, without changing research data."""
+"""Verify a running desktop MCP endpoint, without changing research data.
+
+The Local /mcp lists realtime_status only; lab_status lives on the Desktop lane
+(/desktop/mcp, bearer = the desktop service token) and on the CLI endpoint.
+"""
 
 import argparse
 import json
 import os
 import urllib.error
 import urllib.request
+
+from cli_endpoint import direct_opener
 
 
 def request(url, payload, *, token=None, extra_headers=None):
@@ -19,7 +25,8 @@ def request(url, payload, *, token=None, extra_headers=None):
     headers.update(extra_headers or {})
     req = urllib.request.Request(url, json.dumps(payload).encode(), headers)
     try:
-        with urllib.request.urlopen(req, timeout=25) as response:
+        # The bearer goes only to the named URL: no env proxy, no redirect.
+        with direct_opener().open(req, timeout=25) as response:
             return response.status, json.load(response)
     except urllib.error.HTTPError as error:
         return error.code, error.read().decode()
@@ -61,6 +68,9 @@ def smoke(url, token=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--url", default="http://127.0.0.1:8130/mcp")
+    parser.add_argument("--url", default="http://127.0.0.1:8130/desktop/mcp")
     arguments = parser.parse_args()
-    print(json.dumps(smoke(arguments.url, os.environ.get("BACKCRAFT_TEST_BEARER")), indent=2))
+    token = os.environ.get("BACKCRAFT_TEST_BEARER")
+    if not token:
+        raise SystemExit("mcp_desktop_smoke: set BACKCRAFT_TEST_BEARER to the desktop service token (the Desktop lane is bearer-only)")
+    print(json.dumps(smoke(arguments.url, token), indent=2))

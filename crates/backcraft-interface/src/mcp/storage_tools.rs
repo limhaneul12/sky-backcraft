@@ -7,7 +7,7 @@ use super::tool_result::{
     invalid_params, parse_arguments, result_or_error, text_result, tool_error, typed_tool_error,
 };
 use crate::contracts::{
-    DeleteResource, HardDeleteRequest, LabError, PolicyDeleteQueryRequest, PolicyDeleteWriteRequest,
+    DeleteResource, HardDeleteRequest, PolicyDeleteQueryRequest, PolicyDeleteWriteRequest,
 };
 use rmcp::{
     ErrorData as McpError,
@@ -32,11 +32,6 @@ impl LabMcpService {
         &self,
         arguments: JsonObject,
     ) -> Result<CallToolResult, McpError> {
-        if self.exposure.public_no_auth() {
-            return tool_error(&LabError::Conflict(
-                "destructive operations are disabled when public_no_auth is enabled; authenticated local or bearer access required".into(),
-            ));
-        }
         let request: PolicyDeleteWriteRequest = parse_arguments("policy_delete_write", arguments)?;
         match backcraft_runtime::control_services::DeletionService::new(self.database.clone())
             .write_policy_delete(request)
@@ -118,11 +113,6 @@ impl LabMcpService {
         arguments: JsonObject,
     ) -> Result<CallToolResult, McpError> {
         let request: HardDeleteRequest = parse_arguments("resource_hard_delete", arguments)?;
-        if self.exposure.public_no_auth() {
-            return tool_error(&LabError::Conflict(
-                "destructive operations are disabled when public_no_auth is enabled; authenticated local or bearer access required".into(),
-            ));
-        }
         let result =
             backcraft_runtime::control_services::DeletionService::new(self.database.clone())
                 .hard_delete(request)
@@ -141,20 +131,6 @@ impl LabMcpService {
     ) -> Result<CallToolResult, McpError> {
         let action: crate::contracts::StorageMaintenanceAction =
             parse_arguments("storage_maintenance", arguments)?;
-        if self.exposure.public_no_auth()
-            && !matches!(
-                &action,
-                crate::contracts::StorageMaintenanceAction::Usage
-                    | crate::contracts::StorageMaintenanceAction::HealthDiagnostics
-                    | crate::contracts::StorageMaintenanceAction::Growth { .. }
-                    | crate::contracts::StorageMaintenanceAction::ListBackups
-                    | crate::contracts::StorageMaintenanceAction::RetentionCandidates { .. }
-            )
-        {
-            return tool_error(&LabError::Conflict(
-                "destructive or physical maintenance operations are disabled when public_no_auth is enabled; authenticated local or bearer access required".into(),
-            ));
-        }
         if let crate::contracts::StorageMaintenanceAction::RetentionCandidates { limit, .. } =
             &action
         {

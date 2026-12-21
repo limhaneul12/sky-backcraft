@@ -134,29 +134,34 @@ impl Store {
         })).transpose()
     }
 
-    /// Load one immutable dataset snapshot in its stored member order.
+    /// Load only the immutable manifest, without members or raw links.
     ///
     /// # Errors
-    /// Returns an error for corrupt serialized state, invalid identities, or SQLite failure.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one ordered snapshot read validates members and hydrates both relation streams without per-row SQL"
-    )]
-    pub fn load_dataset(&self, id: &DatasetId) -> Result<Option<DatasetSnapshot>, LabError> {
-        let manifest = self
-            .connection
+    /// Returns an error for corrupt serialized state or SQLite failure.
+    pub fn load_dataset_manifest(
+        &self,
+        id: &DatasetId,
+    ) -> Result<Option<backcraft_contracts::DatasetManifest>, LabError> {
+        self.connection
             .query_row(
                 "SELECT manifest_json FROM datasets WHERE id=?1",
                 [id.as_str()],
                 |row| row.get::<_, String>(0),
             )
             .optional()
-            .map_err(sql_error)?;
-        let Some(manifest) = manifest else {
+            .map_err(sql_error)?
+            .map(|json| serde_json::from_str(&json).map_err(json_error))
+            .transpose()
+    }
+
+    /// Load one immutable dataset snapshot in its stored member order.
+    ///
+    /// # Errors
+    /// Returns an error for corrupt serialized state, invalid identities, or SQLite failure.
+    pub fn load_dataset(&self, id: &DatasetId) -> Result<Option<DatasetSnapshot>, LabError> {
+        let Some(manifest) = self.load_dataset_manifest(id)? else {
             return Ok(None);
         };
-        let manifest: backcraft_contracts::DatasetManifest =
-            serde_json::from_str(&manifest).map_err(json_error)?;
         let member_capacity = usize::try_from(manifest.row_count)
             .unwrap_or(0)
             .min(MAX_DATASET_ROWS);

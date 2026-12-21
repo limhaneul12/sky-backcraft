@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DebriefReceiptImportResult",
+  "description": "Result returned after verifying and importing an Alexandria daily debrief receipt.",
+  "type": "object",
+  "properties": {
+    "logical_key": {
+      "type": "string"
+    },
+    "session_count": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "source_digest": {
+      "$ref": "#/$defs/ContentHash"
+    },
+    "source_digest_version": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DebriefSourceDigestVersion"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "stored": {
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "stored",
+    "logical_key",
+    "source_digest",
+    "session_count"
+  ],
+  "$defs": {
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "DebriefSourceDigestVersion": {
+      "description": "Version boundary for daily debrief and settlement `source_digest` calculations.\n\nMigration `0031` persisted `receipt_sequence` and `receipt_order_inferred` on fills,\nchanging the canonical fill projection for dates that contain fills. This version\nboundary lets readers distinguish pre-0031 historical receipts without rewriting them.",
+      "oneOf": [
+        {
+          "description": "Legacy pre-migration-0031 fill projection (no `receipt_sequence` / `receipt_order_inferred`,\nsorted by `(stored_trade_time_utc, trade_uuid)`).",
+          "type": "string",
+          "const": "PRE_V31_FILL_ORDER"
+        },
+        {
+          "description": "Post-migration-0031 per-session fill projection ordered by `execution_order()`.",
+          "type": "string",
+          "const": "V31_RECEIPT_SEQUENCE"
+        },
+        {
+          "description": "Bounded streaming per-session KST-day projection for sessions exceeding snapshot caps.",
+          "type": "string",
+          "const": "BOUNDED_V1"
+        },
+        {
+          "description": "Account-level composite settlement binding all sessions, equity observations, and external flows.",
+          "type": "string",
+          "const": "ACCOUNT_COMPOSITE_V1"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DecisionPreparation",
+  "description": "These are input/readiness observations, never fabricated strategy HOLDs.",
+  "type": "object",
+  "properties": {
+    "completed_bars_seen": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "decision_time": {
+      "$ref": "#/$defs/UtcTimestamp"
+    },
+    "interval": {
+      "$ref": "#/$defs/CandleInterval"
+    },
+    "market": {
+      "type": "string"
+    },
+    "observation_id": {
+      "type": "string"
+    },
+    "required_bars": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "status": {
+      "$ref": "#/$defs/DecisionPreparationStatus"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "market",
+    "interval",
+    "observation_id",
+    "decision_time",
+    "completed_bars_seen",
+    "required_bars"
+  ],
+  "$defs": {
+    "CandleInterval": {
+      "description": "Candle width of raw observation data. Batch A probes `H1`; `M1`/`M5` stay\nopt-in for fine execution research, per the three-resolution contract.",
+      "type": "string",
+      "enum": [
+        "m1",
+        "m5",
+        "m15",
+        "h1",
+        "h4",
+        "d1"
+      ]
+    },
+    "DecisionPreparationStatus": {
+      "type": "string",
+      "enum": [
+        "POLICY_WARMUP",
+        "AWAITING_POLICY_SOURCES",
+        "AWAITING_EXECUTION_BAR",
+        "PRIVATE_READINESS_BLOCKED",
+        "RECOVERY_REQUIRED",
+        "CATCH_UP_STATE_ONLY"
+      ]
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

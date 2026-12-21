@@ -1,0 +1,558 @@
+{
+  "$defs": {
+    "AssetQuantity": {
+      "description": "Base asset quantity. Non-negative.",
+      "type": "string"
+    },
+    "BasisPoints": {
+      "description": "Nonnegative rate in basis points; one basis point is 1/10000.",
+      "type": "string"
+    },
+    "CandleInterval": {
+      "description": "Candle width of raw observation data. Batch A probes `H1`; `M1`/`M5` stay\nopt-in for fine execution research, per the three-resolution contract.",
+      "enum": [
+        "m1",
+        "m5",
+        "m15",
+        "h1",
+        "h4",
+        "d1"
+      ],
+      "type": "string"
+    },
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "CostPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "assumption_label": {
+          "type": "string"
+        },
+        "buy_fee_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        },
+        "dynamic": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DynamicCostModel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional OHLCV-proxy dynamic adjustment of the slippage component.\nAbsent keeps the fixed-bps model byte-compatible with prior plans."
+        },
+        "half_spread_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        },
+        "impact_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        },
+        "maker_fee_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        },
+        "sell_fee_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        },
+        "slippage_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        }
+      },
+      "required": [
+        "buy_fee_bps",
+        "sell_fee_bps",
+        "maker_fee_bps",
+        "half_spread_bps",
+        "slippage_bps",
+        "impact_bps",
+        "assumption_label"
+      ],
+      "type": "object"
+    },
+    "DynamicCostModel": {
+      "description": "OHLCV-proxy dynamic slippage adjustments; never an orderbook claim.\n\nEvery variant computes `effective_slippage_bps` from the completed\nliquidity-source bar that precedes the execution instant, so no future\ncandle high/low can enter a next-bar-open cost.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "base_slippage_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "kind": {
+              "const": "VOLATILITY_AWARE",
+              "type": "string"
+            },
+            "max_slippage_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "range_weight": {
+              "description": "Slippage bps added per unit of prior-bar range fraction `(high-low)/close`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "base_slippage_bps",
+            "range_weight",
+            "max_slippage_bps"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "base_slippage_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "kind": {
+              "const": "TURNOVER_AWARE",
+              "type": "string"
+            },
+            "max_excess_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "turnover_floor": {
+              "$ref": "#/$defs/QuoteAmount",
+              "description": "Quote turnover below which the excess component rises linearly to `max_excess_bps`."
+            }
+          },
+          "required": [
+            "kind",
+            "base_slippage_bps",
+            "turnover_floor",
+            "max_excess_bps"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "base_slippage_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "kind": {
+              "const": "PARTICIPATION_AWARE",
+              "type": "string"
+            },
+            "max_slippage_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "participation_weight": {
+              "description": "Slippage bps added per unit of `sqrt(requested_notional / quote_turnover)`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "base_slippage_bps",
+            "participation_weight",
+            "max_slippage_bps"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ExecutionPolicy": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "NEXT_BAR_OPEN",
+              "type": "string"
+            },
+            "participation_cap": {
+              "$ref": "#/$defs/Weight"
+            }
+          },
+          "required": [
+            "kind",
+            "participation_cap"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "fill_fraction": {
+              "$ref": "#/$defs/PassiveFraction"
+            },
+            "kind": {
+              "const": "PASSIVE_BUY",
+              "type": "string"
+            },
+            "offset_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "participation_cap": {
+              "$ref": "#/$defs/Weight"
+            },
+            "penetration_ticks": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ttl_execution_bars": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "offset_bps",
+            "penetration_ticks",
+            "fill_fraction",
+            "ttl_execution_bars",
+            "participation_cap"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "buy_offset_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "fill_fraction": {
+              "$ref": "#/$defs/PassiveFraction"
+            },
+            "kind": {
+              "const": "PASSIVE_LIMIT",
+              "type": "string"
+            },
+            "participation_cap": {
+              "$ref": "#/$defs/Weight"
+            },
+            "penetration_ticks": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sell_offset_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "ttl_execution_bars": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "buy_offset_bps",
+            "sell_offset_bps",
+            "penetration_ticks",
+            "fill_fraction",
+            "ttl_execution_bars",
+            "participation_cap"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PaperMarketRuleScenario": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "assumption_label": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "SIMULATED_SCENARIO",
+              "type": "string"
+            },
+            "min_notional": {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            "quantity_step": {
+              "$ref": "#/$defs/AssetQuantity"
+            },
+            "ticks": {
+              "items": {
+                "$ref": "#/$defs/TickBand"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "min_notional",
+            "quantity_step",
+            "ticks",
+            "assumption_label"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PaperMarketStart": {
+      "additionalProperties": false,
+      "properties": {
+        "costs": {
+          "$ref": "#/$defs/CostPolicy"
+        },
+        "initial_cash": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "market": {
+          "type": "string"
+        },
+        "market_rules": {
+          "$ref": "#/$defs/PaperMarketRuleScenario"
+        }
+      },
+      "required": [
+        "market",
+        "initial_cash",
+        "costs",
+        "market_rules"
+      ],
+      "type": "object"
+    },
+    "PassiveFraction": {
+      "enum": [
+        "QUARTER",
+        "HALF",
+        "FULL"
+      ],
+      "type": "string"
+    },
+    "PolicyRevisionRef": {
+      "additionalProperties": false,
+      "properties": {
+        "definition_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "policy_id": {
+          "type": "string"
+        },
+        "revision_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "policy_id",
+        "revision_id",
+        "definition_digest"
+      ],
+      "type": "object"
+    },
+    "PriceKrw": {
+      "description": "Price in `KRW` quote currency. Strictly positive.",
+      "type": "string"
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "TickBand": {
+      "additionalProperties": false,
+      "properties": {
+        "lower_bound": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "tick": {
+          "$ref": "#/$defs/PriceKrw"
+        }
+      },
+      "required": [
+        "lower_bound",
+        "tick"
+      ],
+      "type": "object"
+    },
+    "Weight": {
+      "description": "Portfolio target weight in `[0, 1]`. Long/cash only.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "oneOf": [
+    {
+      "properties": {
+        "action": {
+          "const": "start",
+          "type": "string"
+        },
+        "decision_interval": {
+          "$ref": "#/$defs/CandleInterval"
+        },
+        "execution": {
+          "$ref": "#/$defs/ExecutionPolicy"
+        },
+        "execution_resolution": {
+          "$ref": "#/$defs/CandleInterval"
+        },
+        "latency_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "markets": {
+          "items": {
+            "$ref": "#/$defs/PaperMarketStart"
+          },
+          "type": "array"
+        },
+        "policy_ref": {
+          "$ref": "#/$defs/PolicyRevisionRef"
+        },
+        "request_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "request_id",
+        "policy_ref",
+        "decision_interval",
+        "execution_resolution",
+        "latency_ms",
+        "execution",
+        "markets"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "pause",
+          "type": "string"
+        },
+        "expected_sequence": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "request_id",
+        "session_id",
+        "expected_sequence"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "resume",
+          "type": "string"
+        },
+        "expected_sequence": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "request_id",
+        "session_id",
+        "expected_sequence"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "stop",
+          "type": "string"
+        },
+        "expected_sequence": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "request_id",
+        "session_id",
+        "expected_sequence"
+      ],
+      "type": "object"
+    }
+  ],
+  "properties": {
+    "action": {
+      "anyOf": [
+        {
+          "const": "start",
+          "type": "string"
+        },
+        {
+          "const": "pause",
+          "type": "string"
+        },
+        {
+          "const": "resume",
+          "type": "string"
+        },
+        {
+          "const": "stop",
+          "type": "string"
+        }
+      ]
+    },
+    "decision_interval": {
+      "$ref": "#/$defs/CandleInterval"
+    },
+    "execution": {
+      "$ref": "#/$defs/ExecutionPolicy"
+    },
+    "execution_resolution": {
+      "$ref": "#/$defs/CandleInterval"
+    },
+    "expected_sequence": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "latency_ms": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "markets": {
+      "items": {
+        "$ref": "#/$defs/PaperMarketStart"
+      },
+      "type": "array"
+    },
+    "policy_ref": {
+      "$ref": "#/$defs/PolicyRevisionRef"
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "session_id": {
+      "type": "string"
+    }
+  },
+  "title": "PaperSessionWrite",
+  "type": "object"
+}

@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AdmissionDeferredFact",
+  "description": "Original gate observation; it never replaces the frozen strategy evaluation.",
+  "type": "object",
+  "properties": {
+    "client_identifier": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AutomationOrderIdentifier"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "intent_id": {
+      "type": "string"
+    },
+    "observation_id": {
+      "type": "string"
+    },
+    "phase": {
+      "$ref": "#/$defs/AdmissionDeferredPhase"
+    },
+    "reason": {
+      "$ref": "#/$defs/AdmissionDeferredReason"
+    },
+    "reason_detail": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "phase",
+    "reason",
+    "intent_id",
+    "observation_id"
+  ],
+  "$defs": {
+    "AdmissionDeferredPhase": {
+      "description": "The exact already-evaluated phase at which a safety gate deferred progress.",
+      "type": "string",
+      "enum": [
+        "BEFORE_ADMISSION",
+        "BEFORE_SEND_CLAIM",
+        "AFTER_SEND_CLAIM"
+      ]
+    },
+    "AdmissionDeferredReason": {
+      "type": "string",
+      "enum": [
+        "PRIVATE_ACCOUNT_RECOVERY_REQUIRED",
+        "EFFECT_AUTHORIZATION_BLOCKED"
+      ]
+    },
+    "AutomationOrderIdentifier": {
+      "description": "A client identifier that Upbit accepts for durable order readback.\n\nValues are account-wide and must never be reused. Only the storage owner\nallocates identifiers for accepted automation intents.",
+      "type": "string"
+    }
+  }
+}

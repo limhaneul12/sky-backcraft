@@ -1,0 +1,146 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ModelCostSummary",
+  "type": "object",
+  "properties": {
+    "buy_notional": {
+      "$ref": "#/$defs/QuoteAmount"
+    },
+    "fill_count": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "model_id": {
+      "type": "string"
+    },
+    "policy_ref": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PolicyRevisionRef"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "price_cost_attribution": {
+      "description": "Signed KRW amount already embedded in prices; never an extra cash debit.",
+      "$ref": "#/$defs/SignedAmount"
+    },
+    "price_cost_attribution_unit": {
+      "$ref": "#/$defs/PriceCostAttributionUnit"
+    },
+    "run_id": {
+      "type": "string"
+    },
+    "sell_notional": {
+      "$ref": "#/$defs/QuoteAmount"
+    },
+    "status": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ModelStatus"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "terminal_equity": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "terminal_mark_seq": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 0
+    },
+    "total_fees": {
+      "$ref": "#/$defs/QuoteAmount"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "run_id",
+    "model_id",
+    "fill_count",
+    "buy_notional",
+    "sell_notional",
+    "total_fees",
+    "price_cost_attribution",
+    "price_cost_attribution_unit"
+  ],
+  "$defs": {
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "ModelStatus": {
+      "type": "string",
+      "enum": [
+        "COMPLETED",
+        "BLOCKED_EVIDENCE",
+        "BLOCKED_DATA",
+        "FAILED",
+        "SKIPPED"
+      ]
+    },
+    "PolicyRevisionRef": {
+      "type": "object",
+      "properties": {
+        "definition_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "policy_id": {
+          "type": "string"
+        },
+        "revision_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policy_id",
+        "revision_id",
+        "definition_digest"
+      ]
+    },
+    "PriceCostAttributionUnit": {
+      "oneOf": [
+        {
+          "description": "Correct quantity-weighted signed quote-currency amount.",
+          "type": "string",
+          "const": "KRW"
+        },
+        {
+          "description": "Immutable `FillRecord.price_cost_attribution` signed price delta.",
+          "type": "string",
+          "const": "KRW_PER_BASE_UNIT"
+        },
+        {
+          "description": "Historical review values summed signed KRW-per-base-unit deltas without quantity weights.",
+          "type": "string",
+          "const": "LEGACY_SUM_KRW_PER_BASE_UNIT"
+        }
+      ]
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "SignedAmount": {
+      "description": "Signed exact decimal amount used for profit/loss and residuals.",
+      "type": "string"
+    }
+  }
+}

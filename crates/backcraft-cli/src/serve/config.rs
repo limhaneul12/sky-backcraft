@@ -7,43 +7,8 @@ use backcraft_interface::mcp;
 use backcraft_upbit::upbit::{ExchangeControllers, UpbitExchangeService};
 use std::path::PathBuf;
 
-pub(super) fn prepare_server_root(config: &McpServeConfig) -> Result<(), LabError> {
-    if !config.auth.exposure().public_no_auth() {
-        return Ok(());
-    }
-    let root = &config.data_root;
-    let marker = root.join(".public-no-auth");
-    if marker.is_file() {
-        if std::fs::read_to_string(&marker)
-            .map_err(|e| LabError::InvalidConfig(format!("public marker: {e}")))?
-            != "PUBLIC_UPBIT_RESEARCH_ONLY\n"
-        {
-            return Err(LabError::InvalidConfig(
-                "invalid public data-root marker".into(),
-            ));
-        }
-        return Ok(());
-    }
-    if root.exists()
-        && std::fs::read_dir(root)
-            .map_err(|e| LabError::InvalidConfig(format!("public root: {e}")))?
-            .next()
-            .is_some()
-    {
-        return Err(LabError::InvalidConfig(
-            "public mode requires a new empty root or an explicitly marked public root".into(),
-        ));
-    }
-    std::fs::create_dir_all(root)
-        .map_err(|e| LabError::InvalidConfig(format!("create public root: {e}")))?;
-    std::fs::write(marker, "PUBLIC_UPBIT_RESEARCH_ONLY\n")
-        .map_err(|e| LabError::InvalidConfig(format!("write public marker: {e}")))
-}
-
 pub(super) enum ServerAuth {
     None,
-    PublicNoAuth,
-    Bearer(String),
     OAuth(backcraft_interface::oauth::OAuthState),
 }
 
@@ -51,8 +16,6 @@ impl ServerAuth {
     pub(super) const fn exposure(&self) -> mcp::McpExposure {
         match self {
             Self::None => mcp::McpExposure::Local,
-            Self::PublicNoAuth => mcp::McpExposure::PublicNoAuth,
-            Self::Bearer(_) => mcp::McpExposure::Bearer,
             Self::OAuth(_) => mcp::McpExposure::OAuth,
         }
     }
@@ -180,7 +143,10 @@ impl McpServeConfig {
         let trading_mcp = flag_flag(args, "--trading-mcp");
         let live_order_control = flag_flag(args, "--live-order-control");
         if trading_mcp && !flag_flag(args, "--oauth") {
-            return Err(LabError::InvalidConfig("--trading-mcp requires OAuth; anonymous and legacy bearer transports cannot gain trading access".into()));
+            return Err(LabError::InvalidConfig(
+                "--trading-mcp requires OAuth; anonymous transports cannot gain trading access"
+                    .into(),
+            ));
         }
         let live_policy = if live_order_control {
             backcraft_upbit::upbit::execution::LiveExecutionPolicy::OperatorEnabled
@@ -193,27 +159,17 @@ impl McpServeConfig {
                 "--desktop-port requires SERVICE_DESKTOP_ACCESS_TOKEN in the environment".into(),
             ));
         }
-        if live_order_control
-            && (!trading_mcp && desktop_access_token.is_none()
-                || matches!(auth, ServerAuth::PublicNoAuth | ServerAuth::Bearer(_)))
-        {
+        if live_order_control && !trading_mcp && desktop_access_token.is_none() {
             return Err(LabError::InvalidConfig("--live-order-control requires scoped OAuth trading configuration or a trusted local desktop capability".into()));
         }
         if !bind_address.is_loopback() && matches!(auth, ServerAuth::None) {
             return Err(LabError::InvalidConfig(
-                "non-loopback bind requires --public-no-auth, --auth-token, or --oauth".into(),
+                "non-loopback bind requires --oauth".into(),
             ));
         }
-        if !allow_hosts.is_empty()
-            && !matches!(auth, ServerAuth::PublicNoAuth | ServerAuth::OAuth(_))
-        {
+        if !allow_hosts.is_empty() && !matches!(auth, ServerAuth::OAuth(_)) {
             return Err(LabError::InvalidConfig(
-                "additional hosts require explicit --public-no-auth or --oauth".into(),
-            ));
-        }
-        if auth.exposure().public_no_auth() && flag_value(args, "--data-root").is_none() {
-            return Err(LabError::InvalidConfig(
-                "public mode requires an explicit isolated --data-root".into(),
+                "additional hosts require explicit --oauth".into(),
             ));
         }
         Ok(Self {
@@ -315,7 +271,6 @@ fn startup_auth(
     if marker != "stdin-v1"
         || !bind.is_loopback()
         || desktop_port.is_none()
-        || flag_value(args, "--auth-token").is_some()
         || std::env::var_os("SERVICE_DESKTOP_ACCESS_TOKEN").is_some()
         || std::env::var_os("BACKCRAFT_OAUTH_OWNER_CODE").is_some()
     {
@@ -367,30 +322,12 @@ fn validate_desktop_access_token(token: &str) -> Result<(), LabError> {
 }
 
 fn server_auth_config(args: &[String], owner_code: Option<String>) -> Result<ServerAuth, LabError> {
-    let public = flag_flag(args, "--public-no-auth");
     let oauth = flag_flag(args, "--oauth");
-    let auth_token = flag_value(args, "--auth-token");
     let public_url = flag_value(args, "--public-url");
-    if usize::from(public) + usize::from(oauth) + usize::from(auth_token.is_some()) > 1 {
-        return Err(LabError::InvalidConfig(
-            "--public-no-auth, --oauth, and --auth-token are mutually exclusive".into(),
-        ));
-    }
     if !oauth && public_url.is_some() {
         return Err(LabError::InvalidConfig(
             "--public-url requires --oauth".into(),
         ));
-    }
-    if public {
-        return Ok(ServerAuth::PublicNoAuth);
-    }
-    if let Some(token) = auth_token {
-        if token.len() < 16 {
-            return Err(LabError::InvalidConfig(
-                "--auth-token must contain at least 16 characters".into(),
-            ));
-        }
-        return Ok(ServerAuth::Bearer(token));
     }
     if !oauth {
         return Ok(ServerAuth::None);

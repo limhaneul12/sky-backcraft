@@ -1,4 +1,4 @@
 interface:
   display_name: "Backcraft connection, OAuth & governance"
   short_description: "MCP/CLI routing, OAuth scopes, realtime readiness, LIVE protection and governance"
-  default_prompt: "Use $backcraft-connect to check lab_status, OAuth scopes, CLI-only tools, and realtime/LIVE readiness before acting."
+  default_prompt: "Use $backcraft-connect to check the MCP/CLI endpoint split, OAuth scopes, and realtime/LIVE readiness before acting."

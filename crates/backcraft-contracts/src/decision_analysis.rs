@@ -250,12 +250,34 @@ pub enum DecisionAnalysisQuery {
     Decision {
         selection: DecisionAnalysisSelection,
         decision_id: DecisionAnalysisDecisionId,
+        /// Response projection only: `summary` drops raw condition rows.
+        #[serde(
+            default,
+            skip_serializing_if = "DecisionAnalysisDetailFormat::is_trace"
+        )]
+        detail: DecisionAnalysisDetailFormat,
     },
     Compare {
         selection: DecisionAnalysisSelection,
         decision_id: DecisionAnalysisDecisionId,
         against: DecisionAnalysisComparisonTarget,
     },
+}
+
+/// How much of one saved decision the `decision` action returns.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DecisionAnalysisDetailFormat {
+    Summary,
+    #[default]
+    Trace,
+}
+
+impl DecisionAnalysisDetailFormat {
+    #[must_use]
+    pub fn is_trace(&self) -> bool {
+        *self == Self::Trace
+    }
 }
 
 impl DecisionAnalysisQuery {
@@ -279,6 +301,7 @@ impl DecisionAnalysisQuery {
             Self::Decision {
                 selection,
                 decision_id,
+                ..
             } => {
                 selection.validate()?;
                 validate_decision_id(decision_id, &selection.population.source)?;

@@ -1,0 +1,200 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PnlWaveformResponse",
+  "type": "object",
+  "properties": {
+    "as_of_utc": {
+      "$ref": "#/$defs/UtcTimestamp"
+    },
+    "book": {
+      "$ref": "#/$defs/PnlWaveformBook"
+    },
+    "bucket_minutes": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "days": {
+      "description": "Oldest first; PAPER: days with at least one account mark; LIVE: days with at least one\nfill. Empty when `unavailable`.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PnlWaveformDay"
+      }
+    },
+    "latest_equity_krw": {
+      "description": "PAPER: sum of each contributing session's newest equity; null when no marks. Always null\nfor LIVE.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "note_ko": {
+      "description": "What was clamped, capped or skipped and, for LIVE, what the curve covers and why it is\nunavailable, in 합니다체; null when there is nothing to say.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "session_count": {
+      "description": "PAPER: sessions with a mark in the window; LIVE: sessions with a fill in the window.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "unavailable": {
+      "description": "The book has no trustworthy number for the window; `days` is empty and `note_ko` says\nwhy. Omitted when false.",
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "book",
+    "bucket_minutes",
+    "days",
+    "session_count",
+    "as_of_utc"
+  ],
+  "$defs": {
+    "AssetQuantity": {
+      "description": "Base asset quantity. Non-negative.",
+      "type": "string"
+    },
+    "PnlWaveformBook": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "PAPER"
+          ]
+        },
+        {
+          "description": "Realized P&L of the app's LIVE sessions only, net of fees, as a step curve.",
+          "type": "string",
+          "const": "LIVE"
+        }
+      ]
+    },
+    "PnlWaveformDay": {
+      "type": "object",
+      "properties": {
+        "day_kst": {
+          "description": "`YYYY-MM-DD` in KST (UTC+9).",
+          "type": "string"
+        },
+        "fills": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PnlWaveformFill"
+          }
+        },
+        "pnl_krw": {
+          "description": "The day's last point.",
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "points": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PnlWaveformPoint"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "day_kst",
+        "pnl_krw",
+        "points",
+        "fills"
+      ]
+    },
+    "PnlWaveformFill": {
+      "description": "One fill of the book placed on its KST day.",
+      "type": "object",
+      "properties": {
+        "market": {
+          "type": "string"
+        },
+        "minute": {
+          "description": "Exact minute of the KST day the fill was accounted at, `0..=1439`.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "price": {
+          "$ref": "#/$defs/PriceKrw"
+        },
+        "quantity": {
+          "$ref": "#/$defs/AssetQuantity"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "side": {
+          "$ref": "#/$defs/Side"
+        },
+        "time_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "minute",
+        "time_utc",
+        "session_id",
+        "market",
+        "side",
+        "price",
+        "quantity"
+      ]
+    },
+    "PnlWaveformPoint": {
+      "description": "Book P&L at the end of one bucket, relative to the day's open. LIVE: realized P&L since the\nday's open, with a held-level point before each change so straight segments draw steps.",
+      "type": "object",
+      "properties": {
+        "minute": {
+          "description": "Minute of the KST day at the bucket start, `0..=1435`.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "pnl_krw": {
+          "$ref": "#/$defs/SignedAmount"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "minute",
+        "pnl_krw"
+      ]
+    },
+    "PriceKrw": {
+      "description": "Price in `KRW` quote currency. Strictly positive.",
+      "type": "string"
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "Side": {
+      "type": "string",
+      "enum": [
+        "BUY",
+        "SELL"
+      ]
+    },
+    "SignedAmount": {
+      "description": "Signed exact decimal amount used for profit/loss and residuals.",
+      "type": "string"
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

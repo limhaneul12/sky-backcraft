@@ -138,7 +138,7 @@ def main():
 
             public = rpc("live_order_control", {"action": "enable", "request_id": "public-enable", "expected_epoch": initial["boot_epoch"], "expected_sequence": status()["sequence"], "confirmation": "ENABLE_LIVE_ORDER_SENDING"}, desktop=False)
             assert public.get("isError") and status()["live_trading_enabled"] is False
-            checks.append("public unauthenticated enable rejected")
+            checks.append("unauthenticated Local /mcp enable rejected")
 
             original_enable, enabled = mutate("enable", "first-enable")
             assert not enabled.get("isError") and enabled["receipt"]["outcome"] == "ACKNOWLEDGED", enabled

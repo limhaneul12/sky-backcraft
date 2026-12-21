@@ -25,15 +25,6 @@ COMMANDS = {
     "public_schema": "backcraft schemas + TCP tools/list consistency",
     "critical_smoke": f"cargo test -p backcraft-interface --lib {SMOKE}",
 }
-SCHEMAS = {
-    "decision_analysis_query": "decision-analysis-tool-input",
-    "paper_review_query": "paper-review-tool-input",
-    "policy_write": "policy-write",
-    "research_suite": "research-suite-action",
-    "collection_schedule": "collection-schedule-action",
-    "storage_maintenance": "storage-maintenance-action",
-    "result_query": "mcp-result-query",
-}
 OUTPUT_SCHEMAS = {
     "decision-analysis-response",
     "paper-decision-review", "paper-review-audit-response", "counterfactual-report",
@@ -42,7 +33,7 @@ OUTPUT_SCHEMAS = {
     "portfolio-rebalances", "portfolio-contributions",
     "portfolio-regime-timeline", "portfolio-regime-summary",
 }
-DOMAIN_INPUT_SCHEMAS = {"paper-review-query", "decision-analysis-query"}
+TOOL_INPUT_SCHEMAS = {"tools/paper_review_query", "tools/decision_analysis_query"}
 
 
 def run(arguments, log, environment):
@@ -59,92 +50,45 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def normalized(schema):
-    if isinstance(schema, list):
-        return [normalized(value) for value in schema]
-    if not isinstance(schema, dict):
-        return schema
-    result = {
-        ("$defs" if key == "definitions" else key): normalized(value)
-        for key, value in schema.items() if key not in {"$schema", "title", "examples"}
-    }
-    if isinstance(result.get("$ref"), str):
-        result["$ref"] = result["$ref"].replace("#/definitions/", "#/$defs/")
-    return result
+def tool_schema_mismatches(tools, schema_root):
+    """Names whose served inputSchema differs from or lacks `tools/<name>.json`.
+
+    A lane lists a subset of the registry, so a file no listed tool owns is not
+    an error here; the Rust schemas test pins tools/ to the whole registry.
+    """
+    return [
+        tool["name"] for tool in sorted(tools, key=lambda tool: tool["name"])
+        if not (path := schema_root / "tools" / f"{tool['name']}.json").is_file()
+        or json.loads(path.read_text()) != tool["inputSchema"]
+    ]
 
 
-def original_tagged_schema(schema):
-    """Check the MCP closure projection before comparing the original DTO schema."""
-    schema = json.loads(json.dumps(schema))
-    branches = schema.get("oneOf")
-    if not branches or all(branch.get("additionalProperties") is False for branch in branches):
-        return schema
-    names = sorted({name for branch in branches for name in branch["properties"]})
-    if schema.get("additionalProperties") is not False or schema.get("properties") != {
-        name: {} for name in names
-    }:
-        raise RuntimeError("invalid MCP tagged-schema root closure")
-    for branch in branches:
-        absent = [name for name in names if name not in branch["properties"]]
-        expected = {"anyOf": [{"required": [name]} for name in absent]}
-        if "additionalProperties" in branch or (
-            branch.get("not") != expected if absent else "not" in branch
-        ):
-            raise RuntimeError("invalid MCP tagged-schema action closure")
-        branch.pop("not", None)
-        branch["additionalProperties"] = False
-    del schema["properties"]
-    del schema["additionalProperties"]
-    return schema
-
-
-def schemas_match(client, schema_root):
-    tools = client.rpc("tools/list")["tools"]
+def schemas_match(tools, schema_root):
+    mismatches = tool_schema_mismatches(tools, schema_root)
+    if mismatches:
+        raise RuntimeError(f"generated tool schemas differ from tools/list: {mismatches}")
     observed = {tool["name"]: tool["inputSchema"] for tool in tools}
-    for name, filename in SCHEMAS.items():
-        expected = json.loads((schema_root / f"{filename}.json").read_text())
-        expected["type"] = "object"
-        if normalized(original_tagged_schema(expected)) != normalized(original_tagged_schema(observed[name])):
-            raise RuntimeError(f"generated schema differs from TCP tool contract: {name}")
-    files = {path.stem for path in schema_root.glob("*.json")}
-    required = OUTPUT_SCHEMAS | DOMAIN_INPUT_SCHEMAS
+    files = {path.relative_to(schema_root).with_suffix("").as_posix() for path in schema_root.rglob("*.json")}
+    required = OUTPUT_SCHEMAS | TOOL_INPUT_SCHEMAS
     if not required <= files:
         raise RuntimeError(f"missing public schemas: {sorted(required - files)}")
-    domain = json.loads((schema_root / "paper-review-query.json").read_text())
-    domain_branches = {
-        branch["properties"]["action"]["const"]: branch
-        for branch in domain["oneOf"]
-    }
-    tool_branches = {
-        branch["properties"]["action"]["const"]: branch
-        for branch in original_tagged_schema(observed["paper_review_query"])["oneOf"]
-    }
-    if domain_branches.keys() != tool_branches.keys():
-        raise RuntimeError("paper review tool omitted a domain action")
-    for action, branch in domain_branches.items():
-        if action != "counterfactual" and normalized(branch) != normalized(tool_branches[action]):
-            raise RuntimeError(f"paper review tool changed a typed domain branch: {action}")
-    for path in schema_root.glob("*.json"):
-        json.loads(path.read_text())
+    every = sorted(schema_root.rglob("*.json"))
     return {
-        "tools": len(tools), "compared_inputs": sorted(SCHEMAS), "schemas": len(files),
-        "schema_sha256": {path.name: digest(path) for path in sorted(schema_root.glob("*.json"))},
+        "tools": len(tools), "compared_inputs": sorted(observed), "schemas": len(every),
+        "schema_sha256": {str(path.relative_to(schema_root)): digest(path) for path in every},
     }
 
 
 def inspect_binary(binary, evidence, schema_root=None):
     with tempfile.TemporaryDirectory(prefix="sky-backcraft-identity-") as temporary:
-        # Not --public-no-auth: the compared authoring tools are served only on
-        # the loopback CLI lane, which a public no-auth server never publishes.
-        server = IsolatedServer(
-            binary, Path(temporary) / "data", evidence / "identity-server.log",
-            public_no_auth=False,
-        )
+        # lab_status and the compared authoring tools are served only on the
+        # loopback CLI lane; the Local /mcp lists realtime_status only.
+        server = IsolatedServer(binary, Path(temporary) / "data", evidence / "identity-server.log")
         try:
-            client = server.start()
+            client = server.start_cli()
             status = client.call("lab_status", {})
             if schema_root is not None:
-                compared = schemas_match(server.cli_client(), schema_root)
+                compared = schemas_match(client.rpc("tools/list")["tools"], schema_root)
                 compared["source_digest"] = status["source_digest"]
                 compared["code_revision"] = status["code_revision"]
                 (evidence / "public-schema.log").write_text(json.dumps(compared, sort_keys=True) + "\n")
@@ -179,8 +123,8 @@ def main():
         run([str(binary), "schemas", "--out", str(schema_root)], evidence / "schema-generation.log", environment)
         print("Comparing generated schemas with actual TCP MCP contracts", flush=True)
         status = inspect_binary(binary, evidence, schema_root)
-        for path in schema_root.glob("*.json"):
-            destination = WORKSPACE / "docs" / "schema" / path.name
+        for path in schema_root.rglob("*.json"):
+            destination = WORKSPACE / "docs" / "schema" / path.relative_to(schema_root)
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, destination)
     if status["implementation_status"] != "IMPLEMENTED_UNVERIFIED":

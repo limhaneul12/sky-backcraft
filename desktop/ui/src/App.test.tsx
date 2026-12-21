@@ -2285,14 +2285,14 @@ describe('Sky Backcraft 5-Zone Workbench & Safety Invariants', () => {
       await waitFor(() => expect(writeText).toHaveBeenCalledWith(oauthRoot));
       oauthRender.unmount();
 
-      const noneRoot = '/Users/operator/Library/Application Support/Sky Backcraft/data/public-no-auth';
+      const noneRoot = '/Users/operator/Library/Application Support/Sky Backcraft/public-research';
       const noneRender = renderSystem(bootstrapFor('none', noneRoot));
       const noneRow = await screen.findByTestId('system-data-root-row');
       await waitFor(() =>
         expect(within(noneRow).getByTestId('system-data-root-value')).toHaveTextContent(noneRoot),
       );
       expect(within(noneRow).getByTestId('system-data-root-helper')).toHaveTextContent(
-        '공개(no-auth) 모드에서는 CLI 통로가 열리지 않습니다',
+        'CLI는 이 데이터 루트를 자동으로 찾습니다. 찾지 못하면 BACKCRAFT_DATA_ROOT 또는 --data-root에 위 전체 경로를 지정하십시오.',
       );
       noneRender.unmount();
 

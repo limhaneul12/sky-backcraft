@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PolicyDeleteItemReadback",
+  "type": "object",
+  "properties": {
+    "deleted_revision_count": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "effect": {
+      "$ref": "#/$defs/PolicyDeleteEffect"
+    },
+    "policy_id": {
+      "type": "string"
+    },
+    "preview_digest": {
+      "$ref": "#/$defs/ContentHash"
+    },
+    "preview_scope_digest": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ContentHash"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "reason_code": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PolicyDeleteReasonCode"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "remediation_code": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PolicyDeleteRemediationCode"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "retained": {
+      "type": "boolean"
+    },
+    "status": {
+      "$ref": "#/$defs/PolicyDeleteItemStatus"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "policy_id",
+    "preview_digest",
+    "status",
+    "deleted_revision_count",
+    "retained",
+    "effect"
+  ],
+  "$defs": {
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "PolicyDeleteEffect": {
+      "type": "string",
+      "enum": [
+        "APPLIED",
+        "NOT_APPLIED",
+        "NO_NEW_EFFECT"
+      ]
+    },
+    "PolicyDeleteItemStatus": {
+      "type": "string",
+      "enum": [
+        "PENDING",
+        "DELETED",
+        "BLOCKED",
+        "STALE",
+        "FAILED",
+        "INTERRUPTED_NOT_APPLIED"
+      ]
+    },
+    "PolicyDeleteReasonCode": {
+      "type": "string",
+      "enum": [
+        "BUILTIN_POLICY",
+        "UNKNOWN_ORIGIN",
+        "POLICY_NOT_FOUND",
+        "REFERENCED_HISTORICAL",
+        "REFERENCED_PAPER",
+        "REFERENCED_AUTOMATION",
+        "ACTIVE_JOB",
+        "OTHER_RESOURCE_SCOPE",
+        "PREVIEW_MISSING",
+        "PREVIEW_INCOMPLETE",
+        "PREVIEW_EXPIRED",
+        "SCOPE_CHANGED",
+        "TOKEN_MISMATCH",
+        "PROCESS_INTERRUPTED",
+        "STORAGE_FAILURE"
+      ]
+    },
+    "PolicyDeleteRemediationCode": {
+      "type": "string",
+      "enum": [
+        "ARCHIVE_DEACTIVATE_UNAVAILABLE",
+        "BUILTIN_READ_ONLY",
+        "FRESH_PREVIEW_REQUIRED"
+      ]
+    }
+  }
+}

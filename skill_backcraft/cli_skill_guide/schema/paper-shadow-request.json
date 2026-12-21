@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PaperShadowRequest",
+  "description": "Read-only evaluation against one fixed, persisted PAPER session snapshot.",
+  "type": "object",
+  "properties": {
+    "candidate_policy_ref": {
+      "description": "Immutable candidate policy identity; the definition is resolved by Rust.",
+      "$ref": "#/$defs/PolicyRevisionRef"
+    },
+    "cutoff": {
+      "description": "Exact finalized close shared by observed baseline and candidate replay.",
+      "$ref": "#/$defs/UtcTimestamp"
+    },
+    "expected_baseline_policy_ref": {
+      "description": "The persisted PAPER session's immutable policy identity.",
+      "$ref": "#/$defs/PolicyRevisionRef"
+    },
+    "expected_session_sequence": {
+      "description": "Session CAS fence captured by the caller before submission.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "market": {
+      "type": "string"
+    },
+    "session_id": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "session_id",
+    "market",
+    "expected_session_sequence",
+    "expected_baseline_policy_ref",
+    "candidate_policy_ref",
+    "cutoff"
+  ],
+  "$defs": {
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "PolicyRevisionRef": {
+      "type": "object",
+      "properties": {
+        "definition_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "policy_id": {
+          "type": "string"
+        },
+        "revision_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policy_id",
+        "revision_id",
+        "definition_digest"
+      ]
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

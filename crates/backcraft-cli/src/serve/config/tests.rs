@@ -12,7 +12,6 @@ fn desktop_access_token_requires_exactly_64_hexadecimal_characters() {
 
 #[test]
 fn server_auth_modes_reject_conflicts_before_runtime_effects() {
-    assert!(server_auth_config(&strings(&["--public-no-auth", "--oauth"]), None).is_err());
     assert!(
         server_auth_config(
             &strings(&["--public-url", "https://skybackcraft.store"]),
@@ -33,25 +32,20 @@ fn server_auth_modes_reject_conflicts_before_runtime_effects() {
         )
         .is_err()
     );
-    assert!(server_auth_config(&strings(&["--auth-token", "too-short"]), None).is_err());
-    assert!(matches!(
-        server_auth_config(&strings(&["--auth-token", "long-enough-secret"]), None),
-        Ok(ServerAuth::Bearer(_))
-    ));
+    // The legacy Bearer and public no-auth lanes are gone: `mcp-serve` rejects
+    // their flags before parsing.
+    for flag in ["--auth-token", "--public-no-auth"] {
+        assert!(matches!(
+            dispatch(&strings(&["mcp-serve", flag, "long-enough-secret"])),
+            Err(LabError::InvalidConfig(message))
+                if message == format!("unknown option or positional argument: {flag}")
+        ));
+    }
+    // Without OAuth a server stays on loopback and accepts no extra Host.
     assert!(
         McpServeConfig::parse(&strings(&["--bind", "0.0.0.0", "--allow-network-bind",])).is_err()
     );
-    assert!(
-        McpServeConfig::parse(&strings(&[
-            "--bind",
-            "0.0.0.0",
-            "--allow-network-bind",
-            "--public-no-auth",
-            "--data-root",
-            "isolated-public-test-root",
-        ]))
-        .is_ok()
-    );
+    assert!(McpServeConfig::parse(&strings(&["--allow-host", "tunnel.example"])).is_err());
 }
 
 #[test]
@@ -95,9 +89,6 @@ fn trading_operator_flags_fail_closed_before_storage_open() -> Result<(), Box<dy
         vec!["--allow-live-orders"],
         vec!["--live-order-control"],
         vec!["--live-order-control", "--allow-live-orders"],
-        vec!["--live-order-control", "--public-no-auth"],
-        vec!["--trading-mcp", "--auth-token", "long-enough-secret"],
-        vec!["--trading-mcp", "--public-no-auth"],
         vec!["--desktop-port", "0"],
     ] {
         let root = temporary.0.join("unopened");
@@ -109,7 +100,7 @@ fn trading_operator_flags_fail_closed_before_storage_open() -> Result<(), Box<dy
     }
     // Retired setup-gui subcommand must be rejected as an unknown command.
     assert!(dispatch(&strings(&["setup-gui"])).is_err());
-    let default_config = McpServeConfig::parse(&strings(&["--auth-token", "long-enough-secret"]))?;
+    let default_config = McpServeConfig::parse(&[])?;
     assert!(!default_config.trading_mcp);
     assert!(!default_config.live_order_control);
     assert!(!default_config.live_policy.is_enabled());
@@ -199,9 +190,7 @@ fn desktop_bootstrap_child() -> Result<(), Box<dyn std::error::Error>> {
     if case == "network" {
         args.extend(strings(&["--bind", "0.0.0.0", "--allow-network-bind"]));
     }
-    if case == "public" {
-        args.push("--public-no-auth".into());
-    } else {
+    if case != "local" {
         args.extend(strings(&[
             "--oauth",
             "--public-url",
@@ -211,13 +200,10 @@ fn desktop_bootstrap_child() -> Result<(), Box<dyn std::error::Error>> {
         ]));
     }
     let parsed = McpServeConfig::parse(&args);
-    if matches!(case.as_str(), "public" | "oauth" | "keys") {
+    if matches!(case.as_str(), "local" | "oauth" | "keys") {
         let mut config = parsed?;
         assert_eq!(config.desktop_access_token, Some("a".repeat(64)));
-        assert_eq!(
-            matches!(config.auth, ServerAuth::OAuth(_)),
-            case != "public"
-        );
+        assert_eq!(matches!(config.auth, ServerAuth::OAuth(_)), case != "local");
         let (service, _) = config
             .private_exchange()?
             .ok_or("missing desktop service")?;
@@ -245,7 +231,7 @@ fn desktop_bootstrap_consumes_only_the_expected_prefix_and_rejects_mixed_sources
     let token = "a".repeat(64);
     let prefix = format!("{token}{}", "b".repeat(64));
     for case in [
-        "public",
+        "local",
         "oauth",
         "keys",
         "bad-token",
@@ -298,7 +284,7 @@ fn desktop_bootstrap_consumes_only_the_expected_prefix_and_rejects_mixed_sources
             "bad-owner" => format!("{token}{}", "C".repeat(64)),
             "short" => prefix[..127].to_owned(),
             "trailing" => format!("{prefix}\n"),
-            "public" => token.clone(),
+            "local" => token.clone(),
             _ => prefix.clone(),
         };
         if case != "file" {
@@ -335,15 +321,9 @@ fn desktop_upbit_source_child() -> Result<(), Box<dyn std::error::Error>> {
         // Both refusals happen before consuming the one-shot frame.
         assert!(McpServeConfig::parse(&args)?.private_exchange().is_err());
         assert!(
-            McpServeConfig::parse(&strings(&[
-                "--desktop-port",
-                "0",
-                "--public-no-auth",
-                "--data-root",
-                "public",
-            ]))?
-            .private_exchange()
-            .is_err()
+            McpServeConfig::parse(&strings(&["--desktop-port", "0", "--data-root", "local"]))?
+                .private_exchange()
+                .is_err()
         );
     }
     args.extend(strings(&["--desktop-port", "0"]));
@@ -457,23 +437,6 @@ fn managed_desktop_config_child() -> Result<(), Box<dyn std::error::Error>> {
     assert!(config.desktop_access_token.is_some());
     assert!(
         McpServeConfig::parse(&strings(&["--port", "8130", "--desktop-port", "8130"])).is_err()
-    );
-    assert!(
-        McpServeConfig::parse(&strings(&[
-            "--live-order-control",
-            "--auth-token",
-            "long-enough-secret"
-        ]))
-        .is_err()
-    );
-    assert!(
-        McpServeConfig::parse(&strings(&[
-            "--live-order-control",
-            "--public-no-auth",
-            "--data-root",
-            "unused"
-        ]))
-        .is_err()
     );
     Ok(())
 }

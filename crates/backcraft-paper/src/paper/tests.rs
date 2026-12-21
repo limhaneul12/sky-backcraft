@@ -1989,6 +1989,257 @@ fn paper_external_source_market_matches_hand_computed_backtest_without_lookahead
     Ok(())
 }
 
+/// Same-bars parity of the real paper step and the historical engine on fills,
+/// not only signals: a stateful rules policy with a multi-bar hold exit, real
+/// fees and slippage, and opens that differ from closes.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture drives the paper checkpoint and the historical engine over identical bars"
+)]
+fn paper_fills_match_backtest_fills_for_a_stateful_hold_exit_policy()
+-> Result<(), Box<dyn std::error::Error>> {
+    use backcraft_contracts::{
+        CollectRequest, DatasetManifest, DatasetSnapshot, DatasetStatus, MarketDataOrigin,
+    };
+    let btc = MarketId::parse_upbit("KRW-BTC")?;
+    let mut revision = rules_revision_with_indicators(
+        "hold-exit-parity",
+        "hold-exit-parity-r1",
+        "hold_three_bars",
+        Vec::new(),
+    );
+    let PolicyProgram::Rules { program } = &mut revision.definition.program else {
+        unreachable!("fixture has a rules program");
+    };
+    let expr = |value: NumericExpr| Box::new(value);
+    program.states = vec![backcraft_contracts::PolicyState {
+        id: "bar_no".into(),
+        initial: 0.0,
+        scope: backcraft_contracts::PolicyStateScope::Global,
+        next: NumericExpr::Add {
+            left: expr(NumericExpr::State {
+                id: "bar_no".into(),
+            }),
+            right: expr(NumericExpr::Constant { value: 1.0 }),
+        },
+    }];
+    let compare = |comparison, left, value| backcraft_contracts::BoolExpr::Compare {
+        comparison,
+        left,
+        right: NumericExpr::Constant { value },
+    };
+    let weight = |value| PolicyTarget::Weight {
+        value: NumericExpr::Constant { value },
+    };
+    program.rules = vec![
+        backcraft_contracts::PolicyRule {
+            id: "exit_after_three_bars".into(),
+            condition: compare(
+                backcraft_contracts::CompareOp::Gte,
+                NumericExpr::HeldBars,
+                3.0,
+            ),
+            target: weight(0.0),
+        },
+        backcraft_contracts::PolicyRule {
+            id: "enter_after_warmup".into(),
+            condition: compare(
+                backcraft_contracts::CompareOp::Gte,
+                NumericExpr::State {
+                    id: "bar_no".into(),
+                },
+                2.0,
+            ),
+            target: weight(1.0),
+        },
+    ];
+    program.fallback = weight(0.0);
+    revision.reference.definition_digest = ContentHash::of_value(&revision.definition)?;
+
+    // Open differs from close on every bar, so next-bar-open fills cannot be mistaken for close fills.
+    let pairs = [
+        ("50000", "50400"),
+        ("50410", "50300"),
+        ("50320", "50900"),
+        ("50950", "51200"),
+        ("51150", "51000"),
+        ("51030", "50700"),
+        ("50650", "50550"),
+        ("50500", "51100"),
+        ("51140", "51500"),
+        ("51450", "51250"),
+        ("51300", "50800"),
+        ("50780", "50600"),
+        ("50620", "50950"),
+        ("50990", "51400"),
+        ("51380", "51050"),
+        ("51000", "50900"),
+    ];
+    let first_open = ts("2025-01-01T01:00:00Z");
+    let bars = pairs
+        .iter()
+        .enumerate()
+        .map(|(index, (open, close))| {
+            let at = UtcTimestamp(
+                first_open.0
+                    + CandleInterval::M15.duration() * i32::try_from(index).expect("small index"),
+            );
+            candle_obs_at(
+                &format!("hold-{index}"),
+                "KRW-BTC",
+                CandleInterval::M15,
+                at,
+                open,
+                close,
+            )
+        })
+        .collect::<Vec<_>>();
+    let bps = |value: i64| BasisPoints::new(Decimal::from(value));
+    let costs = CostPolicy {
+        buy_fee_bps: bps(5)?,
+        sell_fee_bps: bps(7)?,
+        slippage_bps: bps(10)?,
+        assumption_label: "parity fee and slippage".into(),
+        ..zero_cost_policy()
+    };
+
+    let eval_start = ts("2025-01-01T02:00:00Z");
+    let mut checkpoint = PaperMarketCheckpoint::new(
+        &PaperSessionId::new("paper-fill-parity")?,
+        btc.clone(),
+        &revision,
+        CandleInterval::M15,
+        CandleInterval::M15,
+        0,
+        ExecutionPolicy::NextBarOpen {
+            participation_cap: Weight::new(Decimal::ONE)?,
+        },
+        QuoteAmount::new(Decimal::from(100_000))?,
+        costs.clone(),
+        simple_rules(),
+        eval_start,
+    )?;
+    let mut paper = Vec::new();
+    for bar in &bars[3..] {
+        let outcome =
+            checkpoint.step_bar(bar, &BTreeMap::new(), None, bar.candle.close_time_utc)?;
+        paper.extend(outcome.events.into_iter().flat_map(|event| event.fills));
+    }
+    let key = |fill: &FillRecord| {
+        (
+            fill.context.accounting_event_time,
+            fill.side,
+            fill.qty.get(),
+            fill.price.get(),
+            fill.fee.get(),
+        )
+    };
+    let paper = paper.iter().map(key).collect::<Vec<_>>();
+    assert!(paper.len() >= 4, "expected two round trips, got {paper:?}");
+
+    let eval_range = UtcRange::new(eval_start, ts("2025-01-01T05:00:00Z"))?;
+    let coverage = UtcRange::new(
+        bars[0].candle.open_time_utc,
+        bars[bars.len() - 1].candle.close_time_utc,
+    )?;
+    let dataset = DatasetSnapshot {
+        manifest: DatasetManifest {
+            schema_version: "1.0".into(),
+            id: DatasetId::new("ds-btc-m15-hold")?,
+            request: CollectRequest {
+                request_id: RequestId::new("req-ds-btc-m15-hold")?,
+                markets: vec![btc.clone()],
+                range: coverage,
+                data_resolution: CandleInterval::M15,
+                warmup_bars: 0,
+                completed_only: true,
+            },
+            coverage,
+            status: DatasetStatus::Ready,
+            row_count: u64::try_from(bars.len())?,
+            normalizer_version: "fixture-v1".into(),
+            gap_policy: "FAIL_CLOSED".into(),
+            semantic_digest: ContentHash::of_value(&bars)?,
+            provenance_digest: ContentHash::of_bytes(b"ds-btc-m15-hold"),
+            raw_objects: Vec::new(),
+            quality_issues: Vec::new(),
+            reuse: None,
+            origin: MarketDataOrigin::SyntheticTestOnly,
+        },
+        observations: bars,
+    };
+    let datasets = vec![dataset];
+    let spec = ExperimentSpec {
+        schema_version: "3.0".into(),
+        dataset_ids: vec![datasets[0].manifest.id.clone()],
+        markets: vec![btc],
+        range: eval_range,
+        strategies: Vec::new(),
+        policy_selections: vec![revision.reference.clone()],
+        causal_execution: Some(CausalExecutionPolicy::DeclaredPolicyWarmup),
+        capital_mode: None,
+        decision_interval: CandleInterval::M15,
+        execution_resolution: CandleInterval::M15,
+        latency_ms: 0,
+        initial_cash: QuoteAmount::new(Decimal::from(100_000))?,
+        costs,
+        execution: ExecutionPolicy::NextBarOpen {
+            participation_cap: Weight::new(Decimal::ONE)?,
+        },
+        protection: None,
+        market_rules: MarketRuleSnapshot {
+            id: RuleSnapshotId::new("hold-exit-rules")?,
+            provenance: RuleProvenance::ExplicitScenario,
+            valid_range: eval_range,
+            observed_at: eval_start,
+            source_refs: vec!["synthetic://hold-exit".into()],
+            assumption_label: "fixture".into(),
+            min_notional: QuoteAmount::new(Decimal::from(10))?,
+            quantity_step: AssetQuantity::new(Decimal::new(1, 1))?,
+            ticks: vec![TickBand {
+                lower_bound: QuoteAmount::new(Decimal::ZERO)?,
+                tick: PriceKrw::new(Decimal::ONE)?,
+            }],
+            fee_schedule: None,
+            trading_state: None,
+            maintenance_windows: Vec::new(),
+        },
+        market_rules_history: Vec::new(),
+        // Mark-to-market: no artificial terminal fill to exclude.
+        terminal_policy: TerminalPolicy::MarkToMarket,
+        evidence_snapshot_id: None,
+        pit_policy: PitPolicy::StrictPit,
+        evidence_unavailable: EvidenceUnavailablePolicy::CashWithMatchedControl,
+        report_clock: ReportClock {
+            timezone: "UTC".into(),
+            min_annualization_days: 1,
+            risk_free_annual: 0.0,
+        },
+        seed: 7,
+    };
+    let plan = backcraft_research::planning::resolve_with_policies(
+        &spec,
+        &datasets,
+        None,
+        std::slice::from_ref(&revision),
+    )?;
+    assert_eq!(plan.admissions[0].status, AdmissionStatus::Eligible);
+    let ledger = backcraft_engine::engine::run_model_with_cache(
+        &plan,
+        &datasets,
+        None,
+        &RunId::new("paper-fill-parity-backtest")?,
+        &plan.admissions[0],
+        0,
+        &|| false,
+        None,
+    )?;
+    let backtest = ledger.fills.iter().map(key).collect::<Vec<_>>();
+    assert_eq!(paper, backtest);
+    Ok(())
+}
+
 #[test]
 fn paper_defers_on_late_external_bar_then_evaluates_the_decision_once()
 -> Result<(), Box<dyn std::error::Error>> {

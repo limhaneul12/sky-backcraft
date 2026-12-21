@@ -1,0 +1,982 @@
+{
+  "$defs": {
+    "AssetQuantity": {
+      "description": "Base asset quantity. Non-negative.",
+      "type": "string"
+    },
+    "BasisPoints": {
+      "description": "Nonnegative rate in basis points; one basis point is 1/10000.",
+      "type": "string"
+    },
+    "CandleInterval": {
+      "description": "Candle width of raw observation data. Batch A probes `H1`; `M1`/`M5` stay\nopt-in for fine execution research, per the three-resolution contract.",
+      "enum": [
+        "m1",
+        "m5",
+        "m15",
+        "h1",
+        "h4",
+        "d1"
+      ],
+      "type": "string"
+    },
+    "CapitalMode": {
+      "description": "Explicit capital accounting mode. Absent means the legacy\nindependent-per-model accounts, so existing plans need no migration.",
+      "oneOf": [
+        {
+          "const": "INDEPENDENT_MODELS",
+          "description": "Every model runs its own cash account (legacy, fully reproducible).",
+          "type": "string"
+        },
+        {
+          "const": "SHARED_PORTFOLIO",
+          "description": "One shared cash pool; execution goes through the portfolio runner.",
+          "type": "string"
+        }
+      ]
+    },
+    "CausalExecutionPolicy": {
+      "oneOf": [
+        {
+          "const": "DECLARED_POLICY_WARMUP",
+          "description": "Admit only the declared policy warmup and evaluation range into decision state.",
+          "type": "string"
+        }
+      ]
+    },
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "CostPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "assumption_label": {
+          "type": "string"
+        },
+        "buy_fee_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        },
+        "dynamic": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DynamicCostModel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional OHLCV-proxy dynamic adjustment of the slippage component.\nAbsent keeps the fixed-bps model byte-compatible with prior plans."
+        },
+        "half_spread_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        },
+        "impact_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        },
+        "maker_fee_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        },
+        "sell_fee_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        },
+        "slippage_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        }
+      },
+      "required": [
+        "buy_fee_bps",
+        "sell_fee_bps",
+        "maker_fee_bps",
+        "half_spread_bps",
+        "slippage_bps",
+        "impact_bps",
+        "assumption_label"
+      ],
+      "type": "object"
+    },
+    "DynamicCostModel": {
+      "description": "OHLCV-proxy dynamic slippage adjustments; never an orderbook claim.\n\nEvery variant computes `effective_slippage_bps` from the completed\nliquidity-source bar that precedes the execution instant, so no future\ncandle high/low can enter a next-bar-open cost.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "base_slippage_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "kind": {
+              "const": "VOLATILITY_AWARE",
+              "type": "string"
+            },
+            "max_slippage_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "range_weight": {
+              "description": "Slippage bps added per unit of prior-bar range fraction `(high-low)/close`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "base_slippage_bps",
+            "range_weight",
+            "max_slippage_bps"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "base_slippage_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "kind": {
+              "const": "TURNOVER_AWARE",
+              "type": "string"
+            },
+            "max_excess_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "turnover_floor": {
+              "$ref": "#/$defs/QuoteAmount",
+              "description": "Quote turnover below which the excess component rises linearly to `max_excess_bps`."
+            }
+          },
+          "required": [
+            "kind",
+            "base_slippage_bps",
+            "turnover_floor",
+            "max_excess_bps"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "base_slippage_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "kind": {
+              "const": "PARTICIPATION_AWARE",
+              "type": "string"
+            },
+            "max_slippage_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "participation_weight": {
+              "description": "Slippage bps added per unit of `sqrt(requested_notional / quote_turnover)`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "base_slippage_bps",
+            "participation_weight",
+            "max_slippage_bps"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "EvidenceUnavailablePolicy": {
+      "enum": [
+        "CASH_WITH_MATCHED_CONTROL"
+      ],
+      "type": "string"
+    },
+    "ExecutionPolicy": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "NEXT_BAR_OPEN",
+              "type": "string"
+            },
+            "participation_cap": {
+              "$ref": "#/$defs/Weight"
+            }
+          },
+          "required": [
+            "kind",
+            "participation_cap"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "fill_fraction": {
+              "$ref": "#/$defs/PassiveFraction"
+            },
+            "kind": {
+              "const": "PASSIVE_BUY",
+              "type": "string"
+            },
+            "offset_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "participation_cap": {
+              "$ref": "#/$defs/Weight"
+            },
+            "penetration_ticks": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ttl_execution_bars": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "offset_bps",
+            "penetration_ticks",
+            "fill_fraction",
+            "ttl_execution_bars",
+            "participation_cap"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "buy_offset_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "fill_fraction": {
+              "$ref": "#/$defs/PassiveFraction"
+            },
+            "kind": {
+              "const": "PASSIVE_LIMIT",
+              "type": "string"
+            },
+            "participation_cap": {
+              "$ref": "#/$defs/Weight"
+            },
+            "penetration_ticks": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sell_offset_bps": {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            "ttl_execution_bars": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "buy_offset_bps",
+            "sell_offset_bps",
+            "penetration_ticks",
+            "fill_fraction",
+            "ttl_execution_bars",
+            "participation_cap"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "HistoricalFeeSchedule": {
+      "additionalProperties": false,
+      "description": "Fees verified to be in effect for one historical rule segment.\n\nPresence overrides [`CostPolicy`] fee fields for that segment only when the\nsnapshot provenance is [`RuleProvenance::VerifiedHistorical`]; explicit\nscenarios keep [`CostPolicy`] as their single fee authority.",
+      "properties": {
+        "assumption_label": {
+          "type": "string"
+        },
+        "maker_fee_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        },
+        "taker_fee_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        }
+      },
+      "required": [
+        "taker_fee_bps",
+        "maker_fee_bps",
+        "assumption_label"
+      ],
+      "type": "object"
+    },
+    "IntrabarPathPolicy": {
+      "oneOf": [
+        {
+          "const": "PESSIMISTIC_FIRST",
+          "description": "For a Long position, visits Open -> Low -> High -> Close so adverse\nstop triggers before optimistic take-profit on ambiguous bars.",
+          "type": "string"
+        },
+        {
+          "const": "ADAPTIVE_OPEN_PROXIMITY",
+          "description": "Visits whichever of High or Low is closer to Open first, breaking\nties conservatively toward Low first.",
+          "type": "string"
+        }
+      ]
+    },
+    "MarketRuleSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "assumption_label": {
+          "type": "string"
+        },
+        "fee_schedule": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HistoricalFeeSchedule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Verified fee schedule for this segment; rejected on explicit scenarios."
+        },
+        "id": {
+          "type": "string"
+        },
+        "maintenance_windows": {
+          "description": "Bounded maintenance/interruption windows inside `valid_range`.",
+          "items": {
+            "$ref": "#/$defs/RangeInput"
+          },
+          "type": "array"
+        },
+        "min_notional": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "observed_at": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "provenance": {
+          "$ref": "#/$defs/RuleProvenance"
+        },
+        "quantity_step": {
+          "$ref": "#/$defs/AssetQuantity"
+        },
+        "source_refs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "ticks": {
+          "description": "Ascending lower bounds, first bound zero; last band has no upper bound.",
+          "items": {
+            "$ref": "#/$defs/TickBand"
+          },
+          "type": "array"
+        },
+        "trading_state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MarketTradingState"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Declared market availability; absent means active (no claim about history)."
+        },
+        "valid_range": {
+          "$ref": "#/$defs/RangeInput"
+        }
+      },
+      "required": [
+        "id",
+        "provenance",
+        "valid_range",
+        "observed_at",
+        "source_refs",
+        "assumption_label",
+        "min_notional",
+        "quantity_step",
+        "ticks"
+      ],
+      "type": "object"
+    },
+    "MarketTradingState": {
+      "description": "Exchange-side market availability declared for one historical rule segment.",
+      "enum": [
+        "ACTIVE",
+        "SUSPENDED"
+      ],
+      "type": "string"
+    },
+    "PassiveFraction": {
+      "enum": [
+        "QUARTER",
+        "HALF",
+        "FULL"
+      ],
+      "type": "string"
+    },
+    "PitPolicy": {
+      "enum": [
+        "STRICT_PIT",
+        "LATEST_VERSION_PROXY"
+      ],
+      "type": "string"
+    },
+    "PolicyRevisionRef": {
+      "additionalProperties": false,
+      "properties": {
+        "definition_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "policy_id": {
+          "type": "string"
+        },
+        "revision_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "policy_id",
+        "revision_id",
+        "definition_digest"
+      ],
+      "type": "object"
+    },
+    "PositionProtectionPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "hard_stop_loss_bps": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "intrabar_path": {
+          "$ref": "#/$defs/IntrabarPathPolicy",
+          "default": "PESSIMISTIC_FIRST"
+        },
+        "reentry_cooldown_bars": {
+          "description": "Decision bars after a hard-stop exit during which no entry is made, at\nmost 1440; absent or 0: no cooldown. Requires `hard_stop_loss_bps`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "take_profit_bps": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "trailing_stop_bps": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "PriceKrw": {
+      "description": "Price in `KRW` quote currency. Strictly positive.",
+      "type": "string"
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "RangeInput": {
+      "additionalProperties": false,
+      "properties": {
+        "end": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "start": {
+          "$ref": "#/$defs/UtcTimestamp"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
+    "ReportClock": {
+      "additionalProperties": false,
+      "properties": {
+        "min_annualization_days": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "risk_free_annual": {
+          "format": "double",
+          "type": "number"
+        },
+        "timezone": {
+          "description": "Initial supported aggregation clock: UTC calendar day.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "timezone",
+        "min_annualization_days",
+        "risk_free_annual"
+      ],
+      "type": "object"
+    },
+    "RuleProvenance": {
+      "enum": [
+        "VERIFIED_HISTORICAL",
+        "EXPLICIT_SCENARIO"
+      ],
+      "type": "string"
+    },
+    "StateParameters": {
+      "additionalProperties": false,
+      "properties": {
+        "ema_length": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "k": {
+          "format": "double",
+          "type": "number"
+        },
+        "vol_length": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ema_length",
+        "vol_length",
+        "k"
+      ],
+      "type": "object"
+    },
+    "StrategySpec": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "S1",
+              "type": "string"
+            },
+            "state": {
+              "$ref": "#/$defs/StateParameters"
+            }
+          },
+          "required": [
+            "kind",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "entry_length": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "exit_length": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "S2",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "entry_length",
+            "exit_length"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "entry_threshold": {
+              "format": "double",
+              "type": "number"
+            },
+            "exit_threshold": {
+              "format": "double",
+              "type": "number"
+            },
+            "kind": {
+              "const": "S3",
+              "type": "string"
+            },
+            "max_holding_bars": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rsi_length": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "signal_expiry_bars": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "trend_length": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "trend_length",
+            "rsi_length",
+            "entry_threshold",
+            "exit_threshold",
+            "max_holding_bars",
+            "signal_expiry_bars"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "S4",
+              "type": "string"
+            },
+            "rebalance_band": {
+              "$ref": "#/$defs/Weight"
+            },
+            "state": {
+              "$ref": "#/$defs/StateParameters"
+            },
+            "target_annual_vol": {
+              "format": "double",
+              "type": "number"
+            },
+            "vol_floor": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "state",
+            "target_annual_vol",
+            "vol_floor",
+            "rebalance_band"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "S5",
+              "type": "string"
+            },
+            "state": {
+              "$ref": "#/$defs/StateParameters"
+            }
+          },
+          "required": [
+            "kind",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "BUY_AND_HOLD",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "S1_COVERAGE_CONTROL",
+              "type": "string"
+            },
+            "state": {
+              "$ref": "#/$defs/StateParameters"
+            }
+          },
+          "required": [
+            "kind",
+            "state"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "TerminalPolicy": {
+      "enum": [
+        "MARK_TO_MARKET",
+        "LIQUIDATE_SCENARIO"
+      ],
+      "type": "string"
+    },
+    "TickBand": {
+      "additionalProperties": false,
+      "properties": {
+        "lower_bound": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "tick": {
+          "$ref": "#/$defs/PriceKrw"
+        }
+      },
+      "required": [
+        "lower_bound",
+        "tick"
+      ],
+      "type": "object"
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "Weight": {
+      "description": "Portfolio target weight in `[0, 1]`. Long/cash only.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "examples": [
+    {
+      "costs": {
+        "assumption_label": "Synthetic schema example",
+        "buy_fee_bps": "0",
+        "dynamic": null,
+        "half_spread_bps": "0",
+        "impact_bps": "0",
+        "maker_fee_bps": "0",
+        "sell_fee_bps": "0",
+        "slippage_bps": "0"
+      },
+      "dataset_ids": [
+        "dataset-example"
+      ],
+      "decision_interval": "h1",
+      "evidence_snapshot_id": null,
+      "evidence_unavailable": "CASH_WITH_MATCHED_CONTROL",
+      "execution": {
+        "kind": "NEXT_BAR_OPEN",
+        "participation_cap": "1"
+      },
+      "execution_resolution": "h1",
+      "initial_cash": "300000",
+      "latency_ms": 0,
+      "market_rules": {
+        "assumption_label": "Synthetic schema example",
+        "fee_schedule": null,
+        "id": "example-rules",
+        "maintenance_windows": [],
+        "min_notional": "1",
+        "observed_at": "2026-11-10T00:00:00Z",
+        "provenance": "EXPLICIT_SCENARIO",
+        "quantity_step": "0.0001",
+        "source_refs": [
+          "schema-example"
+        ],
+        "ticks": [
+          {
+            "lower_bound": "0",
+            "tick": "1"
+          }
+        ],
+        "trading_state": null,
+        "valid_range": {
+          "end": "2026-11-10T04:00:00Z",
+          "start": "2026-11-10T00:00:00Z"
+        }
+      },
+      "markets": [
+        "KRW-BTC"
+      ],
+      "pit_policy": "STRICT_PIT",
+      "range": {
+        "end": "2026-11-10T04:00:00Z",
+        "start": "2026-11-10T00:00:00Z"
+      },
+      "report_clock": {
+        "min_annualization_days": 1,
+        "risk_free_annual": 0.0,
+        "timezone": "UTC"
+      },
+      "schema_version": "1.0",
+      "seed": 42,
+      "strategies": [
+        {
+          "kind": "BUY_AND_HOLD"
+        }
+      ],
+      "terminal_policy": "LIQUIDATE_SCENARIO"
+    }
+  ],
+  "properties": {
+    "capital_mode": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CapitalMode"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Explicit capital accounting mode; `None` keeps the legacy\nindependent-per-model accounts byte-compatible with old plans."
+    },
+    "causal_execution": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CausalExecutionPolicy"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "costs": {
+      "$ref": "#/$defs/CostPolicy"
+    },
+    "dataset_ids": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "decision_interval": {
+      "$ref": "#/$defs/CandleInterval"
+    },
+    "evidence_snapshot_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "evidence_unavailable": {
+      "$ref": "#/$defs/EvidenceUnavailablePolicy"
+    },
+    "execution": {
+      "$ref": "#/$defs/ExecutionPolicy"
+    },
+    "execution_resolution": {
+      "$ref": "#/$defs/CandleInterval"
+    },
+    "initial_cash": {
+      "$ref": "#/$defs/QuoteAmount"
+    },
+    "latency_ms": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "market_rules": {
+      "$ref": "#/$defs/MarketRuleSnapshot"
+    },
+    "market_rules_history": {
+      "description": "Optional point-in-time rule history. When present it must exactly tile\nthe evaluation range with adjacent, non-overlapping segments, and\n`market_rules` must equal the first segment so legacy readers keep a\nmeaningful projection. Empty preserves the single-snapshot contract.",
+      "items": {
+        "$ref": "#/$defs/MarketRuleSnapshot"
+      },
+      "type": "array"
+    },
+    "markets": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "pit_policy": {
+      "$ref": "#/$defs/PitPolicy"
+    },
+    "policy_selections": {
+      "items": {
+        "$ref": "#/$defs/PolicyRevisionRef"
+      },
+      "type": "array"
+    },
+    "protection": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PositionProtectionPolicy"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "range": {
+      "$ref": "#/$defs/RangeInput"
+    },
+    "report_clock": {
+      "$ref": "#/$defs/ReportClock"
+    },
+    "schema_version": {
+      "type": "string"
+    },
+    "seed": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "strategies": {
+      "items": {
+        "$ref": "#/$defs/StrategySpec"
+      },
+      "type": "array"
+    },
+    "terminal_policy": {
+      "$ref": "#/$defs/TerminalPolicy"
+    }
+  },
+  "required": [
+    "schema_version",
+    "dataset_ids",
+    "markets",
+    "range",
+    "strategies",
+    "decision_interval",
+    "execution_resolution",
+    "latency_ms",
+    "initial_cash",
+    "costs",
+    "execution",
+    "market_rules",
+    "terminal_policy",
+    "pit_policy",
+    "evidence_unavailable",
+    "report_clock",
+    "seed"
+  ],
+  "title": "ExperimentSpec",
+  "type": "object"
+}

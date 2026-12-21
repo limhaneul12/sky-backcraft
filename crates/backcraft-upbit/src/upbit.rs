@@ -198,7 +198,8 @@ impl UpbitExchangeService {
         Self::credential_free_mock()
     }
 
-    /// Construct a credential-free exchange projection for public-no-auth routes.
+    /// Construct a credential-free mock projection: the CLI lane, Local `/mcp`, OAuth `/mcp`
+    /// without remote trading, and a desktop server whose Upbit source is disabled.
     #[must_use]
     pub fn credential_free_mock() -> (Self, ExchangeControllers) {
         Self::from_client(UpbitPrivateClient::new_mock(), None)

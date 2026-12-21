@@ -1,0 +1,1920 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DecisionAnalysisResponse",
+  "description": "Typed responses keep wire keys shared by MCP and the native GUI.",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "const": "overview"
+        },
+        "measurement": {
+          "$ref": "#/$defs/DecisionAnalysisMeasurement"
+        },
+        "population_complete": {
+          "type": "boolean"
+        },
+        "schema_version": {
+          "type": "string"
+        },
+        "source_snapshot": {
+          "$ref": "#/$defs/DecisionAnalysisSourceSnapshot"
+        },
+        "totals": {
+          "$ref": "#/$defs/DecisionAnalysisTotals"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "action",
+        "schema_version",
+        "source_snapshot",
+        "population_complete",
+        "totals",
+        "measurement"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "const": "decisions"
+        },
+        "filter": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecisionAnalysisDecisionFilter"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "measurement": {
+          "$ref": "#/$defs/DecisionAnalysisMeasurement"
+        },
+        "page": {
+          "$ref": "#/$defs/DecisionAnalysisPage"
+        },
+        "schema_version": {
+          "type": "string"
+        },
+        "source_snapshot": {
+          "$ref": "#/$defs/DecisionAnalysisSourceSnapshot"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "action",
+        "schema_version",
+        "source_snapshot",
+        "page",
+        "measurement"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "const": "decision"
+        },
+        "decision": {
+          "$ref": "#/$defs/DecisionAnalysisDecisionDetail"
+        },
+        "measurement": {
+          "$ref": "#/$defs/DecisionAnalysisMeasurement"
+        },
+        "schema_version": {
+          "type": "string"
+        },
+        "source_snapshot": {
+          "$ref": "#/$defs/DecisionAnalysisSourceSnapshot"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "action",
+        "schema_version",
+        "source_snapshot",
+        "decision",
+        "measurement"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "const": "compare"
+        },
+        "compared_source_snapshot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecisionAnalysisSourceSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "comparison": {
+          "$ref": "#/$defs/DecisionAnalysisComparison"
+        },
+        "measurement": {
+          "$ref": "#/$defs/DecisionAnalysisMeasurement"
+        },
+        "schema_version": {
+          "type": "string"
+        },
+        "selected_source_snapshot": {
+          "$ref": "#/$defs/DecisionAnalysisSourceSnapshot"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "action",
+        "schema_version",
+        "selected_source_snapshot",
+        "comparison",
+        "measurement"
+      ]
+    }
+  ],
+  "$defs": {
+    "CompareOp": {
+      "type": "string",
+      "enum": [
+        "GT",
+        "GTE",
+        "LT",
+        "LTE",
+        "EQ"
+      ]
+    },
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "DecisionAnalysisActionCounts": {
+      "type": "object",
+      "properties": {
+        "buy": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "hold": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "not_captured": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "not_evaluated": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sell": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "buy",
+        "sell",
+        "hold",
+        "not_evaluated",
+        "not_captured"
+      ]
+    },
+    "DecisionAnalysisCaptureCounts": {
+      "type": "object",
+      "properties": {
+        "captured": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "not_captured": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "not_decision_event": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "partial_capture": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "captured",
+        "partial_capture",
+        "not_captured",
+        "not_decision_event"
+      ]
+    },
+    "DecisionAnalysisChangedField": {
+      "type": "string",
+      "enum": [
+        "source_family",
+        "session_id",
+        "mode",
+        "policy_ref",
+        "market",
+        "decision_time",
+        "strategy_action",
+        "constrained_action",
+        "execution_state",
+        "actual_weight_at_decision",
+        "raw_target_weight",
+        "constrained_target_weight",
+        "matched_rule_id",
+        "condition_trace_capture",
+        "condition_trace",
+        "reasons",
+        "orders",
+        "fills"
+      ]
+    },
+    "DecisionAnalysisComparison": {
+      "type": "object",
+      "properties": {
+        "changed_fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DecisionAnalysisChangedField"
+          }
+        },
+        "compared": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecisionAnalysisDecisionDetail"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/DecisionAnalysisComparisonKind"
+        },
+        "selected": {
+          "$ref": "#/$defs/DecisionAnalysisDecisionDetail"
+        },
+        "unavailable_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecisionAnalysisComparisonUnavailableReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "selected",
+        "changed_fields"
+      ]
+    },
+    "DecisionAnalysisComparisonKind": {
+      "type": "string",
+      "enum": [
+        "previous",
+        "selected"
+      ]
+    },
+    "DecisionAnalysisComparisonUnavailableReason": {
+      "type": "string",
+      "enum": [
+        "no_previous_decision",
+        "missing_decision_time"
+      ]
+    },
+    "DecisionAnalysisConditionCount": {
+      "type": "object",
+      "properties": {
+        "ast_path": {
+          "description": "Original condition identity within the exact policy revision.",
+          "type": "string"
+        },
+        "occurrences": {
+          "description": "Occurrence count only; this projection is not a clickable decision selector.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "outcome": {
+          "$ref": "#/$defs/PolicyConditionOutcome"
+        },
+        "policy_ref": {
+          "$ref": "#/$defs/PolicyRevisionRef"
+        },
+        "role": {
+          "$ref": "#/$defs/PolicyConditionRole"
+        },
+        "scope": {
+          "$ref": "#/$defs/PolicyConditionScope"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policy_ref",
+        "scope",
+        "ast_path",
+        "role",
+        "outcome",
+        "occurrences"
+      ]
+    },
+    "DecisionAnalysisDecisionDetail": {
+      "type": "object",
+      "properties": {
+        "explanation": {
+          "$ref": "#/$defs/RecordedDecisionExplanation"
+        },
+        "row": {
+          "$ref": "#/$defs/DecisionAnalysisDecisionRow"
+        },
+        "unified_rationale": {
+          "description": "Additive summary derived only from the saved explanation, never by replay.\nOlder response payloads omit this field and continue to deserialize.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UnifiedDecisionRationale"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "row",
+        "explanation"
+      ]
+    },
+    "DecisionAnalysisDecisionFilter": {
+      "description": "Optional list-only filters; all selected fields use AND semantics and period totals always\ndescribe the full population.",
+      "type": "object",
+      "properties": {
+        "constrained_action": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RecordedDecisionAction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "execution_state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RecordedExecutionState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason_code": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RecordedDecisionStage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "strategy_action": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RecordedDecisionAction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "DecisionAnalysisDecisionId": {
+      "description": "True saved decision identity at the source's own grain.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "event_sequence": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "family": {
+              "type": "string",
+              "const": "paper"
+            },
+            "signal_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "family",
+            "event_sequence",
+            "signal_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "family": {
+              "type": "string",
+              "const": "automation"
+            },
+            "intent_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "family",
+            "intent_id"
+          ]
+        }
+      ]
+    },
+    "DecisionAnalysisDecisionRow": {
+      "type": "object",
+      "properties": {
+        "constrained_action": {
+          "$ref": "#/$defs/RecordedDecisionAction"
+        },
+        "decision_id": {
+          "$ref": "#/$defs/DecisionAnalysisDecisionId"
+        },
+        "decision_time": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "execution_state": {
+          "$ref": "#/$defs/RecordedExecutionState"
+        },
+        "market": {
+          "type": "string"
+        },
+        "period_placement": {
+          "$ref": "#/$defs/DecisionAnalysisPeriodPlacement"
+        },
+        "policy_ref": {
+          "$ref": "#/$defs/PolicyRevisionRef"
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RecordedDecisionReason"
+          }
+        },
+        "saved_fact_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "strategy_action": {
+          "$ref": "#/$defs/RecordedDecisionAction"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "decision_id",
+        "market",
+        "period_placement",
+        "policy_ref",
+        "saved_fact_digest",
+        "strategy_action",
+        "constrained_action",
+        "execution_state",
+        "reasons"
+      ]
+    },
+    "DecisionAnalysisExecutionCounts": {
+      "type": "object",
+      "properties": {
+        "cancelled": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "expired": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "filled": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "no_order": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "not_captured": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "not_evaluated": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "partially_filled": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "pending": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "rejected": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "not_evaluated",
+        "no_order",
+        "rejected",
+        "pending",
+        "filled",
+        "partially_filled",
+        "cancelled",
+        "expired",
+        "not_captured"
+      ]
+    },
+    "DecisionAnalysisFence": {
+      "description": "Durable fact boundary returned by `overview` and required for every follow-up.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "as_of_sequence": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "family": {
+              "type": "string",
+              "const": "paper"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "family",
+            "as_of_sequence"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "family": {
+              "type": "string",
+              "const": "automation"
+            },
+            "snapshot_digest": {
+              "$ref": "#/$defs/ContentHash"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "family",
+            "snapshot_digest"
+          ]
+        }
+      ]
+    },
+    "DecisionAnalysisMeasurement": {
+      "type": "object",
+      "properties": {
+        "elapsed_millis": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "response_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "elapsed_millis",
+        "response_bytes"
+      ]
+    },
+    "DecisionAnalysisMode": {
+      "type": "string",
+      "enum": [
+        "SIMULATED",
+        "MOCK",
+        "LIVE"
+      ]
+    },
+    "DecisionAnalysisObservationClock": {
+      "type": "string",
+      "enum": [
+        "preparation_decision_time",
+        "paper_source_or_finalized_time",
+        "automation_event_time"
+      ]
+    },
+    "DecisionAnalysisObservationCount": {
+      "type": "object",
+      "properties": {
+        "basis_time": {
+          "$ref": "#/$defs/DecisionAnalysisObservationClock"
+        },
+        "condition_trace_capture": {
+          "$ref": "#/$defs/SavedFactCaptureStatus"
+        },
+        "kind": {
+          "description": "The persisted observation kind; not inferred from missing policy/time.",
+          "type": "string"
+        },
+        "observations": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "scope": {
+          "description": "Explicit association; `unknown` is never attributed to a selected market.",
+          "$ref": "#/$defs/DecisionAnalysisObservationScope"
+        },
+        "unplaced": {
+          "description": "Same-kind observations with no original clock; not assigned to the selected period.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "basis_time",
+        "scope",
+        "condition_trace_capture",
+        "observations",
+        "unplaced"
+      ]
+    },
+    "DecisionAnalysisObservationScope": {
+      "description": "Explicit market association for a saved preparation/control observation.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "market"
+            },
+            "market": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "market"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "session_wide"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unknown"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "DecisionAnalysisPage": {
+      "type": "object",
+      "properties": {
+        "in_period_count": {
+          "description": "Filtered rows whose saved decision time falls inside the selected period.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DecisionAnalysisDecisionRow"
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "next_cursor": {
+          "description": "Send back unchanged as `page.cursor` for the next page; null at the last page.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "next_offset": {
+          "description": "Deprecated: the same value as `next_cursor`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "offset": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "returned_count": {
+          "description": "Number of rows in `items`, never the full filtered population.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "total_count": {
+          "description": "Filtered population size before pagination; equals `in_period_count + unplaced_count`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "unplaced_count": {
+          "description": "Filtered rows with no saved decision time; not assigned to the period.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "offset",
+        "limit",
+        "returned_count",
+        "total_count",
+        "in_period_count",
+        "unplaced_count",
+        "items"
+      ]
+    },
+    "DecisionAnalysisPeriod": {
+      "description": "Half-open UTC decision-time range `[start, end)`.",
+      "type": "object",
+      "properties": {
+        "end": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "start": {
+          "$ref": "#/$defs/UtcTimestamp"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "start",
+        "end"
+      ]
+    },
+    "DecisionAnalysisPeriodPlacement": {
+      "type": "string",
+      "enum": [
+        "in_period",
+        "unplaced"
+      ]
+    },
+    "DecisionAnalysisPopulation": {
+      "description": "Stable population definition. Optional filters are checked against this saved session.",
+      "type": "object",
+      "properties": {
+        "market": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "period": {
+          "$ref": "#/$defs/DecisionAnalysisPeriod"
+        },
+        "policy_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PolicyRevisionRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/DecisionAnalysisSource"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "period"
+      ]
+    },
+    "DecisionAnalysisReasonCount": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "distinct_decisions": {
+          "description": "Nonexclusive distinct-decision count; reason groups may overlap.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "occurrences": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "stage": {
+          "$ref": "#/$defs/RecordedDecisionStage"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "stage",
+        "code",
+        "distinct_decisions",
+        "occurrences"
+      ]
+    },
+    "DecisionAnalysisSelection": {
+      "description": "A population bound to the exact saved facts used by an overview.",
+      "type": "object",
+      "properties": {
+        "fence": {
+          "$ref": "#/$defs/DecisionAnalysisFence"
+        },
+        "population": {
+          "$ref": "#/$defs/DecisionAnalysisPopulation"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "population",
+        "fence"
+      ]
+    },
+    "DecisionAnalysisSource": {
+      "description": "One explicitly selected saved source family and session.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "family": {
+              "type": "string",
+              "const": "paper"
+            },
+            "session_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "family",
+            "session_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "family": {
+              "type": "string",
+              "const": "automation"
+            },
+            "session_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "family",
+            "session_id"
+          ]
+        }
+      ]
+    },
+    "DecisionAnalysisSourceSnapshot": {
+      "description": "Resolved source identity returned with every response and reused by follow-up queries.",
+      "type": "object",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/DecisionAnalysisMode"
+        },
+        "policy_ref": {
+          "$ref": "#/$defs/PolicyRevisionRef"
+        },
+        "selection": {
+          "$ref": "#/$defs/DecisionAnalysisSelection"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "selection",
+        "mode",
+        "policy_ref"
+      ]
+    },
+    "DecisionAnalysisTotals": {
+      "description": "Full selected population totals, independent of the current decision-list page/filter.",
+      "type": "object",
+      "properties": {
+        "condition_trace_capture": {
+          "$ref": "#/$defs/DecisionAnalysisCaptureCounts"
+        },
+        "conditions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DecisionAnalysisConditionCount"
+          }
+        },
+        "constrained": {
+          "$ref": "#/$defs/DecisionAnalysisActionCounts"
+        },
+        "decisions": {
+          "description": "Only decisions with saved times inside `[period.start, period.end)`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "decisions_with_fills": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "decisions_with_orders": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "decisions_with_time": {
+          "description": "Descriptive count; equals `decisions` because missing-time rows are unplaced.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "execution": {
+          "$ref": "#/$defs/DecisionAnalysisExecutionCounts"
+        },
+        "fills": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "non_decision_observations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DecisionAnalysisObservationCount"
+          }
+        },
+        "orders": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "reasons": {
+          "description": "Nonexclusive reasons; distinct-decision counts may overlap across rows.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DecisionAnalysisReasonCount"
+          }
+        },
+        "strategy": {
+          "description": "Strategy, constrained and execution buckets use only period-placed decisions.",
+          "$ref": "#/$defs/DecisionAnalysisActionCounts"
+        },
+        "unplaced_decisions": {
+          "description": "Missing-time decisions stay outside the period and remain coverage-unknown.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "decisions",
+        "decisions_with_time",
+        "unplaced_decisions",
+        "strategy",
+        "constrained",
+        "execution",
+        "orders",
+        "decisions_with_orders",
+        "fills",
+        "decisions_with_fills",
+        "condition_trace_capture",
+        "reasons",
+        "conditions",
+        "non_decision_observations"
+      ]
+    },
+    "FinitePolicyNumber": {
+      "description": "Finite evaluator float preserved as a JSON number.\n\nThis is a statistical/evaluator value, not an economic decimal or a unit\ndeclaration. The immutable policy expression at `ast_path` defines meaning.",
+      "type": "number",
+      "format": "double"
+    },
+    "PolicyConditionEvidence": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "comparison": {
+              "$ref": "#/$defs/CompareOp"
+            },
+            "kind": {
+              "type": "string",
+              "const": "COMPARISON"
+            },
+            "left": {
+              "$ref": "#/$defs/FinitePolicyNumber"
+            },
+            "right": {
+              "$ref": "#/$defs/FinitePolicyNumber"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "left",
+            "comparison",
+            "right"
+          ]
+        },
+        {
+          "description": "Captures the cached crossing sample used by the evaluator. `previous`\nis absent only when cross history was unavailable for this evaluation.",
+          "type": "object",
+          "properties": {
+            "current": {
+              "$ref": "#/$defs/PolicyOperandPair"
+            },
+            "kind": {
+              "type": "string",
+              "const": "CROSSING"
+            },
+            "previous": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PolicyOperandPair"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "current"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "actual": {
+              "$ref": "#/$defs/PositionState"
+            },
+            "expected": {
+              "$ref": "#/$defs/PositionState"
+            },
+            "kind": {
+              "type": "string",
+              "const": "POSITION"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "expected",
+            "actual"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "comparison": {
+              "$ref": "#/$defs/CompareOp"
+            },
+            "kind": {
+              "type": "string",
+              "const": "COUNT_COMPARISON"
+            },
+            "left": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "right": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "left",
+            "comparison",
+            "right"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "actual": {
+              "$ref": "#/$defs/Weight"
+            },
+            "band": {
+              "$ref": "#/$defs/Weight"
+            },
+            "difference": {
+              "$ref": "#/$defs/Weight"
+            },
+            "kind": {
+              "type": "string",
+              "const": "WEIGHT_BAND"
+            },
+            "target": {
+              "$ref": "#/$defs/Weight"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "target",
+            "actual",
+            "difference",
+            "band"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "comparison": {
+              "$ref": "#/$defs/CompareOp"
+            },
+            "kind": {
+              "type": "string",
+              "const": "WEIGHT_COMPARISON"
+            },
+            "left": {
+              "$ref": "#/$defs/Weight"
+            },
+            "right": {
+              "$ref": "#/$defs/Weight"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "left",
+            "comparison",
+            "right"
+          ]
+        }
+      ]
+    },
+    "PolicyConditionOutcome": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "TRUE"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "FALSE"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/PolicyConditionReason"
+            },
+            "status": {
+              "type": "string",
+              "const": "UNKNOWN"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/PolicyConditionReason"
+            },
+            "status": {
+              "type": "string",
+              "const": "NOT_EVALUATED"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/PolicyConditionReason"
+            },
+            "status": {
+              "type": "string",
+              "const": "NOT_CAPTURED"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "reason"
+          ]
+        }
+      ]
+    },
+    "PolicyConditionReason": {
+      "type": "string",
+      "enum": [
+        "CROSS_HISTORY_UNAVAILABLE",
+        "AND_SHORT_CIRCUIT",
+        "OR_SHORT_CIRCUIT",
+        "IF_BRANCH_NOT_SELECTED",
+        "PRIOR_RULE_MATCHED",
+        "RULE_NOT_MATCHED",
+        "TRACE_NOT_CAPTURED",
+        "RISK_LIMIT_BLOCKED"
+      ]
+    },
+    "PolicyConditionRole": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "ENTRY",
+            "FILTER",
+            "EXIT",
+            "CLASSIFICATION"
+          ]
+        },
+        {
+          "description": "No explicit role metadata was supplied for this AST node.",
+          "type": "string",
+          "const": "UNSPECIFIED"
+        },
+        {
+          "description": "A declared exclusive entry-count ceiling evaluated as `used < limit`.",
+          "type": "string",
+          "const": "ENTRY_QUOTA"
+        }
+      ]
+    },
+    "PolicyConditionScope": {
+      "description": "Rules AST or builtin strategy context in which an evaluator guard ran.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "RULE_CONDITION"
+            },
+            "rule_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "rule_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "STATE_TRANSITION"
+            },
+            "state_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "state_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "RULE_TARGET"
+            },
+            "rule_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "rule_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "FALLBACK_TARGET"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "BUILTIN_STRATEGY"
+            },
+            "strategy": {
+              "$ref": "#/$defs/StrategyKind"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "strategy"
+          ]
+        }
+      ]
+    },
+    "PolicyConditionTrace": {
+      "type": "object",
+      "properties": {
+        "ast_path": {
+          "description": "Stable Rules AST path or builtin guard path.",
+          "type": "string"
+        },
+        "engine_result": {
+          "description": "Exact boolean returned by the legacy evaluator for evaluated nodes.\n`UNKNOWN` retains its legacy boolean here; skipped or uncaptured nodes have no result.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "evidence": {
+          "description": "Evidence read from the actual evaluated primitive guard. Definitions\nremain in the frozen policy; skipped or uncaptured expressions carry no evidence.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PolicyConditionEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outcome": {
+          "$ref": "#/$defs/PolicyConditionOutcome"
+        },
+        "role": {
+          "description": "Rule-condition declarations are metadata; all other scopes are UNSPECIFIED.",
+          "$ref": "#/$defs/PolicyConditionRole"
+        },
+        "scope": {
+          "$ref": "#/$defs/PolicyConditionScope"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "ast_path",
+        "role",
+        "outcome"
+      ]
+    },
+    "PolicyOperandPair": {
+      "type": "object",
+      "properties": {
+        "left": {
+          "$ref": "#/$defs/FinitePolicyNumber"
+        },
+        "right": {
+          "$ref": "#/$defs/FinitePolicyNumber"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "left",
+        "right"
+      ]
+    },
+    "PolicyRevisionRef": {
+      "type": "object",
+      "properties": {
+        "definition_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "policy_id": {
+          "type": "string"
+        },
+        "revision_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policy_id",
+        "revision_id",
+        "definition_digest"
+      ]
+    },
+    "PositionState": {
+      "type": "string",
+      "enum": [
+        "CASH",
+        "LONG"
+      ]
+    },
+    "RecordedDecisionAction": {
+      "type": "string",
+      "enum": [
+        "BUY",
+        "SELL",
+        "HOLD",
+        "NOT_EVALUATED",
+        "NOT_CAPTURED"
+      ]
+    },
+    "RecordedDecisionExplanation": {
+      "description": "A projection of saved engine and linked lifecycle facts. No policy is replayed.\nParent responses own session/intent/signal identities and the selected cutoff.",
+      "type": "object",
+      "properties": {
+        "actual_weight_at_decision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Weight"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "condition_trace": {
+          "description": "Rows preserve `TRUE`, `FALSE`, `UNKNOWN`, `NOT_EVALUATED` and `NOT_CAPTURED`.\nMissing operands stay absent.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PolicyConditionTrace"
+          }
+        },
+        "condition_trace_capture": {
+          "$ref": "#/$defs/SavedFactCaptureStatus"
+        },
+        "constrained_action": {
+          "$ref": "#/$defs/RecordedDecisionAction"
+        },
+        "constrained_target_weight": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Weight"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "decision_time": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "execution_state": {
+          "$ref": "#/$defs/RecordedExecutionState"
+        },
+        "fills": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RecordedDecisionFill"
+          }
+        },
+        "matched_rule_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "orders": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RecordedDecisionOrder"
+          }
+        },
+        "policy_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PolicyRevisionRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "raw_target_weight": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Weight"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RecordedDecisionReason"
+          }
+        },
+        "schema_version": {
+          "type": "string"
+        },
+        "strategy_action": {
+          "$ref": "#/$defs/RecordedDecisionAction"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "strategy_action",
+        "constrained_action",
+        "execution_state",
+        "condition_trace_capture",
+        "condition_trace",
+        "reasons",
+        "orders",
+        "fills"
+      ]
+    },
+    "RecordedDecisionFill": {
+      "type": "object",
+      "properties": {
+        "fill_id": {
+          "type": "string"
+        },
+        "order_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "fill_id",
+        "order_id"
+      ]
+    },
+    "RecordedDecisionOrder": {
+      "type": "object",
+      "properties": {
+        "order_id": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "order_id",
+        "state"
+      ]
+    },
+    "RecordedDecisionReason": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "The original engine/storage reason, not a model-generated diagnosis.",
+          "type": "string"
+        },
+        "label_ko": {
+          "description": "A fixed label for the code; values remain in the accompanying facts.",
+          "type": "string"
+        },
+        "stage": {
+          "$ref": "#/$defs/RecordedDecisionStage"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "stage",
+        "code",
+        "label_ko"
+      ]
+    },
+    "RecordedDecisionStage": {
+      "type": "string",
+      "enum": [
+        "DATA_READINESS",
+        "STRATEGY",
+        "CONSTRAINTS",
+        "ADMISSION",
+        "EXECUTION",
+        "LIFECYCLE"
+      ]
+    },
+    "RecordedExecutionState": {
+      "type": "string",
+      "enum": [
+        "NOT_EVALUATED",
+        "NO_ORDER",
+        "REJECTED",
+        "PENDING",
+        "FILLED",
+        "PARTIALLY_FILLED",
+        "CANCELLED",
+        "EXPIRED",
+        "NOT_CAPTURED"
+      ]
+    },
+    "SavedFactCaptureStatus": {
+      "type": "string",
+      "enum": [
+        "CAPTURED",
+        "PARTIAL_CAPTURE",
+        "NOT_CAPTURED",
+        "NOT_DECISION_EVENT"
+      ]
+    },
+    "StrategyKind": {
+      "type": "string",
+      "enum": [
+        "S1",
+        "S2",
+        "S3",
+        "S4",
+        "S5",
+        "BUY_AND_HOLD",
+        "S1_COVERAGE_CONTROL",
+        "OTHER"
+      ]
+    },
+    "UnifiedDecisionRationale": {
+      "description": "Unified single-call buy/no-buy rationale summary (Requirement 3.1).\n\nStrictly partitions conditions into `TRUE`, `FALSE`, `NOT_EVALUATED`, `NOT_CAPTURED`,\nand `UNKNOWN` while surfacing risk limit constraints and order/fill outcomes together.",
+      "type": "object",
+      "properties": {
+        "actual_weight_at_decision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Weight"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "all_reasons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RecordedDecisionReason"
+          }
+        },
+        "condition_trace_capture": {
+          "$ref": "#/$defs/SavedFactCaptureStatus"
+        },
+        "constrained_action": {
+          "$ref": "#/$defs/RecordedDecisionAction"
+        },
+        "constrained_target_weight": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Weight"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "decision_time": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "execution_state": {
+          "$ref": "#/$defs/RecordedExecutionState"
+        },
+        "failed_conditions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "fills": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RecordedDecisionFill"
+          }
+        },
+        "not_captured_conditions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "orders": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RecordedDecisionOrder"
+          }
+        },
+        "policy_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PolicyRevisionRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "raw_target_weight": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Weight"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "risk_limit_reasons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RecordedDecisionReason"
+          }
+        },
+        "satisfied_conditions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "short_circuited_conditions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "strategy_action": {
+          "$ref": "#/$defs/RecordedDecisionAction"
+        },
+        "unknown_conditions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "condition_trace_capture",
+        "satisfied_conditions",
+        "failed_conditions",
+        "short_circuited_conditions",
+        "not_captured_conditions",
+        "unknown_conditions",
+        "risk_limit_reasons",
+        "all_reasons",
+        "strategy_action",
+        "constrained_action",
+        "execution_state",
+        "orders",
+        "fills"
+      ]
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "Weight": {
+      "description": "Portfolio target weight in `[0, 1]`. Long/cash only.",
+      "type": "string"
+    }
+  }
+}

@@ -603,7 +603,7 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
                 .all(|tool| !CLI_ONLY_TOOL_NAMES.contains(&tool.name.as_ref())),
             "scoped OAuth trading catalogs never carry the CLI-only authoring tools"
         );
-        assert_tool_security_schemes(&catalog, "probe_upbit", &["mcp"]);
+        assert_tool_security_schemes(&catalog, "realtime_status", &["mcp"]);
         assert_tool_security_schemes(&catalog, "upbit_account_balances", &["mcp", "trading:read"]);
         assert_tool_security_schemes(
             &catalog,
@@ -621,12 +621,16 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
             &["mcp", "trading:read", "trading:control"],
         );
 
-        let status = call_tool(&research, "lab_status", serde_json::json!({})).await?;
+        let status = call_tool(&research, "realtime_status", serde_json::json!({})).await?;
         assert_ne!(
             status.is_error,
             Some(true),
-            "research scope should retain research tools"
+            "the mcp scope alone still reads public feed health"
         );
+        let caller = |status: serde_json::Value| status["caller"]["private_api"].clone();
+        assert_eq!(caller(tool_json(status)?), "UNAVAILABLE_ON_THIS_EXPOSURE");
+        let read_status = call_tool(&read, "realtime_status", serde_json::json!({})).await?;
+        assert_eq!(caller(tool_json(read_status)?), "SCOPED_OAUTH_TRADING_READ");
         let research_private =
             call_tool(&research, "upbit_account_balances", serde_json::json!({})).await?;
         assert_scope_challenge(research_private, "mcp trading:read");
@@ -1196,17 +1200,17 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
         assert_eq!(replayed_stop["sequence"], emergency_stop["sequence"]);
 
         let before_denied_effects = private_fixture.requests();
-        for (name, args) in [(
-            "upbit_order_test",
-            serde_json::json!({
-                "market":"KRW-BTC", "side":"bid", "ord_type":"limit",
-                "volume":"0.010", "price":"100000", "identifier":"oauth-denied-test"
-            }),
-        )] {
-            let denied = call_tool(&control, name, args).await?;
-            assert_tool_denied(denied, "require the native desktop capability");
-        }
-
+        // Desktop-only: even a trading:control grant cannot route it.
+        assert!(
+            call_tool(
+                &control,
+                "upbit_order_reconcile",
+                serde_json::json!({"uuid": "oauth-denied", "expected_volume": "0.010"}),
+            )
+            .await
+            .is_err(),
+            "upbit_order_reconcile must not route over OAuth"
+        );
         let remote_session = AutomationSessionId::new("scope-test-session")?;
         let baseline_request_id = RequestId::new("oauth-control-baseline-denied")?;
         let baseline = AutomationSessionWrite::RecordBaseline {
@@ -1372,7 +1376,7 @@ async fn managed_live_send_switch_requires_scoped_control_and_reports_current_st
 }
 
 #[tokio::test]
-async fn public_and_disabled_oauth_exposures_do_not_emit_scope_challenges()
+async fn local_and_disabled_oauth_exposures_do_not_emit_scope_challenges()
 -> Result<(), Box<dyn Error>> {
     install_crypto_provider()?;
     let root = TempRoot::new()?;
@@ -1392,35 +1396,28 @@ async fn public_and_disabled_oauth_exposures_do_not_emit_scope_challenges()
         exchange.clone(),
         &exchange_controllers,
     );
-    let public = LabMcpService::new_with_exchange_controllers(
+    let local = LabMcpService::new_with_exchange_controllers(
         owner.handle(),
         upbit,
         runtime.service(),
-        McpExposure::PublicNoAuth,
+        McpExposure::Local,
         exchange,
         &exchange_controllers,
     );
     let disabled_server = start_mcp_http_fixture(disabled_oauth).await?;
-    let public_server = start_mcp_http_fixture(public).await?;
+    let local_server = start_mcp_http_fixture(local).await?;
     let research = connect_mcp(&disabled_server.url, Some("research-fixture")).await?;
-    let anonymous = connect_mcp(&public_server.url, None).await?;
+    let anonymous = connect_mcp(&local_server.url, None).await?;
 
     let assertions = async {
-        for (client, description) in [
-            (&research, "OAuth trading disabled"),
-            (&anonymous, "public no-auth exposure"),
-        ] {
-            let denied = call_tool(client, "upbit_account_balances", serde_json::json!({})).await?;
-            assert_eq!(
-                denied.is_error,
-                Some(true),
-                "{description} must deny private reads"
-            );
+        // Without remote trading neither lane routes the trading tools, so neither
+        // can emit a scope challenge.
+        for client in [&research, &anonymous] {
             assert!(
-                denied.meta.is_none(),
-                "{description} must not trigger scope reauthorization"
+                call_tool(client, "upbit_account_balances", serde_json::json!({}))
+                    .await
+                    .is_err()
             );
-            assert_tool_denied(denied, "explicitly scoped OAuth trading grant");
         }
         assert!(
             private_fixture.requests().is_empty(),
@@ -1433,7 +1430,7 @@ async fn public_and_disabled_oauth_exposures_do_not_emit_scope_challenges()
     let research_cancel = research.cancel().await;
     let anonymous_cancel = anonymous.cancel().await;
     let disabled_result = disabled_server.shutdown().await;
-    let public_result = public_server.shutdown().await;
+    let local_result = local_server.shutdown().await;
     let runtime_result = runtime.shutdown().await;
     let private_result = private_server.shutdown().await;
     let owner_result = owner.shutdown();
@@ -1442,7 +1439,7 @@ async fn public_and_disabled_oauth_exposures_do_not_emit_scope_challenges()
     research_cancel?;
     anonymous_cancel?;
     disabled_result?;
-    public_result?;
+    local_result?;
     runtime_result?;
     private_result?;
     owner_result?;

@@ -107,11 +107,10 @@ class McpClient:
 
 
 class IsolatedServer:
-    def __init__(self, binary, root, log_path, public_no_auth=True, environment=None):
+    def __init__(self, binary, root, log_path, environment=None):
         self.binary = binary
         self.root = root
         self.log_path = log_path
-        self.public_no_auth = public_no_auth
         self.environment = environment
         self.process = None
         self.port = None
@@ -135,8 +134,6 @@ class IsolatedServer:
                 "--data-root",
                 str(self.root),
             ]
-        if self.public_no_auth:
-            arguments.append("--public-no-auth")
         self.process = subprocess.Popen(
             arguments,
             stdout=self.log,
@@ -161,8 +158,6 @@ class IsolatedServer:
     def cli_client(self):
         """Client for the loopback CLI lane, which serves the authoring and
         maintenance tools the main MCP endpoint no longer lists or routes."""
-        if self.public_no_auth:
-            raise RuntimeError("a --public-no-auth server publishes no CLI endpoint")
         endpoint = wait_for_cli_endpoint(self.root)
         client = McpClient(endpoint["url"], bearer=endpoint["token"])
         client.initialize()
@@ -362,9 +357,8 @@ def run(binary, evidence_root):
         root = scratch / "research"
         restored_root = scratch / "restored"
         try:
-            # The research tools run on the loopback CLI lane, which a
-            # --public-no-auth server does not publish.
-            server = IsolatedServer(binary, root, log_path, public_no_auth=False)
+            # The research tools run on the loopback CLI lane; the Local /mcp lists realtime_status only.
+            server = IsolatedServer(binary, root, log_path)
             client = server.start_cli()
             initialized = client.initialize()
             tools = client.rpc("tools/list")["tools"]
@@ -690,7 +684,6 @@ def run(binary, evidence_root):
                 binary,
                 restored_root,
                 evidence_root / "research-mcp-e2e-restored.log",
-                public_no_auth=False,
             )
             server = restored_server
             restored_client = server.start_cli()

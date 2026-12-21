@@ -63,39 +63,20 @@ pub(super) fn build_public_realtime_router(
         std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_REALTIME_EVENT_CLIENTS));
     let realtime_authorization = match server_auth {
         ServerAuth::OAuth(oauth) => RealtimeEventAuthorization::OAuth(oauth.clone()),
-        ServerAuth::Bearer(secret) => RealtimeEventAuthorization::Bearer {
-            expected: std::sync::Arc::new(secret.clone()),
-            visibility: RealtimeVisibility::MarketOnly,
-        },
-        ServerAuth::None | ServerAuth::PublicNoAuth => RealtimeEventAuthorization::PublicMarket,
+        ServerAuth::None => RealtimeEventAuthorization::PublicMarket,
     };
-    let primary = RealtimeEvents::new(
+    RealtimeEvents::new(
         job_service.subscribe_realtime_status(),
         realtime_authorization,
         cancellation.child_token(),
         realtime_clients,
         realtime_tasks.clone(),
     )
-    .router("/realtime/events");
-    if matches!(server_auth, ServerAuth::None | ServerAuth::PublicNoAuth) {
-        let public_realtime_clients = std::sync::Arc::new(tokio::sync::Semaphore::new(2));
-        let public = RealtimeEvents::new(
-            job_service.subscribe_realtime_status(),
-            RealtimeEventAuthorization::PublicMarket,
-            cancellation.child_token(),
-            public_realtime_clients,
-            realtime_tasks.clone(),
-        )
-        .router("/public/realtime/events");
-        primary.merge(public)
-    } else {
-        primary
-    }
+    .router("/realtime/events")
 }
 
 #[expect(
     clippy::too_many_arguments,
-    clippy::too_many_lines,
     reason = "router composition binds explicit process-owned auth, storage, exchange and transport handles across auth modes"
 )]
 pub(super) fn build_public_mcp_and_oauth_routers(
@@ -174,61 +155,7 @@ pub(super) fn build_public_mcp_and_oauth_routers(
                 ));
             Ok((protected_oauth, oauth.router()))
         }
-        ServerAuth::Bearer(expected) => {
-            let bearer_secret = expected.clone();
-            let bearer_db = database.clone();
-            let bearer_upbit = upbit.clone();
-            let bearer_jobs = job_service.clone();
-            let bearer_exchange = public_upbit_exchange.clone();
-            let service = StreamableHttpService::new(
-                move || {
-                    Ok(LabMcpService::new_with_exchange(
-                        bearer_db.clone(),
-                        bearer_upbit.clone(),
-                        bearer_jobs.clone(),
-                        exposure,
-                        bearer_exchange.exchange.clone(),
-                        bearer_exchange.controls.clone(),
-                    ))
-                },
-                LocalSessionManager::default().into(),
-                config,
-            );
-            let protected = axum::Router::new()
-                .nest_service("/mcp", service)
-                .route_layer(axum::middleware::from_fn(
-                    move |request: axum::http::Request<axum::body::Body>,
-                          next: axum::middleware::Next| {
-                        let secret = bearer_secret.clone();
-                        async move {
-                            if backcraft_interface::oauth::accepts_legacy_bearer(request.headers(), &secret) {
-                                next.run(request).await
-                            } else {
-                                let diagnostic = backcraft_cli::contracts::McpDiagnosticError {
-                                    error_code: backcraft_cli::contracts::McpDiagnosticErrorCode::AuthenticationFailed,
-                                    rfc_error: "invalid_token".into(),
-                                    error_description: "Bearer token does not match server secret".into(),
-                                    remediation: "Verify MCP bearer token secret configured in client environment.".into(),
-                                    retry_after_secs: None,
-                                    required_scope: None,
-                                };
-                                let body = serde_json::to_string_pretty(&diagnostic).unwrap_or_default();
-                                axum::http::Response::builder()
-                                    .status(axum::http::StatusCode::UNAUTHORIZED)
-                                    .header(axum::http::header::CONTENT_TYPE, "application/json; charset=utf-8")
-                                    .header(
-                                        axum::http::header::WWW_AUTHENTICATE,
-                                        "Bearer error=\"invalid_token\", error_description=\"Invalid bearer token\"",
-                                    )
-                                    .body(axum::body::Body::from(body))
-                                    .unwrap_or_else(|_| axum::response::Response::default())
-                            }
-                        }
-                    },
-                ));
-            Ok((protected, axum::Router::new()))
-        }
-        ServerAuth::None | ServerAuth::PublicNoAuth => {
+        ServerAuth::None => {
             let mcp_db = database.clone();
             let mcp_upbit = upbit.clone();
             let mcp_jobs = job_service.clone();
@@ -245,29 +172,9 @@ pub(super) fn build_public_mcp_and_oauth_routers(
                     ))
                 },
                 LocalSessionManager::default().into(),
-                config.clone(),
-            );
-            let public_db = database.clone();
-            let public_upbit = upbit.clone();
-            let public_jobs = job_service.clone();
-            let public_exchange = public_upbit_exchange.clone();
-            let public_service = StreamableHttpService::new(
-                move || {
-                    Ok(LabMcpService::new_with_exchange(
-                        public_db.clone(),
-                        public_upbit.clone(),
-                        public_jobs.clone(),
-                        mcp::McpExposure::PublicNoAuth,
-                        public_exchange.exchange.clone(),
-                        public_exchange.controls.clone(),
-                    ))
-                },
-                LocalSessionManager::default().into(),
                 config,
             );
-            let router = axum::Router::new()
-                .nest_service("/mcp", service)
-                .nest_service("/public/mcp", public_service);
+            let router = axum::Router::new().nest_service("/mcp", service);
             Ok((router, axum::Router::new()))
         }
     }

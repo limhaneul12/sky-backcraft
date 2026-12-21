@@ -413,11 +413,6 @@ impl LabMcpService {
     )]
     async fn export_report(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
         let params: ExportReportParams = parse_arguments("export_report", arguments)?;
-        if self.exposure.public_no_auth() {
-            return tool_error(&LabError::Conflict(
-                "export job submission is disabled when public_no_auth is enabled; authenticated local or bearer access required".into(),
-            ));
-        }
         let submission = JobSubmission {
             request_id: params.request_id,
             payload: JobPayload::Export {
@@ -510,11 +505,6 @@ impl LabMcpService {
     )]
     async fn verify_run(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
         let params: VerifyRunParams = parse_arguments("verify_run", arguments)?;
-        if self.exposure.public_no_auth() {
-            return tool_error(&LabError::Conflict(
-                "verification job submission is disabled when public_no_auth is enabled; authenticated local or bearer access required".into(),
-            ));
-        }
         let submission = JobSubmission {
             request_id: params.request_id,
             payload: JobPayload::Verify {

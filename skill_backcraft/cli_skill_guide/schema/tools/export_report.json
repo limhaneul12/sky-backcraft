@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Submit creation of a full or one-market report package by opaque run ID.",
+  "properties": {
+    "market": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "run_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "request_id",
+    "run_id"
+  ],
+  "title": "ExportReportParams",
+  "type": "object"
+}

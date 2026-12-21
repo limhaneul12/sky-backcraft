@@ -1,49 +1,45 @@
-"""Closure parity must detect weakened action/unknown-property validation."""
+"""Closure parity must flag any served input schema that differs from its published file."""
 
-import copy
+import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from final_closure_verify import original_tagged_schema
+from final_closure_verify import tool_schema_mismatches
+
+
+SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "properties": {"action": {"enum": ["list", "get"]}, "id": {"type": "string"}},
+    "oneOf": [
+        {"type": "object", "properties": {"action": {"const": "list"}}, "required": ["action"]},
+        {"type": "object", "properties": {"action": {"const": "get"}, "id": {"type": "string"}},
+         "required": ["action", "id"]},
+    ],
+}
 
 
 class McpSchemaParityTests(unittest.TestCase):
-    def test_projection_restores_original_only_after_exact_closure_checks(self):
-        original = {
-            "type": "object", "oneOf": [
-                {"properties": {"action": {"const": "list"}},
-                 "required": ["action"], "additionalProperties": False},
-                {"properties": {"action": {"const": "get"}, "id": {"type": "string"}},
-                 "required": ["action", "id"], "additionalProperties": False},
-            ],
-        }
-        projected = copy.deepcopy(original)
-        projected.update(properties={"action": {}, "id": {}}, additionalProperties=False)
-        for branch in projected["oneOf"]:
-            del branch["additionalProperties"]
-        projected["oneOf"][0]["not"] = {"anyOf": [{"required": ["id"]}]}
-        self.assertEqual(original_tagged_schema(projected), original)
-        self.assertEqual(original_tagged_schema(original), original)
-        malformed = []
-        for field, value in (("additionalProperties", True), ("properties", {"action": {}})):
-            candidate = copy.deepcopy(projected)
-            candidate[field] = value
-            malformed.append(candidate)
-        for predicate in (None, {"required": ["id"]}, {"anyOf": [{"required": ["other"]}]}):
-            candidate = copy.deepcopy(projected)
-            if predicate is None:
-                del candidate["oneOf"][0]["not"]
-            else:
-                candidate["oneOf"][0]["not"] = predicate
-            malformed.append(candidate)
-        candidate = copy.deepcopy(projected)
-        candidate["oneOf"][1]["not"] = {"required": ["action"]}
-        malformed.append(candidate)
-        for candidate in malformed:
-            with self.subTest(schema=candidate), self.assertRaises(RuntimeError):
-                original_tagged_schema(candidate)
+    def test_served_schema_must_equal_its_tools_file(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "tools").mkdir()
+            (root / "tools" / "thing_query.json").write_text(json.dumps(SCHEMA, indent=2) + "\n")
+            # A file no listed tool owns is another lane's tool, not a mismatch.
+            (root / "tools" / "other_lane.json").write_text("{}\n")
+            served = [{"name": "thing_query", "inputSchema": json.loads(json.dumps(SCHEMA))}]
+            self.assertEqual(tool_schema_mismatches(served, root), [])
+
+            changed = json.loads(json.dumps(SCHEMA))
+            changed["oneOf"][1]["required"] = ["action"]
+            self.assertEqual(
+                tool_schema_mismatches([{"name": "thing_query", "inputSchema": changed}], root),
+                ["thing_query"])
+            self.assertEqual(
+                tool_schema_mismatches([{"name": "missing_query", "inputSchema": SCHEMA}], root),
+                ["missing_query"])
 
 
 if __name__ == "__main__":

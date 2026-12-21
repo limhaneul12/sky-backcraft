@@ -115,7 +115,7 @@ describe('업비트 API 키 관리', () => {
 
   it('does not expose native actions outside Tauri even if the bootstrap reports a stored key', async () => {
     settings({ upbitCredentialState: 'stored' }, false);
-    await screen.findByText(/공개\(no-auth\) 모드에서는 CLI/);
+    await screen.findByText(/CLI는 이 데이터 루트를 자동으로 찾습니다/);
     expect(screen.queryByRole('group', { name: '업비트 API 키 관리' })).toBeNull();
   });
 });

@@ -1,0 +1,1439 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "StorageMaintenanceResult",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "result": {
+          "type": "string",
+          "const": "usage"
+        },
+        "usage": {
+          "$ref": "#/$defs/StorageUsage"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "result",
+        "usage"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "observation": {
+          "$ref": "#/$defs/StorageGrowthObservation"
+        },
+        "result": {
+          "type": "string",
+          "const": "growth"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "result",
+        "observation"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "diagnostics": {
+          "$ref": "#/$defs/DatabaseHealthDiagnostics"
+        },
+        "result": {
+          "type": "string",
+          "const": "health_diagnostics"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "result",
+        "diagnostics"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "$ref": "#/$defs/WalCheckpointOutcome"
+        },
+        "result": {
+          "type": "string",
+          "const": "checkpoint"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "result",
+        "outcome"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "$ref": "#/$defs/CompactOutcome"
+        },
+        "result": {
+          "type": "string",
+          "const": "compact"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "result",
+        "outcome"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "outcomes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DeleteOutcome"
+          }
+        },
+        "result": {
+          "type": "string",
+          "const": "hard_delete_batch"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "result",
+        "outcomes"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "receipt": {
+          "$ref": "#/$defs/ManagedBackupReceipt"
+        },
+        "result": {
+          "type": "string",
+          "const": "backup"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "result",
+        "receipt"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "page": {
+          "$ref": "#/$defs/ResearchPage"
+        },
+        "result": {
+          "type": "string",
+          "const": "backups"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "result",
+        "page"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "page": {
+          "$ref": "#/$defs/ResearchPage2"
+        },
+        "result": {
+          "type": "string",
+          "const": "retention_candidates"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "result",
+        "page"
+      ]
+    }
+  ],
+  "$defs": {
+    "CheckpointBusyReason": {
+      "description": "SQLite reports that the requested checkpoint could not finish.",
+      "type": "string",
+      "enum": [
+        "SQLITE_BUSY"
+      ]
+    },
+    "CheckpointMode": {
+      "description": "SQLite WAL checkpoint aggressiveness, mirroring `PRAGMA wal_checkpoint`.",
+      "type": "string",
+      "enum": [
+        "PASSIVE",
+        "RESTART",
+        "TRUNCATE"
+      ]
+    },
+    "CompactOutcome": {
+      "description": "Result of one explicit physical compaction (`VACUUM` + checkpoints).",
+      "type": "object",
+      "properties": {
+        "after": {
+          "$ref": "#/$defs/SqliteStorageUsage"
+        },
+        "before": {
+          "$ref": "#/$defs/SqliteStorageUsage"
+        },
+        "integrity": {
+          "description": "`PRAGMA integrity_check` verdict; anything but `ok` fails the call.",
+          "type": "string"
+        },
+        "reclaimed_bytes": {
+          "description": "`before.effective_db_bytes - after.effective_db_bytes`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "before",
+        "after",
+        "reclaimed_bytes",
+        "integrity"
+      ]
+    },
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "DatabaseHealthDiagnostics": {
+      "description": "Complete read-only physical health diagnostic snapshot.",
+      "type": "object",
+      "properties": {
+        "freelist_pages": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "ledger_health": {
+          "$ref": "#/$defs/SealedLedgerHealthStats"
+        },
+        "observed_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "page_size": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "tables": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TableStorageStats"
+          }
+        },
+        "total_pages": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "wal_health": {
+          "$ref": "#/$defs/WalHealthStats"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "page_size",
+        "total_pages",
+        "freelist_pages",
+        "tables",
+        "wal_health",
+        "ledger_health",
+        "observed_at_utc"
+      ]
+    },
+    "DeleteBlocker": {
+      "description": "One live reference that makes a non-cascade delete impossible.",
+      "type": "object",
+      "properties": {
+        "class": {
+          "description": "Active/protected references refuse even cascade; live references allow cascade.",
+          "$ref": "#/$defs/DeleteBlockerClass"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "reference": {
+          "description": "Opaque label of the referencing resource.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "class",
+        "reference",
+        "reason"
+      ]
+    },
+    "DeleteBlockerClass": {
+      "oneOf": [
+        {
+          "description": "A queued/running job in scope; execution never kills live work.",
+          "type": "string",
+          "const": "active_job"
+        },
+        {
+          "description": "A surviving resource still references the scope.",
+          "type": "string",
+          "const": "live_reference"
+        },
+        {
+          "description": "Durable automation lineage must be released by deleting its parent first.",
+          "type": "string",
+          "const": "protected_reference"
+        }
+      ]
+    },
+    "DeleteCascadeGroup": {
+      "description": "Counted group of resources removed together under explicit cascade.",
+      "type": "object",
+      "properties": {
+        "count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "examples": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "kind": {
+          "$ref": "#/$defs/DeleteEntryKind"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "count",
+        "examples"
+      ]
+    },
+    "DeleteEntryKind": {
+      "description": "Kinds of rows counted in preview/execution scopes.",
+      "type": "string",
+      "enum": [
+        "policy",
+        "policy_revision",
+        "plan",
+        "job",
+        "attempt",
+        "run",
+        "dataset",
+        "evidence_snapshot",
+        "artifact",
+        "raw_object",
+        "observation",
+        "collection",
+        "collection_page",
+        "validation",
+        "suite",
+        "schedule",
+        "backup",
+        "paper_session"
+      ]
+    },
+    "DeleteOutcome": {
+      "description": "Result of one executed hard deletion.",
+      "type": "object",
+      "properties": {
+        "deleted_db_rows": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "deleted_file_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "deleted_files": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "resource": {
+          "$ref": "#/$defs/DeleteResource"
+        },
+        "retained_shared_raw_objects": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "vacuumed": {
+          "description": "Whether a post-delete WAL checkpoint ran. Physical compaction moved to\nthe explicit `storage_maintenance action=compact` operation, so this is\nno longer a full VACUUM; the field stays for backward compatibility.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "resource",
+        "deleted_db_rows",
+        "deleted_files",
+        "deleted_file_bytes",
+        "retained_shared_raw_objects",
+        "vacuumed"
+      ]
+    },
+    "DeletePreview": {
+      "description": "First step of the two-step contract: compute and disclose the exact scope.",
+      "type": "object",
+      "properties": {
+        "blockers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DeleteBlocker"
+          }
+        },
+        "cascade": {
+          "description": "Resources removed together when cascade is requested (empty when blocked).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DeleteCascadeGroup"
+          }
+        },
+        "cascade_required": {
+          "description": "True when the scope only deletes with `cascade=true`.",
+          "type": "boolean"
+        },
+        "confirmation_token": {
+          "description": "Binding token over `(scope_digest, expires_at, cascade_required)`, where\n`scope_digest` and `cascade_required` are recomputed by the server at\nexecution; the echoed preview is valid only while this token still matches.",
+          "$ref": "#/$defs/ContentHash"
+        },
+        "db_row_estimate": {
+          "description": "Business rows inside the computed scope.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "exclusive_file_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "expires_at": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "irreversible": {
+          "description": "Always true: hard deletion cannot be undone through this API.",
+          "type": "boolean"
+        },
+        "reclaimable_file_bytes": {
+          "description": "Bytes of exclusive files removed by execution; `None` when unmeasured.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "resource": {
+          "$ref": "#/$defs/DeleteResource"
+        },
+        "retained_shared": {
+          "description": "Shared resources kept after deletion.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DeleteRetainedGroup"
+          }
+        },
+        "scope_digest": {
+          "description": "Digest over the full computed scope (not the truncated examples).",
+          "$ref": "#/$defs/ContentHash"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "resource",
+        "cascade_required",
+        "blockers",
+        "cascade",
+        "retained_shared",
+        "exclusive_file_count",
+        "db_row_estimate",
+        "scope_digest",
+        "expires_at",
+        "confirmation_token",
+        "irreversible"
+      ]
+    },
+    "DeleteResource": {
+      "description": "Registered resource kinds eligible for hard deletion.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "policy"
+            },
+            "policy_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "policy_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "dataset_id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "dataset"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "dataset_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "job_id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "job"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "job_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "run"
+            },
+            "run_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "run_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "evidence_snapshot"
+            },
+            "snapshot_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "snapshot_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "artifact_id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "artifact"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "artifact_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "suite"
+            },
+            "suite_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "suite_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "schedule"
+            },
+            "schedule_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "schedule_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "backup_id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "backup"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "backup_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "paper_session"
+            },
+            "session_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "session_id"
+          ]
+        }
+      ]
+    },
+    "DeleteRetainedGroup": {
+      "description": "Counted group of shared resources that survive the deletion.",
+      "type": "object",
+      "properties": {
+        "count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "kind": {
+          "$ref": "#/$defs/DeleteEntryKind"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "count"
+      ]
+    },
+    "IndexStorageStats": {
+      "description": "Storage allocation stats for a single secondary index.",
+      "type": "object",
+      "properties": {
+        "estimated_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "name": {
+          "type": "string"
+        },
+        "page_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "page_count",
+        "estimated_bytes"
+      ]
+    },
+    "ManagedBackupReceipt": {
+      "description": "Durable proof that a backup under the server-owned namespace was verified.",
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "created_at": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "id": {
+          "type": "string"
+        },
+        "manifest_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "source_identity_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "unverifiable_reason": {
+          "description": "Set only by the backup list when the recorded backup no longer verifies;\nsuch a backup must not be offered for restore. Never stored.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ManagedBackupUnverifiableReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "request_id",
+        "source_identity_digest",
+        "created_at",
+        "bytes",
+        "manifest_digest"
+      ]
+    },
+    "ManagedBackupUnverifiableReason": {
+      "description": "Why a recorded managed backup no longer verifies against its receipt.",
+      "oneOf": [
+        {
+          "description": "The backup directory (or the whole managed backup namespace) is gone.",
+          "type": "string",
+          "const": "DIRECTORY_MISSING"
+        },
+        {
+          "description": "The directory exists but its content no longer matches the receipt.",
+          "type": "string",
+          "const": "CONTENT_MISMATCH"
+        }
+      ]
+    },
+    "MetricValue": {
+      "description": "A finite statistic or a typed explanation for its absence.",
+      "type": "object",
+      "properties": {
+        "null_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NullReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "value": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      },
+      "additionalProperties": false
+    },
+    "NullReason": {
+      "description": "Why a statistic is absent rather than silently coerced to zero.",
+      "type": "string",
+      "enum": [
+        "NO_ACCOUNT_MARKS",
+        "INSUFFICIENT_SAMPLES",
+        "INSUFFICIENT_CALENDAR_DURATION",
+        "ZERO_DENOMINATOR",
+        "NO_CLOSED_EPISODES",
+        "NO_LOSING_EPISODES",
+        "NO_POSITIVE_PROFIT",
+        "DATA_NOT_CAPTURED",
+        "NOT_APPLICABLE",
+        "NON_FINITE_RESULT"
+      ]
+    },
+    "ResearchPage": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ManagedBackupReceipt"
+          }
+        },
+        "next_cursor": {
+          "description": "Send back unchanged as `cursor` for the next page; null at the last page.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "next_offset": {
+          "description": "Deprecated: the same value as `next_cursor`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "returned_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "total_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "items",
+        "returned_count",
+        "total_count"
+      ]
+    },
+    "ResearchPage2": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RetentionCandidate"
+          }
+        },
+        "next_cursor": {
+          "description": "Send back unchanged as `cursor` for the next page; null at the last page.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "next_offset": {
+          "description": "Deprecated: the same value as `next_cursor`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "returned_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "total_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "items",
+        "returned_count",
+        "total_count"
+      ]
+    },
+    "RetentionCandidate": {
+      "description": "Advisory candidate. The embedded preview remains the only deletion authority.",
+      "type": "object",
+      "properties": {
+        "created_at": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "preview": {
+          "$ref": "#/$defs/DeletePreview"
+        },
+        "resource": {
+          "$ref": "#/$defs/DeleteResource"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "resource",
+        "created_at",
+        "preview"
+      ]
+    },
+    "SealedLedgerHealthStats": {
+      "description": "Run ledger sealing and compaction reclamation headroom metrics.",
+      "type": "object",
+      "properties": {
+        "reclaimable_detail_rows": {
+          "description": "Number of detail rows across SQLite tables reclaimable upon compaction.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "reclaimable_estimated_bytes": {
+          "description": "Estimated SQLite bytes reclaimable upon compaction of sealed runs.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "runs_awaiting_seal_count": {
+          "description": "Published runs whose ledger still awaits sealing or compaction (DETAIL,\nor SEALED with chunks). Unlike `runs_detail_count` it excludes runs of\nfailed or cancelled attempts, which are never sealed.",
+          "type": "integer",
+          "format": "uint64",
+          "default": 0,
+          "minimum": 0
+        },
+        "runs_compacted_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "runs_detail_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "runs_sealed_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sealed_chunk_files_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sealed_chunk_total_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sealed_chunk_uncompressed_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "uncompacted_sealed_runs": {
+          "description": "Number of runs that are sealed but retain uncompacted detail rows in SQLite.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "runs_detail_count",
+        "runs_sealed_count",
+        "runs_compacted_count",
+        "sealed_chunk_files_count",
+        "sealed_chunk_total_bytes",
+        "sealed_chunk_uncompressed_bytes",
+        "uncompacted_sealed_runs",
+        "reclaimable_detail_rows",
+        "reclaimable_estimated_bytes"
+      ]
+    },
+    "SqliteStorageUsage": {
+      "type": "object",
+      "properties": {
+        "allocated_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "effective_db_bytes": {
+          "description": "`allocated + wal` — the total SQLite footprint.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "effective_utilization": {
+          "description": "`effective_db_bytes / limit` — the enforced admission metric.",
+          "$ref": "#/$defs/MetricValue"
+        },
+        "limit_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "live_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "main_db_utilization": {
+          "description": "`allocated / limit` — the main database file alone against its cap.",
+          "$ref": "#/$defs/MetricValue"
+        },
+        "reusable_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "utilization": {
+          "description": "`(allocated + wal) / limit`; kept for backward compatibility and\nidentical to [`Self::effective_utilization`].",
+          "$ref": "#/$defs/MetricValue"
+        },
+        "wal_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "allocated_bytes",
+        "live_bytes",
+        "reusable_bytes",
+        "wal_bytes",
+        "limit_bytes",
+        "utilization",
+        "main_db_utilization",
+        "effective_db_bytes",
+        "effective_utilization"
+      ]
+    },
+    "StorageGrowthComparison": {
+      "description": "Same-scope comparison between an earlier sample and the current observation.",
+      "type": "object",
+      "properties": {
+        "earlier_observed_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "elapsed_nanoseconds": {
+          "description": "Exact positive interval used for all `bytes_per_second` values.",
+          "type": "integer",
+          "format": "uint128",
+          "minimum": 0
+        },
+        "exports": {
+          "$ref": "#/$defs/StorageGrowthMetric"
+        },
+        "managed_backups": {
+          "$ref": "#/$defs/StorageGrowthMetric"
+        },
+        "raw": {
+          "$ref": "#/$defs/StorageGrowthMetric"
+        },
+        "sealed_ledger": {
+          "$ref": "#/$defs/StorageGrowthMetric"
+        },
+        "sqlite_allocated": {
+          "$ref": "#/$defs/StorageGrowthMetric"
+        },
+        "sqlite_effective": {
+          "$ref": "#/$defs/StorageGrowthMetric"
+        },
+        "sqlite_live": {
+          "$ref": "#/$defs/StorageGrowthMetric"
+        },
+        "sqlite_reusable": {
+          "$ref": "#/$defs/StorageGrowthMetric"
+        },
+        "sqlite_wal": {
+          "$ref": "#/$defs/StorageGrowthMetric"
+        },
+        "total_managed": {
+          "$ref": "#/$defs/StorageGrowthMetric"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "earlier_observed_at_utc",
+        "elapsed_nanoseconds",
+        "sqlite_allocated",
+        "sqlite_live",
+        "sqlite_reusable",
+        "sqlite_wal",
+        "sqlite_effective",
+        "raw",
+        "sealed_ledger",
+        "exports",
+        "managed_backups",
+        "total_managed"
+      ]
+    },
+    "StorageGrowthMetric": {
+      "description": "One exact signed storage delta and its signed approximate decimal byte rate.",
+      "type": "object",
+      "properties": {
+        "bytes_per_second": {
+          "description": "Approximate signed decimal bytes per second; `delta_bytes` remains exact.",
+          "type": "number",
+          "format": "double"
+        },
+        "delta_bytes": {
+          "description": "Exact difference in bytes; negative values indicate shrinkage.",
+          "type": "integer",
+          "format": "int128"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "delta_bytes",
+        "bytes_per_second"
+      ]
+    },
+    "StorageGrowthObservation": {
+      "description": "Current sample and an optional comparison. A missing comparison means this\nis a first observation; it is distinct from a measured zero-byte delta.",
+      "type": "object",
+      "properties": {
+        "comparison": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StorageGrowthComparison"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sample": {
+          "$ref": "#/$defs/StorageGrowthSample"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sample"
+      ]
+    },
+    "StorageGrowthSample": {
+      "description": "Exact storage usage captured for one scoped database at one UTC instant.",
+      "type": "object",
+      "properties": {
+        "database_scope_digest": {
+          "description": "Opaque digest of the canonical data root, database filename, and exact\nmanaged-backup namespace used by this store.",
+          "$ref": "#/$defs/ContentHash"
+        },
+        "observed_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "usage": {
+          "$ref": "#/$defs/StorageGrowthUsage"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "observed_at_utc",
+        "database_scope_digest",
+        "usage"
+      ]
+    },
+    "StorageGrowthUsage": {
+      "description": "Exact integer byte counters captured for growth comparisons.",
+      "type": "object",
+      "properties": {
+        "exports_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "managed_backup_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "raw_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sealed_ledger_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sqlite_allocated_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sqlite_effective_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sqlite_live_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sqlite_reusable_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sqlite_wal_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "total_managed_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sqlite_allocated_bytes",
+        "sqlite_live_bytes",
+        "sqlite_reusable_bytes",
+        "sqlite_wal_bytes",
+        "sqlite_effective_bytes",
+        "raw_bytes",
+        "sealed_ledger_bytes",
+        "exports_bytes",
+        "managed_backup_bytes",
+        "total_managed_bytes"
+      ]
+    },
+    "StorageUsage": {
+      "type": "object",
+      "properties": {
+        "data_root_utilization": {
+          "$ref": "#/$defs/MetricValue"
+        },
+        "exports_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "managed_backup_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "managed_backup_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "managed_backup_limit_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "managed_backup_limit_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "managed_backup_utilization": {
+          "$ref": "#/$defs/MetricValue"
+        },
+        "raw_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sealed_ledger_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sqlite": {
+          "$ref": "#/$defs/SqliteStorageUsage"
+        },
+        "total_managed_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sqlite",
+        "raw_bytes",
+        "sealed_ledger_bytes",
+        "exports_bytes",
+        "managed_backup_bytes",
+        "managed_backup_count",
+        "managed_backup_limit_bytes",
+        "managed_backup_limit_count",
+        "total_managed_bytes",
+        "data_root_utilization",
+        "managed_backup_utilization"
+      ]
+    },
+    "TableStorageStats": {
+      "description": "Storage allocation stats for a single database table.",
+      "type": "object",
+      "properties": {
+        "estimated_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "indexes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IndexStorageStats"
+          }
+        },
+        "name": {
+          "type": "string"
+        },
+        "page_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "row_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "row_count",
+        "page_count",
+        "estimated_bytes",
+        "indexes"
+      ]
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "WalCheckpointOutcome": {
+      "description": "Result of one explicit WAL checkpoint with usage on both sides.",
+      "type": "object",
+      "properties": {
+        "after": {
+          "$ref": "#/$defs/SqliteStorageUsage"
+        },
+        "before": {
+          "$ref": "#/$defs/SqliteStorageUsage"
+        },
+        "busy": {
+          "description": "True when some frames could not be checkpointed (busy readers/writers).",
+          "type": "boolean"
+        },
+        "busy_reason": {
+          "description": "SQLite could not finish the requested checkpoint because the database\nwas busy. No reader or writer is forcibly interrupted.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CheckpointBusyReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "checkpointed_frames": {
+          "description": "Frames of that remaining WAL already copied into the database, as\n`PRAGMA wal_checkpoint` reports them; 0 after an emptying `TRUNCATE`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "log_frames": {
+          "description": "Frames in the WAL after the checkpoint, as `PRAGMA wal_checkpoint`\nreports them. A `TRUNCATE` that empties the WAL reports 0; compare the\nWAL bytes in `before` and `after` for how much was folded.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "mode": {
+          "$ref": "#/$defs/CheckpointMode"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "busy",
+        "log_frames",
+        "checkpointed_frames",
+        "before",
+        "after"
+      ]
+    },
+    "WalHealthStats": {
+      "description": "WAL physical health and checkpoint lag metrics.",
+      "type": "object",
+      "properties": {
+        "busy": {
+          "type": "boolean"
+        },
+        "checkpointed_frames": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "page_size": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "total_frames": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "uncheckpointed_frame_lag": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "wal_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "wal_bytes",
+        "page_size",
+        "total_frames",
+        "checkpointed_frames",
+        "uncheckpointed_frame_lag",
+        "busy"
+      ]
+    }
+  }
+}

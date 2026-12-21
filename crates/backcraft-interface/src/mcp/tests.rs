@@ -45,8 +45,11 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             database.handle(),
             upbit,
             jobs.service(),
-            McpExposure::Local,
+            // The research tools a Local server leaves to the CLI lane.
+            McpExposure::Cli,
         );
+        let mut local = service.clone();
+        local.exposure = McpExposure::Local;
         let (server_transport, client_transport) = tokio::io::duplex(16_384);
         let (peer_tx, peer_rx) = tokio::sync::oneshot::channel();
         let transport_service = service.clone();
@@ -63,8 +66,8 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             .serve(client_transport)
             .await
             .map_err(|error| LabError::Internal(format!("start MCP regression client: {error}")))?;
-        // The CLI-only authoring/maintenance tools are exercised through the
-        // loopback CLI exposure; the Local client above no longer serves them.
+        // The CLI-only authoring/maintenance tools are exercised through a second
+        // loopback CLI client.
         let (cli_service_exchange, cli_service_controllers) = UpbitExchangeService::credential_free_mock();
         let cli_service = LabMcpService::new_with_exchange_controllers(
             service.database.clone(),
@@ -90,13 +93,11 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
 
         let peer = peer_rx.await.map_err(|error| LabError::Internal(error.to_string()))?;
         let context = || RequestContext::new(rmcp::model::RequestId::Number(1), peer.clone());
-        for (exposure, auth, public) in [
-            (McpExposure::Local, "none", false),
-            (McpExposure::Desktop, "desktop_bearer", false),
-            (McpExposure::PublicNoAuth, "none", true),
-            (McpExposure::Bearer, "bearer", false),
-            (McpExposure::OAuth, "oauth", false),
-            (McpExposure::Cli, "cli_bearer", false),
+        for (exposure, auth) in [
+            (McpExposure::Local, "none"),
+            (McpExposure::Desktop, "desktop_bearer"),
+            (McpExposure::OAuth, "oauth"),
+            (McpExposure::Cli, "cli_bearer"),
         ] {
             let mut projection = service.clone();
             projection.exposure = exposure;
@@ -108,46 +109,35 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             assert_eq!(
                 status["transport"],
                 serde_json::json!({
-                    "auth": auth, "public_no_auth": public, "progress_stream": false,
+                    "auth": auth, "progress_stream": false,
                     "job_results": "poll job_control by opaque job_id",
                     "realtime_status_stream": "/realtime/events",
                     "realtime_stream_semantics": "latest health snapshots; durable results remain queryable",
                 })
             );
-            assert_eq!(
-                status["deletion"]["public_no_auth_warning"]
-                    .as_str()
-                    .is_some_and(|warning| !warning.is_empty()),
-                public
-            );
-            let expected_deletion = if public {
-                "DISABLED_IN_PUBLIC_NO_AUTH"
-            } else {
-                "HARD_DELETE_ROWS_AND_EXCLUSIVE_FILES"
-            };
-            assert_eq!(status["deletion"]["mode"], expected_deletion);
+            assert_eq!(status["deletion"]["mode"], "HARD_DELETE_ROWS_AND_EXCLUSIVE_FILES");
             assert_eq!(status["deletion"]["shared_by_all_callers"], false);
             let expected_reachable_via = match exposure {
-                McpExposure::PublicNoAuth => "none",
                 McpExposure::Desktop | McpExposure::Cli => "mcp",
-                McpExposure::Local | McpExposure::Bearer | McpExposure::OAuth => "backcraft call",
+                McpExposure::Local | McpExposure::OAuth => "backcraft call",
             };
             assert_eq!(status["deletion"]["reachable_via"], expected_reachable_via);
-            let expected_cli_only: &[&str] =
-                if matches!(exposure, McpExposure::Desktop | McpExposure::Cli) {
-                    &[]
-                } else {
-                    CLI_ONLY_TOOL_NAMES
-                };
+            let expected_cli_only: Vec<String> = match exposure {
+                McpExposure::Desktop | McpExposure::Cli => Vec::new(),
+                // The MCP lanes of a CLI-publishing server leave the whole CLI lane to `backcraft call`.
+                McpExposure::Local | McpExposure::OAuth => {
+                    let mut cli = LabMcpService::tool_router();
+                    access::apply_tool_exposure_policy(McpExposure::Cli, false, &mut cli);
+                    let mut names = cli.map.into_keys().map(String::from).collect::<Vec<_>>();
+                    names.sort_unstable();
+                    names
+                }
+            };
             assert_eq!(status["cli_only_tools"], serde_json::json!(expected_cli_only));
             assert_eq!(
                 status["policy_deletion"],
                 serde_json::json!({
-                    "mode": if public {
-                        "DISABLED_IN_PUBLIC_NO_AUTH"
-                    } else {
-                        "POLICY_ONLY_CONFIRMED"
-                    },
+                    "mode": "POLICY_ONLY_CONFIRMED",
                     "max_items": 100,
                     "archive_available": false,
                     "request_readback": true,
@@ -250,7 +240,7 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
         let mut expected_desktop = DESKTOP_TOOL_NAMES.to_vec();
         expected_desktop.sort_unstable();
         assert_eq!(desktop_names, expected_desktop);
-        let local_private = service
+        let local_private = local
             .upbit_account_balances(context())
             .await
             .map_err(|error| LabError::Internal(format!("local private guard: {error:?}")))?;
@@ -350,11 +340,7 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
         let retired_mock_text = result_text(retired_mock_result);
         assert!(retired_mock_text.contains("INVALID_CONFIG"));
         assert!(retired_mock_text.contains("MOCK automation mode is retired"));
-        for exposure in [
-            McpExposure::PublicNoAuth,
-            McpExposure::OAuth,
-            McpExposure::Bearer,
-        ] {
+        for exposure in [McpExposure::Cli, McpExposure::OAuth] {
             let mut protected = service.clone();
             protected.exposure = exposure;
             let read = protected
@@ -372,7 +358,7 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             assert_eq!(write.is_error, Some(true));
             assert!(result_text(write).contains("require the native desktop capability"));
         }
-        let local_automation = service
+        let local_automation = local
             .automation_session_query(object(serde_json::json!({
                 "action": "list", "offset": 0, "limit": 10
             })), context())
@@ -380,20 +366,7 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             .map_err(|error| LabError::Internal(format!("local automation query: {error:?}")))?;
         assert_eq!(local_automation.is_error, Some(true));
         assert!(result_text(local_automation).contains("require the native desktop capability"));
-        let mut public_service = service.clone();
-        public_service.exposure = McpExposure::PublicNoAuth;
-        let public_write = public_service
-            .policy_delete_write(object(serde_json::json!({})))
-            .await
-            .map_err(|error| LabError::Internal(format!("public policy delete write: {error:?}")))?;
-        assert_eq!(public_write.is_error, Some(true));
-        assert!(result_text(public_write).contains("destructive operations are disabled when public_no_auth is enabled"));
-        for exposure in [
-            McpExposure::Local,
-            McpExposure::PublicNoAuth,
-            McpExposure::Bearer,
-            McpExposure::OAuth,
-        ] {
+        for exposure in [McpExposure::Local, McpExposure::Cli, McpExposure::OAuth] {
             let mut exposed = service.clone();
             exposed.exposure = exposure;
             let query = exposed
@@ -405,6 +378,22 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             assert_ne!(query.is_error, Some(true));
             let query: serde_json::Value = serde_json::from_str(&result_text(query))?;
             assert_eq!(query["found"], false);
+        }
+        let mut earlier = None;
+        for _ in 0..2 {
+            let growth_output = desktop
+                .storage_maintenance(object(serde_json::json!({
+                    "action": "growth", "earlier": earlier
+                })))
+                .await
+                .map_err(|error| LabError::Internal(error.to_string()))?;
+            assert_ne!(growth_output.is_error, Some(true), "{growth_output:?}");
+            let growth: serde_json::Value = serde_json::from_str(&result_text(growth_output))?;
+            assert_eq!(growth["result"], "growth");
+            let observation = &growth["observation"];
+            assert_eq!(observation.get("comparison").is_some(), earlier.is_some());
+            assert!(observation["sample"]["database_scope_digest"].is_string());
+            earlier = Some(observation["sample"].clone());
         }
         let missing_policy_delete = desktop
             .policy_delete_query(object(serde_json::json!({
@@ -516,39 +505,35 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             names,
             [
                 "artifact_query",
-                "automation_adoption_write",
-                "automation_capital_write",
-                "automation_session_query",
-                "automation_session_write",
                 "collect_data",
+                "collection_schedule",
+                "daily_debrief_receipt",
                 "dataset_query",
                 "decision_analysis_query",
                 "export_report",
                 "history_query",
                 "job_control",
                 "lab_status",
-                "live_order_control",
-                "live_status",
                 "market_catalog_query",
                 "market_microstructure_query",
+                "paper_review_query",
                 "paper_session_query",
+                "paper_session_write",
+                "plan_backtest",
                 "policy_delete_query",
                 "policy_delete_write",
                 "policy_query",
-                "portfolio_overview",
+                "policy_write",
+                "portfolio_backtest",
+                "preflight_backtest",
                 "probe_upbit",
-                "realtime_status",
+                "research_suite",
+                "resource_delete_preview",
+                "resource_hard_delete",
                 "result_query",
                 "run_backtests",
-                "trading_control",
-                "upbit_account_balances",
-                "upbit_order_chance",
-                "upbit_order_get",
+                "storage_maintenance",
                 "upbit_order_preview",
-                "upbit_order_reconcile",
-                "upbit_order_test",
-                "upbit_orders_closed",
-                "upbit_orders_open",
                 "verify_run",
             ]
         );
@@ -566,17 +551,12 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             .iter()
             .find(|tool| tool.name.as_ref() == "decision_analysis_query")
             .expect("saved decision analysis is in the catalog");
-        let mut analysis_schema = serde_json::to_value(decision_analysis_tool_input_schema().as_ref())?;
+        let mut analysis_schema = serde_json::to_value(tagged_schema::<crate::contracts::DecisionAnalysisQuery>().as_ref())?;
         analysis_schema["examples"] =
             serde_json::json!([tool_minimal_invocation_example("decision_analysis_query")
                 .expect("decision analysis example")]);
         assert_eq!(serde_json::to_value(&analysis_tool.input_schema)?, analysis_schema);
-        for exposure in [
-            McpExposure::Local,
-            McpExposure::PublicNoAuth,
-            McpExposure::Bearer,
-            McpExposure::OAuth,
-        ] {
+        for exposure in [McpExposure::Local, McpExposure::Cli, McpExposure::OAuth] {
             let mut protected = service.clone();
             protected.exposure = exposure;
             let denied = protected
@@ -600,9 +580,10 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             .find(|tool| tool.name.as_ref() == "paper_review_query")
             .expect("paper review tool is in the catalog");
         let review_schema = serde_json::to_value(&review_tool.input_schema)?;
+        // The served schema is the schema of the type the call parses.
         assert_eq!(
             review_schema,
-            serde_json::to_value(paper_review_tool_input_schema().as_ref())?
+            serde_json::to_value(tagged_schema::<PaperReviewQuery>().as_ref())?
         );
         let review_variants = review_schema["oneOf"]
             .as_array()
@@ -647,63 +628,9 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
         for selection_schema in selection_schemas {
             assert_eq!(selection_schema, &expected_selection);
         }
-        let domain_review_schema =
-            serde_json::to_value(tagged_schema::<PaperReviewQuery>().as_ref())?;
-        let domain_review_variants = domain_review_schema["oneOf"]
-            .as_array()
-            .expect("domain paper review schema is a tagged union");
-        for action in [
-            "decision",
-            "audit_rules",
-            "audit_indicators",
-            "compare_contract",
-        ] {
-            let tool_variant = review_variants
-                .iter()
-                .find(|variant| variant["properties"]["action"]["const"] == action)
-                .expect("MCP schema includes each original review action");
-            let domain_variant = domain_review_variants
-                .iter()
-                .find(|variant| variant["properties"]["action"]["const"] == action)
-                .expect("domain schema includes each original review action");
-            assert_eq!(tool_variant, domain_variant, "original branch {action}");
-        }
-        let counterfactual_variant = review_variants
-            .iter()
-            .find(|variant| variant["properties"]["action"]["const"] == "counterfactual")
-            .expect("MCP schema includes the counterfactual action");
-        let request_schema = &counterfactual_variant["properties"]["request"];
-        let counterfactual_request = request_schema
-            .get("$ref")
-            .and_then(serde_json::Value::as_str)
-            .and_then(|reference| reference.strip_prefix('#'))
-            .and_then(|pointer| review_schema.pointer(pointer))
-            .unwrap_or(request_schema);
-        assert_eq!(counterfactual_request["type"], "object");
-        assert_eq!(
-            counterfactual_request["required"],
-            serde_json::json!(["candidates", "variants"])
-        );
-        for (name, max_items) in [
-            ("candidates", crate::contracts::MAX_COUNTERFACTUAL_CANDIDATES),
-            ("variants", crate::contracts::MAX_COUNTERFACTUAL_VARIANTS),
-        ] {
-            let array = &counterfactual_request["properties"][name];
-            assert_eq!(array["type"], "array");
-            assert_eq!(array["minItems"], 1);
-            assert_eq!(array["maxItems"], serde_json::json!(max_items));
-            assert_eq!(array["items"]["type"], "object");
-            assert!(array["items"].get("properties").is_none());
-            assert!(!matches!(
-                array["items"].get("additionalProperties"),
-                Some(serde_json::Value::Bool(false))
-            ));
-        }
-        for tool in tools.iter().chain(
-            cli_tools
-                .iter()
-                .filter(|tool| CLI_ONLY_TOOL_NAMES.contains(&tool.name.as_ref())),
-        ) {
+        // The full registry: the grant tools are listed on no lane this test opens.
+        let desktop_tools = desktop.tool_router.list_all();
+        for tool in &LabMcpService::tool_router().list_all() {
             let annotations = tool
                 .annotations
                 .as_ref()
@@ -743,8 +670,8 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
                     | "live_order_control"
                     | "trading_control"
             );
-            assert_eq!(annotations.read_only_hint, Some(expected_read_only));
-            assert_eq!(annotations.destructive_hint, Some(expected_destructive));
+            assert_eq!(annotations.read_only_hint, Some(expected_read_only), "{}", tool.name);
+            assert_eq!(annotations.destructive_hint, Some(expected_destructive), "{}", tool.name);
             assert_eq!(
                 annotations.open_world_hint,
                 Some(matches!(
@@ -759,10 +686,12 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
                         | "upbit_order_get"
                         | "upbit_orders_open"
                         | "upbit_orders_closed"
-                        | "upbit_order_test"
                         | "upbit_order_reconcile"
                         | "automation_session_write"
-                ))
+                        | "realtime_private_restart"
+                )),
+                "{}",
+                tool.name
             );
             assert_eq!(
                 tool.input_schema.get("type"),
@@ -774,15 +703,24 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             assert_eq!(annotations.destructive_hint, Some(profile.destructive_hint));
             assert_eq!(annotations.idempotent_hint, Some(profile.idempotent_hint));
             assert_eq!(annotations.open_world_hint, Some(profile.open_world_hint));
+            // Examples are added when a lane is built.
+            let Some(served) = tools
+                .iter()
+                .chain(&cli_tools)
+                .chain(&desktop_tools)
+                .find(|served| served.name == tool.name)
+            else {
+                continue;
+            };
             if let Some(example) = tool_minimal_invocation_example(tool.name.as_ref()) {
                 assert_eq!(
-                    tool.input_schema.get("examples"),
+                    served.input_schema.get("examples"),
                     Some(&serde_json::json!([example])),
                     "{} schema publishes its minimal invocation example",
                     tool.name
                 );
             } else {
-                assert!(tool.input_schema.get("examples").is_none());
+                assert!(served.input_schema.get("examples").is_none());
             }
         }
 
@@ -985,250 +923,6 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             .await
             .map_err(|error| LabError::Internal(format!("join MCP CLI regression server: {error}")))?
             .map_err(|error| LabError::Internal(format!("MCP CLI regression server: {error}")))?;
-        jobs.shutdown().await?;
-        Ok::<(), LabError>(())
-    });
-    drop(runtime);
-    let closed = database.shutdown();
-    let removed = std::fs::remove_dir_all(root);
-    result?;
-    closed?;
-    removed?;
-    Ok(())
-}
-
-#[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one transport journey verifies the full public-no-auth security boundary"
-)]
-fn public_no_auth_blocks_mutations_and_permits_reads() -> Result<(), Box<dyn std::error::Error>> {
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "backcraft-mcp-noauth-{}-{nonce}",
-        std::process::id()
-    ));
-    std::fs::create_dir(&root)?;
-    let database = backcraft_storage::storage::owner::DatabaseOwner::open(root.clone())?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let result = runtime.block_on(async {
-        let upbit = UpbitClient::new(crate::TEST_UPBIT_USER_AGENT)?;
-        let jobs =
-            backcraft_runtime::jobs::JobRuntime::start(database.handle(), upbit.clone(), root.clone(), None)
-                .await?;
-        let service = LabMcpService::new(
-            database.handle(),
-            upbit,
-            jobs.service(),
-            McpExposure::PublicNoAuth,
-        );
-        // CLI-only tools are absent from the public no-auth router; their
-        // handler-level public_no_auth guards stay covered by direct calls.
-        let direct = service.clone();
-
-        let (server_transport, client_transport) = tokio::io::duplex(16_384);
-        let server_handle = tokio::spawn(async move {
-            let server = service
-                .serve(server_transport)
-                .await
-                .map_err(|error| error.to_string())?;
-            server.waiting().await.map_err(|error| error.to_string())?;
-            Ok::<(), String>(())
-        });
-        let client = ()
-            .serve(client_transport)
-            .await
-            .map_err(|error| LabError::Internal(format!("start MCP noauth client: {error}")))?;
-
-        // CLI-only mutations are not routed on public no-auth at all.
-        for tool_name in ["policy_write", "paper_session_write", "storage_maintenance"] {
-            let mut request = CallToolRequestParams::default();
-            request.name = tool_name.into();
-            request.arguments = Some(object(serde_json::json!({})));
-            let Err(ServiceError::McpError(error)) = client.call_tool(request).await else {
-                return Err(LabError::Internal(format!(
-                    "{tool_name} must not be routed on public no-auth"
-                )));
-            };
-            assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
-            assert_eq!(error.message, "tool not found");
-        }
-
-        // Mutations must be blocked
-        let policy_output = direct
-            .policy_write(object(serde_json::json!({
-                "action": "create",
-                "request_id": "req-blocked",
-                "definition": {
-                    "schema_version": "1.0",
-                    "name": "blocked",
-                    "description": "test",
-                    "program": { "kind": "BUILTIN", "strategy": { "kind": "BUY_AND_HOLD" } }
-                }
-            })))
-            .await
-            .map_err(|e| LabError::Internal(e.to_string()))?;
-        assert_eq!(policy_output.is_error, Some(true));
-        assert!(result_text(policy_output).contains("policy mutation is disabled"));
-
-        let paper_write_output = direct
-            .paper_session_write(object(serde_json::json!({
-                "action": "stop",
-                "request_id": "req-paper-blocked",
-                "session_id": "00000000-0000-0000-0000-000000000001",
-                "expected_sequence": 1
-            })))
-            .await
-            .map_err(|e| LabError::Internal(e.to_string()))?;
-        assert_eq!(paper_write_output.is_error, Some(true));
-        assert!(result_text(paper_write_output).contains("paper session mutation is disabled"));
-
-        let compact_output = direct
-            .storage_maintenance(object(serde_json::json!({ "action": "compact" })))
-            .await
-            .map_err(|e| LabError::Internal(e.to_string()))?;
-        assert_eq!(compact_output.is_error, Some(true));
-        assert!(result_text(compact_output).contains("disabled when public_no_auth is enabled"));
-
-        for (tool_name, arguments) in [
-            (
-                "storage_maintenance",
-                serde_json::json!({ "action": "create_backup", "request_id": "req-backup-blocked" }),
-            ),
-            (
-                "storage_maintenance",
-                serde_json::json!({ "action": "checkpoint", "mode": "PASSIVE" }),
-            ),
-            (
-                "export_report",
-                serde_json::json!({
-                    "request_id": "req-export-blocked",
-                    "run_id": "00000000-0000-0000-0000-000000000001"
-                }),
-            ),
-            (
-                "verify_run",
-                serde_json::json!({
-                    "request_id": "req-verify-blocked",
-                    "artifact_id": "00000000-0000-0000-0000-000000000001",
-                    "replay": false
-                }),
-            ),
-        ] {
-            let output = if tool_name == "storage_maintenance" {
-                direct
-                    .storage_maintenance(object(arguments))
-                    .await
-                    .map_err(|error| LabError::Internal(error.to_string()))?
-            } else {
-                let mut request = CallToolRequestParams::default();
-                request.name = tool_name.into();
-                request.arguments = Some(object(arguments));
-                client
-                    .call_tool(request)
-                    .await
-                    .map_err(|error| LabError::Internal(error.to_string()))?
-            };
-            assert_eq!(output.is_error, Some(true), "{tool_name} must be denied");
-            assert!(
-                result_text(output).contains("disabled when public_no_auth is enabled"),
-                "{tool_name} must be rejected on public_no_auth"
-            );
-        }
-
-        // Reads must be permitted
-        let mut status_params = CallToolRequestParams::default();
-        status_params.name = "lab_status".into();
-        status_params.arguments = Some(object(serde_json::json!({})));
-        let status_output = client
-            .call_tool(status_params)
-            .await
-            .map_err(|e| LabError::Internal(e.to_string()))?;
-        assert_ne!(status_output.is_error, Some(true));
-
-        let mut earlier = None;
-        for _ in 0..2 {
-            let growth_output = direct
-                .storage_maintenance(object(serde_json::json!({
-                    "action": "growth", "earlier": earlier
-                })))
-                .await
-                .map_err(|error| LabError::Internal(error.to_string()))?;
-            assert_ne!(growth_output.is_error, Some(true), "{growth_output:?}");
-            let growth: serde_json::Value = serde_json::from_str(&result_text(growth_output))
-                .map_err(|error| LabError::Internal(error.to_string()))?;
-            assert_eq!(growth["result"], "growth");
-            let observation = &growth["observation"];
-            assert_eq!(observation.get("comparison").is_some(), earlier.is_some());
-            assert!(observation["sample"]["database_scope_digest"].is_string());
-            earlier = Some(observation["sample"].clone());
-        }
-
-        let mut list_params = CallToolRequestParams::default();
-        list_params.name = "policy_query".into();
-        list_params.arguments = Some(object(serde_json::json!({ "action": "list", "limit": 10 })));
-        let list_output = client
-            .call_tool(list_params)
-            .await
-            .map_err(|e| LabError::Internal(e.to_string()))?;
-        assert_ne!(list_output.is_error, Some(true));
-
-        let mut paper_list_params = CallToolRequestParams::default();
-        paper_list_params.name = "paper_session_query".into();
-        paper_list_params.arguments =
-            Some(object(serde_json::json!({ "action": "list", "limit": 10 })));
-        let paper_list_output = client
-            .call_tool(paper_list_params)
-            .await
-            .map_err(|e| LabError::Internal(e.to_string()))?;
-        assert_ne!(paper_list_output.is_error, Some(true));
-
-        for (tool_name, arguments) in [
-            (
-                "automation_session_query",
-                serde_json::json!({ "action": "list", "offset": 0, "limit": 10 }),
-            ),
-            (
-                "automation_session_write",
-                serde_json::json!({
-                    "action": "stop",
-                    "request_id": "req-public-automation",
-                    "session_id": "automation-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                    "expected_sequence": 1
-                }),
-            ),
-            ("upbit_account_balances", serde_json::json!({})),
-            ("upbit_orders_open", serde_json::json!({"limit": 10})),
-            ("trading_control", serde_json::json!({"action": "status"})),
-            ("live_order_control", serde_json::json!({"action": "status"})),
-            ("live_order_control", serde_json::json!({"action": "enable", "request_id":"public-denied", "expected_sequence":0, "expected_epoch":"uninitialized", "confirmation":"ENABLE_LIVE_ORDER_SENDING"})),
-        ] {
-            let mut request = CallToolRequestParams::default();
-            request.name = tool_name.into();
-            request.arguments = Some(object(arguments));
-            let output = client
-                .call_tool(request)
-                .await
-                .map_err(|error| LabError::Internal(error.to_string()))?;
-            assert_eq!(output.is_error, Some(true), "{tool_name} must be denied");
-            assert!(
-                result_text(output).contains("require the native desktop capability"),
-                "{tool_name} must fail before private-client access"
-            );
-        }
-
-        client
-            .cancel()
-            .await
-            .map_err(|e| LabError::Internal(e.to_string()))?;
-        server_handle
-            .await
-            .map_err(|e| LabError::Internal(e.to_string()))?
-            .map_err(LabError::Internal)?;
         jobs.shutdown().await?;
         Ok::<(), LabError>(())
     });
@@ -1632,7 +1326,7 @@ fn compile_preview_and_actionable_error_hint_work_over_mcp()
             database.handle(),
             upbit,
             jobs.service(),
-            McpExposure::PublicNoAuth,
+            McpExposure::Cli,
         );
         let preview = service
             .policy_write(object(serde_json::json!({

@@ -1,0 +1,238 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ArtifactQueryResult",
+  "oneOf": [
+    {
+      "description": "The run's whole catalog in one page: `next_cursor` is always null.",
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ArtifactDescriptor"
+          }
+        },
+        "next_cursor": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "result": {
+          "type": "string",
+          "const": "catalog"
+        },
+        "returned_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "total_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "result",
+        "run_id",
+        "items",
+        "returned_count",
+        "total_count"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "chunk": {
+          "$ref": "#/$defs/ArtifactChunk"
+        },
+        "result": {
+          "type": "string",
+          "const": "chunk"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "result",
+        "chunk"
+      ]
+    }
+  ],
+  "$defs": {
+    "ArtifactChunk": {
+      "type": "object",
+      "properties": {
+        "artifact": {
+          "$ref": "#/$defs/ArtifactDescriptor"
+        },
+        "chunk_sha256": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "data_hex": {
+          "type": "string"
+        },
+        "encoding": {
+          "$ref": "#/$defs/ArtifactEncoding"
+        },
+        "next_offset": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "offset": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "raw_bytes": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "artifact",
+        "offset",
+        "raw_bytes",
+        "encoding",
+        "data_hex",
+        "chunk_sha256"
+      ]
+    },
+    "ArtifactDescriptor": {
+      "type": "object",
+      "properties": {
+        "artifact_id": {
+          "type": "string"
+        },
+        "bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "file_name": {
+          "type": "string"
+        },
+        "media_type": {
+          "type": "string"
+        },
+        "retrieval": {
+          "$ref": "#/$defs/ArtifactRetrieval"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "sha256": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "uncompressed_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "uncompressed_sha256": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContentHash"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "artifact_id",
+        "run_id",
+        "file_name",
+        "media_type",
+        "bytes",
+        "sha256",
+        "complete",
+        "retrieval"
+      ]
+    },
+    "ArtifactEncoding": {
+      "type": "string",
+      "enum": [
+        "HEX"
+      ]
+    },
+    "ArtifactReadAction": {
+      "type": "string",
+      "enum": [
+        "read"
+      ]
+    },
+    "ArtifactReadArguments": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/ArtifactReadAction"
+        },
+        "artifact_id": {
+          "type": "string"
+        },
+        "expected_sha256": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "limit": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "offset": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "action",
+        "artifact_id",
+        "expected_sha256",
+        "offset",
+        "limit"
+      ]
+    },
+    "ArtifactRetrieval": {
+      "type": "object",
+      "properties": {
+        "read_arguments": {
+          "$ref": "#/$defs/ArtifactReadArguments"
+        },
+        "tool_name": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "tool_name",
+        "read_arguments"
+      ]
+    },
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    }
+  }
+}

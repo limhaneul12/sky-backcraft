@@ -1,0 +1,499 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PaperShadowReport",
+  "description": "Immutable result from observed PAPER history and an independent virtual replay.",
+  "type": "object",
+  "properties": {
+    "as_of_sequence": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "baseline": {
+      "$ref": "#/$defs/PaperShadowModelSummary"
+    },
+    "baseline_policy_ref": {
+      "$ref": "#/$defs/PolicyRevisionRef"
+    },
+    "candidate": {
+      "$ref": "#/$defs/PaperShadowModelSummary"
+    },
+    "candidate_policy_ref": {
+      "$ref": "#/$defs/PolicyRevisionRef"
+    },
+    "cutoff": {
+      "$ref": "#/$defs/UtcTimestamp"
+    },
+    "decision_differences": {
+      "description": "Earliest divergent decision examples, capped at [`MAX_PAPER_SHADOW_DIFFERENCES`].",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PaperShadowDecisionDifference"
+      }
+    },
+    "differences": {
+      "$ref": "#/$defs/PaperShadowDifferenceSummary"
+    },
+    "input_digest": {
+      "$ref": "#/$defs/ContentHash"
+    },
+    "market": {
+      "type": "string"
+    },
+    "promotion_applied": {
+      "description": "Always false; shadow results never promote a policy.",
+      "type": "boolean"
+    },
+    "real_orders_emitted": {
+      "description": "Always zero; the shadow path has no provider or order-admission capability.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "schema_version": {
+      "type": "string"
+    },
+    "session_id": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "session_id",
+    "market",
+    "baseline_policy_ref",
+    "candidate_policy_ref",
+    "as_of_sequence",
+    "cutoff",
+    "input_digest",
+    "baseline",
+    "candidate",
+    "differences",
+    "real_orders_emitted",
+    "promotion_applied",
+    "decision_differences"
+  ],
+  "$defs": {
+    "AssetQuantity": {
+      "description": "Base asset quantity. Non-negative.",
+      "type": "string"
+    },
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "PaperShadowDecisionDifference": {
+      "description": "One bounded example of a differing decision at a shared candle close.",
+      "type": "object",
+      "properties": {
+        "baseline_constrained_target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Weight"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "baseline_outcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignalOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "baseline_risk_limited": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "baseline_risk_reasons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReasonCode"
+          }
+        },
+        "baseline_side": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Side"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "baseline_target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Weight"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "candidate_constrained_target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Weight"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "candidate_outcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignalOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "candidate_risk_limited": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "candidate_risk_reasons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReasonCode"
+          }
+        },
+        "candidate_side": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Side"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "candidate_target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Weight"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "decision_cutoff": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "decision_differs": {
+          "type": "boolean"
+        },
+        "execution_differs": {
+          "type": "boolean"
+        },
+        "risk_differs": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "decision_cutoff",
+        "baseline_risk_reasons",
+        "candidate_risk_reasons",
+        "decision_differs",
+        "risk_differs",
+        "execution_differs"
+      ]
+    },
+    "PaperShadowDifferenceSummary": {
+      "description": "Aggregate decision, risk, execution, and economic differences.",
+      "type": "object",
+      "properties": {
+        "baseline_decisions": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "candidate_decisions": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "cumulative_fee_delta": {
+          "description": "Candidate minus observed baseline, in KRW.",
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "decision_disagreements": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "equity_delta": {
+          "description": "`None` when either side has no captured mark at the shared cutoff.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignedAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "execution_disagreements": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "paired_decisions": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "price_cost_attribution_delta": {
+          "description": "Candidate minus observed baseline, quantity-weighted KRW attribution.",
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "risk_disagreements": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "baseline_decisions",
+        "candidate_decisions",
+        "paired_decisions",
+        "decision_disagreements",
+        "risk_disagreements",
+        "execution_disagreements",
+        "cumulative_fee_delta",
+        "price_cost_attribution_delta"
+      ]
+    },
+    "PaperShadowModelSource": {
+      "description": "Provenance distinguishes recorded active behavior from candidate simulation.",
+      "type": "string",
+      "enum": [
+        "OBSERVED_PERSISTED_PAPER",
+        "INDEPENDENT_CANDIDATE_REPLAY"
+      ]
+    },
+    "PaperShadowModelSummary": {
+      "description": "Exact account and execution totals for one shadow side.",
+      "type": "object",
+      "properties": {
+        "cash_free": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "cash_reserved": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "cash_total": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "cumulative_fees": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "decision_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "equity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fill_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "initial_cash": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "order_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "policy_ref": {
+          "$ref": "#/$defs/PolicyRevisionRef"
+        },
+        "price_cost_attribution": {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "price_cost_attribution_unit": {
+          "$ref": "#/$defs/PriceCostAttributionUnit"
+        },
+        "price_cost_schema_version": {
+          "type": "string"
+        },
+        "quantity": {
+          "$ref": "#/$defs/AssetQuantity"
+        },
+        "source": {
+          "$ref": "#/$defs/PaperShadowModelSource"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "policy_ref",
+        "decision_count",
+        "order_count",
+        "fill_count",
+        "initial_cash",
+        "cash_total",
+        "cash_free",
+        "cash_reserved",
+        "quantity",
+        "cumulative_fees",
+        "price_cost_schema_version",
+        "price_cost_attribution_unit",
+        "price_cost_attribution"
+      ]
+    },
+    "PolicyRevisionRef": {
+      "type": "object",
+      "properties": {
+        "definition_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "policy_id": {
+          "type": "string"
+        },
+        "revision_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policy_id",
+        "revision_id",
+        "definition_digest"
+      ]
+    },
+    "PriceCostAttributionUnit": {
+      "oneOf": [
+        {
+          "description": "Correct quantity-weighted signed quote-currency amount.",
+          "type": "string",
+          "const": "KRW"
+        },
+        {
+          "description": "Immutable `FillRecord.price_cost_attribution` signed price delta.",
+          "type": "string",
+          "const": "KRW_PER_BASE_UNIT"
+        },
+        {
+          "description": "Historical review values summed signed KRW-per-base-unit deltas without quantity weights.",
+          "type": "string",
+          "const": "LEGACY_SUM_KRW_PER_BASE_UNIT"
+        }
+      ]
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "ReasonCode": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "START_FROM_CASH",
+            "BAND_ENTRY",
+            "BAND_EXIT",
+            "BREAKOUT",
+            "BREAKDOWN",
+            "HOLD_STATE",
+            "TREND_PULLBACK_ENTRY",
+            "TREND_INVALIDATED",
+            "RSI_RECOVERY",
+            "HOLDING_TIMEOUT",
+            "EVIDENCE_UNAVAILABLE",
+            "EVIDENCE_OVERLAY",
+            "REBALANCE_BAND",
+            "NO_ACTION",
+            "CAPITAL_BLOCKED",
+            "RULE_BLOCKED",
+            "QUANTITY_ROUNDED_TO_ZERO",
+            "SIGNAL_EXPIRED",
+            "WOULD_TAKE_OR_UNKNOWN",
+            "PASSIVE_NOT_PENETRATED",
+            "PASSIVE_PARTIAL",
+            "PASSIVE_REMAINDER_CANCELLED",
+            "MARKET_FILLED",
+            "VOLUME_CAP",
+            "TERMINAL_MARK",
+            "ARTIFICIAL_TERMINAL_EXIT",
+            "CANCELLED",
+            "POLICY_RULE",
+            "POLICY_FALLBACK",
+            "PROTECTION_STOP_LOSS",
+            "PROTECTION_TAKE_PROFIT",
+            "PROTECTION_TRAILING_STOP"
+          ]
+        },
+        {
+          "description": "An entry held back inside the re-entry cooldown after a hard stop.",
+          "type": "string",
+          "const": "REENTRY_COOLDOWN"
+        },
+        {
+          "description": "A strategy entry or exit held because the decision candle closed\noutside the session's active window.",
+          "type": "string",
+          "const": "OUTSIDE_ACTIVE_WINDOW"
+        }
+      ]
+    },
+    "Side": {
+      "type": "string",
+      "enum": [
+        "BUY",
+        "SELL"
+      ]
+    },
+    "SignalOutcome": {
+      "type": "string",
+      "enum": [
+        "EXECUTED",
+        "NO_ACTION",
+        "CAPITAL_BLOCKED",
+        "RULE_BLOCKED",
+        "EVIDENCE_UNAVAILABLE",
+        "ORDER_UNFILLED",
+        "SIGNAL_EXPIRED"
+      ]
+    },
+    "SignedAmount": {
+      "description": "Signed exact decimal amount used for profit/loss and residuals.",
+      "type": "string"
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "Weight": {
+      "description": "Portfolio target weight in `[0, 1]`. Long/cash only.",
+      "type": "string"
+    }
+  }
+}

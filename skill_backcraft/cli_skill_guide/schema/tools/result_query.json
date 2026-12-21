@@ -1,0 +1,547 @@
+{
+  "$defs": {
+    "LedgerSection": {
+      "enum": [
+        "signals",
+        "orders",
+        "order_events",
+        "fills",
+        "episodes",
+        "equity"
+      ],
+      "type": "string"
+    },
+    "QueryCursor": {
+      "additionalProperties": false,
+      "properties": {
+        "model_id": {
+          "type": "string"
+        },
+        "offset": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "model_id",
+        "offset"
+      ],
+      "type": "object"
+    },
+    "RangeInput": {
+      "additionalProperties": false,
+      "properties": {
+        "end": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "start": {
+          "$ref": "#/$defs/UtcTimestamp"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
+    "ResultQuery": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QueryCursor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limit": {
+          "default": 50,
+          "description": "Page size; 50 when omitted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "model_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "range": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RangeInput"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "section": {
+          "$ref": "#/$defs/LedgerSection"
+        }
+      },
+      "required": [
+        "run_id",
+        "section"
+      ],
+      "type": "object"
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Bounded result projection selected without optional-field ambiguity.",
+  "oneOf": [
+    {
+      "properties": {
+        "action": {
+          "const": "ledger",
+          "type": "string"
+        },
+        "query": {
+          "$ref": "#/$defs/ResultQuery"
+        }
+      },
+      "required": [
+        "action",
+        "query"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "summary",
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "run_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "costs",
+          "type": "string"
+        },
+        "model_id": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "run_id",
+        "model_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "equity_chart",
+          "type": "string"
+        },
+        "max_points": {
+          "description": "Upper bound on returned marks, 4..=4096; first and last are always\nkept. A smaller count is returned with `byte_budget_limited` when\nthe marks would exceed the response byte budget.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "model_id": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "run_id",
+        "model_id",
+        "max_points"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "diagnostic_digest",
+          "type": "string"
+        },
+        "model_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "trial_count": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "action",
+        "run_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "portfolio_summary",
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "run_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "portfolio_equity",
+          "type": "string"
+        },
+        "cursor": {
+          "description": "The previous answer's `next_cursor`, unchanged; absent for the first page.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "limit": {
+          "default": 50,
+          "description": "Page size; 50 when omitted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "description": "Deprecated name of `cursor`; send one of them, not both.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "run_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "portfolio_allocations",
+          "type": "string"
+        },
+        "cursor": {
+          "description": "The previous answer's `next_cursor`, unchanged; absent for the first page.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "limit": {
+          "default": 50,
+          "description": "Page size; 50 when omitted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "description": "Deprecated name of `cursor`; send one of them, not both.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "run_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "portfolio_rebalances",
+          "type": "string"
+        },
+        "cursor": {
+          "description": "The previous answer's `next_cursor`, unchanged; absent for the first page.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "limit": {
+          "default": 50,
+          "description": "Page size; 50 when omitted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "description": "Deprecated name of `cursor`; send one of them, not both.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "run_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "portfolio_contributions",
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "run_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "regime_timeline",
+          "type": "string"
+        },
+        "cursor": {
+          "description": "The previous answer's `next_cursor`, unchanged; absent for the first page.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "limit": {
+          "default": 50,
+          "description": "Page size; 50 when omitted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "description": "Deprecated name of `cursor`; send one of them, not both.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "run_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "regime_summary",
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "run_id"
+      ],
+      "type": "object"
+    }
+  ],
+  "properties": {
+    "action": {
+      "anyOf": [
+        {
+          "const": "ledger",
+          "type": "string"
+        },
+        {
+          "const": "summary",
+          "type": "string"
+        },
+        {
+          "const": "costs",
+          "type": "string"
+        },
+        {
+          "const": "equity_chart",
+          "type": "string"
+        },
+        {
+          "const": "diagnostic_digest",
+          "type": "string"
+        },
+        {
+          "const": "portfolio_summary",
+          "type": "string"
+        },
+        {
+          "const": "portfolio_equity",
+          "type": "string"
+        },
+        {
+          "const": "portfolio_allocations",
+          "type": "string"
+        },
+        {
+          "const": "portfolio_rebalances",
+          "type": "string"
+        },
+        {
+          "const": "portfolio_contributions",
+          "type": "string"
+        },
+        {
+          "const": "regime_timeline",
+          "type": "string"
+        },
+        {
+          "const": "regime_summary",
+          "type": "string"
+        }
+      ]
+    },
+    "cursor": {
+      "description": "The previous answer's `next_cursor`, unchanged; absent for the first page.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "limit": {
+      "default": 50,
+      "description": "Page size; 50 when omitted.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "max_points": {
+      "description": "Upper bound on returned marks, 4..=4096; first and last are always\nkept. A smaller count is returned with `byte_budget_limited` when\nthe marks would exceed the response byte budget.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "model_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      ]
+    },
+    "offset": {
+      "description": "Deprecated name of `cursor`; send one of them, not both.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "query": {
+      "$ref": "#/$defs/ResultQuery"
+    },
+    "run_id": {
+      "type": "string"
+    },
+    "trial_count": {
+      "default": null,
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    }
+  },
+  "title": "ResultQueryParams",
+  "type": "object"
+}

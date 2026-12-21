@@ -689,7 +689,7 @@ fn status_class(status: StatusCode) -> &'static str {
 
 fn route_category(path: &str) -> &'static str {
     match path {
-        "/mcp" | "/public/mcp" => "mcp",
+        "/mcp" => "mcp",
         "/desktop/mcp" => "desktop_mcp",
         "/desktop/realtime/events" => "desktop_realtime_events",
         "/desktop/ui/oauth-grants"
@@ -707,7 +707,7 @@ fn route_category(path: &str) -> &'static str {
         | "/desktop/ui/storage-prune"
         | "/desktop/ui/resource-delete"
         | "/desktop/ui/policies-overview" => "desktop_ui",
-        "/realtime/events" | "/public/realtime/events" => "realtime_events",
+        "/realtime/events" => "realtime_events",
         "/token" => "oauth_token",
         "/register" => "oauth_register",
         "/authorize" | "/authorize/approve" => "oauth_authorize",
@@ -977,7 +977,7 @@ mod desktop_lane_tests {
         let handler_release = Arc::clone(&release);
 
         let app = Router::new()
-            .route("/public/mcp", post(|| async { "public-ok" }))
+            .route("/mcp", post(|| async { "public-ok" }))
             .route(
                 "/desktop/mcp",
                 post(move || {
@@ -1007,10 +1007,10 @@ mod desktop_lane_tests {
             .build()?;
 
         for _ in 0..MAX_REQUESTS_PER_SECOND {
-            let response = client.post(format!("{endpoint}/public/mcp")).send().await?;
+            let response = client.post(format!("{endpoint}/mcp")).send().await?;
             assert_eq!(response.status(), StatusCode::OK);
         }
-        let throttled = client.post(format!("{endpoint}/public/mcp")).send().await?;
+        let throttled = client.post(format!("{endpoint}/mcp")).send().await?;
         assert_eq!(throttled.status(), StatusCode::TOO_MANY_REQUESTS);
 
         let desktop_ok = client

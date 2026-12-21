@@ -1,7 +1,7 @@
 //! Comprehensive tests for Upbit integration modules.
 
 use super::auth::{UpbitCredentials, verify_host_allowlist};
-use super::client::{UpbitOrderDetail, UpbitPrivateClient, UpbitTestOrderRequest};
+use super::client::{UpbitOrderDetail, UpbitPrivateClient};
 use super::preview::{OrderPreview, OrderPreviewRequest};
 use super::reconciliation::{NormalizedOrderState, reconcile_order_detail};
 use super::risk::{RiskConfig, RiskGuard};
@@ -188,20 +188,6 @@ async fn test_client_mock_methods() {
             .await
             .is_err()
     );
-
-    let test_res = client
-        .post_order_test(&UpbitTestOrderRequest {
-            market: "KRW-BTC".into(),
-            side: "bid".into(),
-            ord_type: "limit".into(),
-            volume: Some("0.01".into()),
-            price: Some("95000000".into()),
-            identifier: Some("id-test".into()),
-        })
-        .await
-        .unwrap();
-    assert_eq!(test_res.status, "MOCK_TEST_ONLY");
-    assert!(!test_res.test_order_acknowledged);
 }
 
 #[tokio::test]

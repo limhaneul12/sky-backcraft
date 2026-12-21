@@ -1,0 +1,740 @@
+{
+  "$defs": {
+    "AssetQuantity": {
+      "description": "Base asset quantity. Non-negative.",
+      "type": "string"
+    },
+    "AutomationAccountAssetDelta": {
+      "additionalProperties": false,
+      "description": "One currency's exact external difference: observed minus expected total\n(balance plus locked), in that currency's own units.",
+      "properties": {
+        "currency": {
+          "type": "string"
+        },
+        "delta": {
+          "$ref": "#/$defs/SignedAmount"
+        }
+      },
+      "required": [
+        "currency",
+        "delta"
+      ],
+      "type": "object"
+    },
+    "AutomationAccountDayBaselineInput": {
+      "additionalProperties": false,
+      "description": "Operator or recovery input for an account daily starting baseline.",
+      "properties": {
+        "account_identity": {
+          "type": "string"
+        },
+        "assets": {
+          "items": {
+            "$ref": "#/$defs/AutomationBaselineAssetInput"
+          },
+          "type": "array"
+        },
+        "day_utc": {
+          "type": "string"
+        },
+        "operator_note": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reference_time_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "source": {
+          "$ref": "#/$defs/AutomationBaselineSource"
+        }
+      },
+      "required": [
+        "account_identity",
+        "day_utc",
+        "reference_time_utc",
+        "source",
+        "assets"
+      ],
+      "type": "object"
+    },
+    "AutomationApprovalId": {
+      "description": "Bounded opaque identity for a durable strategy adoption approval record.",
+      "type": "string"
+    },
+    "AutomationAssetValuationBasis": {
+      "description": "Valuation basis for a single currency in a daily starting baseline.",
+      "enum": [
+        "QUOTE_CURRENCY_PARITY",
+        "ZERO_BALANCE",
+        "FINALIZED_CANDLE_CLOSE",
+        "OPERATOR_ATTESTED_PRICE"
+      ],
+      "type": "string"
+    },
+    "AutomationBaselineAssetInput": {
+      "additionalProperties": false,
+      "description": "Per-asset entry submitted in an account daily starting baseline request.",
+      "properties": {
+        "currency": {
+          "type": "string"
+        },
+        "free": {
+          "$ref": "#/$defs/AssetQuantity"
+        },
+        "locked": {
+          "$ref": "#/$defs/AssetQuantity"
+        },
+        "mark_price_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PriceKrw"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "valuation_basis": {
+          "$ref": "#/$defs/AutomationAssetValuationBasis"
+        }
+      },
+      "required": [
+        "currency",
+        "free",
+        "locked",
+        "valuation_basis"
+      ],
+      "type": "object"
+    },
+    "AutomationBaselineSource": {
+      "description": "Provenance of an account daily starting baseline.",
+      "enum": [
+        "OPERATOR_ATTESTED",
+        "EXCHANGE_OBSERVED_DAY_START",
+        "PRIOR_DAY_VERIFIED_LEDGER_ROLLOVER",
+        "DURABLE_MOCK_VENUE_SEED"
+      ],
+      "type": "string"
+    },
+    "AutomationOrderIdentifier": {
+      "description": "A client identifier that Upbit accepts for durable order readback.\n\nValues are account-wide and must never be reused. Only the storage owner\nallocates identifiers for accepted automation intents.",
+      "type": "string"
+    },
+    "AutomationRiskPolicy": {
+      "additionalProperties": false,
+      "description": "Shared account risk bounds frozen into every automation session.",
+      "properties": {
+        "activation_loss_limit_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "block_warning_market_entries": {
+          "type": "boolean"
+        },
+        "hard_stop_loss_bps": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_asset_exposure_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_balance_age_seconds": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_daily_loss_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_daily_notional_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_estimated_slippage_bps": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_feed_age_seconds": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_open_orders": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_order_notional_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_orderbook_age_seconds": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_orders_per_interval": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_spread_bps": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reentry_cooldown_bars": {
+          "description": "Decision bars after a hard-stop exit during which no entry is made, at\nmost 1440; absent or 0: no cooldown. Requires `hard_stop_loss_bps`. A\nsession counts from the bar after its stop decision, one bar longer\nthan a backtest with the same count, and bars missed while paused or\nduring a feed outage do not count.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "max_order_notional_krw",
+        "max_daily_notional_krw",
+        "max_asset_exposure_krw",
+        "max_daily_loss_krw",
+        "max_open_orders",
+        "max_orders_per_interval",
+        "max_balance_age_seconds",
+        "max_feed_age_seconds"
+      ],
+      "type": "object"
+    },
+    "AutomationSessionMode": {
+      "enum": [
+        "MOCK",
+        "LIVE"
+      ],
+      "type": "string"
+    },
+    "CandleInterval": {
+      "description": "Candle width of raw observation data. Batch A probes `H1`; `M1`/`M5` stay\nopt-in for fine execution research, per the three-resolution contract.",
+      "enum": [
+        "m1",
+        "m5",
+        "m15",
+        "h1",
+        "h4",
+        "d1"
+      ],
+      "type": "string"
+    },
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "PolicyRevisionRef": {
+      "additionalProperties": false,
+      "properties": {
+        "definition_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "policy_id": {
+          "type": "string"
+        },
+        "revision_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "policy_id",
+        "revision_id",
+        "definition_digest"
+      ],
+      "type": "object"
+    },
+    "PriceKrw": {
+      "description": "Price in `KRW` quote currency. Strictly positive.",
+      "type": "string"
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "SignedAmount": {
+      "description": "Signed exact decimal amount used for profit/loss and residuals.",
+      "type": "string"
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Durable session lifecycle commands with request idempotency and sequence CAS.",
+  "oneOf": [
+    {
+      "properties": {
+        "action": {
+          "const": "start",
+          "type": "string"
+        },
+        "active_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Decisions on candles closing before this instant hold (UTC)."
+        },
+        "active_until": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Decisions on candles closing at or after this instant hold; once\npast it a session with no position and no open order stops."
+        },
+        "approval_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutomationApprovalId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional frozen strategy adoption approval verified before session creation.\nRequired for `LIVE` starts when account enforcement is `ENFORCE_LIVE_APPROVAL`."
+        },
+        "decision_interval": {
+          "$ref": "#/$defs/CandleInterval"
+        },
+        "market": {
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/AutomationSessionMode"
+        },
+        "policy_ref": {
+          "$ref": "#/$defs/PolicyRevisionRef"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "risk": {
+          "$ref": "#/$defs/AutomationRiskPolicy"
+        }
+      },
+      "required": [
+        "action",
+        "request_id",
+        "policy_ref",
+        "market",
+        "decision_interval",
+        "mode",
+        "risk"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "pause",
+          "type": "string"
+        },
+        "expected_sequence": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "request_id",
+        "session_id",
+        "expected_sequence"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "resume",
+          "type": "string"
+        },
+        "expected_sequence": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "request_id",
+        "session_id",
+        "expected_sequence"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "stop",
+          "type": "string"
+        },
+        "expected_sequence": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "request_id",
+        "session_id",
+        "expected_sequence"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "cancel_order",
+          "type": "string"
+        },
+        "client_identifier": {
+          "$ref": "#/$defs/AutomationOrderIdentifier"
+        },
+        "expected_sequence": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "request_id",
+        "session_id",
+        "expected_sequence",
+        "client_identifier"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "record_baseline",
+          "type": "string"
+        },
+        "baseline": {
+          "$ref": "#/$defs/AutomationAccountDayBaselineInput"
+        },
+        "expected_sequence": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "request_id",
+        "session_id",
+        "expected_sequence",
+        "baseline"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Explain the currently observed external flow (deposit is positive,\nwithdrawal negative) on the session's LIVE account: KRW cash and, named\nin `expected_asset_deltas`, coins bought, sold or moved outside the app.\nThe backend reads the account fresh; every named difference must equal\nthe computed unexplained difference exactly (`expected_delta_krw` is 0\nwhen only coins differ). Every RUNNING LIVE session on the account and\nevery session fenced for this flow becomes PAUSED with no reason, never\nRUNNING; an explicit `resume` is required. A STOPPED acting session\n(accepted only while no LIVE session on the account is RUNNING, PAUSED\nor `NEEDS_RECONCILIATION`) stays STOPPED.",
+      "properties": {
+        "action": {
+          "const": "acknowledge_account_flow",
+          "type": "string"
+        },
+        "confirmation": {
+          "description": "Must be `ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW`.",
+          "type": "string"
+        },
+        "expected_asset_deltas": {
+          "description": "Every differing non-KRW currency with its exact difference, as the\npreview's `asset_deltas` shows it. Empty acknowledges KRW only.",
+          "items": {
+            "$ref": "#/$defs/AutomationAccountAssetDelta"
+          },
+          "type": "array"
+        },
+        "expected_delta_krw": {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "expected_sequence": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "request_id",
+        "session_id",
+        "expected_sequence",
+        "expected_delta_krw",
+        "confirmation"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Replace both bounds of a non-terminal session's active window; an\nomitted bound is open. It starts or resumes nothing.",
+      "properties": {
+        "action": {
+          "const": "set_window",
+          "type": "string"
+        },
+        "active_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "active_until": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expected_sequence": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "request_id",
+        "session_id",
+        "expected_sequence"
+      ],
+      "type": "object"
+    }
+  ],
+  "properties": {
+    "action": {
+      "anyOf": [
+        {
+          "const": "start",
+          "type": "string"
+        },
+        {
+          "const": "pause",
+          "type": "string"
+        },
+        {
+          "const": "resume",
+          "type": "string"
+        },
+        {
+          "const": "stop",
+          "type": "string"
+        },
+        {
+          "const": "cancel_order",
+          "type": "string"
+        },
+        {
+          "const": "record_baseline",
+          "type": "string"
+        },
+        {
+          "const": "acknowledge_account_flow",
+          "type": "string"
+        },
+        {
+          "const": "set_window",
+          "type": "string"
+        }
+      ]
+    },
+    "active_from": {
+      "anyOf": [
+        {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Decisions on candles closing before this instant hold (UTC)."
+        },
+        {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      ]
+    },
+    "active_until": {
+      "anyOf": [
+        {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Decisions on candles closing at or after this instant hold; once\npast it a session with no position and no open order stops."
+        },
+        {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      ]
+    },
+    "approval_id": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AutomationApprovalId"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Optional frozen strategy adoption approval verified before session creation.\nRequired for `LIVE` starts when account enforcement is `ENFORCE_LIVE_APPROVAL`."
+    },
+    "baseline": {
+      "$ref": "#/$defs/AutomationAccountDayBaselineInput"
+    },
+    "client_identifier": {
+      "$ref": "#/$defs/AutomationOrderIdentifier"
+    },
+    "confirmation": {
+      "description": "Must be `ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW`.",
+      "type": "string"
+    },
+    "decision_interval": {
+      "$ref": "#/$defs/CandleInterval"
+    },
+    "expected_asset_deltas": {
+      "description": "Every differing non-KRW currency with its exact difference, as the\npreview's `asset_deltas` shows it. Empty acknowledges KRW only.",
+      "items": {
+        "$ref": "#/$defs/AutomationAccountAssetDelta"
+      },
+      "type": "array"
+    },
+    "expected_delta_krw": {
+      "$ref": "#/$defs/SignedAmount"
+    },
+    "expected_sequence": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "market": {
+      "type": "string"
+    },
+    "mode": {
+      "$ref": "#/$defs/AutomationSessionMode"
+    },
+    "policy_ref": {
+      "$ref": "#/$defs/PolicyRevisionRef"
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "risk": {
+      "$ref": "#/$defs/AutomationRiskPolicy"
+    },
+    "session_id": {
+      "type": "string"
+    }
+  },
+  "title": "AutomationSessionWrite",
+  "type": "object"
+}

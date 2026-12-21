@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ArtifactRef",
+  "type": "object",
+  "properties": {
+    "bytes": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "complete": {
+      "type": "boolean"
+    },
+    "id": {
+      "description": "Catalog lookup ID in export v4; earlier manifests carry package-local IDs.",
+      "type": "string"
+    },
+    "media_type": {
+      "type": "string"
+    },
+    "relative_path": {
+      "type": "string"
+    },
+    "run_id": {
+      "type": "string"
+    },
+    "sha256": {
+      "$ref": "#/$defs/ContentHash"
+    },
+    "uncompressed_bytes": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 0
+    },
+    "uncompressed_sha256": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ContentHash"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "run_id",
+    "relative_path",
+    "media_type",
+    "bytes",
+    "sha256",
+    "complete"
+  ],
+  "$defs": {
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    }
+  }
+}

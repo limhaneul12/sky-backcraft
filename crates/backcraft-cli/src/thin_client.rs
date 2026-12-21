@@ -24,7 +24,7 @@ pub(super) fn run_cli_client_command(args: &[String]) -> Result<(), LabError> {
     };
     let (value_flags, switches): (&[&str], &[&str]) = match command {
         "call" => (&["--request", "--data-root"], &["--pretty"]),
-        "tool-schema" => (&["--action", "--data-root"], &["--pretty"]),
+        "tool-schema" => (&["--action", "--data-root"], &["--pretty", "--actions"]),
         _ => (&["--data-root"], &[]),
     };
     validate_args(options, value_flags, switches, &[])?;
@@ -66,6 +66,17 @@ pub(super) fn run_cli_client_command(args: &[String]) -> Result<(), LabError> {
                         "tool {tool} is not available through the CLI endpoint; run `backcraft tools` to list them"
                     ))
                 })?;
+            if flag_flag(options, "--actions") {
+                if flag_value(options, "--action").is_some() {
+                    return Err(LabError::InvalidConfig(
+                        "--actions lists every action; it cannot be combined with --action".into(),
+                    ));
+                }
+                return write_output(
+                    std::io::stdout().lock(),
+                    &client::action_listing(tool, &listed.input_schema)?,
+                );
+            }
             let schema = match flag_value(options, "--action") {
                 Some(action) => client::action_schema(tool, &listed.input_schema, &action)?,
                 None => serde_json::Value::Object((*listed.input_schema).clone()),
@@ -246,18 +257,26 @@ fn shadowed_desktop_root<'a>(
     desktop.filter(|desktop| has_endpoint(local) && has_endpoint(desktop))
 }
 
-/// `<support dir>/research`, where the desktop app always runs its OAuth-mode
-/// server. Must stay in step with `default_support_directory()` and
-/// `ConfigurationStore::new` in `desktop/src-tauri/src/config.rs`: on macOS
-/// `dirs::data_local_dir()` is `$HOME/Library/Application Support`, the same join
-/// that file falls back to, so this derives it from `HOME` without `dirs`.
+/// `<support dir>/research`, where the desktop app runs its OAuth-mode server, or
+/// `<support dir>/public-research`, where it runs its no-auth Local server, when
+/// only that one holds an endpoint descriptor. Must stay in step with
+/// `default_support_directory()` and `ConfigurationStore::new` in
+/// `desktop/src-tauri/src/config.rs`: on macOS `dirs::data_local_dir()` is
+/// `$HOME/Library/Application Support`, the same join that file falls back to, so
+/// this derives it from `HOME` without `dirs`.
 fn desktop_data_root(home: Option<std::ffi::OsString>) -> Option<PathBuf> {
     home.filter(|home| !home.is_empty()).map(|home| {
-        PathBuf::from(home)
+        let support = PathBuf::from(home)
             .join("Library")
             .join("Application Support")
-            .join("Sky Backcraft")
-            .join("research")
+            .join("Sky Backcraft");
+        let research = support.join("research");
+        let local = support.join("public-research");
+        if !has_endpoint(&research) && has_endpoint(&local) {
+            local
+        } else {
+            research
+        }
     })
 }
 
@@ -362,6 +381,14 @@ mod tests {
             resolve(Some("/flag root"), Some("/env root"))?,
             PathBuf::from("/flag root")
         );
+        // The desktop's no-auth Local root is found when only it runs a server.
+        let local_mode = home.join("Library/Application Support/Sky Backcraft/public-research");
+        publish(&local_mode)?;
+        let found = desktop_data_root(Some(home.clone().into_os_string()));
+        assert_eq!(found.as_deref(), Some(desktop.as_path()), "research wins");
+        std::fs::remove_file(desktop.join(backcraft_cli::cli_endpoint::ENDPOINT_FILE_NAME))?;
+        let found = desktop_data_root(Some(home.clone().into_os_string()));
+        assert_eq!(found, Some(local_mode));
         // Direct-open commands and mcp-serve keep their flag-or-default root.
         assert_eq!(data_root(&[]), PathBuf::from("data"));
         Ok(())

@@ -1,0 +1,51 @@
+{
+  "$defs": {
+    "TradingControlAction": {
+      "enum": [
+        "status",
+        "start",
+        "resume",
+        "pause",
+        "emergency_stop"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "examples": [
+    {
+      "action": "status"
+    }
+  ],
+  "properties": {
+    "action": {
+      "$ref": "#/$defs/TradingControlAction"
+    },
+    "approval_token": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expected_sequence": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "request_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "title": "TradingControlRequest",
+  "type": "object"
+}

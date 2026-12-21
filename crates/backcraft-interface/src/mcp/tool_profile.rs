@@ -108,7 +108,6 @@ fn mcp_tool_is_open_world(tool_name: &str) -> bool {
             | "upbit_order_get"
             | "upbit_orders_open"
             | "upbit_orders_closed"
-            | "upbit_order_test"
             | "upbit_order_reconcile"
             | "automation_session_write"
     )

@@ -1,0 +1,44 @@
+{
+  "$defs": {
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "input_digest": {
+      "$ref": "#/$defs/ContentHash"
+    },
+    "plan_id": {
+      "type": "string"
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "split_at_utc": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Optional checkpoint boundary for a single state-preserving run."
+    }
+  },
+  "required": [
+    "request_id",
+    "plan_id",
+    "input_digest"
+  ],
+  "title": "RunRequest",
+  "type": "object"
+}

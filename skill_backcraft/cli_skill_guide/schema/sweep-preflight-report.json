@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SweepPreflightReport",
+  "description": "Read-only sweep admission result. Counts are calculated before any policy\nrevision is materialized in SQLite.",
+  "type": "object",
+  "properties": {
+    "candidate_count": {
+      "description": "Distinct fully-applied policy bodies after semantic deduplication, or a\ndeclared upper bound when `candidate_count_exact` is false.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "candidate_count_exact": {
+      "description": "False only when an oversized grid was bounded from its unique axes\nwithout constructing the full semantic Cartesian product.",
+      "type": "boolean"
+    },
+    "cost_scenario_count": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "estimated_event_count": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "estimated_model_count": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "estimates_saturated": {
+      "type": "boolean"
+    },
+    "exact_tuple_count": {
+      "description": "Raw tuple count, or the exact Cartesian size before deduplication.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "fold_count": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "market_count": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "reject_reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "resource_admissible": {
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "candidate_count",
+    "candidate_count_exact",
+    "exact_tuple_count",
+    "market_count",
+    "fold_count",
+    "cost_scenario_count",
+    "estimated_model_count",
+    "estimated_event_count",
+    "estimates_saturated",
+    "resource_admissible",
+    "notes"
+  ]
+}

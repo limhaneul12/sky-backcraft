@@ -142,11 +142,6 @@ impl LabMcpService {
         &self,
         arguments: JsonObject,
     ) -> Result<CallToolResult, McpError> {
-        if self.exposure.public_no_auth() {
-            return tool_error(&LabError::Conflict(
-                "daily debrief receipt import is disabled when public_no_auth is enabled; authenticated local, desktop, or CLI owner access required".into(),
-            ));
-        }
         let receipt: AlexandriaDebriefReceipt =
             parse_arguments("daily_debrief_receipt", arguments)?;
         receipt.validate().map_err(|error| invalid_params(&error))?;

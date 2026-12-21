@@ -1,116 +1,191 @@
 ---
 name: backcraft-experiment
-description: Plan and run Sky Backcraft Upbit data collection and scheduled collection, policy version management, and multi-timeframe backtests. For analyzing existing results use backcraft-results; for candidate sweeps, walk-forward and shared-capital research use backcraft-research.
+description: Plan and run Sky Backcraft Upbit data collection and scheduled collection, policy versions, multi-timeframe backtests and paper sessions. For analyzing existing results use backcraft-results; for candidate sweeps, walk-forward and shared-capital research use backcraft-research.
 ---
 
 # Backcraft experiment execution
 
-Freeze the requested policy, period and assumptions exactly and build a reproducible **historical backtest or simulated experiment**.
-Supported scope: Upbit public data, all Upbit KRW markets (requested symbols are validated against the live market catalog at run time), long/cash. This skill's historical backtest scope includes no real orders or account access.
-The Sky Backcraft v3 three-stage pipeline is separated in this order: **(1) AI policy authoring (`policy_write`) → (2-A) historical backtest (`plan_backtest`/`run_backtests`) → (2-B) real-time paper trading (`paper_session_write`: receives Upbit WebSocket in real time; after a disconnect or restart, causally backfills the missing span via REST, then returns to WS automatically; distinguishes unconfirmed `FEED_GAP` from verified `PROVIDER_GAP` / `ProviderAbsenceSpan`) → (3) live trading (`automation_session_write`, `LIVE` real account only, with `dashboard.protection_availability`, independent-host `scripts/python/protection_watch.py`, and migration `0031` `receipt_sequence` fill ordering)**.
-**Never start `MOCK` mode in `automation_session_write`.** The duplicate `MOCK` automated-trading mode is retired from MCP, so real-time paper trading must use CLI/Desktop `paper_session_write` / `paper_review_query`, and `automation_session_write` is for real-account `LIVE` only. External Evidence registration via MCP is also retired and not provided.
-Requests to send real trades or control `LIVE` strategy sessions follow the separate private MCP path in [trading control guide](../../docs/live-trading-mcp.md). Do not interpret a research run request as approval to turn real orders ON. On the production trading server every owner-approved connection resolves to full control (any valid `scope`, including `mcp trading:read`, yields `SCOPED_OAUTH_TRADING_READ_AND_CONTROL`) and its PKCE consent enables the managed send switch (refresh rotation never does), so approve a connection only when that is intended and never mutate trading state for research.
-For `automation_session_write(start, mode="LIVE")`, the optional `approval_id` is verified field-by-field against a registered strategy adoption approval (`automation_adoption_write`) before session creation and is required whenever the account's adoption policy is `ENFORCE_LIVE_APPROVAL` (`APPROVAL_REQUIRED_BY_POLICY`; legacy unbound sessions observe first with `approval_check` and bind separately via `bind_approval`; relaxing `ENFORCE_LIVE_APPROVAL` to `OBSERVE_LEGACY` requires Desktop authority). Account-wide capital caps and approval-bound per-strategy capital allocations/recalls are managed with `automation_capital_write` (`set_account_cap`, `allocate_capital`, `update_allocation`, `recall_capital`, `bind_allocation_session`), enforcing hard account upper bounds, single-transaction cash+fee reservation without double-spending, 5-way segregation (manual `UserHeld`, external flows, unresolved orders, held funds, allocated cash), and zero historical capital backfill for legacy sessions. A `LIVE` start is refused unless `risk` sets `risk.hard_stop_loss_bps` (1~10,000 bps) and the orderbook guard `risk.max_orderbook_age_seconds` `1..=300`, `risk.max_spread_bps` `1..=10_000` and `risk.max_estimated_slippage_bps` `1..=10_000` (owner-approved 5 s / 30 bps / 30 bps; never filled in by the server), and an approval registered without a hard stop must be re-registered. An older session lacking any of these fields is exit-only (`LIVE_ENTRY_EXIT_GUARANTEE_MISSING` on every `BUY`), and a `LIVE` session without a bound, valid capital allocation never buys (`CAPITAL_ALLOCATION_REQUIRED`) and may sell only its own coins (`MANUAL_HOLDING_PROTECTED`); an allocated session sizes its orders and held weight on the smaller of account equity and its allocation. A new `LIVE` session never takes over an older session's coins: a start is refused with `LIVE_MARKET_HELD_BY_STOPPED_SESSION` while a `STOPPED`, `FAULTED` or `BLOCKED_APPROVAL` `LIVE` session of the same account and market still holds releasable coins (sell them on Upbit or release that session's position record on the desktop first; stopping and restarting does not help). `PositionProtectionState.protection_active` reads `true` only while the session is `RUNNING` and `actual_qty > 0`, `hard_stop_loss_bps > 0` and `strategy_reference_price > 0` all hold (a paused or flow-fenced `LIVE` session still judges its hard stop but reads `false`); the liquidity guard and the optional warning guard (`risk.block_warning_market_entries` default `false`) fail closed on risk-increasing `LIVE` `BUY` entries, including an entry the bid side could not exit within the same bounds (`EXIT_ESTIMATE_*`), without ever blocking protective/risk-reducing `SELL` exits; the `stop_report` of `stop` leaves the user's pre-existing holdings (`UserHeld`) untouched and distinguishes them from strategy holdings (`StrategyAcquired`). On any non-`STOPPED` session, `automation_session_write(action="set_window")` replaces **both** `active_from` and `active_until` together (omitted/`null` clears that boundary; starts or resumes nothing), requires whole-second UTC RFC3339 timestamps (`:SSZ`, zero subseconds, `active_from < active_until`, `active_until > now`), and requires `risk.hard_stop_loss_bps` (`1..=10_000`) whenever either boundary is non-null; post-expiry (`now >= active_until`), new buy entries are blocked (`OUTSIDE_ACTIVE_WINDOW`), flat sessions with no open order stop cleanly, and sessions holding a position stay `RUNNING` (never force-sold) so hard stop-loss protection and risk-reducing exits continue protecting the position. Mid-run approval expiry (`APPROVAL_EXPIRED_NEW_ENTRY_BLOCKED`) or strategy loss limits similarly block new buy risk while letting healthy risk-reducing exits proceed without auto-liquidating/auto-pausing and without ever bypassing `LiveOrderControl` send OFF, emergency stop, or reconciliation fences (the only order admitted outside `RUNNING` is the hard stop under `LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION` or a plain pause, which sells the session's own coins only).
-Perform only up to the requested stage. If asked only to save a policy, do not continue into collection or execution.
+Freeze the requested policy, period and assumptions exactly and build a reproducible historical backtest
+or paper session on Upbit public data (all listed `KRW-*` spot markets, long/cash). Nothing here touches a
+real account or order.
 
-## Connection and request check
+Use this skill for one policy, one plan, one collection or one paper session. Use
+[backcraft-research](../backcraft-research/SKILL.md) for sweeps, walk-forward and shared-capital
+portfolios, [backcraft-results](../backcraft-results/SKILL.md) to analyze finished runs, and
+[backcraft-connect](../backcraft-connect/SKILL.md) for connection problems and every LIVE write.
 
-- First verify live exposed tools and input schemas from the connected MCP, then call `lab_status` to check `scope.private_api`, `cli_only_tools`, market scope, runnable state, and limits. Follow the discovered names for platform-specific tool prefixes. Tools in `lab_status.cli_only_tools` are absent from the MCP list; follow "Tools run through the CLI" below.
-- Source documents and the connected server version may differ. Read `code_revision`, `source_digest`, `implementation_status`, `verification_receipt` and use only actions actually provided. `VERIFIED` is verification evidence for that build, not a guarantee of profitability, current external services, or consumer connection success. Do not conclude a feature is absent from `IMPLEMENTED_UNVERIFIED` alone.
-- If an MCP is running, use it. If there is no connection, check available connection info or the repository location. Do not invent temporary tunnel addresses, past run/dataset IDs or API keys.
-- If a server owning the same data root is running, use only `backcraft call`/`tools`/`tool-schema`. These commands do not open the root; they send requests to that server. Do not run `backcraft policy-write`, `research-suite`, `collection-schedule`, `storage-maintenance`, `plan`, `collect` etc., which open the root directly, and do not modify SQLite directly.
-- **Only when running an experiment**, confirm market, UTC `[start,end)`, data/decision/execution intervals, warmup, policy revision, initial capital, costs, fill/terminal rules and market-rule assumptions. Do not reconfirm values the user already specified. Ask only for missing required inputs (period, market, interval, policy, economic assumptions, etc.); if explicitly asked to propose scenarios, separate assumptions from whether they are historically unverified.
-- Amounts, quantities, weights and bps are decimal strings matching the schema. Convert KST input to UTC without arbitrarily lengthening or shortening the period. Do not automatically adopt dates, fees or tick rules from examples as current facts or user settings.
-- All listed Upbit `KRW-*` spot markets are supported across collection, schedules, experiments, shared-capital portfolios, paper sessions (`1..=20` markets, `MAX_MODELS = 84`), and concurrent distinct-market `LIVE` automation (up to `20` active sessions per account). Use `market_catalog_query` (with `include_instruments: true` for up to 30 markets) to inspect Korean/English names, `investment_warning`/`caution` flags, and authoritative `tick_size_krw`. Market rules such as tick size, quantity step and minimum order amount remain explicit experiment inputs; for thinly traded or special-tick altcoins, state before interpreting results that assumptions differing from actual rules reduce the reliability of the fill simulation.
+The pipeline: **(1)** policy authoring (`policy_write`) → **(2-A)** historical backtest (`plan_backtest` /
+`run_backtests`) → **(2-B)** real-time paper session (`paper_session_write`) → **(3)** LIVE automation
+(`automation_session_write`, real account, MCP). Do only the stages requested: a "save this policy"
+request ends at the saved revision.
 
-## Tools run through the CLI
+## Surfaces
 
-- This skill's `policy_write`, `preflight_backtest`, `plan_backtest`, `paper_session_write`, `collection_schedule` are not in the public MCP list (`lab_status.cli_only_tools`). Run them with the `backcraft` CLI in a shell on the server's computer. On a connection where `cli_only_tools` is empty, call them directly via MCP. Call the remaining research and public quotation tools such as `dataset_query`, `collect_data`, `market_catalog_query`, `market_microstructure_query`, `run_backtests`, `job_control` via MCP; they can also be used with `backcraft call` under the same name.
-- If `backcraft` is not on `PATH`, the desktop app's copy is `~/Applications/Sky Backcraft.app/Contents/MacOS/backcraft`.
-- `backcraft tools`: prints one line per tool with name, `read`/`write`/`destructive`, and summary.
-- `backcraft tool-schema <tool> [--action <name>] [--pretty]`: input JSON Schema on one line (`--pretty` indents). Full schemas are large (`policy_write` about 40 KB), so view only the needed variant with `--action`.
-- `backcraft call <tool> --request <file | -> [--pretty]`: write the request JSON to a temp file and pass the path, or pass it on stdin with `--request -`. On success it writes one line of result JSON to stdout with exit code 0 (`--pretty` indents). A tool error writes JSON to stderr (always `{"tool","code","error","hint"}`, where `code` is the JSON-RPC code for a protocol error such as a malformed request (-32602), `null` for a tool error; an argument that does not parse carries `hint.error_code:"CONTRACT_PARSE"` and `hint.offending_field`) with exit code 1. Read `error_code`, `offending_field`, `retryable`, `minimal_fix_hint` in `hint`.
-- The data root is `--data-root`, else a non-empty `BACKCRAFT_DATA_ROOT`, else `data` if a server runs there (`data/.cli-endpoint.json` exists), else the desktop app's root `~/Library/Application Support/Sky Backcraft/research` if its server runs, so the desktop app needs no flag or variable. The CLI finds the running server via that root's `.cli-endpoint.json`. Without a server you get `NETWORK_UNAVAILABLE: no running backcraft server owns data root …`. Then do not start a new server; tell the user. If HTTP proxy variables are set, `NO_PROXY=127.0.0.1` is required.
-- Before calling a tool for the first time, read `references/cli-<tool>.md`. It has a complete request example, real responses and common errors.
-- Separate CLI-capable host agents (which run `backcraft tools`, `backcraft tool-schema`, and `backcraft call` on the server host) from remote-MCP-only agents: an agent without a shell on the server host delegates CLI-only steps to the designated host executor by handing over the exact command, typed request JSON, and prior IDs/digests, and asks them to paste back the result. Do not pretend to have run it or substitute another MCP tool, and **never** include trading tokens, Upbit API keys, or owner approval codes in handoff artifacts.
+Every tool in stages 1 and 2 is on the CLI lane: run `backcraft call <tool> --request <file | ->` on the
+server host and read the tool's page before its first call (links below; manual: [CLI.md](../cli_skill_guide/CLI.md)).
+Discover with `backcraft tools` and `backcraft tool-schema <tool> --action <name>` (full schemas are large,
+`policy_write` is about 40 KB). Without a shell on the server host, hand the exact command and typed request
+JSON to the host executor as [backcraft-connect](../backcraft-connect/SKILL.md) describes, and
+**never** include trading tokens, Upbit API keys, or owner approval codes in the handoff. While a server owns the data
+root never run direct-open commands (`backcraft policy-write`, `plan`, `collect`, ...) or touch SQLite.
 
-## Selecting or authoring a policy
+## 0. Check before running
 
-1. Find the current head with `policy_query` `list` and read the exact definition with `get`. For execution references keep the entire returned `{policy_id, revision_id, definition_digest}`.
-2. If asked only to run an existing policy, do not modify it. For a modification request, copy the whole definition, change only the intended part, and pass the current `expected_parent_revision_id` and a new `request_id` to `policy_write(action="revise")`. A new policy is `action="create"`.
-3. On a parent revision conflict, compare the read original, the intended change and the latest head. Reapply with the latest parent and a new request ID only changes confirmed independent in fields and meaning. If the same field or related conditions conflict, present the difference and get the user's choice. Preserve existing revisions and past runs.
-4. Beyond changing `BUILTIN` parameters, the whole program can be replaced with `RULES`. family is classification metadata, so do not assume the execution logic is S1 because the name is S1.
-5. User-defined policies are a finite JSON DSL. Do not submit unsupported logic as arbitrary Python/Rust/SQL code. Before hand-assembling a complex nested JSON AST, call `policy_write({action:"compile_preview", decision_interval?:"m15", spec:{name, description, indicators:[{id, expr}], states:[{id, initial, scope?, next}], rules:[{id, role?, when, target}], fallback, signal_expiry?}})`: it compiles compact expressions (e.g. `"ema(close, 20)"`, `"ema(close, 50, interval=h1, market=KRW-BTC)"`, `"position == LONG and liquidation_net_return_bps <= -120"`) into a validated canonical `PolicyDefinition` JSON AST and immediately returns, without DB storage, the minimum `warmup_bars` per `(market, interval)`, `condition_roles` paths (`ENTRY_QUOTA` etc.), and static warnings (`static_warnings`: unused indicators/states, exit rules shadowed by entry rules `EXIT_SHADOWED_BY_EARLIER_RULE`, etc.). The first condition in order is selected, and all state updates read the previous state (except `scope: "EPISODE"` state slots, which auto-reset to `initial` on position re-entry and in Cash state and are reflected immediately in same-bar rule evaluation). `HOLD` keeps the actual held weight; it is not memory of an unfilled target. Express needed memory as explicit state (`scope: "GLOBAL"`, the default, or `"EPISODE"`). When declaring the `"ENTRY_QUOTA"` role label in `condition_roles`, only a `state < positive integer constant` (`used < limit`) comparison is allowed (role is metadata that does not change evaluator branching; automated-trading dashboards/analysis show integer entry-quota usage separately). `RULES` indicators (`PolicyIndicatorKind`) support basic price/volume (`OPEN`, `HIGH`, `LOW`, `CLOSE`, `VOLUME`, `QUOTE_TURNOVER`), moving average/momentum/volatility (`SMA`, `EMA`, `RSI`, `SAMPLE_VOL`, `ANNUAL_VOL`, `PRIOR_HIGH`, `PRIOR_LOW`), and advanced indicators (`ATR`, `BOLLINGER_UPPER`, `BOLLINGER_LOWER`, `BOLLINGER_BANDWIDTH`, `BOLLINGER_PERCENT_B`, `MACD_LINE`, `MACD_SIGNAL`, `MACD_HISTOGRAM`, `Z_SCORE`, `ROC`, `DRAWDOWN_FROM_HIGH`). Combine them with basic position/time operators (`HELD_BARS`·`HELD_SECONDS`·`ACTUAL_WEIGHT`·`ACTUAL_QTY`·`ENTRY_PRICE`·`UNREALIZED_RETURN_BPS`·`TRAILING_DRAWDOWN_BPS`·`UTC_HOUR`·`UTC_MINUTE`), actual fill cost/fee/liquidation net P&L/watermark operators (`AVG_ENTRY_PRICE`·`AVG_COST_PRICE`·`COST_BASIS_KRW`·`ALLOCATED_ENTRY_FEE_KRW`·`TOTAL_COST_BASIS_KRW`·`COST_RETURN_BPS`·`GROSS_UNREALIZED_PNL_KRW`·`NET_UNREALIZED_PNL_KRW`·`NET_UNREALIZED_RETURN_BPS`·`LIQUIDATION_NET_PNL_KRW`·`LIQUIDATION_NET_RETURN_BPS`·`ROUND_TRIP_COST_KRW`·`ROUND_TRIP_COST_BPS`·`EPISODE_PEAK_CLOSE`·`EPISODE_TROUGH_CLOSE`·`PEAK_COST_RETURN_BPS`·`COST_TRAILING_DRAWDOWN_BPS`·`PEAK_LIQUIDATION_NET_PNL_KRW`·`PEAK_LIQUIDATION_RETURN_BPS`), candle microstructure operators (`BAR_RANGE_BPS`·`BAR_BODY_BPS`·`CLOSE_LOCATION`), and episode fill-event operators (`EPISODE_FILL_COUNT`·`LAST_FILL_PRICE`·`SECONDS_SINCE_LAST_FILL`·`MOVE_SINCE_LAST_FILL_BPS`; they describe the open position and read 0 while flat, so a re-entry cooldown needs a `GLOBAL` state counter, and window indicators read close only, so a volume filter keeps its average in state: see Example 5 of the [policy_write reference](references/cli-policy_write.md)) to declaratively build cost-based take-profit/stop-loss/fee-defense/trailing-stop/scalping rules. In short-term and intraday `RULES` policies, **declare exit rules (Exit-First) such as stop-loss, trailing, take-profit and maximum holding time (`HELD_BARS`/`HELD_SECONDS`) first, at the front of the `rules` array**, ahead of entry conditions, so exits while holding are not shadowed by entry conditions.
+1. CLI [lab_status](../cli_skill_guide/lab_status.md): `code_revision`, `source_digest`, `implementation_status`,
+   market scope and limits. Use only actions the server offers; `VERIFIED` is build evidence, not
+   profitability.
+2. Only when running an experiment, confirm market, UTC `[start,end)`, data/decision/execution intervals,
+   warmup, policy revision, initial capital, costs, fill/terminal rules and market-rule assumptions. Ask
+   only for what is missing; never reconfirm what the user gave. Convert KST to UTC without changing the
+   period. Never adopt dates, fees or tick rules from examples as facts.
+3. Amounts, quantities, weights and bps are decimal strings. Never invent tunnel addresses, past
+   run/dataset IDs or keys.
+4. Markets: `1..=20` per collection, schedule, experiment, portfolio or paper session (`MAX_MODELS = 84`).
+   Inspect names, `investment_warning`/`caution` and authoritative `tick_size_krw` with
+   [market_catalog_query](../cli_skill_guide/market_catalog_query.md). Tick size, quantity step and minimum order
+   remain explicit experiment inputs; say when assumptions differ from real rules, because that weakens the
+   fill simulation.
 
-After registering/revising, re-check the returned revision. A new experiment using declared policy warmup uses
-schema `3.0`, `strategies: []`, `policy_selections: [exact references]`,
-`causal_execution: "DECLARED_POLICY_WARMUP"`, `pit_policy: "STRICT_PIT"`.
-Requests to reproduce existing v1/v2 runs keep the original contract. Do not put `causal_execution` in v2.
+## 1. Select or author a policy
 
-## Multi-timeframe and cross-market policies, fill and protection options
+1. [policy_query](../cli_skill_guide/policy_query.md) `list`, then `get` the exact definition. Keep the full
+   `{policy_id, revision_id, definition_digest}` for every execution reference.
+2. Run-only request: do not modify the policy. Modification: copy the whole definition, change only the
+   intended part, and call [policy_write](../cli_skill_guide/policy_write.md) `revise` with the current
+   `expected_parent_revision_id` and a new `request_id`; a new policy is `create`.
+3. Parent conflict: compare the read original, the intended change and the latest head. Reapply only
+   independent changes on the latest parent with a new `request_id`; if the same field or related
+   conditions conflict, show the difference and let the user choose. Never rewrite existing revisions.
+4. `BUILTIN` parameters can change, or `RULES` can replace the program; `family` is only a label.
+   User policies are a finite JSON DSL, never Python/Rust/SQL. Before hand-writing a nested AST, use
+   `policy_write` `compile_preview` (compact expressions → validated `PolicyDefinition`, minimum
+   `warmup_bars`, `condition_roles`, `static_warnings`, no storage). The operator catalog (price/volume,
+   moving averages, volatility, Bollinger, MACD, position/time, cost and liquidation P&L, watermarks,
+   candle microstructure, fill events) is in the [definition schema](../cli_skill_guide/schema/policy-definition.json).
+5. For short-term `RULES` policies declare exit rules first (stop-loss, trailing, take-profit, maximum
+   holding time) so entries cannot shadow them. The first matching rule wins and state updates read the
+   previous state. `HOLD` keeps the actual held weight, not an unfilled target; express memory as explicit
+   state (`GLOBAL`, or `EPISODE`, which resets on re-entry and in cash). Fill-event operators read 0 while
+   flat, so a re-entry cooldown needs a `GLOBAL` counter.
+6. Re-read the returned revision. New experiments with declared warmup use schema `3.0`,
+   `strategies: []`, `policy_selections: [exact references]`,
+   `causal_execution: "DECLARED_POLICY_WARMUP"`, `pit_policy: "STRICT_PIT"`. Reproductions of v1/v2 runs
+   keep their original contract (no `causal_execution` in v2).
 
-- An indicator's `source_interval` can specify `m1/m5/m15/h1/h4/d1`, and the optional `source_market` (e.g. `"KRW-BTC"`) can causally reference completed-bar indicators of another Upbit KRW market such as a market leader. For example, an H1 `KRW-BTC` EMA50/200 trend filter plus target-market M15 RSI14 and M5 EMA20 conditions can run on M1. The exact DSL follows the [definition schema](../../docs/schema/policy-definition.json).
-- Use only completed bars whose source bar close is at or before the decision time. Use a native interval dataset if one exists; otherwise aggregate a supported finer feed on UTC boundaries. Do not interpolate missing constituents or partial bars. When backtesting a policy that references an external `source_market`, `dataset_ids` must include both the evaluation range and the declared warmup for that reference market and interval; if missing, it fails closed with `BLOCKED_DATA`. `paper_session_write` also accepts external `source_market` policies. The session also subscribes to the reference market's `(source_market, source_interval)` completed-bar feed and holds that decision if the reference bar has not arrived yet. Upbit creates no candles for spans without trades, so when the reference market has an empty span the session waits until provider absence proof is secured, and stops with `RECOVERY_REQUIRED` (`FeedGap`) if an intermediate gap is confirmed. Using a thinly traded market as the reference can make the session stop often. Paper shadow replay rejects external `source_market` policies with `InvalidConfig`, and review audit source-indicator reconciliation reports `Unsupported`.
-- Secure both the execution range and the actual warmup for each `(source_market, source_interval)`. Do not count 50 M1 bars as satisfying the warmup of H1 EMA50. If data limits are insufficient, relay the plan's rejection reasons and range-adjustment conditions.
-- Fill policy (`ExperimentSpec.execution`) supports `NEXT_BAR_OPEN`, buy-only `PASSIVE_BUY`, and buy/sell two-sided passive limit `PASSIVE_LIMIT` (`buy_offset_bps`, `sell_offset_bps`, `penetration_ticks`, `fill_fraction`, `ttl_execution_bars`, `participation_cap`). The optional `ExperimentSpec.protection` (`PositionProtectionPolicy`: `hard_stop_loss_bps`, `take_profit_bps`, `trailing_stop_bps`, `intrabar_path`: `"PESSIMISTIC_FIRST"` | `"ADAPTIVE_OPEN_PROXIMITY"`) freezes intrabar OCO stop-loss/take-profit/trailing stops for validation.
+Multi-timeframe and cross-market rules: an indicator's `source_interval` (`m1`..`d1`) and optional
+`source_market` read only completed bars closed at or before the decision time; missing constituents and
+partial bars are never interpolated. Secure warmup per `(source_market, source_interval)` (50 M1 bars do not
+warm an H1 EMA50); a backtest referencing another market must include its datasets or it fails closed with
+`BLOCKED_DATA`.
 
-## Data → plan → execution
+## 2. Data, plan, run
 
-- First use `dataset_query` to find an existing snapshot matching the requested range, interval and warmup. If none fits, submit an explicit `CollectRequest` to `collect_data`. The combined size of collection range plus warmup also counts toward limits. Markets are checked against the live catalog when the collection job runs, not when it is submitted: a delisted market is accepted and then fails inside the job, so a point-in-time universe cannot be collected for markets that no longer trade.
-- Get the `dataset_id` from the collection job's terminal output and check coverage and quality. Matching a maintenance notice does not automatically clear `UNKNOWN` or `BLOCKED_DATA`. Do not pass via price interpolation, deleted times or fake bars.
-- Upbit emits no candle for a minute without trades. Such holes are recorded as `ZERO_VOLUME` warnings and do not stop a dataset from being `READY`, but a hole inside a backtest's execution window blocks that model at plan time with the dataset and the span named. Pick windows that avoid the recorded spans, and report which you avoided. `decision_interval` and `execution_resolution` each need a stored dataset; only indicator `interval=` sources are resampled. Details: [plan_backtest reference](references/cli-plan_backtest.md#upbit-no-trade-minutes).
-- When putting several datasets in one plan, avoid conflicting duplicate observations for the same market and interval. The same time range at different source intervals can be MTF input. For derived datasets, include the source dataset closure too.
-- To estimate a request's expected event size and limits first, use `preflight_backtest` (`backcraft call preflight_backtest`, request body is an `ExperimentSpec`; `backcraft preflight --request <spec>` does the same calculation without a server). It is a pure calculation that reads or writes no DB, datasets, policies, plans or jobs, and returns `request_size`, `active_limits`, `within_limits`, `exceeded_limits`, `segment_mode_guidance`.
-- Submit the full `PlanRequest` to `plan_backtest`. Check the example's schema and the execution contract you intend to use, and fill all revision references, warmup and required assumptions.
-- If `capital_mode` is absent or `INDEPENDENT_MODELS`, use `run_backtests`. For shared-capital research, specify `SHARED_PORTFOLIO` in the plan and use the `portfolio_backtest` path of [backcraft-research](../backcraft-research/SKILL.md). Do not treat combined independent accounts as a shared portfolio.
-- Read the plan's `admissions`, `warnings`, `active_limits`, `request_size`. Relay the requested/allowed/excess of limit rejections and the conditions to reduce them. Decide splitting, period shortening or market/policy exclusion explicitly per user instruction or already agreed scope, and record it as a new request.
-- Splitting a period into several independent runs restarts each run from cash and initial policy state, so do not report it as equivalent to a single continuous experiment. If splitting inside a single continuous run is needed, set the optional `split_at_utc` in the `run_backtests` request of an independent `BACKTEST` (`split_at_utc` must be an **interior open on an execution-interval (`execution_resolution`) boundary** within the evaluation range; it keeps before and after the split point as one ledger and a single end-of-period accounting, and records `split_at_utc` in the summary; internal splitting does not raise the single-run event limit). `split_at_utc` for shared-capital `PORTFOLIO_BACKTEST` (interior close of the shared `decision_interval`) follows the `backcraft-research` path.
-- External Evidence registration via MCP is not supported (retired), so do not try to register new Evidence or fabricate it. A block of S5/coverage control without existing Evidence is not a 0 return; even if blocked models are in the user's requested experiment, do not exclude them arbitrarily — mark them `BLOCKED_EVIDENCE` in the plan.
-- Use the `id` and `input_digest` returned by the plan to execute verbatim:
+1. [dataset_query](../cli_skill_guide/dataset_query.md) for an existing snapshot covering range, interval and
+   warmup; otherwise submit an explicit request to [collect_data](../cli_skill_guide/collect_data.md). Markets are
+   checked against the live catalog when the job runs, so delisted markets fail inside the job.
+2. Take the `dataset_id` from the job's terminal output and check coverage and quality. A maintenance
+   match does not clear `UNKNOWN` or `BLOCKED_DATA`; never pass with interpolation, deleted times or fake
+   bars. Upbit emits no candle for a minute without trades (`ZERO_VOLUME`): the dataset stays `READY`, but
+   a hole inside an execution window blocks that model at plan time, so pick windows that avoid the spans
+   and report which you avoided.
+3. Size first with [preflight_backtest](../cli_skill_guide/preflight_backtest.md) (pure computation on an
+   `ExperimentSpec`: `within_limits`, `exceeded_limits`, `segment_mode_guidance`).
+4. Submit the full request to [plan_backtest](../cli_skill_guide/plan_backtest.md). Read `admissions`, `warnings`,
+   `active_limits`, `request_size`; relay requested/allowed/excess and the ways to reduce. Splitting,
+   shortening or excluding markets/policies happens only on the user's instruction or agreed scope, as a
+   new request. Several independent runs each restart from cash, so never report them as one continuous
+   experiment; to split inside one continuous run set `split_at_utc` in `run_backtests` (an interior open on
+   an `execution_resolution` boundary; one ledger and one end-of-period accounting; the event limit does not
+   rise).
+   Fill policies (`ExperimentSpec.execution`): `NEXT_BAR_OPEN`, buy-only `PASSIVE_BUY`, two-sided
+   `PASSIVE_LIMIT`. Optional `ExperimentSpec.protection` freezes intrabar OCO stop-loss, take-profit and
+   trailing stops with an explicit `intrabar_path`.
+5. Blocked models without stored evidence are `BLOCKED_EVIDENCE` in the plan, not 0 returns; never drop
+   them silently or fabricate evidence (MCP evidence registration is retired).
+6. Independent models: [run_backtests](../cli_skill_guide/run_backtests.md) with `{request_id, plan_id, input_digest}`
+   exactly as the plan returned. Shared cash (`SHARED_PORTFOLIO`) goes through backcraft-research; a sum
+   of independent accounts is never a shared portfolio.
 
-```text
-run_backtests({request_id: execution request ID, plan_id: plan.id, input_digest: plan.input_digest})
-job_control({action: "get", job_id: returned job.id})
-```
+## 3. Jobs and retries
 
-## Jobs and retries
+- Progress is [job_control](../cli_skill_guide/job_control.md) polling (`transport.progress_stream=false`). A
+  submit response is not completion: confirm the attempt's terminal state and output, and distinguish
+  `PARTIAL`, `BLOCKED`, `FAILED`, `CANCELLED`, `INTERRUPTED` from `COMPLETED`.
+- Poll at intervals within a finite window; when it ends, record job ID and state. Do not cancel because
+  observation expired.
+- `request_id` is the idempotency key of one normalized request; new content needs a new ID. On timeout or
+  `OUTCOME_UNKNOWN`, reuse the same `request_id` and read back (`job_control(get)`, `action: "request"`,
+  `history_query`); never resubmit under a new ID.
+- `retry` makes a new attempt: only after checking the cause, a finite number of times, in scope.
+  `cancel` is a request until the terminal state is confirmed.
+- Read counts with `count_unit`; `null` is not 0. On a refusal read the hint (`error_code`, `retryable`,
+  `offending_field`, `requested`, `allowed`, `minimal_fix_hint`) and apply the minimal fix; never bypass
+  file/queue/event limits or replace missing inputs with empty ones. Inputs of queued/running jobs are
+  delete-protected ([input protection](../../docs/recorded-decisions-and-input-lifetime-2026-10-24.md)).
 
-- If `transport.progress_stream=false`, job progress is `job_control` polling. Do not confuse scheduled candle collection with real-time order book or automatic push.
-- A submit response is not evidence of completion. Check that attempt's terminal state and output with `job_control(get)`. Distinguish `PARTIAL`, `BLOCKED`, `FAILED`, `CANCELLED`, `INTERRUPTED` from `COMPLETED`.
-- Poll at intervals with a finite observation window suited to the job, not with back-to-back calls. When the window ends, record the job ID and current state. Unless the user asked to stop, do not cancel just because observation expired.
-- `request_id` is the idempotency key for the same normalized request. If the content changes, use a new ID. On timeout/`OUTCOME_UNKNOWN`, reuse the same `request_id` and perform durable readback (`job_control(get)` for jobs, `action: "request"` for session/control commands, or `history_query`). Do not resubmit the same write under a new ID.
-- `job_control(retry)` creates a new attempt. After checking the cause and existing state, retry a finite number of times within the user's requested scope only. `cancel` is only a cancellation request; do not call it complete before confirming terminal state.
-- Read progress counts together with `count_unit` and do not turn `null` into 0. Do not bypass the server's file/queue/event limits. If an MCP tool error response includes `structuredContent` (or `hint` in a `RESOURCE_LIMIT` body; for `backcraft call`, `hint`/`data` in the stderr JSON), read `error_code`, `retryable`, `offending_field`, `requested`, `allowed`, `minimal_fix_hint` and correct the request with the minimal fix.
+## 4. Scheduled collection
 
-## Scheduled collection, freshness, recovery
+1. [collection_schedule](../cli_skill_guide/collection_schedule.md) `create` with market, interval, lookback,
+   cadence (floor 60 s), retry and optional freshness policy. It collects completed candles while the
+   server runs; it is not a realtime orderbook or push.
+2. `list`/`get` to inspect; `freshness` to check, with `probe_source` only to tell source delay from
+   collector delay. A missing latest boundary alone is not a gap.
+3. Recovery belongs to the scheduler: read `recovery_state` with its failure class, attempts and pending
+   gap, and call recovery complete only when the schedule is `active` and the per-market gap is gone.
+   Never create duplicate collect jobs or retry/cancel schedule-owned jobs; after fixing a permanent config
+   error, resume within scope.
+4. Read `mutation_outcome` on pause/resume; on a lost response or `RECONCILIATION_REQUIRED`, `get` first.
+   Never work around it with a new schedule.
 
-- When asked for scheduled collection, use `collection_schedule(action="create", request=...)`. Put market, interval, lookback_bars, cadence_seconds, retry and optional freshness_policy in request. Follow the actual schema/limits; the default cadence floor is 60 seconds. It collects completed candles while the server runtime is on.
-- To inspect existing schedules use `list/get`; to check freshness use `freshness`. Use `probe_source:true` to query the actual source only when you must distinguish source delay from collector delay. Do not immediately conclude a true gap from a simple missing latest boundary.
-- Durable `recovery_state` is `active/degraded/recovery_wait/probing/backfilling/verifying_freshness/operator_required`. Read `failure_class`, `recovery_attempt_count`, `last_probe_at`, `last_recovery_at`, `pending_gap`, `backfill_job_id`, `next_recovery_at` together. Do not declare recovery complete just because the backfill job completed; confirm `active` and per-market latest/gap state.
-- Bounded backoff and backfill for transient failures are owned by the existing scheduler. Do not create duplicate separate collect jobs or directly retry/cancel schedule-owned jobs. For permanent configuration errors, Resume within the requested scope after fixing the cause.
-- Read `mutation_outcome` in pause/resume responses. On a lost response or `RECONCILIATION_REQUIRED`, first check durable state with get. Do not work around it by creating a new schedule.
+## 5. Real-time paper session
 
-Match the completion report (in the user's language) to the stages performed. For policy work report the revision; for collection the dataset/job ID;
-for experiments the run/job ID, revision, input digest, assumptions and completed/blocked model counts.
-Separate failed/unconfirmed scope, and do not conclude that profitability is verified.
+1. Check startability with [paper_session_query](../cli_skill_guide/paper_session_query.md) `start_options`.
+2. Start with [paper_session_write](../cli_skill_guide/paper_session_write.md) (exact `policy_ref`, `1..=20` markets,
+   virtual accounts only). The session receives completed bars over the Upbit WebSocket and, after a
+   disconnect or restart, causally backfills the gap via REST before returning to WebSocket.
+3. `RECOVERY_REQUIRED` causes differ: `FEED_GAP` is unconfirmed or broken continuity that needs
+   investigation; verified exchange no-trade/maintenance spans are stored as `ProviderAbsenceSpan`, and
+   `PROVIDER_GAP` blocks only when that proof is missing or contradicted. A thin reference market
+   (`source_market`) makes sessions wait or stop more often. Never fill or skip a gap to keep it moving.
+4. Review stored decisions with read-only [paper_review_query](../cli_skill_guide/paper_review_query.md)
+   (backcraft-results describes the review workflow).
 
-## Input validation on submit and retry
+## 6. Handing over to LIVE
 
-On job submit or retry, the server validates required dataset, plan, raw, policy and evidence inputs and
-registers the job in the same Store transaction. Do not ignore real input errors or retry with them replaced by
-empty inputs. Inputs of Queued/Running jobs and of in-progress run cancellations are delete-protected until the last
-worker use ends. If an input disappears after registration, that attempt fails explicitly and does not block
-execution of other healthy queued jobs. Distinguish old server deployments from
-skill updates. Follow the [input protection contract](../../docs/recorded-decisions-and-input-lifetime-2026-10-24.md).
+Moving a strategy to the real account is a separate, owner-approved step run through MCP; follow
+[backcraft-connect](../backcraft-connect/SKILL.md) "LIVE writes". A research or paper request is never
+approval to start LIVE or turn sending ON. **Never start a `MOCK` session**: `MOCK` automation is retired;
+paper uses `paper_session_write`, and `automation_session_write` is real-account `LIVE` only. What a LIVE
+start must already have:
+- an adoption approval (`automation_adoption_write`) when the account policy is `ENFORCE_LIVE_APPROVAL`,
+  and a capital allocation (`automation_capital_write`); without one the session never buys
+  (`CAPITAL_ALLOCATION_REQUIRED`).
+- `risk.hard_stop_loss_bps` plus the orderbook guard (`max_orderbook_age_seconds`, `max_spread_bps`,
+  `max_estimated_slippage_bps`), never filled in by the server.
+- approval expiry (`APPROVAL_EXPIRED_NEW_ENTRY_BLOCKED`) and loss limits block new buys only; risk-reducing
+  exits continue.
+- `automation_session_write(action="set_window")` replaces both `active_from` and `active_until`, takes
+  whole-second UTC timestamps with `active_from < active_until` and `active_until > now`, and requires
+  `hard_stop_loss_bps` when a bound is set; outside it buys hold (`OUTSIDE_ACTIVE_WINDOW`), and after
+  expiry a holding session is never force-sold, so the stop and risk-reducing exits keep running.
+- protection is read from `dashboard.protection_availability` and watched off-host with
+  `scripts/python/protection_watch.py`; fills are ordered by `receipt_sequence`.
 
-## Read only the material you need
+On the production trading server every valid OAuth request, `mcp trading:read` included, resolves to
+`SCOPED_OAUTH_TRADING_READ_AND_CONTROL` once the owner approves, and the PKCE consent (never a refresh)
+opens the send switch. Never mutate trading state for research.
 
-The relative paths below are provided in this repository. If only the skill was moved to another environment, check the actual MCP
-schema (for CLI-only tools, `backcraft tool-schema`), and if needed documents/tools are missing, state that limitation.
+## Report
 
-- CLI-only tools: [policy_write](references/cli-policy_write.md), [preflight_backtest](references/cli-preflight_backtest.md), [plan_backtest](references/cli-plan_backtest.md), [paper_session_write](references/cli-paper_session_write.md), [collection_schedule](references/cli-collection_schedule.md).
+Match the report to the stages done: policy revision; dataset and job IDs; run/job ID, revision, input
+digest, assumptions and completed/blocked model counts; paper session ID and state. Separate failed or
+unconfirmed scope; never call profitability verified.
 
-- Writing requests: [operator guide](../../docs/operator-guide.md), [plan-request schema](../../docs/schema/plan-request.json), [collection example](../../docs/examples/collect-h1.json), [full experiment example](../../docs/examples/plan-h1.json).
-- User policies: [definition schema](../../docs/schema/policy-definition.json), [EMA crossover example](../../docs/examples/policy-create-custom.json), [day-trader Exit-First MTF example](../../docs/examples/policy-create-daytrader-rules.json). Examples are not strategy recommendations.
-- Scheduled collection: [action schema](../../docs/schema/collection-schedule-action.json), [record schema](../../docs/schema/collection-schedule-record.json), [freshness response](../../docs/schema/collection-freshness.json).
-- If post-run comparison or file retrieval is needed, read [backcraft-results](../backcraft-results/SKILL.md); for OAuth scopes, CLI routing, realtime readiness, and LIVE control/governance read [backcraft-connect](../backcraft-connect/SKILL.md).
+## Reference material
+
+[Operator guide](../../docs/operator-guide.md), [plan schema](../cli_skill_guide/schema/tools/plan_backtest.json),
+[collection example](../../docs/examples/collect-h1.json), [experiment example](../../docs/examples/plan-h1.json),
+[EMA crossover policy](../../docs/examples/policy-create-custom.json),
+[Exit-First MTF policy](../../docs/examples/policy-create-daytrader-rules.json) (examples are not
+recommendations), [schedule record](../cli_skill_guide/schema/collection-schedule-record.json),
+[freshness response](../cli_skill_guide/schema/collection-freshness.json).

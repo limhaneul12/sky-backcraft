@@ -10,10 +10,12 @@ interface DataRootControlProps {
 }
 
 function cliGuide(authMode: string | undefined, custom: boolean) {
-  if (authMode === 'none') return '공개(no-auth) 모드에서는 CLI 통로가 열리지 않습니다';
-  if (authMode !== 'oauth') return null;
-  return custom
-    ? 'CLI에서 BACKCRAFT_DATA_ROOT 또는 --data-root에 위 데이터 루트 전체 경로를 지정하십시오.'
+  if (authMode !== 'oauth' && authMode !== 'none') return null;
+  // The CLI looks only under the default support folder: research first, then public-research
+  // when research has no CLI descriptor. A custom folder is never discovered.
+  if (custom) return 'CLI에서 BACKCRAFT_DATA_ROOT 또는 --data-root에 위 데이터 루트 전체 경로를 지정하십시오.';
+  return authMode === 'none'
+    ? 'CLI는 이 데이터 루트를 자동으로 찾습니다. 찾지 못하면 BACKCRAFT_DATA_ROOT 또는 --data-root에 위 전체 경로를 지정하십시오.'
     : 'backcraft CLI가 이 경로를 자동으로 사용합니다 (BACKCRAFT_DATA_ROOT로 바꿀 수 있음)';
 }
 
@@ -109,7 +111,7 @@ export function DataRootControl({ hostBusy, setHostBusy }: DataRootControlProps)
       <div className="text-[var(--muted-foreground)] space-y-1">
         {supportsPicker && !stopped ? <p>위치를 변경하려면 서버를 중지하십시오.</p> : null}
         {supportsPicker && stopped ? (
-          <p>다음 서버 시작부터 선택한 폴더 아래의 research(OAuth) 또는 public-research(공개)를 사용합니다. 기존 데이터는 이동하지 않습니다.</p>
+          <p>다음 서버 시작부터 선택한 폴더 아래의 research(OAuth) 또는 public-research(Local)를 사용합니다. 기존 데이터는 이동하지 않습니다.</p>
         ) : null}
         {root && helper ? <p data-testid="system-data-root-helper">{helper}</p> : null}
       </div>

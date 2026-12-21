@@ -324,12 +324,7 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
         }
         Some("mcp-serve") => serve::run(&args[1..]),
         Some("mcp-selfcheck") => {
-            validate_args(
-                &args[1..],
-                &["--url", "--market", "--interval", "--count"],
-                &[],
-                &[],
-            )?;
+            validate_args(&args[1..], &["--url"], &[], &[])?;
             runtime()?.block_on(run_mcp_selfcheck(&args[1..]))
         }
         Some("call" | "tools" | "tool-schema") => run_cli_client_command(args),
@@ -393,7 +388,7 @@ fn print_help() {
         "  tools [--data-root data]               # one line per tool: name, read|write|destructive, summary"
     );
     println!(
-        "  tool-schema <tool> [--action <name>] [--data-root data] [--pretty] # one-line input JSON Schema; --action keeps the variant whose tag (action, kind, ...) has that value"
+        "  tool-schema <tool> [--action <name> | --actions] [--data-root data] [--pretty] # one-line input JSON Schema; --action keeps the variant whose tag (action, kind, ...) has that value; --actions prints one `name<TAB>summary` line per variant"
     );
     println!(
         "    call/tools/tool-schema talk to the running mcp-serve that owns the data root (via <data-root>/.cli-endpoint.json);"
@@ -402,7 +397,7 @@ fn print_help() {
         "    their data root is --data-root, else a non-empty BACKCRAFT_DATA_ROOT, else data if a server runs there,"
     );
     println!(
-        "    else the desktop app's data root (~/Library/Application Support/Sky Backcraft/research) if its server runs"
+        "    else the desktop app's data root (~/Library/Application Support/Sky Backcraft/research, then public-research) if its server runs"
     );
     println!(
         "    commands below that take --data-root open storage directly and only work when no server owns that data root"
@@ -423,9 +418,8 @@ fn print_help() {
     println!(
         "            [--oauth --public-url https://HOST] # owner code comes from BACKCRAFT_OAUTH_OWNER_CODE"
     );
-    println!("            [--auth-token <secret>] # legacy Bearer header only");
     println!(
-        "  mcp-selfcheck [--url http://127.0.0.1:8130/mcp] [--market KRW-BTC] [--interval h1] [--count 2]"
+        "  mcp-selfcheck [--url http://127.0.0.1:8130/mcp] # tokenless: calls realtime_status"
     );
     println!(
         "  collect|plan|job|job-control|evidence-register --request <json-or-toml> [--data-root data]"
@@ -444,9 +438,6 @@ fn print_help() {
     println!(
         "  shadow-compare --directory <local-export-directory> --baseline <model-id> --shadow <model-id>"
     );
-    println!(
-        "  public MCP: --public-no-auth --data-root <isolated-root> --allow-host <actual-tunnel-host>"
-    );
     println!("  derive-dataset --source <dataset-id> --interval <h1|h4|d1> [--data-root data]");
     println!("  backup --destination <new-directory> [--data-root data]");
     println!("  restore --backup <backup-directory> --data-root <new-directory>");
@@ -457,7 +448,7 @@ fn print_help() {
     println!("  research-suite --request <json-or-toml> [--wait] [--data-root data]");
     println!("  collection-schedule --request <json-or-toml> [--data-root data]");
     println!("  storage-maintenance --request <json-or-toml> [--data-root data]");
-    println!("  schemas [--out docs/schema]");
+    println!("  schemas [--out skill_backcraft/cli_skill_guide/schema]");
 }
 
 /// Real Upbit probe over the public API; preserves the raw response.

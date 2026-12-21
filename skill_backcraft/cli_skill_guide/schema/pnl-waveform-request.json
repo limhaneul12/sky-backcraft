@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PnlWaveformRequest",
+  "description": "`POST /desktop/ui/pnl-waveform` request.",
+  "type": "object",
+  "properties": {
+    "book": {
+      "description": "Defaults to `PAPER`.",
+      "$ref": "#/$defs/PnlWaveformBook",
+      "default": "PAPER"
+    },
+    "days": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "default": null,
+      "minimum": 0
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "PnlWaveformBook": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "PAPER"
+          ]
+        },
+        {
+          "description": "Realized P&L of the app's LIVE sessions only, net of fees, as a step curve.",
+          "type": "string",
+          "const": "LIVE"
+        }
+      ]
+    }
+  }
+}

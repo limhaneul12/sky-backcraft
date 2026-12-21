@@ -206,6 +206,7 @@ fn saved_decision_analysis_mcp_workflow_preserves_both_source_families()
                     DecisionAnalysisQuery::Decision {
                         selection: selection.clone(),
                         decision_id: selected.clone(),
+                        detail: DecisionAnalysisDetailFormat::Trace,
                     },
                 )
                 .await?;
@@ -219,6 +220,7 @@ fn saved_decision_analysis_mcp_workflow_preserves_both_source_families()
                     DecisionAnalysisQuery::Decision {
                         selection: selection.clone(),
                         decision_id: selected.clone(),
+                        detail: DecisionAnalysisDetailFormat::Trace,
                     },
                 )?;
                 summary_arguments["detail"] = serde_json::json!("summary");

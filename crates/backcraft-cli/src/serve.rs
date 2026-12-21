@@ -11,13 +11,12 @@ use access::{
     apply_cli_access_layer, apply_desktop_access_layer, apply_public_host_origin_and_desktop_gate,
 };
 use backcraft_cli::contracts::LabError;
-use backcraft_interface::mcp;
 use backcraft_interface::observability::{LifecyclePhase, record_lifecycle_phase};
 use backcraft_interface::realtime_events::RealtimeEventTasks;
 use backcraft_market::market_data::UpbitClient;
 use backcraft_storage::storage::owner::{DatabaseHandle, DatabaseOwner};
 use backcraft_upbit::upbit::{ExchangeControllers, UpbitExchangeService};
-use config::{McpServeConfig, ServerAuth, prepare_server_root};
+use config::{McpServeConfig, ServerAuth};
 use routers::{
     build_cli_router, build_desktop_router, build_public_mcp_and_oauth_routers,
     build_public_realtime_router,
@@ -34,11 +33,9 @@ pub(super) fn run(args: &[String]) -> Result<(), LabError> {
             "--port",
             "--desktop-port",
             "--data-root",
-            "--auth-token",
             "--public-url",
         ],
         &[
-            "--public-no-auth",
             "--allow-network-bind",
             "--oauth",
             "--trading-mcp",
@@ -48,7 +45,6 @@ pub(super) fn run(args: &[String]) -> Result<(), LabError> {
     )?;
     let mut config = McpServeConfig::parse(args)?;
     let private_exchange = config.private_exchange()?;
-    prepare_server_root(&config)?;
     let upbit = UpbitClient::new(backcraft_cli::identity::UPBIT_PUBLIC_USER_AGENT)?;
     let git_revision = backcraft_cli::identity::build_git_revision();
     let owner = DatabaseOwner::open_with_live_order_control(
@@ -94,14 +90,13 @@ async fn run_mcp_serve(
         ServerAuth::OAuth(oauth) => {
             ServerAuth::OAuth(oauth.with_persistent_clients(database.clone()).await?)
         }
-        other => other,
+        ServerAuth::None => ServerAuth::None,
     };
     let oauth_state_for_desktop = match &server_auth {
         ServerAuth::OAuth(oauth) => Some(oauth.clone()),
-        _ => None,
+        ServerAuth::None => None,
     };
     let exposure = server_auth.exposure();
-    let public_no_auth = exposure.public_no_auth();
     let cancellation = tokio_util::sync::CancellationToken::new();
     // `--port 0` takes a port the system assigns; every origin, host and log
     // line below uses the bound port.
@@ -136,11 +131,7 @@ async fn run_mcp_serve(
     let state = listener.state();
     // Published before the job runtime starts so no concurrent storage scan can
     // observe the descriptor's temporary file; removed after every lane joins.
-    let cli_endpoint = if cli_endpoint_enabled(exposure) {
-        Some(bind_cli_endpoint(&data_root).await?)
-    } else {
-        None
-    };
+    let (cli_tcp, cli_port, cli_endpoint_file) = bind_cli_endpoint(&data_root).await?;
     // Claimed before any listener serves a request; only the MCP services'
     // verifier issues approvals with it.
     let approval_issuer =
@@ -311,7 +302,7 @@ async fn run_mcp_serve(
         merged_desktop_token,
     );
     record_lifecycle_phase(LifecyclePhase::Startup, &state);
-    tracing::info!(event = "mcp_listening", bind = %bind_address, port, public_no_auth, auth = exposure.auth_name(), transport = "STATELESS_JSON");
+    tracing::info!(event = "mcp_listening", bind = %bind_address, port, auth = exposure.auth_name(), transport = "STATELESS_JSON");
     let graceful = cancellation.clone();
     let server = axum::serve(listener, app)
         .with_graceful_shutdown(graceful.cancelled_owned())
@@ -329,37 +320,31 @@ async fn run_mcp_serve(
         }
         None => (None, None),
     };
-    let (mut cli_handle, cli_state, cli_endpoint_file) = match cli_endpoint {
-        Some((cli_tcp, cli_port, published)) => {
-            let cli_listener = backcraft_interface::transport::BoundedListener::new(
-                cli_tcp,
-                backcraft_interface::transport::TransportLimits::cli_loopback(),
-            );
-            let cli_state = cli_listener.state();
-            let cli_router = build_cli_router(
-                cli_port,
-                &database,
-                &upbit,
-                &job_service,
-                &public_upbit_exchange,
-                &cancellation,
-            );
-            let cli_app = apply_cli_access_layer(
-                backcraft_interface::transport::apply_limits(cli_router, cli_state.clone()),
-                cli_port,
-                published.token().into(),
-            );
-            tracing::info!(event = "cli_mcp_listening", bind = "127.0.0.1", cli_port);
-            let cli_graceful = cancellation.clone();
-            let handle = tokio::spawn(async move {
-                axum::serve(cli_listener, cli_app)
-                    .with_graceful_shutdown(cli_graceful.cancelled_owned())
-                    .await
-            });
-            (Some(handle), Some(cli_state), Some(published))
-        }
-        None => (None, None, None),
-    };
+    let cli_listener = backcraft_interface::transport::BoundedListener::new(
+        cli_tcp,
+        backcraft_interface::transport::TransportLimits::cli_loopback(),
+    );
+    let cli_state = cli_listener.state();
+    let cli_router = build_cli_router(
+        cli_port,
+        &database,
+        &upbit,
+        &job_service,
+        &public_upbit_exchange,
+        &cancellation,
+    );
+    let cli_app = apply_cli_access_layer(
+        backcraft_interface::transport::apply_limits(cli_router, cli_state.clone()),
+        cli_port,
+        cli_endpoint_file.token().into(),
+    );
+    tracing::info!(event = "cli_mcp_listening", bind = "127.0.0.1", cli_port);
+    let cli_graceful = cancellation.clone();
+    let mut cli_handle = Some(tokio::spawn(async move {
+        axum::serve(cli_listener, cli_app)
+            .with_graceful_shutdown(cli_graceful.cancelled_owned())
+            .await
+    }));
     let job_stopped = job_service.stopped();
     let mut job_runtime_stopped = false;
     let (server_outcome, desktop_outcome, cli_outcome) = tokio::select! {
@@ -380,7 +365,7 @@ async fn run_mcp_serve(
         }
     };
     state.stop_admission();
-    for dedicated_state in [&desktop_state, &cli_state].into_iter().flatten() {
+    for dedicated_state in desktop_state.iter().chain([&cli_state]) {
         dedicated_state.stop_admission();
     }
     record_lifecycle_phase(LifecyclePhase::StopAdmission, &state);
@@ -417,10 +402,8 @@ async fn run_mcp_serve(
     );
     record_lifecycle_phase(LifecyclePhase::Drain, &state);
     // Every lane and the job runtime have joined; nothing can still scan the root.
-    let cli_endpoint_removed = cli_endpoint_file.map_or(
-        Ok(()),
-        backcraft_cli::cli_endpoint::PublishedEndpoint::remove,
-    );
+    let cli_endpoint_removed =
+        backcraft_cli::cli_endpoint::PublishedEndpoint::remove(cli_endpoint_file);
     server_result?;
     desktop_result?;
     cli_result?;
@@ -454,14 +437,12 @@ async fn run_mcp_serve(
             "desktop transport resources remain after server join".into(),
         ));
     }
-    if let Some(cli_state) = cli_state
-        && !matches!(
-            cli_state
-                .wait_for_drain(std::time::Duration::from_secs(1))
-                .await,
-            backcraft_interface::transport::DrainOutcome::Drained
-        )
-    {
+    if !matches!(
+        cli_state
+            .wait_for_drain(std::time::Duration::from_secs(1))
+            .await,
+        backcraft_interface::transport::DrainOutcome::Drained
+    ) {
         return Err(LabError::Internal(
             "CLI transport resources remain after server join".into(),
         ));
@@ -547,11 +528,6 @@ async fn join_dedicated_lane(
             "{label} MCP graceful shutdown exceeded 30 seconds"
         )))
     }
-}
-
-/// The CLI endpoint exists on every exposure except the isolated public demo root.
-const fn cli_endpoint_enabled(exposure: mcp::McpExposure) -> bool {
-    !exposure.public_no_auth()
 }
 
 /// Bind the CLI listener to `127.0.0.1` on an OS-assigned port and publish its

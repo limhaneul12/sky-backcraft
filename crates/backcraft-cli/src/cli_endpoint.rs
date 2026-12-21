@@ -239,7 +239,7 @@ impl fmt::Debug for CliEndpoint {
 fn no_server(data_root: &Path, reason: &str) -> LabError {
     let root = data_root.display();
     LabError::NetworkUnavailable(format!(
-        "no running backcraft server owns data root {root} ({reason}); start one with `backcraft mcp-serve --data-root {root}`"
+        "no running backcraft server owns data root {root} ({reason}); the Sky Backcraft desktop app (or an already-running server) must own this data root, so start the desktop app and do not start a second server on it; only for an isolated, separate data root, run `backcraft mcp-serve --data-root <that separate directory>`"
     ))
 }
 

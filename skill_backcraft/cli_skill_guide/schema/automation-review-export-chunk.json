@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AutomationReviewExportChunk",
+  "type": "object",
+  "properties": {
+    "bytes": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "chunk_sha256": {
+      "$ref": "#/$defs/ContentHash"
+    },
+    "data_hex": {
+      "type": "string"
+    },
+    "encoding": {
+      "type": "string"
+    },
+    "file": {
+      "$ref": "#/$defs/AutomationReviewFile"
+    },
+    "file_name": {
+      "type": "string"
+    },
+    "media_type": {
+      "type": "string"
+    },
+    "mode": {
+      "$ref": "#/$defs/AutomationSessionMode"
+    },
+    "next_offset": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 0
+    },
+    "offset": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "sha256": {
+      "$ref": "#/$defs/ContentHash"
+    },
+    "snapshot_digest": {
+      "$ref": "#/$defs/ContentHash"
+    },
+    "total_bytes": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "session_id",
+    "mode",
+    "snapshot_digest",
+    "file",
+    "file_name",
+    "media_type",
+    "total_bytes",
+    "sha256",
+    "offset",
+    "bytes",
+    "chunk_sha256",
+    "encoding",
+    "data_hex"
+  ],
+  "$defs": {
+    "AutomationReviewFile": {
+      "type": "string",
+      "enum": [
+        "decisions_csv",
+        "orders_csv",
+        "fills_csv",
+        "report_json",
+        "report_markdown",
+        "snapshot_json"
+      ]
+    },
+    "AutomationSessionMode": {
+      "type": "string",
+      "enum": [
+        "MOCK",
+        "LIVE"
+      ]
+    },
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    }
+  }
+}

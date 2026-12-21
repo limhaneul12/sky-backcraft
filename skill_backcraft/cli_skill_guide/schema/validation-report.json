@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ValidationReport",
+  "type": "object",
+  "properties": {
+    "check_id": {
+      "type": "string"
+    },
+    "checked_fills": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "checked_marks": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "checked_models": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "input_digest": {
+      "$ref": "#/$defs/ContentHash"
+    },
+    "run_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "status": {
+      "$ref": "#/$defs/ValidationStatus"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "check_id",
+    "status",
+    "input_digest",
+    "checked_models",
+    "checked_fills",
+    "checked_marks",
+    "findings"
+  ],
+  "$defs": {
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "ValidationStatus": {
+      "type": "string",
+      "enum": [
+        "PASS",
+        "FAIL",
+        "NOT_RUN",
+        "NOT_APPLICABLE"
+      ]
+    }
+  }
+}

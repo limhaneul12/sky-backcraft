@@ -25,8 +25,8 @@ def supply_test_references(root):
         shutil.copytree(docs, root / "docs")
         return
 
-    # Only operational docs are private. The real skills, CLI references,
-    # scripts, link rewriting and ZIP checks must run even in a clean checkout.
+    # Only operational docs are private. The real skills, CLI skill guide (tracked
+    # under skill_backcraft/), scripts, link rewriting and ZIP checks must run even in a clean checkout.
     targets = {
         "live-trading-mcp.md", "realtime-feeds.md",
         "recorded-decisions-and-input-lifetime-2026-10-24.md",
@@ -42,7 +42,7 @@ def supply_test_references(root):
 
 
 class PackagePluginTest(unittest.TestCase):
-    def test_skills_and_cli_references_are_packaged_with_contained_links(self):
+    def test_skills_and_cli_manual_are_packaged_with_contained_links(self):
         with tempfile.TemporaryDirectory(prefix="package-plugin-test-") as temporary:
             root = Path(temporary)
             (root / "scripts").mkdir()
@@ -61,12 +61,19 @@ class PackagePluginTest(unittest.TestCase):
                 names = set(packaged.namelist())
                 connect = packaged.read(
                     "plugin-marketplace/plugins/sky-backcraft/skills/backcraft-connect/SKILL.md").decode()
-            skills = "plugin-marketplace/plugins/sky-backcraft/skills"
+            plugin = "plugin-marketplace/plugins/sky-backcraft"
+            skills = f"{plugin}/skills"
+            guide = f"{plugin}/references/skill_backcraft/cli_skill_guide"
+            self.assertIn(f"{guide}/CLI.md", names)
             for tool in CLI_ONLY_TOOLS:
-                matches = [name for name in names if name.startswith(skills)
-                           and name.endswith(f"/references/cli-{tool}.md")]
-                self.assertEqual(len(matches), 1, tool)
+                self.assertIn(f"{guide}/{tool}.md", names)
+                self.assertIn(f"{guide}/schema/tools/{tool}.json", names)
                 self.assertIn(f"`{tool}`", connect)
+            self.assertFalse([name for name in names if "/references/cli-" in name])
+            # The guide is a shared reference folder, never a skill.
+            self.assertFalse([name for name in names if name.startswith(f"{skills}/cli_skill_guide/")])
+            self.assertIn("](../../references/skill_backcraft/cli_skill_guide/CLI.md)", connect)
+            self.assertNotIn("](../cli_skill_guide/", connect)
             self.assertIn("backcraft call <tool>", connect)
             self.assertNotIn("`evaluations`", connect)
             self.assertIn(f"{skills}/backcraft-connect/agents/openai.yaml", names)

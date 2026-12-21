@@ -2,7 +2,7 @@
 """Verify a packaged helper against source identity and a disposable restart."""
 
 import argparse
-from contextlib import closing, contextmanager
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -12,29 +12,12 @@ import sqlite3
 import sys
 import tempfile
 import urllib.parse
-import urllib.request
 
 from research_mcp_e2e import IsolatedServer, current_source_digest
 
 _ENV_KEYS = ("PATH", "LANG", "LC_ALL", "LC_CTYPE")
 _ENTRY = re.compile(r'\(\s*(\d+)\s*,\s*"([^"]+)"\s*,\s*include_str!\("migrations/([^"/]+\.sql)"\)')
 _FILENAME = re.compile(r"(\d{4})_[a-z0-9_]+\.sql")
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-
-
-@contextmanager
-def _loopback_http():
-    original = urllib.request.urlopen
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
-    urllib.request.urlopen = opener.open
-    try:
-        yield
-    finally:
-        urllib.request.urlopen = original
 
 
 def _sha256(path):
@@ -121,14 +104,13 @@ def verify_helper(binary, expected_binary=None):
         environment = {key: os.environ[key] for key in _ENV_KEYS if key in os.environ}
         environment.update(HOME=str(temporary), TMPDIR=str(temporary))
         for _ in range(2):
-            server = IsolatedServer(binary, root, temporary / "helper.log",
-                                    public_no_auth=True, environment=environment)
+            server = IsolatedServer(binary, root, temporary / "helper.log", environment=environment)
             try:
-                with _loopback_http():
-                    client = server.start()  # IsolatedServer also performs initialize.
-                    if urllib.parse.urlsplit(client.url).hostname != "127.0.0.1":
-                        raise ValueError("isolated helper endpoint is not loopback")
-                    _check_status(client.call("lab_status", {}), source, lock)
+                # The CLI client's direct_opener() already refuses proxies and redirects.
+                client = server.start_cli()  # lab_status is served on the CLI lane only.
+                if urllib.parse.urlsplit(client.url).hostname != "127.0.0.1":
+                    raise ValueError("isolated helper endpoint is not loopback")
+                _check_status(client.call("lab_status", {}), source, lock)
             finally:
                 server.stop()
             observed = _migration_history(root / "lab.sqlite", migrations)

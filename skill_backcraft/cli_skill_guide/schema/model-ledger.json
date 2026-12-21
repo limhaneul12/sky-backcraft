@@ -1,0 +1,2066 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ModelLedger",
+  "type": "object",
+  "properties": {
+    "account_marks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AccountMark"
+      }
+    },
+    "episodes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/EpisodeRecord"
+      }
+    },
+    "fills": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/FillRecord"
+      }
+    },
+    "last_event_seq": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "market": {
+      "type": "string"
+    },
+    "model_id": {
+      "type": "string"
+    },
+    "order_events": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/OrderRecord"
+      }
+    },
+    "orders": {
+      "description": "One final projection per order ID; lifecycle facts are in `order_events`.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/OrderRecord"
+      }
+    },
+    "signals": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SignalRecord"
+      }
+    },
+    "status": {
+      "$ref": "#/$defs/ModelStatus"
+    },
+    "status_reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "strategy": {
+      "$ref": "#/$defs/StrategyBinding"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "model_id",
+    "market",
+    "strategy",
+    "status",
+    "signals",
+    "orders",
+    "order_events",
+    "fills",
+    "episodes",
+    "account_marks",
+    "last_event_seq"
+  ],
+  "$defs": {
+    "AccountMark": {
+      "type": "object",
+      "properties": {
+        "actual_weight": {
+          "$ref": "#/$defs/Weight"
+        },
+        "context": {
+          "$ref": "#/$defs/EventContext"
+        },
+        "drawdown": {
+          "$ref": "#/$defs/Weight"
+        },
+        "equity": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "gross_unrealized": {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "kind": {
+          "$ref": "#/$defs/MarkKind"
+        },
+        "mark_price": {
+          "$ref": "#/$defs/PriceKrw"
+        },
+        "peak_equity": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "position_value": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "source_bar_id": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/AccountState"
+        },
+        "target_weight": {
+          "$ref": "#/$defs/Weight"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "context",
+        "kind",
+        "state",
+        "mark_price",
+        "source_bar_id",
+        "position_value",
+        "gross_unrealized",
+        "equity",
+        "target_weight",
+        "actual_weight",
+        "peak_equity",
+        "drawdown"
+      ]
+    },
+    "AccountState": {
+      "type": "object",
+      "properties": {
+        "cash_free": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "cash_reserved": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "cash_total": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "cumulative_fees": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "gross_realized": {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "price_basis": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "qty": {
+          "$ref": "#/$defs/AssetQuantity"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "cash_total",
+        "cash_free",
+        "cash_reserved",
+        "qty",
+        "price_basis",
+        "gross_realized",
+        "cumulative_fees"
+      ]
+    },
+    "AssetQuantity": {
+      "description": "Base asset quantity. Non-negative.",
+      "type": "string"
+    },
+    "BasisPoints": {
+      "description": "Nonnegative rate in basis points; one basis point is 1/10000.",
+      "type": "string"
+    },
+    "CandleInterval": {
+      "description": "Candle width of raw observation data. Batch A probes `H1`; `M1`/`M5` stay\nopt-in for fine execution research, per the three-resolution contract.",
+      "type": "string",
+      "enum": [
+        "m1",
+        "m5",
+        "m15",
+        "h1",
+        "h4",
+        "d1"
+      ]
+    },
+    "CompareOp": {
+      "type": "string",
+      "enum": [
+        "GT",
+        "GTE",
+        "LT",
+        "LTE",
+        "EQ"
+      ]
+    },
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "CostProvenance": {
+      "type": "object",
+      "properties": {
+        "effective_slippage_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        },
+        "model_kind": {
+          "$ref": "#/$defs/DynamicCostKind"
+        },
+        "proxy_inputs": {
+          "$ref": "#/$defs/CostProxyInputs"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "model_kind",
+        "effective_slippage_bps",
+        "proxy_inputs"
+      ]
+    },
+    "CostProxyInputs": {
+      "description": "Proxy liquidity inputs recorded on taker fills produced by a dynamic model.",
+      "type": "object",
+      "properties": {
+        "bar_range_bps": {
+          "description": "`(high-low)/close * 10000` of the completed liquidity-source bar (proxy).",
+          "type": "string"
+        },
+        "liquidity_bar_id": {
+          "type": "string"
+        },
+        "participation_rate": {
+          "description": "`requested_notional / quote_turnover`, zero when turnover is zero.",
+          "type": "string"
+        },
+        "quote_turnover": {
+          "description": "`volume * close` of that bar (quote turnover proxy).",
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "requested_notional": {
+          "description": "Requested notional used for the participation component.",
+          "$ref": "#/$defs/QuoteAmount"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "liquidity_bar_id",
+        "bar_range_bps",
+        "quote_turnover",
+        "requested_notional",
+        "participation_rate"
+      ]
+    },
+    "DynamicCostKind": {
+      "description": "Closed tag of the optional dynamic cost model, mirrored on fill provenance.",
+      "type": "string",
+      "enum": [
+        "VOLATILITY_AWARE",
+        "TURNOVER_AWARE",
+        "PARTICIPATION_AWARE"
+      ]
+    },
+    "EligibleEvidence": {
+      "type": "object",
+      "properties": {
+        "available_at": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "eligibility_reason": {
+          "type": "string"
+        },
+        "multiplier": {
+          "$ref": "#/$defs/Weight"
+        },
+        "revision_id": {
+          "type": "string"
+        },
+        "valid_until": {
+          "$ref": "#/$defs/UtcTimestamp"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "revision_id",
+        "available_at",
+        "valid_until",
+        "multiplier",
+        "eligibility_reason"
+      ]
+    },
+    "EpisodeRecord": {
+      "type": "object",
+      "properties": {
+        "buy_vwap": {
+          "$ref": "#/$defs/PriceKrw"
+        },
+        "closed_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "episode_id": {
+          "type": "string"
+        },
+        "exit_peak_giveback": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "exit_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReasonCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fees": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "fill_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "holding_seconds": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "mae_amount": {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "mae_pct_of_start_equity": {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "marked_unrealized": {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "market": {
+          "type": "string"
+        },
+        "max_qty": {
+          "$ref": "#/$defs/AssetQuantity"
+        },
+        "mfe_amount": {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "mfe_pct_of_start_equity": {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "model_id": {
+          "type": "string"
+        },
+        "net_realized": {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "opened_at": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "order_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "realized_price_pnl": {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "residual_basis": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "residual_qty": {
+          "$ref": "#/$defs/AssetQuantity"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "sampling_definition": {
+          "type": "string"
+        },
+        "sell_vwap": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PriceKrw"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "start_equity": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "status": {
+          "$ref": "#/$defs/EpisodeStatus"
+        },
+        "time_to_mae_seconds": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "time_to_mfe_seconds": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "time_weighted_avg_qty": {
+          "$ref": "#/$defs/AssetQuantity"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "episode_id",
+        "run_id",
+        "model_id",
+        "market",
+        "status",
+        "opened_at",
+        "fill_ids",
+        "order_ids",
+        "buy_vwap",
+        "max_qty",
+        "time_weighted_avg_qty",
+        "holding_seconds",
+        "realized_price_pnl",
+        "fees",
+        "net_realized",
+        "residual_basis",
+        "residual_qty",
+        "marked_unrealized",
+        "start_equity",
+        "mae_amount",
+        "mfe_amount",
+        "mae_pct_of_start_equity",
+        "mfe_pct_of_start_equity",
+        "time_to_mae_seconds",
+        "time_to_mfe_seconds",
+        "sampling_definition",
+        "exit_peak_giveback"
+      ]
+    },
+    "EpisodeStatus": {
+      "type": "string",
+      "enum": [
+        "OPEN",
+        "CLOSED"
+      ]
+    },
+    "EventContext": {
+      "type": "object",
+      "properties": {
+        "accounting_event_time": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "event_seq": {
+          "description": "Unique across a run; deterministic model order followed by causal model order.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "market": {
+          "type": "string"
+        },
+        "model_id": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "model_id",
+        "market",
+        "event_seq",
+        "accounting_event_time"
+      ]
+    },
+    "EvidenceDecisionEffect": {
+      "type": "object",
+      "properties": {
+        "base_target": {
+          "$ref": "#/$defs/Weight"
+        },
+        "coverage_available": {
+          "type": "boolean"
+        },
+        "effect_changed_action": {
+          "type": "boolean"
+        },
+        "eligible": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EligibleEvidence"
+          }
+        },
+        "final_target": {
+          "$ref": "#/$defs/Weight"
+        },
+        "policy": {
+          "$ref": "#/$defs/PitPolicy"
+        },
+        "snapshot_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unavailable_policy": {
+          "type": "string"
+        },
+        "used_at": {
+          "$ref": "#/$defs/UtcTimestamp"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policy",
+        "used_at",
+        "eligible",
+        "base_target",
+        "final_target",
+        "coverage_available",
+        "effect_changed_action",
+        "unavailable_policy"
+      ]
+    },
+    "FillRecord": {
+      "type": "object",
+      "properties": {
+        "accounting_mark_seq": {
+          "description": "The exact after-fill account mark is committed in the same fact batch.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "adverse_slippage_bps": {
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "arrival_mid": {
+          "description": "No L2/mid observation is captured in this MVP.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PriceKrw"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "arrival_mid_null_reason": {
+          "type": "string"
+        },
+        "artificial_terminal_exit": {
+          "type": "boolean"
+        },
+        "bar_open_proxy": {
+          "$ref": "#/$defs/PriceKrw"
+        },
+        "context": {
+          "$ref": "#/$defs/EventContext"
+        },
+        "cost_provenance": {
+          "description": "Proxy liquidity inputs behind a dynamic cost model; absent for fixed bps.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CostProvenance"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "decision_reference": {
+          "$ref": "#/$defs/PriceKrw"
+        },
+        "episode_id": {
+          "type": "string"
+        },
+        "execution_origin": {
+          "type": "string"
+        },
+        "fee": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "fee_bps": {
+          "$ref": "#/$defs/BasisPoints"
+        },
+        "fee_currency": {
+          "type": "string"
+        },
+        "fill_id": {
+          "type": "string"
+        },
+        "fill_observed": {
+          "type": "boolean"
+        },
+        "liquidity_role_assumption": {
+          "type": "string"
+        },
+        "liquidity_source_bar_id": {
+          "type": "string"
+        },
+        "liquidity_source_close_time": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "model_version": {
+          "type": "string"
+        },
+        "notional": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "order_id": {
+          "type": "string"
+        },
+        "price": {
+          "$ref": "#/$defs/PriceKrw"
+        },
+        "price_cost_attribution": {
+          "description": "Diagnostic already embedded in the price; never debit it again.",
+          "$ref": "#/$defs/SignedAmount"
+        },
+        "qty": {
+          "$ref": "#/$defs/AssetQuantity"
+        },
+        "side": {
+          "$ref": "#/$defs/Side"
+        },
+        "source_bar_id": {
+          "type": "string"
+        },
+        "timing": {
+          "$ref": "#/$defs/FillTiming"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "context",
+        "fill_id",
+        "order_id",
+        "episode_id",
+        "side",
+        "price",
+        "qty",
+        "notional",
+        "fee",
+        "fee_bps",
+        "fee_currency",
+        "timing",
+        "source_bar_id",
+        "liquidity_source_bar_id",
+        "liquidity_source_close_time",
+        "decision_reference",
+        "bar_open_proxy",
+        "arrival_mid_null_reason",
+        "adverse_slippage_bps",
+        "price_cost_attribution",
+        "liquidity_role_assumption",
+        "execution_origin",
+        "fill_observed",
+        "model_version",
+        "artificial_terminal_exit",
+        "accounting_mark_seq"
+      ]
+    },
+    "FillTiming": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "at": {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            "kind": {
+              "type": "string",
+              "const": "EXACT"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "at"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "accounting_at": {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            "end": {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            "kind": {
+              "type": "string",
+              "const": "INTERVAL"
+            },
+            "start": {
+              "$ref": "#/$defs/UtcTimestamp"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "start",
+            "end",
+            "accounting_at"
+          ]
+        }
+      ]
+    },
+    "FinitePolicyNumber": {
+      "description": "Finite evaluator float preserved as a JSON number.\n\nThis is a statistical/evaluator value, not an economic decimal or a unit\ndeclaration. The immutable policy expression at `ast_path` defines meaning.",
+      "type": "number",
+      "format": "double"
+    },
+    "IndicatorSnapshot": {
+      "type": "object",
+      "properties": {
+        "annual_vol": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "bar_sigma": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "completed_bars_seen": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "ema": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "entry_high": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PriceKrw"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "exit_low": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PriceKrw"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "policy_values": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamedPolicyValue"
+          }
+        },
+        "rsi": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "completed_bars_seen"
+      ]
+    },
+    "MarkKind": {
+      "type": "string",
+      "enum": [
+        "INITIAL",
+        "AFTER_FILL",
+        "EXECUTION_CLOSE",
+        "TERMINAL"
+      ]
+    },
+    "ModelStatus": {
+      "type": "string",
+      "enum": [
+        "COMPLETED",
+        "BLOCKED_EVIDENCE",
+        "BLOCKED_DATA",
+        "FAILED",
+        "SKIPPED"
+      ]
+    },
+    "NamedPolicyValue": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "value": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "value"
+      ]
+    },
+    "OrderRecord": {
+      "type": "object",
+      "properties": {
+        "context": {
+          "$ref": "#/$defs/EventContext"
+        },
+        "created_at": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "cumulative_filled_qty": {
+          "$ref": "#/$defs/AssetQuantity"
+        },
+        "effective_at": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "episode_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expires_at": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "order_id": {
+          "type": "string"
+        },
+        "order_origin": {
+          "type": "string"
+        },
+        "order_type": {
+          "$ref": "#/$defs/SimulatedOrderType"
+        },
+        "parent_signal_id": {
+          "type": "string"
+        },
+        "policy_version": {
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/ReasonCode"
+        },
+        "requested_price": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PriceKrw"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requested_qty": {
+          "$ref": "#/$defs/AssetQuantity"
+        },
+        "reserved_cash": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "rule_snapshot_id": {
+          "type": "string"
+        },
+        "side": {
+          "$ref": "#/$defs/Side"
+        },
+        "status": {
+          "$ref": "#/$defs/OrderStatus"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "context",
+        "order_id",
+        "parent_signal_id",
+        "side",
+        "order_type",
+        "requested_qty",
+        "created_at",
+        "effective_at",
+        "expires_at",
+        "rule_snapshot_id",
+        "policy_version",
+        "reserved_cash",
+        "cumulative_filled_qty",
+        "status",
+        "reason",
+        "order_origin"
+      ]
+    },
+    "OrderStatus": {
+      "type": "string",
+      "enum": [
+        "CREATED",
+        "PARTIALLY_FILLED",
+        "FILLED",
+        "CANCELLED",
+        "REJECTED",
+        "EXPIRED"
+      ]
+    },
+    "PitPolicy": {
+      "type": "string",
+      "enum": [
+        "STRICT_PIT",
+        "LATEST_VERSION_PROXY"
+      ]
+    },
+    "PolicyConditionEvidence": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "comparison": {
+              "$ref": "#/$defs/CompareOp"
+            },
+            "kind": {
+              "type": "string",
+              "const": "COMPARISON"
+            },
+            "left": {
+              "$ref": "#/$defs/FinitePolicyNumber"
+            },
+            "right": {
+              "$ref": "#/$defs/FinitePolicyNumber"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "left",
+            "comparison",
+            "right"
+          ]
+        },
+        {
+          "description": "Captures the cached crossing sample used by the evaluator. `previous`\nis absent only when cross history was unavailable for this evaluation.",
+          "type": "object",
+          "properties": {
+            "current": {
+              "$ref": "#/$defs/PolicyOperandPair"
+            },
+            "kind": {
+              "type": "string",
+              "const": "CROSSING"
+            },
+            "previous": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PolicyOperandPair"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "current"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "actual": {
+              "$ref": "#/$defs/PositionState"
+            },
+            "expected": {
+              "$ref": "#/$defs/PositionState"
+            },
+            "kind": {
+              "type": "string",
+              "const": "POSITION"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "expected",
+            "actual"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "comparison": {
+              "$ref": "#/$defs/CompareOp"
+            },
+            "kind": {
+              "type": "string",
+              "const": "COUNT_COMPARISON"
+            },
+            "left": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "right": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "left",
+            "comparison",
+            "right"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "actual": {
+              "$ref": "#/$defs/Weight"
+            },
+            "band": {
+              "$ref": "#/$defs/Weight"
+            },
+            "difference": {
+              "$ref": "#/$defs/Weight"
+            },
+            "kind": {
+              "type": "string",
+              "const": "WEIGHT_BAND"
+            },
+            "target": {
+              "$ref": "#/$defs/Weight"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "target",
+            "actual",
+            "difference",
+            "band"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "comparison": {
+              "$ref": "#/$defs/CompareOp"
+            },
+            "kind": {
+              "type": "string",
+              "const": "WEIGHT_COMPARISON"
+            },
+            "left": {
+              "$ref": "#/$defs/Weight"
+            },
+            "right": {
+              "$ref": "#/$defs/Weight"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "left",
+            "comparison",
+            "right"
+          ]
+        }
+      ]
+    },
+    "PolicyConditionOutcome": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "TRUE"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "FALSE"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/PolicyConditionReason"
+            },
+            "status": {
+              "type": "string",
+              "const": "UNKNOWN"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/PolicyConditionReason"
+            },
+            "status": {
+              "type": "string",
+              "const": "NOT_EVALUATED"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/PolicyConditionReason"
+            },
+            "status": {
+              "type": "string",
+              "const": "NOT_CAPTURED"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "reason"
+          ]
+        }
+      ]
+    },
+    "PolicyConditionReason": {
+      "type": "string",
+      "enum": [
+        "CROSS_HISTORY_UNAVAILABLE",
+        "AND_SHORT_CIRCUIT",
+        "OR_SHORT_CIRCUIT",
+        "IF_BRANCH_NOT_SELECTED",
+        "PRIOR_RULE_MATCHED",
+        "RULE_NOT_MATCHED",
+        "TRACE_NOT_CAPTURED",
+        "RISK_LIMIT_BLOCKED"
+      ]
+    },
+    "PolicyConditionRole": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "ENTRY",
+            "FILTER",
+            "EXIT",
+            "CLASSIFICATION"
+          ]
+        },
+        {
+          "description": "No explicit role metadata was supplied for this AST node.",
+          "type": "string",
+          "const": "UNSPECIFIED"
+        },
+        {
+          "description": "A declared exclusive entry-count ceiling evaluated as `used < limit`.",
+          "type": "string",
+          "const": "ENTRY_QUOTA"
+        }
+      ]
+    },
+    "PolicyConditionScope": {
+      "description": "Rules AST or builtin strategy context in which an evaluator guard ran.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "RULE_CONDITION"
+            },
+            "rule_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "rule_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "STATE_TRANSITION"
+            },
+            "state_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "state_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "RULE_TARGET"
+            },
+            "rule_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "rule_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "FALLBACK_TARGET"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "BUILTIN_STRATEGY"
+            },
+            "strategy": {
+              "$ref": "#/$defs/StrategyKind"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "strategy"
+          ]
+        }
+      ]
+    },
+    "PolicyConditionTrace": {
+      "type": "object",
+      "properties": {
+        "ast_path": {
+          "description": "Stable Rules AST path or builtin guard path.",
+          "type": "string"
+        },
+        "engine_result": {
+          "description": "Exact boolean returned by the legacy evaluator for evaluated nodes.\n`UNKNOWN` retains its legacy boolean here; skipped or uncaptured nodes have no result.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "evidence": {
+          "description": "Evidence read from the actual evaluated primitive guard. Definitions\nremain in the frozen policy; skipped or uncaptured expressions carry no evidence.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PolicyConditionEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outcome": {
+          "$ref": "#/$defs/PolicyConditionOutcome"
+        },
+        "role": {
+          "description": "Rule-condition declarations are metadata; all other scopes are UNSPECIFIED.",
+          "$ref": "#/$defs/PolicyConditionRole"
+        },
+        "scope": {
+          "$ref": "#/$defs/PolicyConditionScope"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "ast_path",
+        "role",
+        "outcome"
+      ]
+    },
+    "PolicyEvidenceTrace": {
+      "type": "object",
+      "properties": {
+        "coverage_available": {
+          "type": "boolean"
+        },
+        "eligible": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EligibleEvidence"
+          }
+        },
+        "multiplier": {
+          "$ref": "#/$defs/Weight"
+        },
+        "policy": {
+          "$ref": "#/$defs/PitPolicy"
+        },
+        "snapshot_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "used_at": {
+          "$ref": "#/$defs/UtcTimestamp"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policy",
+        "used_at",
+        "eligible",
+        "coverage_available",
+        "multiplier"
+      ]
+    },
+    "PolicyIndicatorSourceTrace": {
+      "type": "object",
+      "properties": {
+        "capture_anchor": {
+          "description": "First observation captured by this evaluator state. With `NOT_CAPTURED`\nthis anchors only the captured suffix, not the prior checkpoint history.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PolicySourceObservationRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "capture_origin": {
+          "$ref": "#/$defs/PolicySourceCaptureOrigin"
+        },
+        "captured_count": {
+          "description": "Number of actual source observations included in this capture segment.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "indicator_id": {
+          "type": "string"
+        },
+        "recent_refs": {
+          "description": "Up to the latest eight actual observations, in source order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PolicySourceObservationRef"
+          }
+        },
+        "required_warmup_bars": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "rolling_digest": {
+          "description": "Rolling digest over the captured segment, not an uncaptured checkpoint prefix.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContentHash"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_interval": {
+          "$ref": "#/$defs/CandleInterval"
+        },
+        "source_market": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "indicator_id",
+        "source_interval",
+        "required_warmup_bars",
+        "capture_origin",
+        "captured_count",
+        "recent_refs"
+      ]
+    },
+    "PolicyOperandPair": {
+      "type": "object",
+      "properties": {
+        "left": {
+          "$ref": "#/$defs/FinitePolicyNumber"
+        },
+        "right": {
+          "$ref": "#/$defs/FinitePolicyNumber"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "left",
+        "right"
+      ]
+    },
+    "PolicyRevisionRef": {
+      "type": "object",
+      "properties": {
+        "definition_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "policy_id": {
+          "type": "string"
+        },
+        "revision_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policy_id",
+        "revision_id",
+        "definition_digest"
+      ]
+    },
+    "PolicySourceCaptureOrigin": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "CAPTURED_FROM_EVALUATOR_START"
+          ]
+        },
+        {
+          "description": "A resumed legacy evaluator did not retain its earlier source capture.",
+          "type": "string",
+          "const": "NOT_CAPTURED"
+        }
+      ]
+    },
+    "PolicySourceObservationRef": {
+      "type": "object",
+      "properties": {
+        "close_time": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "content_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "observation_id": {
+          "type": "string"
+        },
+        "open_time": {
+          "$ref": "#/$defs/UtcTimestamp"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "observation_id",
+        "content_digest",
+        "open_time",
+        "close_time"
+      ]
+    },
+    "PolicyTrace": {
+      "type": "object",
+      "properties": {
+        "condition_trace": {
+          "description": "Actual Boolean guards visited by a new Rules evaluation.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/PolicyConditionTrace"
+          }
+        },
+        "evidence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PolicyEvidenceTrace"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "matched_rule_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_provenance": {
+          "description": "Bounded provenance for the actual indicator source observations supplied\nto this evaluator. A missing value means it was not captured.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/PolicyIndicatorSourceTrace"
+          }
+        },
+        "state_after": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamedPolicyValue"
+          }
+        },
+        "state_before": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamedPolicyValue"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "state_before",
+        "state_after"
+      ]
+    },
+    "PositionState": {
+      "type": "string",
+      "enum": [
+        "CASH",
+        "LONG"
+      ]
+    },
+    "PriceKrw": {
+      "description": "Price in `KRW` quote currency. Strictly positive.",
+      "type": "string"
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "ReasonCode": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "START_FROM_CASH",
+            "BAND_ENTRY",
+            "BAND_EXIT",
+            "BREAKOUT",
+            "BREAKDOWN",
+            "HOLD_STATE",
+            "TREND_PULLBACK_ENTRY",
+            "TREND_INVALIDATED",
+            "RSI_RECOVERY",
+            "HOLDING_TIMEOUT",
+            "EVIDENCE_UNAVAILABLE",
+            "EVIDENCE_OVERLAY",
+            "REBALANCE_BAND",
+            "NO_ACTION",
+            "CAPITAL_BLOCKED",
+            "RULE_BLOCKED",
+            "QUANTITY_ROUNDED_TO_ZERO",
+            "SIGNAL_EXPIRED",
+            "WOULD_TAKE_OR_UNKNOWN",
+            "PASSIVE_NOT_PENETRATED",
+            "PASSIVE_PARTIAL",
+            "PASSIVE_REMAINDER_CANCELLED",
+            "MARKET_FILLED",
+            "VOLUME_CAP",
+            "TERMINAL_MARK",
+            "ARTIFICIAL_TERMINAL_EXIT",
+            "CANCELLED",
+            "POLICY_RULE",
+            "POLICY_FALLBACK",
+            "PROTECTION_STOP_LOSS",
+            "PROTECTION_TAKE_PROFIT",
+            "PROTECTION_TRAILING_STOP"
+          ]
+        },
+        {
+          "description": "An entry held back inside the re-entry cooldown after a hard stop.",
+          "type": "string",
+          "const": "REENTRY_COOLDOWN"
+        },
+        {
+          "description": "A strategy entry or exit held because the decision candle closed\noutside the session's active window.",
+          "type": "string",
+          "const": "OUTSIDE_ACTIVE_WINDOW"
+        }
+      ]
+    },
+    "Side": {
+      "type": "string",
+      "enum": [
+        "BUY",
+        "SELL"
+      ]
+    },
+    "SignalOutcome": {
+      "type": "string",
+      "enum": [
+        "EXECUTED",
+        "NO_ACTION",
+        "CAPITAL_BLOCKED",
+        "RULE_BLOCKED",
+        "EVIDENCE_UNAVAILABLE",
+        "ORDER_UNFILLED",
+        "SIGNAL_EXPIRED"
+      ]
+    },
+    "SignalRecord": {
+      "type": "object",
+      "properties": {
+        "actual_weight_at_decision": {
+          "description": "Position input supplied to this decision, not a later account mark.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Weight"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "constrained_target_weight": {
+          "$ref": "#/$defs/Weight"
+        },
+        "context": {
+          "$ref": "#/$defs/EventContext"
+        },
+        "decision_available_at": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "decision_trace": {
+          "description": "Actual guards captured by an unbound or policy-bound built-in evaluator.\nRules retain their guards in `policy_trace.condition_trace`.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/PolicyConditionTrace"
+          }
+        },
+        "evidence_effect": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvidenceDecisionEffect"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "indicators": {
+          "$ref": "#/$defs/IndicatorSnapshot"
+        },
+        "intended_side": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Side"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outcome": {
+          "$ref": "#/$defs/SignalOutcome"
+        },
+        "policy_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PolicyRevisionRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "policy_trace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PolicyTrace"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "raw_target_weight": {
+          "$ref": "#/$defs/Weight"
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReasonCode"
+          }
+        },
+        "signal_id": {
+          "type": "string"
+        },
+        "signal_time": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "source_bar_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "state_after": {
+          "$ref": "#/$defs/PositionState"
+        },
+        "state_before": {
+          "$ref": "#/$defs/PositionState"
+        },
+        "strategy": {
+          "$ref": "#/$defs/StrategyKind"
+        },
+        "strategy_version": {
+          "type": "string"
+        },
+        "valid_until": {
+          "$ref": "#/$defs/UtcTimestamp"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "context",
+        "signal_id",
+        "strategy",
+        "strategy_version",
+        "source_bar_ids",
+        "signal_time",
+        "decision_available_at",
+        "valid_until",
+        "state_before",
+        "state_after",
+        "raw_target_weight",
+        "constrained_target_weight",
+        "reasons",
+        "indicators",
+        "outcome"
+      ]
+    },
+    "SignedAmount": {
+      "description": "Signed exact decimal amount used for profit/loss and residuals.",
+      "type": "string"
+    },
+    "SimulatedOrderType": {
+      "type": "string",
+      "enum": [
+        "MARKET",
+        "PASSIVE_BUY_LIMIT",
+        "PASSIVE_SELL_LIMIT"
+      ]
+    },
+    "StateParameters": {
+      "type": "object",
+      "properties": {
+        "ema_length": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "k": {
+          "type": "number",
+          "format": "double"
+        },
+        "vol_length": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "ema_length",
+        "vol_length",
+        "k"
+      ]
+    },
+    "StrategyBinding": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StrategySpec"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "family": {
+              "$ref": "#/$defs/StrategyKind"
+            },
+            "reference": {
+              "$ref": "#/$defs/PolicyRevisionRef"
+            }
+          },
+          "required": [
+            "reference",
+            "family"
+          ]
+        }
+      ]
+    },
+    "StrategyKind": {
+      "type": "string",
+      "enum": [
+        "S1",
+        "S2",
+        "S3",
+        "S4",
+        "S5",
+        "BUY_AND_HOLD",
+        "S1_COVERAGE_CONTROL",
+        "OTHER"
+      ]
+    },
+    "StrategySpec": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "S1"
+            },
+            "state": {
+              "$ref": "#/$defs/StateParameters"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "state"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "entry_length": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            },
+            "exit_length": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "S2"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "entry_length",
+            "exit_length"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "entry_threshold": {
+              "type": "number",
+              "format": "double"
+            },
+            "exit_threshold": {
+              "type": "number",
+              "format": "double"
+            },
+            "kind": {
+              "type": "string",
+              "const": "S3"
+            },
+            "max_holding_bars": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            },
+            "rsi_length": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            },
+            "signal_expiry_bars": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            },
+            "trend_length": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "trend_length",
+            "rsi_length",
+            "entry_threshold",
+            "exit_threshold",
+            "max_holding_bars",
+            "signal_expiry_bars"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "S4"
+            },
+            "rebalance_band": {
+              "$ref": "#/$defs/Weight"
+            },
+            "state": {
+              "$ref": "#/$defs/StateParameters"
+            },
+            "target_annual_vol": {
+              "type": "number",
+              "format": "double"
+            },
+            "vol_floor": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "state",
+            "target_annual_vol",
+            "vol_floor",
+            "rebalance_band"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "S5"
+            },
+            "state": {
+              "$ref": "#/$defs/StateParameters"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "state"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "BUY_AND_HOLD"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "S1_COVERAGE_CONTROL"
+            },
+            "state": {
+              "$ref": "#/$defs/StateParameters"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "state"
+          ]
+        }
+      ]
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "Weight": {
+      "description": "Portfolio target weight in `[0, 1]`. Long/cash only.",
+      "type": "string"
+    }
+  }
+}

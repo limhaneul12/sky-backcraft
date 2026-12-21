@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Tool input for `upbit_order_reconcile`.",
+  "properties": {
+    "expected_volume": {
+      "type": "string"
+    },
+    "identifier": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "uuid": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "expected_volume"
+  ],
+  "title": "UpbitOrderReconcileParams",
+  "type": "object"
+}

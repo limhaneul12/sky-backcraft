@@ -1,0 +1,432 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RunResultSummary",
+  "type": "object",
+  "properties": {
+    "artifact_count": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "attempt_id": {
+      "type": "string"
+    },
+    "input_digest": {
+      "$ref": "#/$defs/ContentHash"
+    },
+    "job_id": {
+      "type": "string"
+    },
+    "last_event_seq": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "models": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ModelResultSummary"
+      }
+    },
+    "plan_id": {
+      "type": "string"
+    },
+    "policy_revisions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PolicyRevisionRef"
+      }
+    },
+    "run_id": {
+      "type": "string"
+    },
+    "semantic_digest": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ContentHash"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "state": {
+      "$ref": "#/$defs/JobStatus"
+    },
+    "validation_truncated_reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "validations": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ValidationResultSummary"
+      }
+    },
+    "warnings": {
+      "description": "Read-time notes derived from the frozen plan, such as a latency that\nwas rounded up to whole execution bars; omitted when empty.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "run_id",
+    "job_id",
+    "attempt_id",
+    "plan_id",
+    "state",
+    "input_digest",
+    "policy_revisions",
+    "last_event_seq",
+    "models",
+    "validations",
+    "artifact_count"
+  ],
+  "$defs": {
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "JobStatus": {
+      "type": "string",
+      "enum": [
+        "QUEUED",
+        "RUNNING",
+        "COMPLETED",
+        "PARTIAL",
+        "FAILED",
+        "CANCELLED",
+        "INTERRUPTED",
+        "BLOCKED"
+      ]
+    },
+    "ModelResultSummary": {
+      "type": "object",
+      "properties": {
+        "account_mark_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "breakeven_win_rate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignedAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "closed_positions": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "embedded_price_cost_quote": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignedAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "episode_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "fact_digest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContentHash"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fill_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "final_digest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContentHash"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "financial_null_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "initial_cash": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "last_event_seq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "market": {
+          "type": "string"
+        },
+        "max_consecutive_losses": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "model_id": {
+          "type": "string"
+        },
+        "open_positions": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "order_event_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "payoff_ratio_r": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignedAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "policy_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PolicyRevisionRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "signal_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "strategy": {
+          "$ref": "#/$defs/StrategyKind"
+        },
+        "terminal_equity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "total_fees": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "total_return_ratio": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignedAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "win_rate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignedAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "model_id",
+        "market",
+        "strategy",
+        "last_event_seq",
+        "signal_count",
+        "order_event_count",
+        "fill_count",
+        "account_mark_count",
+        "episode_count",
+        "initial_cash"
+      ]
+    },
+    "ModelStatus": {
+      "type": "string",
+      "enum": [
+        "COMPLETED",
+        "BLOCKED_EVIDENCE",
+        "BLOCKED_DATA",
+        "FAILED",
+        "SKIPPED"
+      ]
+    },
+    "PolicyRevisionRef": {
+      "type": "object",
+      "properties": {
+        "definition_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "policy_id": {
+          "type": "string"
+        },
+        "revision_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policy_id",
+        "revision_id",
+        "definition_digest"
+      ]
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "SignedAmount": {
+      "description": "Signed exact decimal amount used for profit/loss and residuals.",
+      "type": "string"
+    },
+    "StrategyKind": {
+      "type": "string",
+      "enum": [
+        "S1",
+        "S2",
+        "S3",
+        "S4",
+        "S5",
+        "BUY_AND_HOLD",
+        "S1_COVERAGE_CONTROL",
+        "OTHER"
+      ]
+    },
+    "ValidationResultSummary": {
+      "type": "object",
+      "properties": {
+        "check_id": {
+          "type": "string"
+        },
+        "checked_fills": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "checked_marks": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "checked_models": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "finding_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "input_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "status": {
+          "$ref": "#/$defs/ValidationStatus"
+        },
+        "truncated_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "check_id",
+        "status",
+        "input_digest",
+        "checked_models",
+        "checked_fills",
+        "checked_marks",
+        "finding_count",
+        "findings"
+      ]
+    },
+    "ValidationStatus": {
+      "type": "string",
+      "enum": [
+        "PASS",
+        "FAIL",
+        "NOT_RUN",
+        "NOT_APPLICABLE"
+      ]
+    }
+  }
+}

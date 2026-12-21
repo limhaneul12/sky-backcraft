@@ -1,0 +1,316 @@
+{
+  "$defs": {
+    "PaperEventCursor": {
+      "additionalProperties": false,
+      "properties": {
+        "as_of_sequence": {
+          "description": "Review fence: set by `review_events` so the cursor alone continues the\nsame fixed prefix. Absent on a plain event list cursor.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sequence": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "sequence"
+      ],
+      "type": "object"
+    },
+    "PaperSessionCursor": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "oneOf": [
+    {
+      "properties": {
+        "action": {
+          "const": "start_options",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "list",
+          "type": "string"
+        },
+        "after_session_id": {
+          "description": "Deprecated: `cursor.session_id`; send one of them, not both.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cursor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PaperSessionCursor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The previous answer's `next_cursor`, unchanged; absent for the first page."
+        },
+        "limit": {
+          "default": 50,
+          "description": "Page size; 50 when omitted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "get",
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "events",
+          "type": "string"
+        },
+        "after_sequence": {
+          "description": "Deprecated: `cursor.sequence`; send one of them, not both.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cursor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PaperEventCursor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The previous answer's `next_cursor`, unchanged; absent for the first page."
+        },
+        "limit": {
+          "default": 50,
+          "description": "Page size; 50 when omitted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Saved facts only: no feed polling, reconciliation or policy evaluation.",
+      "properties": {
+        "action": {
+          "const": "review_events",
+          "type": "string"
+        },
+        "after_sequence": {
+          "description": "Deprecated: `cursor.sequence`; send one of them, not both.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "as_of_sequence": {
+          "description": "The fixed prefix; defaults to `cursor.as_of_sequence` so `next_cursor` alone\ncontinues the same view. Pages are cut at 128 KiB, so fewer than `limit`\nitems with a `next_cursor` is normal.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cursor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PaperEventCursor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The previous answer's `next_cursor`, unchanged; absent for the first page."
+        },
+        "limit": {
+          "default": 50,
+          "description": "Page size; 50 when omitted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "request",
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "request_id"
+      ],
+      "type": "object"
+    }
+  ],
+  "properties": {
+    "action": {
+      "anyOf": [
+        {
+          "const": "start_options",
+          "type": "string"
+        },
+        {
+          "const": "list",
+          "type": "string"
+        },
+        {
+          "const": "get",
+          "type": "string"
+        },
+        {
+          "const": "events",
+          "type": "string"
+        },
+        {
+          "const": "review_events",
+          "type": "string"
+        },
+        {
+          "const": "request",
+          "type": "string"
+        }
+      ]
+    },
+    "after_sequence": {
+      "description": "Deprecated: `cursor.sequence`; send one of them, not both.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "after_session_id": {
+      "description": "Deprecated: `cursor.session_id`; send one of them, not both.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "as_of_sequence": {
+      "description": "The fixed prefix; defaults to `cursor.as_of_sequence` so `next_cursor` alone\ncontinues the same view. Pages are cut at 128 KiB, so fewer than `limit`\nitems with a `next_cursor` is normal.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "cursor": {
+      "anyOf": [
+        {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PaperSessionCursor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The previous answer's `next_cursor`, unchanged; absent for the first page."
+        },
+        {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PaperEventCursor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The previous answer's `next_cursor`, unchanged; absent for the first page."
+        }
+      ]
+    },
+    "limit": {
+      "default": 50,
+      "description": "Page size; 50 when omitted.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "session_id": {
+      "type": "string"
+    }
+  },
+  "title": "PaperSessionQuery",
+  "type": "object"
+}

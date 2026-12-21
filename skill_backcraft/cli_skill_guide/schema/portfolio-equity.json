@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PortfolioProjection",
+  "description": "Availability is explicit so old rows never acquire invented projections.",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/PortfolioProjectionPage"
+        },
+        "status": {
+          "type": "string",
+          "const": "AVAILABLE"
+        }
+      },
+      "required": [
+        "status",
+        "data"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/PortfolioProjectionUnavailableReason"
+        },
+        "status": {
+          "type": "string",
+          "const": "UNAVAILABLE"
+        }
+      },
+      "required": [
+        "status",
+        "reason"
+      ]
+    }
+  ],
+  "$defs": {
+    "PortfolioEquityPoint": {
+      "description": "One completed shared-account mark.",
+      "type": "object",
+      "properties": {
+        "cash": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "drawdown": {
+          "$ref": "#/$defs/Weight"
+        },
+        "equity": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "position_value": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "timestamp": {
+          "$ref": "#/$defs/UtcTimestamp"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "timestamp",
+        "equity",
+        "cash",
+        "position_value",
+        "drawdown"
+      ]
+    },
+    "PortfolioProjectionPage": {
+      "description": "One bounded page with an exact total and continuation offset.",
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PortfolioEquityPoint"
+          }
+        },
+        "next_cursor": {
+          "description": "Send back unchanged as `cursor` for the next page; null at the last page.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "next_offset": {
+          "description": "Deprecated: the same value as `next_cursor`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "returned_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "total_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "items",
+        "returned_count",
+        "total_count"
+      ]
+    },
+    "PortfolioProjectionUnavailableReason": {
+      "description": "Why a durable projection cannot be returned for a known run.",
+      "oneOf": [
+        {
+          "description": "The run predates the projection migration. Its legacy facts remain\nqueryable, but missing research facts are never reconstructed.",
+          "type": "string",
+          "const": "LEGACY_PROJECTION_MISSING"
+        },
+        {
+          "description": "This run did not freeze a regime classifier/gate.",
+          "type": "string",
+          "const": "REGIME_NOT_CONFIGURED"
+        }
+      ]
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "Weight": {
+      "description": "Portfolio target weight in `[0, 1]`. Long/cash only.",
+      "type": "string"
+    }
+  }
+}

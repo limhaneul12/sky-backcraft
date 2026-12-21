@@ -261,7 +261,6 @@ fn scoped_ndjson_is_correlated_and_excludes_request_secrets() -> Result<(), serd
     assert_eq!(event["status_class"], "4xx");
     for (path, expected) in [
         ("/mcp", "mcp"),
-        ("/public/mcp", "mcp"),
         ("/token", "oauth_token"),
         ("/register", "oauth_register"),
         ("/authorize", "oauth_authorize"),

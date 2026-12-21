@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AutomationReviewExportManifest",
+  "type": "object",
+  "properties": {
+    "files": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AutomationReviewExportFile"
+      }
+    },
+    "mode": {
+      "$ref": "#/$defs/AutomationSessionMode"
+    },
+    "schema_version": {
+      "type": "string"
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "snapshot_digest": {
+      "$ref": "#/$defs/ContentHash"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "session_id",
+    "mode",
+    "snapshot_digest",
+    "files"
+  ],
+  "$defs": {
+    "AutomationReviewExportFile": {
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "file": {
+          "$ref": "#/$defs/AutomationReviewFile"
+        },
+        "file_name": {
+          "type": "string"
+        },
+        "media_type": {
+          "type": "string"
+        },
+        "sha256": {
+          "$ref": "#/$defs/ContentHash"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "file",
+        "file_name",
+        "media_type",
+        "bytes",
+        "sha256"
+      ]
+    },
+    "AutomationReviewFile": {
+      "type": "string",
+      "enum": [
+        "decisions_csv",
+        "orders_csv",
+        "fills_csv",
+        "report_json",
+        "report_markdown",
+        "snapshot_json"
+      ]
+    },
+    "AutomationSessionMode": {
+      "type": "string",
+      "enum": [
+        "MOCK",
+        "LIVE"
+      ]
+    },
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    }
+  }
+}

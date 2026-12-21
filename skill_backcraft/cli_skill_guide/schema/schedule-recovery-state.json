@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ScheduleRecoveryState",
+  "description": "Durable scheduler recovery lifecycle. This is independent from the owner\npause status: pausing stops/cancels work while preserving the exact recovery\ncheckpoint for a later resume.",
+  "type": "string",
+  "enum": [
+    "active",
+    "degraded",
+    "recovery_wait",
+    "probing",
+    "backfilling",
+    "verifying_freshness",
+    "operator_required"
+  ]
+}

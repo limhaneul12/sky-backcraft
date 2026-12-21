@@ -3,11 +3,17 @@
 use super::{MAX_EVENT_LIST_LIMIT, load_session_view};
 use crate::storage::{Store, json_error, sql_error, u64_to_i64};
 use backcraft_contracts::{
+    EpisodeRecord, EpisodeStatus, FillId, FillRecord, OrderId, OrderRecord, PaperEpisodeExit,
+    SignalRecord,
+};
+use backcraft_contracts::{
     LabError, PaperEventCursor, PaperMarketStart, PaperSessionEvent, PaperSessionEventPage,
     PaperSessionId,
 };
 use backcraft_contracts::{PaperSessionReviewPage, PaperSessionStartRequest};
 use rusqlite::params;
+use serde::de::DeserializeOwned;
+use std::collections::BTreeMap;
 
 impl Store {
     /// Read an immutable event prefix without polling or reconciling the session.
@@ -70,7 +76,7 @@ impl Store {
                 })
                 .collect(),
         };
-        let page = load_event_page(
+        let mut page = load_event_page(
             &transaction,
             session_id,
             after_sequence,
@@ -79,6 +85,10 @@ impl Store {
             backcraft_contracts::MAX_PAPER_REVIEW_EVENT_BYTES,
             OversizedEvent::Refuse,
         )?;
+        // The cursor carries its own fence, so it alone continues this prefix.
+        if let Some(next) = page.next_cursor.as_mut() {
+            next.as_of_sequence = Some(cutoff);
+        }
         if page.total_count != cutoff {
             return Err(LabError::DataCorrupt(
                 "paper review event prefix is incomplete".into(),
@@ -92,8 +102,165 @@ impl Store {
             as_of_sequence: cutoff,
             after_sequence: after,
             page,
+            episode_exits: Vec::new(),
         })
     }
+
+    /// The user-facing review read: `paper_review_events` plus `episode_exits`.
+    /// Internal readers use the core, which skips the exit lookups. The exit rows
+    /// are saved facts at or before the page's last sequence, so reading them
+    /// after the core's transaction ends cannot disagree with the page.
+    ///
+    /// # Errors
+    /// As `paper_review_events`, plus SQL or JSON errors of the exit rows.
+    pub fn paper_review_events_with_exits(
+        &self,
+        session_id: &PaperSessionId,
+        after_sequence: Option<u64>,
+        as_of_sequence: Option<u64>,
+        limit: u32,
+    ) -> Result<PaperSessionReviewPage, LabError> {
+        let mut review =
+            self.paper_review_events(session_id, after_sequence, as_of_sequence, limit)?;
+        review.episode_exits = paper_episode_exits(&self.connection, session_id, &review.page)?;
+        Ok(review)
+    }
+}
+
+fn last_of(episode: &EpisodeRecord) -> Option<(&FillId, &OrderId)> {
+    episode.fill_ids.last().zip(episode.order_ids.last())
+}
+
+/// Resolve each episode closed on this page through its closing fill, order and
+/// signal read by id from the database, so a page cut cannot hide the signal.
+/// An episode whose closing facts cannot be found or agree is omitted, never an error.
+pub(super) fn paper_episode_exits(
+    connection: &rusqlite::Connection,
+    session_id: &PaperSessionId,
+    page: &PaperSessionEventPage,
+) -> Result<Vec<PaperEpisodeExit>, LabError> {
+    let Some(last) = page.items.last() else {
+        return Ok(Vec::new());
+    };
+    let closed = page
+        .items
+        .iter()
+        .flat_map(|event| &event.episodes)
+        .filter(|episode| episode.status == EpisodeStatus::Closed)
+        .map(|episode| (episode.episode_id.as_str(), episode))
+        .collect::<BTreeMap<_, _>>();
+    if closed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut fill_ids = Vec::new();
+    let mut order_ids = Vec::new();
+    for (fill_id, order_id) in closed.values().filter_map(|episode| last_of(episode)) {
+        fill_ids.push(fill_id.as_str());
+        order_ids.push(order_id.as_str());
+    }
+    let max_sequence = u64_to_i64(last.sequence)?;
+    let fills = linked_facts::<FillRecord>(
+        connection,
+        session_id,
+        max_sequence,
+        &["$.fills"],
+        "$.fill_id",
+        &fill_ids,
+    )?;
+    let orders = linked_facts::<OrderRecord>(
+        connection,
+        session_id,
+        max_sequence,
+        &["$.orders", "$.order_events"],
+        "$.order_id",
+        &order_ids,
+    )?;
+    let signal_ids = orders
+        .values()
+        .map(|order| order.parent_signal_id.as_str())
+        .collect::<Vec<_>>();
+    let signals = linked_facts::<SignalRecord>(
+        connection,
+        session_id,
+        max_sequence,
+        &["$.signals"],
+        "$.signal_id",
+        &signal_ids,
+    )?;
+    let mut exits = Vec::new();
+    for episode in closed.values() {
+        let resolved = last_of(episode).and_then(|(fill_id, order_id)| {
+            let fill = fills.get(fill_id.as_str())?;
+            let order = orders.get(order_id.as_str())?;
+            let signal = signals.get(order.parent_signal_id.as_str())?;
+            Some((fill, order, signal))
+        });
+        let Some(closing) = resolved else {
+            continue;
+        };
+        // Links that do not agree are not an exit this projection can state.
+        let Ok(details) =
+            backcraft_reporting::reporting::episode_exit_details(episode, Some(closing))
+        else {
+            continue;
+        };
+        exits.push(PaperEpisodeExit {
+            episode_id: episode.episode_id.clone(),
+            closing_signal_id: details.closing_signal_id,
+            strategy_exit_reasons: details.strategy_exit_reasons,
+            strategy_exit_rule_id: details.strategy_exit_rule_id,
+        });
+    }
+    Ok(exits)
+}
+
+/// Facts of one kind by id from events up to `max_sequence`, keyed by that id.
+/// Every record version of an id carries the same identity links, so any one
+/// serves. The scan walks back from `max_sequence` and stops once every id is
+/// found, so it costs the distance to the oldest needed fact, not the whole
+/// prefix; only an id that does not exist reads on to sequence 1.
+fn linked_facts<T: DeserializeOwned>(
+    connection: &rusqlite::Connection,
+    session_id: &PaperSessionId,
+    max_sequence: i64,
+    arrays: &[&str],
+    id_path: &str,
+    ids: &[&str],
+) -> Result<BTreeMap<String, T>, LabError> {
+    let wanted = ids.iter().collect::<std::collections::BTreeSet<_>>().len();
+    let ids_json = serde_json::to_string(ids).map_err(json_error)?;
+    let arrays_json = serde_json::to_string(arrays).map_err(json_error)?;
+    let mut statement = connection
+        .prepare(
+            "SELECT json_extract(fact.value,?5),fact.value FROM paper_session_events e \
+             JOIN json_each(?4) path \
+             JOIN json_each(e.event_json,path.value) fact \
+             WHERE e.session_id=?1 AND e.sequence<=?2 \
+             AND json_extract(fact.value,?5) IN (SELECT value FROM json_each(?3)) \
+             ORDER BY e.sequence DESC",
+        )
+        .map_err(sql_error)?;
+    let mut rows = statement
+        .query(params![
+            session_id.as_str(),
+            max_sequence,
+            ids_json,
+            arrays_json,
+            id_path
+        ])
+        .map_err(sql_error)?;
+    let mut facts = BTreeMap::new();
+    while facts.len() < wanted {
+        let Some(row) = rows.next().map_err(sql_error)? else {
+            break;
+        };
+        let id: String = row.get(0).map_err(sql_error)?;
+        let raw: String = row.get(1).map_err(sql_error)?;
+        if let std::collections::btree_map::Entry::Vacant(slot) = facts.entry(id) {
+            slot.insert(serde_json::from_str(&raw).map_err(json_error)?);
+        }
+    }
+    Ok(facts)
 }
 
 /// What a page does with a first event that alone exceeds the byte budget.
@@ -181,6 +348,7 @@ pub(super) fn load_event_page(
     let next_cursor = if has_more {
         items.last().map(|event| PaperEventCursor {
             sequence: event.sequence,
+            as_of_sequence: None,
         })
     } else {
         None

@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PolicyDeleteWriteError",
+  "type": "object",
+  "properties": {
+    "error": {
+      "$ref": "#/$defs/PolicyDeleteWriteErrorDetail"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "error"
+  ],
+  "$defs": {
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "PolicyDeleteEffect": {
+      "type": "string",
+      "enum": [
+        "APPLIED",
+        "NOT_APPLIED",
+        "NO_NEW_EFFECT"
+      ]
+    },
+    "PolicyDeleteWriteErrorCode": {
+      "type": "string",
+      "enum": [
+        "INVALID_SELECTION",
+        "SELECTION_LIMIT",
+        "DUPLICATE_POLICY_ID",
+        "CONFIRMATION_MISMATCH",
+        "REQUEST_ID_CONFLICT"
+      ]
+    },
+    "PolicyDeleteWriteErrorDetail": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/PolicyDeleteWriteErrorCode"
+        },
+        "effect": {
+          "$ref": "#/$defs/PolicyDeleteEffect"
+        },
+        "existing_request_digest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContentHash"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "item_index": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "policy_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "submitted_request_digest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContentHash"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "request_id",
+        "code",
+        "effect"
+      ]
+    }
+  }
+}

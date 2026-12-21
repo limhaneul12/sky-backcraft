@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Tool input for `upbit_order_preview`.",
+  "properties": {
+    "allow_investment_warning": {
+      "default": false,
+      "description": "Explicitly allow previewing a `bid` order on a market flagged with an\nactive Upbit investment warning when `check_instrument_rules` is `true`.",
+      "type": "boolean"
+    },
+    "check_instrument_rules": {
+      "default": false,
+      "description": "When `true`, resolve authoritative Upbit orderbook `tick_size_krw` and\ninvestment-warning status before validating the order preview.",
+      "type": "boolean"
+    },
+    "check_orderbook": {
+      "default": false,
+      "description": "When `true` (or when any liquidity guard cap below is set), resolve a live/REST\norderbook snapshot and evaluate VWAP, slippage, depth, and freshness before approving.",
+      "type": "boolean"
+    },
+    "current_coin_balance": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "current_krw_balance": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "market": {
+      "type": "string"
+    },
+    "max_estimated_slippage_bps": {
+      "default": null,
+      "description": "Optional maximum allowed estimated VWAP slippage vs top-of-book in basis points (`1..=10_000`).",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "max_loss_krw": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "max_orderbook_age_seconds": {
+      "default": null,
+      "description": "Optional maximum allowed orderbook snapshot age in seconds (`1..=300`; defaults to `15` when spread/slippage is active).",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "max_spread_bps": {
+      "default": null,
+      "description": "Optional maximum allowed top-of-book spread in basis points (`1..=10_000`).",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "ord_type": {
+      "type": "string"
+    },
+    "price": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "side": {
+      "type": "string"
+    },
+    "stop_price": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "volume": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "market",
+    "side",
+    "ord_type"
+  ],
+  "title": "UpbitOrderPreviewParams",
+  "type": "object"
+}

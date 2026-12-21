@@ -95,7 +95,7 @@ async fn an_oversized_signals_page_is_cut_through_the_transport_and_resumes() {
                 database.clone(),
                 upbit.clone(),
                 jobs_service.clone(),
-                McpExposure::Local,
+                McpExposure::Cli,
             ))
         },
         LocalSessionManager::default().into(),

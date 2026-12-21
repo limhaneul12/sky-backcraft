@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`live_status` tool input. Without `session_id` the account's LIVE view is projected.",
+  "examples": [
+    {}
+  ],
+  "properties": {
+    "session_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "title": "LiveStatusQuery",
+  "type": "object"
+}

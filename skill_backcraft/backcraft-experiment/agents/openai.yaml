@@ -1,4 +1,4 @@
 interface:
   display_name: "Backcraft experiment execution"
-  short_description: "Policy versions, multi-timeframe experiments, and scheduled candle collection and recovery"
+  short_description: "Policy versions, multi-timeframe backtests, paper sessions, and scheduled candle collection"
   default_prompt: "Use $backcraft-experiment to confirm the requested policy, period and warmup, then run a simulated experiment or scheduled collection."

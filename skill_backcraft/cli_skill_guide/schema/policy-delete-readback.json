@@ -1,0 +1,242 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PolicyDeleteReadback",
+  "type": "object",
+  "properties": {
+    "counts": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PolicyDeleteCounts"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "found": {
+      "type": "boolean"
+    },
+    "items": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "$ref": "#/$defs/PolicyDeleteItemReadback"
+      }
+    },
+    "request_digest": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ContentHash"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "requested_count": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 0
+    },
+    "state": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PolicyDeleteRequestState"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "request_id",
+    "found"
+  ],
+  "$defs": {
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "PolicyDeleteCounts": {
+      "type": "object",
+      "properties": {
+        "blocked": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "deleted": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "failed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "interrupted_not_applied": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "pending": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "retained": {
+          "description": "Overlapping count of rows verified present; not part of status partition.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "stale": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "pending",
+        "deleted",
+        "blocked",
+        "stale",
+        "failed",
+        "interrupted_not_applied",
+        "retained"
+      ]
+    },
+    "PolicyDeleteEffect": {
+      "type": "string",
+      "enum": [
+        "APPLIED",
+        "NOT_APPLIED",
+        "NO_NEW_EFFECT"
+      ]
+    },
+    "PolicyDeleteItemReadback": {
+      "type": "object",
+      "properties": {
+        "deleted_revision_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "effect": {
+          "$ref": "#/$defs/PolicyDeleteEffect"
+        },
+        "policy_id": {
+          "type": "string"
+        },
+        "preview_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "preview_scope_digest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContentHash"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason_code": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PolicyDeleteReasonCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "remediation_code": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PolicyDeleteRemediationCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retained": {
+          "type": "boolean"
+        },
+        "status": {
+          "$ref": "#/$defs/PolicyDeleteItemStatus"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policy_id",
+        "preview_digest",
+        "status",
+        "deleted_revision_count",
+        "retained",
+        "effect"
+      ]
+    },
+    "PolicyDeleteItemStatus": {
+      "type": "string",
+      "enum": [
+        "PENDING",
+        "DELETED",
+        "BLOCKED",
+        "STALE",
+        "FAILED",
+        "INTERRUPTED_NOT_APPLIED"
+      ]
+    },
+    "PolicyDeleteReasonCode": {
+      "type": "string",
+      "enum": [
+        "BUILTIN_POLICY",
+        "UNKNOWN_ORIGIN",
+        "POLICY_NOT_FOUND",
+        "REFERENCED_HISTORICAL",
+        "REFERENCED_PAPER",
+        "REFERENCED_AUTOMATION",
+        "ACTIVE_JOB",
+        "OTHER_RESOURCE_SCOPE",
+        "PREVIEW_MISSING",
+        "PREVIEW_INCOMPLETE",
+        "PREVIEW_EXPIRED",
+        "SCOPE_CHANGED",
+        "TOKEN_MISMATCH",
+        "PROCESS_INTERRUPTED",
+        "STORAGE_FAILURE"
+      ]
+    },
+    "PolicyDeleteRemediationCode": {
+      "type": "string",
+      "enum": [
+        "ARCHIVE_DEACTIVATE_UNAVAILABLE",
+        "BUILTIN_READ_ONLY",
+        "FRESH_PREVIEW_REQUIRED"
+      ]
+    },
+    "PolicyDeleteRequestState": {
+      "type": "string",
+      "enum": [
+        "PENDING",
+        "COMPLETE",
+        "PARTIAL",
+        "INTERRUPTED"
+      ]
+    }
+  }
+}

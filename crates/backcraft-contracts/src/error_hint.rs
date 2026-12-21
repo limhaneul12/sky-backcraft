@@ -757,20 +757,6 @@ fn conflict_hint(message: &str) -> ActionableErrorHint {
         };
     }
     let lower = message.to_ascii_lowercase();
-    if lower.contains("public_no_auth") {
-        return ActionableErrorHint {
-            error_code: "CONFLICT".into(),
-            retryable: false,
-            offending_field: Some("auth".into()),
-            requested: None,
-            allowed: Some("authenticated local or bearer access".into()),
-            minimal_fix_hint: format!(
-                "Use an authenticated local or bearer session before invoking write tools ({message})."
-            ),
-            reason_code: None,
-        };
-    }
-
     // Only a stale policy parent revision is answered with policy wording; every
     // other conflict (delete, paper session, research suite, ...) gets the
     // generic re-read instruction.

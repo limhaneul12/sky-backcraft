@@ -1,0 +1,39 @@
+{
+  "$defs": {
+    "ProbeCount": {
+      "maximum": 199,
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Bounded tool input for `probe_upbit`; defaults keep one call small.",
+  "examples": [
+    {
+      "count": 2,
+      "interval": "m1",
+      "market": "KRW-BTC"
+    }
+  ],
+  "properties": {
+    "count": {
+      "$ref": "#/$defs/ProbeCount",
+      "default": 2
+    },
+    "interval": {
+      "default": "h1",
+      "type": "string"
+    },
+    "market": {
+      "default": "KRW-BTC",
+      "type": "string"
+    },
+    "save_raw": {
+      "default": true,
+      "type": "boolean"
+    }
+  },
+  "title": "ProbeParams",
+  "type": "object"
+}

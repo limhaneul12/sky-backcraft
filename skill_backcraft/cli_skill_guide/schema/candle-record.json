@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CandleRecord",
+  "description": "One normalized completed-candle record (Batch A probe shape).",
+  "type": "object",
+  "properties": {
+    "close": {
+      "type": "string"
+    },
+    "close_time_utc": {
+      "$ref": "#/$defs/UtcTimestamp"
+    },
+    "completed": {
+      "description": "True only when `close_time` <= `fetched_at` at parse time.",
+      "type": "boolean"
+    },
+    "high": {
+      "type": "string"
+    },
+    "interval": {
+      "$ref": "#/$defs/CandleInterval"
+    },
+    "low": {
+      "type": "string"
+    },
+    "market": {
+      "type": "string"
+    },
+    "open": {
+      "type": "string"
+    },
+    "open_time_utc": {
+      "description": "Candle half-open interval `[open_time, close_time)`.",
+      "$ref": "#/$defs/UtcTimestamp"
+    },
+    "quote_turnover": {
+      "$ref": "#/$defs/QuoteAmount"
+    },
+    "volume": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "market",
+    "interval",
+    "open_time_utc",
+    "close_time_utc",
+    "open",
+    "high",
+    "low",
+    "close",
+    "volume",
+    "quote_turnover",
+    "completed"
+  ],
+  "$defs": {
+    "CandleInterval": {
+      "description": "Candle width of raw observation data. Batch A probes `H1`; `M1`/`M5` stay\nopt-in for fine execution research, per the three-resolution contract.",
+      "type": "string",
+      "enum": [
+        "m1",
+        "m5",
+        "m15",
+        "h1",
+        "h4",
+        "d1"
+      ]
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

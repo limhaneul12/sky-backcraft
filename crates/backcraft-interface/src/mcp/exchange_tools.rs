@@ -1,5 +1,5 @@
-//! Private Upbit account and order tools behind the trading-read grant, the
-//! official non-executing test order, and their provider error diagnostics.
+//! Private Upbit account and order tools behind the trading-read grant, and
+//! their provider error diagnostics.
 
 use super::LabMcpService;
 use super::tool_result::{
@@ -7,7 +7,7 @@ use super::tool_result::{
     upbit_invalid_params,
 };
 use crate::contracts::{LabError, McpDiagnosticError, McpDiagnosticErrorCode};
-use backcraft_upbit::upbit::client::{UpbitOrderDetail, UpbitTestOrderRequest};
+use backcraft_upbit::upbit::client::UpbitOrderDetail;
 use backcraft_upbit::upbit::reconciliation::reconcile_order_detail;
 use rmcp::{
     ErrorData as McpError, RoleServer,
@@ -96,21 +96,6 @@ struct UpbitOrdersPage {
     snapshot_fence: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     snapshot_digest: Option<String>,
-}
-
-/// Tool input for `upbit_order_test`.
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct UpbitOrderTestParams {
-    pub market: String,
-    pub side: String,
-    pub ord_type: String,
-    #[serde(default)]
-    pub volume: Option<String>,
-    #[serde(default)]
-    pub price: Option<String>,
-    #[serde(default)]
-    pub identifier: Option<String>,
 }
 
 /// Tool input for `upbit_order_reconcile`.
@@ -547,36 +532,6 @@ impl LabMcpService {
                     snapshot_digest: Some(snapshot_digest),
                 })
             }
-            Err(error) => Ok(upbit_tool_error(&error)),
-        }
-    }
-
-    #[tool(
-        description = "Send official non-executing test order to POST /v1/orders/test (zero execution, zero balance change)",
-        input_schema = rmcp::handler::server::common::schema_for_type::<UpbitOrderTestParams>(),
-        annotations(
-            title = "Upbit Order Test",
-            read_only_hint = false,
-            destructive_hint = false,
-            idempotent_hint = false,
-            open_world_hint = true
-        )
-    )]
-    async fn upbit_order_test(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
-        if let Err(error) = self.require_private_exchange_access() {
-            return tool_error(&error);
-        }
-        let params: UpbitOrderTestParams = parse_arguments("upbit_order_test", arguments)?;
-        let req = UpbitTestOrderRequest {
-            market: params.market,
-            side: params.side,
-            ord_type: params.ord_type,
-            volume: params.volume,
-            price: params.price,
-            identifier: params.identifier,
-        };
-        match self.upbit_exchange.client().post_order_test(&req).await {
-            Ok(response) => text_result(&response),
             Err(error) => Ok(upbit_tool_error(&error)),
         }
     }

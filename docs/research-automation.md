@@ -1,7 +1,7 @@
 # Durable research automation
 
 Sky Backcraft keeps SQLite and the native domain/port/auth settings. Three tagged
-MCP tools add research workflow control: `research_suite`, `collection_schedule`
+CLI-endpoint tools (`backcraft call`, not on the Local or OAuth MCP) add research workflow control: `research_suite`, `collection_schedule`
 and `storage_maintenance`. Their CLI names use hyphens. All fills remain simulated;
 these functions neither submit exchange orders nor establish profitability.
 
@@ -104,6 +104,6 @@ storage closes. The SQLite owner remains one bounded OS-thread actor.
 
 `cargo xtask ci` is the canonical settled-source gate. Runtime acceptance also
 requires actual SQLite/MCP suites and schedule restart, backup restore and
-retention safety journeys. Public endpoint and ChatGPT invocation receipts are
+retention safety journeys. Remote OAuth endpoint and ChatGPT invocation receipts are
 separate and source-fingerprint scoped. A focused test pass alone is not the
 whole-feature acceptance record.

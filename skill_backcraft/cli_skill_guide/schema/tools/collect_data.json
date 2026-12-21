@@ -1,0 +1,75 @@
+{
+  "$defs": {
+    "CandleInterval": {
+      "description": "Candle width of raw observation data. Batch A probes `H1`; `M1`/`M5` stay\nopt-in for fine execution research, per the three-resolution contract.",
+      "enum": [
+        "m1",
+        "m5",
+        "m15",
+        "h1",
+        "h4",
+        "d1"
+      ],
+      "type": "string"
+    },
+    "RangeInput": {
+      "additionalProperties": false,
+      "properties": {
+        "end": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "start": {
+          "$ref": "#/$defs/UtcTimestamp"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "completed_only": {
+      "type": "boolean"
+    },
+    "data_resolution": {
+      "$ref": "#/$defs/CandleInterval"
+    },
+    "markets": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "range": {
+      "$ref": "#/$defs/RangeInput"
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "warmup_bars": {
+      "description": "Number of data-resolution bars before range.start (not decision bars).",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "request_id",
+    "markets",
+    "range",
+    "data_resolution",
+    "warmup_bars",
+    "completed_only"
+  ],
+  "title": "CollectRequest",
+  "type": "object"
+}

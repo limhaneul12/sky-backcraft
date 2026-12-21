@@ -11,22 +11,24 @@ use rmcp::model::{CallToolRequestParams, ErrorCode, object};
 use rmcp::{ServiceError, ServiceExt};
 use std::collections::BTreeSet;
 
-/// Private Upbit account, order and control tools, named literally so a change to
-/// the shared constants cannot silently widen the CLI surface.
+/// Private Upbit account, order, control and feed tools the CLI lane neither lists
+/// nor routes, named literally so a change to the shared constants cannot silently
+/// widen the CLI surface.
 const PRIVATE_TOOLS: &[&str] = &[
     "automation_adoption_write",
     "automation_capital_write",
     "automation_session_query",
     "automation_session_write",
     "live_order_control",
+    "live_status",
+    "portfolio_overview",
     "realtime_private_restart",
+    "realtime_status",
     "trading_control",
     "upbit_account_balances",
     "upbit_order_chance",
     "upbit_order_get",
-    "upbit_order_preview",
     "upbit_order_reconcile",
-    "upbit_order_test",
     "upbit_orders_closed",
     "upbit_orders_open",
 ];
@@ -43,7 +45,6 @@ const CLI_TOOLS: &[&str] = &[
     "history_query",
     "job_control",
     "lab_status",
-    "live_status",
     "market_catalog_query",
     "market_microstructure_query",
     "paper_review_query",
@@ -55,16 +56,15 @@ const CLI_TOOLS: &[&str] = &[
     "policy_query",
     "policy_write",
     "portfolio_backtest",
-    "portfolio_overview",
     "preflight_backtest",
     "probe_upbit",
-    "realtime_status",
     "research_suite",
     "resource_delete_preview",
     "resource_hard_delete",
     "result_query",
     "run_backtests",
     "storage_maintenance",
+    "upbit_order_preview",
     "verify_run",
 ];
 
@@ -84,17 +84,91 @@ const AUTHORING_TOOLS: &[&str] = &[
     "storage_maintenance",
 ];
 
-const PUBLIC_EXPOSURES: [McpExposure; 4] = [
-    McpExposure::Local,
-    McpExposure::PublicNoAuth,
-    McpExposure::Bearer,
-    McpExposure::OAuth,
+/// The OAuth lane with remote trading enabled, named literally: only the tools that
+/// need the verified trading grant or show the private feed. Local and OAuth
+/// without remote trading list only `realtime_status`.
+const MCP_TOOLS: &[&str] = &[
+    "automation_adoption_write",
+    "automation_capital_write",
+    "automation_session_query",
+    "automation_session_write",
+    "live_order_control",
+    "live_status",
+    "portfolio_overview",
+    "realtime_status",
+    "trading_control",
+    "upbit_account_balances",
+    "upbit_order_chance",
+    "upbit_order_get",
+    "upbit_orders_closed",
+    "upbit_orders_open",
 ];
 
-fn exposed_names(exposure: McpExposure) -> BTreeSet<String> {
+/// Tools every exposure but the desktop always refuses, so no other lane lists them.
+const HIDDEN_OFF_DESKTOP: &[&str] = &["realtime_private_restart", "upbit_order_reconcile"];
+
+/// Owner rule (2026-12-21): one function lives on exactly one endpoint. The
+/// authenticated MCP lanes and the CLI lane are disjoint and, with the desktop-only
+/// tools, cover the whole registry.
+#[test]
+fn authenticated_mcp_lanes_and_the_cli_lane_split_the_registry() {
+    let registry = LabMcpService::tool_router()
+        .map
+        .keys()
+        .map(ToString::to_string)
+        .collect::<BTreeSet<_>>();
+    let literal = |names: &[&str]| {
+        names
+            .iter()
+            .map(ToString::to_string)
+            .collect::<BTreeSet<_>>()
+    };
+    let hidden = literal(HIDDEN_OFF_DESKTOP);
+    let cli = exposed_names(McpExposure::Cli);
+    let mcp = lane_names(McpExposure::OAuth, true);
+    assert_eq!(mcp, literal(MCP_TOOLS), "OAuth lane with remote trading");
+    let shared = mcp.intersection(&cli).collect::<Vec<_>>();
+    assert!(shared.is_empty(), "OAuth and CLI both list {shared:?}");
+    assert!(mcp.union(&cli).all(|name| !hidden.contains(name)));
+    let covered = mcp
+        .union(&cli)
+        .cloned()
+        .chain(hidden.iter().cloned())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(covered, registry, "OAuth + CLI + desktop-only");
+    // Without remote trading every grant tool would always refuse, so none is listed.
+    // Owner rule (2026-12-21): Local follows the same rule; its research tools are
+    // CLI-only because a Local server publishes the CLI endpoint.
+    for exposure in [McpExposure::Local, McpExposure::OAuth] {
+        assert_eq!(
+            exposed_names(exposure),
+            literal(&["realtime_status"]),
+            "{exposure:?} lane"
+        );
+    }
+    // Lane sizes as the owner reviewed them (2026-12-21); the desktop serves the
+    // whole registry.
+    assert_eq!(
+        [
+            mcp.len(),
+            cli.len(),
+            exposed_names(McpExposure::Desktop).len(),
+            registry.len(),
+        ],
+        [14, 31, 47, 47]
+    );
+}
+
+const PUBLIC_EXPOSURES: [McpExposure; 2] = [McpExposure::Local, McpExposure::OAuth];
+
+fn lane_names(exposure: McpExposure, remote_trading: bool) -> BTreeSet<String> {
     let mut router = LabMcpService::tool_router();
-    apply_tool_exposure_policy(exposure, &mut router);
+    apply_tool_exposure_policy(exposure, remote_trading, &mut router);
     router.map.keys().map(ToString::to_string).collect()
+}
+
+fn exposed_names(exposure: McpExposure) -> BTreeSet<String> {
+    lane_names(exposure, false)
 }
 
 #[test]
@@ -107,19 +181,12 @@ fn cli_exposure_omits_every_private_trading_tool_and_keeps_the_rest() {
     {
         assert!(!cli.contains(*private), "CLI exposure lists {private}");
     }
-    assert!(cli.iter().all(|name| !name.starts_with("upbit_")));
 
     let expected = CLI_TOOLS
         .iter()
         .map(ToString::to_string)
         .collect::<BTreeSet<_>>();
     assert_eq!(cli, expected);
-    let mut catalog = super::CLI_TOOL_NAMES.to_vec();
-    catalog.sort_unstable();
-    assert_eq!(
-        catalog, CLI_TOOLS,
-        "the CLI allow-list constant is pinned literally"
-    );
     for kept in [
         "decision_analysis_query",
         "lab_status",
@@ -131,7 +198,6 @@ fn cli_exposure_omits_every_private_trading_tool_and_keeps_the_rest() {
         assert!(cli.contains(kept), "CLI exposure omitted {kept}");
     }
     assert_eq!(McpExposure::Cli.auth_name(), "cli_bearer");
-    assert!(!McpExposure::Cli.public_no_auth());
 }
 
 #[tokio::test]
@@ -198,22 +264,11 @@ async fn cli_exposure_cannot_call_private_tools_or_read_automation_analysis()
         assert_eq!(denied.is_error, Some(true));
         assert!(result_text(denied).contains(super::TRADING_ACCESS_DENIED_MESSAGE));
 
-        // Listed for discovery, but the LIVE projections refuse the CLI exposure.
-        for projection in super::CLI_LISTED_TRADING_READ_TOOL_NAMES {
-            let mut request = CallToolRequestParams::default();
-            request.name = (*projection).into();
-            request.arguments = Some(object(serde_json::json!({})));
-            let denied = client.call_tool(request).await?;
-            assert_eq!(denied.is_error, Some(true), "{projection}");
-            assert!(result_text(denied).contains(super::TRADING_ACCESS_DENIED_MESSAGE));
-        }
-
         let mut status = CallToolRequestParams::default();
         status.name = "lab_status".into();
         let status: serde_json::Value =
             serde_json::from_str(&result_text(client.call_tool(status).await?))?;
         assert_eq!(status["transport"]["auth"], "cli_bearer");
-        assert_eq!(status["transport"]["public_no_auth"], false);
         assert_eq!(
             status["scope"]["private_api"],
             "UNAVAILABLE_ON_THIS_EXPOSURE"
@@ -245,11 +300,9 @@ fn authoring_tools_are_removed_from_public_exposures_only() {
         for tool in AUTHORING_TOOLS {
             assert!(!names.contains(*tool), "{exposure:?} still routes {tool}");
         }
-        assert!(names.contains("lab_status"), "{exposure:?} lost lab_status");
-        assert!(
-            names.contains("decision_analysis_query"),
-            "{exposure:?} lost decision analysis"
-        );
+        // Both publish the CLI endpoint, so the research tools are CLI-only too.
+        assert!(!names.contains("lab_status"), "{exposure:?}");
+        assert!(!names.contains("decision_analysis_query"), "{exposure:?}");
     }
     for exposure in [McpExposure::Desktop, McpExposure::Cli] {
         let names = exposed_names(exposure);
@@ -266,7 +319,7 @@ fn authoring_tools_are_removed_from_public_exposures_only() {
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "one protocol matrix covers all six exposures against the same eleven tools"
+    reason = "one protocol matrix covers all five exposures against the same authoring tools"
 )]
 async fn authoring_tools_are_unlisted_and_unroutable_on_public_exposures()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -319,12 +372,12 @@ async fn authoring_tools_are_unlisted_and_unroutable_on_public_exposures()
                     "{exposure:?} instructions: {instructions}"
                 );
                 if public {
-                    for tool in AUTHORING_TOOLS {
-                        assert!(
-                            instructions.contains(tool),
-                            "{exposure:?} instructions omit {tool}"
-                        );
-                    }
+                    // A count and the CLI discovery commands, not every tool name.
+                    assert!(
+                        instructions.contains("backcraft tool-schema <tool> --actions")
+                            && !instructions.contains("research_suite"),
+                        "{exposure:?} instructions: {instructions}"
+                    );
                 }
                 let listed = client
                     .list_all_tools()
@@ -360,12 +413,20 @@ async fn authoring_tools_are_unlisted_and_unroutable_on_public_exposures()
                     let failed = result.is_error == Some(true);
                     assert!(!failed, "{exposure:?}: {}", result_text(result));
                 }
-                let mut status = CallToolRequestParams::default();
-                status.name = "lab_status".into();
-                let status: serde_json::Value =
-                    serde_json::from_str(&result_text(client.call_tool(status).await?))?;
-                let expected: &[&str] = if public { AUTHORING_TOOLS } else { &[] };
-                assert_eq!(status["cli_only_tools"], serde_json::json!(expected));
+                if public {
+                    // lab_status is CLI-only here; the instructions name it instead.
+                    assert!(!listed.contains("lab_status"));
+                    assert!(
+                        instructions.contains("lab_status included"),
+                        "{instructions}"
+                    );
+                } else {
+                    let mut status = CallToolRequestParams::default();
+                    status.name = "lab_status".into();
+                    let status: serde_json::Value =
+                        serde_json::from_str(&result_text(client.call_tool(status).await?))?;
+                    assert_eq!(status["cli_only_tools"], serde_json::json!([]));
+                }
                 Ok::<(), Box<dyn std::error::Error>>(())
             }
             .await;

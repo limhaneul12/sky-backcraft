@@ -1,0 +1,449 @@
+{
+  "$defs": {
+    "AutomationApprovalId": {
+      "description": "Bounded opaque identity for a durable strategy adoption approval record.",
+      "type": "string"
+    },
+    "AutomationCapitalAllocationId": {
+      "description": "Bounded opaque identity for a durable strategy capital allocation record.",
+      "type": "string"
+    },
+    "AutomationSessionMode": {
+      "enum": [
+        "MOCK",
+        "LIVE"
+      ],
+      "type": "string"
+    },
+    "AutomationStrategyRiskLimits": {
+      "additionalProperties": false,
+      "description": "Strategy-specific risk limits separated from the account-wide cap.\nEvery limit must remain at or below the corresponding account cap.",
+      "properties": {
+        "hard_stop_loss_bps": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_asset_exposure_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_loss_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_order_notional_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        }
+      },
+      "required": [
+        "max_order_notional_krw",
+        "max_asset_exposure_krw",
+        "max_loss_krw"
+      ],
+      "type": "object"
+    },
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "PolicyRevisionRef": {
+      "additionalProperties": false,
+      "properties": {
+        "definition_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "policy_id": {
+          "type": "string"
+        },
+        "revision_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "policy_id",
+        "revision_id",
+        "definition_digest"
+      ],
+      "type": "object"
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Durable governance commands for account-wide capital caps and per-strategy capital allocations.",
+  "oneOf": [
+    {
+      "description": "Create (`expected_version = 0`) or update (`expected_version = current`) the\naccount-wide shared capital cap and account held-funds buffer.",
+      "properties": {
+        "account_held_funds_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "account_identity": {
+          "type": "string"
+        },
+        "action": {
+          "const": "set_account_cap",
+          "type": "string"
+        },
+        "expected_version": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_account_asset_exposure_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_account_capital_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_account_daily_loss_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_account_daily_notional_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_account_order_notional_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "mode": {
+          "$ref": "#/$defs/AutomationSessionMode"
+        },
+        "operator_note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "request_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "request_id",
+        "account_identity",
+        "mode",
+        "expected_version",
+        "max_account_capital_krw",
+        "max_account_order_notional_krw",
+        "max_account_daily_notional_krw",
+        "max_account_asset_exposure_krw",
+        "max_account_daily_loss_krw",
+        "account_held_funds_krw"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Allocate strategy-specific capital backed by a verified Stage D Item `08`\n`approval_id`, bounded by both the account cap and `approval.approved_capital_krw`.",
+      "properties": {
+        "account_identity": {
+          "type": "string"
+        },
+        "action": {
+          "const": "allocate_capital",
+          "type": "string"
+        },
+        "allocated_amount_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "allocation_id": {
+          "$ref": "#/$defs/AutomationCapitalAllocationId"
+        },
+        "approval_id": {
+          "$ref": "#/$defs/AutomationApprovalId"
+        },
+        "mode": {
+          "$ref": "#/$defs/AutomationSessionMode"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "policy_ref": {
+          "$ref": "#/$defs/PolicyRevisionRef"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "risk_limits": {
+          "$ref": "#/$defs/AutomationStrategyRiskLimits"
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "strategy_held_funds_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "valid_from_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "valid_until_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        }
+      },
+      "required": [
+        "action",
+        "request_id",
+        "allocation_id",
+        "account_identity",
+        "mode",
+        "policy_ref",
+        "approval_id",
+        "allocated_amount_krw",
+        "strategy_held_funds_krw",
+        "risk_limits",
+        "valid_from_utc",
+        "valid_until_utc"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Update an `ACTIVE` strategy capital allocation under monotonic `expected_version` CAS.",
+      "properties": {
+        "action": {
+          "const": "update_allocation",
+          "type": "string"
+        },
+        "allocated_amount_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "allocation_id": {
+          "$ref": "#/$defs/AutomationCapitalAllocationId"
+        },
+        "expected_version": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "risk_limits": {
+          "$ref": "#/$defs/AutomationStrategyRiskLimits"
+        },
+        "strategy_held_funds_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "valid_from_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "valid_until_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        }
+      },
+      "required": [
+        "action",
+        "request_id",
+        "allocation_id",
+        "expected_version",
+        "allocated_amount_krw",
+        "strategy_held_funds_krw",
+        "risk_limits",
+        "valid_from_utc",
+        "valid_until_utc"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Recall unreserved strategy capital under monotonic `expected_version` CAS.\nRefused atomically if `recall_amount_krw` exceeds unreserved strategy cash or if\nthe session has unresolved orders. Transitions to `RECALLED` when `allocated_after == 0`\nand the strategy has zero open inventory and zero active orders.",
+      "properties": {
+        "action": {
+          "const": "recall_capital",
+          "type": "string"
+        },
+        "allocation_id": {
+          "$ref": "#/$defs/AutomationCapitalAllocationId"
+        },
+        "expected_version": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recall_amount_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "request_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "request_id",
+        "allocation_id",
+        "expected_version",
+        "recall_amount_krw"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Bind an unassigned `ACTIVE` allocation (`session_id = None`) to a matching\nnon-stopped automation session that has no prior unattributed order/fill history.",
+      "properties": {
+        "action": {
+          "const": "bind_allocation_session",
+          "type": "string"
+        },
+        "allocation_id": {
+          "$ref": "#/$defs/AutomationCapitalAllocationId"
+        },
+        "expected_version": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "request_id",
+        "allocation_id",
+        "expected_version",
+        "session_id"
+      ],
+      "type": "object"
+    }
+  ],
+  "properties": {
+    "account_held_funds_krw": {
+      "$ref": "#/$defs/QuoteAmount"
+    },
+    "account_identity": {
+      "type": "string"
+    },
+    "action": {
+      "anyOf": [
+        {
+          "const": "set_account_cap",
+          "type": "string"
+        },
+        {
+          "const": "allocate_capital",
+          "type": "string"
+        },
+        {
+          "const": "update_allocation",
+          "type": "string"
+        },
+        {
+          "const": "recall_capital",
+          "type": "string"
+        },
+        {
+          "const": "bind_allocation_session",
+          "type": "string"
+        }
+      ]
+    },
+    "allocated_amount_krw": {
+      "$ref": "#/$defs/QuoteAmount"
+    },
+    "allocation_id": {
+      "$ref": "#/$defs/AutomationCapitalAllocationId"
+    },
+    "approval_id": {
+      "$ref": "#/$defs/AutomationApprovalId"
+    },
+    "expected_version": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "max_account_asset_exposure_krw": {
+      "$ref": "#/$defs/QuoteAmount"
+    },
+    "max_account_capital_krw": {
+      "$ref": "#/$defs/QuoteAmount"
+    },
+    "max_account_daily_loss_krw": {
+      "$ref": "#/$defs/QuoteAmount"
+    },
+    "max_account_daily_notional_krw": {
+      "$ref": "#/$defs/QuoteAmount"
+    },
+    "max_account_order_notional_krw": {
+      "$ref": "#/$defs/QuoteAmount"
+    },
+    "mode": {
+      "$ref": "#/$defs/AutomationSessionMode"
+    },
+    "note": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "operator_note": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "policy_ref": {
+      "$ref": "#/$defs/PolicyRevisionRef"
+    },
+    "recall_amount_krw": {
+      "$ref": "#/$defs/QuoteAmount"
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "risk_limits": {
+      "$ref": "#/$defs/AutomationStrategyRiskLimits"
+    },
+    "session_id": {
+      "anyOf": [
+        {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "strategy_held_funds_krw": {
+      "$ref": "#/$defs/QuoteAmount"
+    },
+    "valid_from_utc": {
+      "$ref": "#/$defs/UtcTimestamp"
+    },
+    "valid_until_utc": {
+      "$ref": "#/$defs/UtcTimestamp"
+    }
+  },
+  "title": "AutomationCapitalWrite",
+  "type": "object"
+}

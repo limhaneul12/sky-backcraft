@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AutomationDecisionPage",
+  "type": "object",
+  "properties": {
+    "items": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AutomationDecisionSummary"
+      }
+    },
+    "mode": {
+      "$ref": "#/$defs/AutomationSessionMode"
+    },
+    "next_cursor": {
+      "description": "Send back unchanged as `cursor` for the next page; null at the last page.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "minimum": 0
+    },
+    "next_offset": {
+      "description": "Deprecated: the same value as `next_cursor`.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "minimum": 0
+    },
+    "policy_ref": {
+      "$ref": "#/$defs/PolicyRevisionRef"
+    },
+    "returned_count": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "total_count": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "session_id",
+    "mode",
+    "policy_ref",
+    "items",
+    "returned_count",
+    "total_count"
+  ],
+  "$defs": {
+    "AutomationDecisionSummary": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/AutomationReviewAction"
+        },
+        "decision_time_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "intent_id": {
+          "type": "string"
+        },
+        "observation_id": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "intent_id",
+        "observation_id",
+        "decision_time_utc",
+        "action",
+        "state"
+      ]
+    },
+    "AutomationReviewAction": {
+      "type": "string",
+      "enum": [
+        "BUY",
+        "SELL",
+        "HOLD"
+      ]
+    },
+    "AutomationSessionMode": {
+      "type": "string",
+      "enum": [
+        "MOCK",
+        "LIVE"
+      ]
+    },
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "PolicyRevisionRef": {
+      "type": "object",
+      "properties": {
+        "definition_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "policy_id": {
+          "type": "string"
+        },
+        "revision_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policy_id",
+        "revision_id",
+        "definition_digest"
+      ]
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

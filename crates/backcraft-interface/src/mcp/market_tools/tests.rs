@@ -199,7 +199,7 @@ async fn market_microstructure_query_and_desktop_route_return_snapshot_and_estim
             owner.handle(),
             upbit.clone(),
             jobs.service(),
-            McpExposure::PublicNoAuth,
+            McpExposure::Cli,
         );
         let result = service
             .market_microstructure_query(object(serde_json::json!({
@@ -543,7 +543,7 @@ async fn market_catalog_query_desktop_route_and_expanded_limits_work()
             owner.handle(),
             upbit.clone(),
             jobs.service(),
-            McpExposure::PublicNoAuth,
+            McpExposure::Cli,
         );
         let filtered = service
             .market_catalog_query(object(serde_json::json!({
