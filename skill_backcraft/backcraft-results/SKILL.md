@@ -91,7 +91,7 @@ Use [backcraft-experiment](../backcraft-experiment/SKILL.md) or
 3. From the completed job's `artifacts` take name, format, size, SHA-256 and `retrieval.read_arguments`; a
    server-local path is not a link. Read with `artifact_query`, decode `HEX`, verify offset, chunk size and
    chunk SHA, follow `next_offset` to the end, then total bytes/SHA (and gzip bytes/SHA when given). Receive
-   a job's file set together; in v4 read the manifest first, then files by its exact IDs and hashes.
+   a job's file set together; read the export manifest (`backcraft-export-v6`) first, then files by its exact IDs and hashes.
 4. On the machine that runs the server, prefer the stdlib-only [receiver](../../scripts/python/download-export.py):
    `python3 download-export.py --data-root <root> --job-id <export job> --output <new dir>`. It uses the CLI
    endpoint, verifies every hash, never overwrites, and saves only complete files. Do not report an old
@@ -169,8 +169,9 @@ current prices or show cash flows as profit.
    equity and any `unexplained` delta. Fencing, the hard stop under a fence, acknowledgement and the
    desktop-only outflow rules are in [backcraft-connect](../backcraft-connect/SKILL.md) "Account flows";
    never acknowledge on the user's behalf.
-8. Loss basis: check `effective_loss`; `activation_loss_limit_krw` is a cumulative limit since start,
-   never reset by restart, resume or a new session. Real fills: `upbit_orders_closed`, `upbit_order_get`;
+8. Loss basis: check `effective_loss`; `max_daily_loss_krw` is a UTC-day loss limit computed from each UTC
+   day's first fresh account/mark baseline (blocking new entries only), while `activation_loss_limit_krw`
+   is a cumulative limit since start, never reset by day rollover, restart, resume or a new session. Real fills: `upbit_orders_closed`, `upbit_order_get`;
    fills carry `receipt_sequence` (`receipt_order_inferred` for legacy) and value-proportional fees.
 9. Files: the six private CSV/JSON/Markdown files come from `export_manifest`/`export_read` with snapshot,
    file and chunk hash checks, never from research `artifact_query`.

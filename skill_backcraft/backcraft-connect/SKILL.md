@@ -224,7 +224,7 @@ protecting it.
   `hard_stop_loss_bps`, and `approved_capital_krw * hard_stop_loss_bps / 10_000 <= 20,000` KRW;
   requests above those trial limits return `DESKTOP_APPROVAL_REQUIRED` and stay queued for native
   desktop review (`automation_session_query(action="rejected_adoption_requests")`). Under
-  `ENFORCE_LIVE_APPROVAL` a `LIVE` start needs a matching `approval_id` (`APPROVAL_REQUIRED_BY_POLICY`);
+  `ENFORCE_LIVE_APPROVAL` (the fail-closed default even before an explicit policy row is written) a `LIVE` start needs a matching `approval_id` (`APPROVAL_REQUIRED_BY_POLICY`);
   legacy sessions are observed with `approval_check` and bound separately. An approval registered
   without `hard_stop_loss_bps` cannot match a start: re-register it. Relaxing to `OBSERVE_LEGACY`
   is desktop-only.
@@ -237,7 +237,8 @@ protecting it.
   creation, raising any `max_*` field, or lowering `account_held_funds_krw` returns
   `DESKTOP_APPROVAL_REQUIRED`), and non-desktop `LIVE` allocations/updates are bounded to
   `<= 100,000` KRW allocated and `<= 20,000` KRW `max_loss_krw` (`DESKTOP_APPROVAL_REQUIRED`).
-  Binding an allocation to a session requires matching `market`, `decision_interval`, and a
+  Binding an allocation to a session requires matching `market`, `decision_interval`,
+  `max_daily_notional_krw` / `activation_loss_limit_krw` alignment with the approval, and a
   session `hard_stop_loss_bps` present and `<= approval.hard_stop_loss_bps` on all exposures.
   Account caps are hard upper bounds; cash+fee reservation is one atomic transaction with 5-way
   segregation (manual `UserHeld`, external flows, unresolved orders, held funds, allocated cash).
@@ -254,8 +255,11 @@ strategy holdings (`StrategyAcquired`) from the user's untouched holdings (`User
 
 ### Exits are never blocked
 
-Reduction/liquidation (`ask`), `pause`, `stop` and `EmergencyStop` are never blocked by daily loss limits,
-entry-count limits (`max_open_orders`, `max_orders_per_interval`), orderbook guards or `block_warning_market_entries`. Risk-increasing `BUY` entries fail
+Reduction/liquidation (`ask`), `pause`, `stop` and `EmergencyStop` are never blocked by UTC-day daily loss
+(`max_daily_loss_krw`, reset from each new UTC day's first fresh baseline) or cumulative activation loss
+(`activation_loss_limit_krw`), entry-count limits (`max_open_orders`, `max_orders_per_interval`), missing
+marks on non-session held coins (which block new `BUY` entries fail-closed while allowing restart/order
+reconciliation and exits), orderbook guards or `block_warning_market_entries`. Risk-increasing `BUY` entries fail
 closed when a guard trips (`ORDERBOOK_UNAVAILABLE`, `ORDERBOOK_STALE`, `ORDERBOOK_INVALID_OR_CROSSED`,
 `INSUFFICIENT_ORDERBOOK_DEPTH`, `ORDERBOOK_SPREAD_EXCEEDED`, `ORDERBOOK_SLIPPAGE_EXCEEDED`,
 `MARKET_INVESTMENT_WARNING_ACTIVE`, `MARKET_CATALOG_UNVERIFIED`, `MARKET_NOT_LISTED_IN_KRW_CATALOG`).

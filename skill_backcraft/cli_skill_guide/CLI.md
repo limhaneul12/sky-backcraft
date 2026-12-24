@@ -74,7 +74,7 @@ Subcommands that open storage fail with `CONFLICT` while a server owns the root.
 
 | Command | Purpose | Server must be stopped |
 |---|---|---|
-| `mcp-serve` | run the loopback-only server (MCP, CLI endpoint) | it is the server |
+| `mcp-serve [--max-model-events <N>] [--max-run-events <N>]` | run the loopback-only server (MCP, CLI endpoint; optional admission limits `100000..=1000000` and `400000..=1000000`, `run >= model`) | it is the server |
 | `mcp-stdio --role <read\|control>` | stdio bridge to `<data-root>/.mcp-endpoint.json` | no (server must run with `--trading-mcp`) |
 | `mcp-selfcheck [--url]` | tokenless `realtime_status` check | no |
 | `schemas [--out skill_backcraft/cli_skill_guide/schema]` | write the contract schemas and `tools/<tool>.json` as served | no |

@@ -28,9 +28,9 @@ Side effect: write. Stores a plan.
 | `report_clock` | `{"timezone":"UTC","min_annualization_days":1,"risk_free_annual":0.0}` |
 | `seed` | integer |
 | `capital_mode` | optional: `INDEPENDENT_MODELS` (default) or `SHARED_PORTFOLIO` |
-| `protection` | optional: `hard_stop_loss_bps`, `take_profit_bps`, `trailing_stop_bps` (integers), `intrabar_path` (`PESSIMISTIC_FIRST`/`ADAPTIVE_OPEN_PROXIMITY`) |
+| `protection` | optional: `hard_stop_loss_bps`, `take_profit_bps`, `trailing_stop_bps`, `reentry_cooldown_bars` (integers; cooldown `0..=1440` requires `hard_stop_loss_bps`), `intrabar_path` (`PESSIMISTIC_FIRST`/`ADAPTIVE_OPEN_PROXIMITY`) |
 
-Server limits: 100,000 events per model, 400,000 per run. Check size first with
+Server limits: default 100,000 events per model and 400,000 per run (configurable up to 1,000,000 in Desktop Settings or `mcp-serve --max-model-events` / `--max-run-events`). Check size first with
 [`preflight_backtest`](preflight_backtest.md).
 
 ## Example

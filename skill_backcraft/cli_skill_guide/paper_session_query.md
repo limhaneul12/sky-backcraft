@@ -12,7 +12,7 @@ processing. `start_options`, `review_events` and `request` only read saved facts
 |---|---|---|
 | `start_options` | none | startable intervals, limits and policy options (`policy_options[].supported`, `unavailable_reason`) |
 | `list` | `limit`, `cursor` | sessions |
-| `get` | `session_id` | state, `sequence`, per-market cash, quantity, freshness and verification |
+| `get` | `session_id` | state, `sequence`, optional `orderbook_execution` and `protection`, per-market cash, quantity, freshness and verification |
 | `events` | `session_id`, `limit`, `cursor` | raw events |
 | `review_events` | `session_id`, `as_of_sequence`, `limit`, `cursor` | a pinned prefix of saved events with the original configuration; no feed polling, reconciliation or policy evaluation |
 | `request` | `request_id` | the receipt of one `paper_session_write` request |
@@ -36,7 +36,8 @@ processing. `start_options`, `review_events` and `request` only read saved facts
   `limit` with a `next_cursor` is normal. Closed episodes on a page are explained in `episode_exits`
   (closing signal, `strategy_exit_rule_id`) even when that signal is on another page.
 - Use the top-level `as_of_sequence`, an event's `sequence` and its `signals[].signal_id` as the
-  `selection` of `paper_review_query`.
+  `selection` of `paper_review_query` (when `protection` triggers on a bar that also evaluates a close
+  strategy decision, `signals[]` holds two entries—pass the exact `signal_id`, not `null`).
 - `start_options` limits: 8 active sessions, 20 markets per session, 199 recovery bars per market
   interval.
 - After a lost `paper_session_write` reply, read its receipt with `request`.

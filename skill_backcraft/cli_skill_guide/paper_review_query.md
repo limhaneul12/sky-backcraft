@@ -19,7 +19,9 @@ Side effect: read. No polling, reconciliation, policy writes or order admission.
 
 `selection` is `{session_id, event_sequence, as_of_sequence, signal_id}`, read from
 [`paper_session_query`](paper_session_query.md) `review_events`: its top-level `as_of_sequence`, the
-event's `sequence`, and that event's `signals[].signal_id` (`null` when there is one signal or none).
+event's `sequence`, and that event's `signals[].signal_id` (`null` only when there is one signal or
+none; required when a `CANDLE_PROCESSED` event carries both a protection exit signal and a close
+strategy signal).
 Session state, lists and raw events belong to `paper_session_query`.
 
 ## Example
@@ -51,7 +53,9 @@ Session state, lists and raw events belong to `paper_session_query`.
   `causal_rejection_attribution_available:false`, do not claim which condition was decisive.
   `unavailable_reasons` means unknown, not "no problem".
 - Audits report `VERIFIED`, `UNSUPPORTED`, `INSUFFICIENT_EVIDENCE`, `CONTRADICTION` and so on; report
-  the status as is and never turn `UNSUPPORTED` or `INSUFFICIENT_EVIDENCE` into pass or fail. Policies
+  the status as is and never turn `UNSUPPORTED` or `INSUFFICIENT_EVIDENCE` into pass or fail.
+  Rule/indicator audits evaluate strategy signals (skipping `backcraft-protection-oco-v1` protection
+  exit signals), and `shadow` replays with the session's configured `protection` policy. Policies
   that read another market are `UNSUPPORTED` for audits.
 - `compare_contract`: `contract` is `{"approval_evidence_origin":"CALLER_DECLARED","expected":[…],"observed":[]}`.
   Send `observed` empty; the server fills it from storage. Fact kinds: `POLICY_REVISION` (`reference`),

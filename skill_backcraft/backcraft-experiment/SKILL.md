@@ -72,7 +72,8 @@ root never run offline direct-open commands (`backcraft backup`, `backcraft rest
    holding time) so entries cannot shadow them. The first matching rule wins and state updates read the
    previous state. `HOLD` keeps the actual held weight, not an unfilled target; express memory as explicit
    state (`GLOBAL`, or `EPISODE`, which resets on re-entry and in cash). Fill-event operators read 0 while
-   flat, so a re-entry cooldown needs a `GLOBAL` counter.
+   flat, so a custom rule-based cooldown needs a `GLOBAL` counter (for hard-stop re-entry cooldowns in
+   backtests or paper sessions, `protection.reentry_cooldown_bars` `1..=1440` is supported directly).
 6. Re-read the returned revision. New experiments with declared warmup use schema `3.0`,
    `policy_selections: [exact references]`, `causal_execution: "DECLARED_POLICY_WARMUP"`.
    Schema `2.0` reproductions omit `causal_execution`.
@@ -94,7 +95,9 @@ warm an H1 EMA50); a backtest referencing another market must include its datase
    a hole inside an execution window blocks that model at plan time, so pick windows that avoid the spans
    and report which you avoided.
 3. Size first with [preflight_backtest](../cli_skill_guide/preflight_backtest.md) (pure computation on an
-   `ExperimentSpec`: `within_limits`, `exceeded_limits`, `segment_mode_guidance`).
+   `ExperimentSpec`: `within_limits`, `exceeded_limits`, `segment_mode_guidance`; default limits
+   `model_events = 100,000` / `run_events = 400,000` are configurable up to `1,000,000` by the owner in
+   Desktop Settings `서버 · 시스템`).
 4. Submit the full request to [plan_backtest](../cli_skill_guide/plan_backtest.md). Read `admissions`, `warnings`,
    `active_limits`, `request_size`; relay requested/allowed/excess and the ways to reduce. Splitting,
    shortening or excluding markets/policies happens only on the user's instruction or agreed scope, as a
@@ -103,8 +106,8 @@ warm an H1 EMA50); a backtest referencing another market must include its datase
    an `execution_resolution` boundary; one ledger and one end-of-period accounting; the event limit does not
    rise).
    Fill policies (`ExperimentSpec.execution`): `NEXT_BAR_OPEN`, buy-only `PASSIVE_BUY`, two-sided
-   `PASSIVE_LIMIT`. Optional `ExperimentSpec.protection` freezes intrabar OCO stop-loss, take-profit and
-   trailing stops with an explicit `intrabar_path`.
+   `PASSIVE_LIMIT`. Optional `ExperimentSpec.protection` freezes intrabar OCO stop-loss, take-profit,
+   trailing stops and optional `reentry_cooldown_bars` with an explicit `intrabar_path`.
 5. Never drop blocked models silently or fabricate evidence.
 6. Independent models: [run_backtests](../cli_skill_guide/run_backtests.md) with `{request_id, plan_id, input_digest}`
    exactly as the plan returned. Shared cash (`SHARED_PORTFOLIO`) goes through backcraft-research; a sum
