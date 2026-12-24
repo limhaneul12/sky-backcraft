@@ -42,6 +42,7 @@ pub(super) struct DesktopApiState {
     /// Issues operator approvals for gate-attested desktop operator commands.
     pub(super) approval:
         Option<std::sync::Arc<backcraft_runtime::control_services::OperatorApprovalIssuer>>,
+    pub(super) mcp_connections: crate::mcp_connections::McpConnectionRegistry,
 }
 
 /// Request payload for `POST /desktop/ui/storage-prune`.
@@ -112,6 +113,7 @@ pub fn router(database: DatabaseHandle) -> Router {
         live_order_control: None,
         exchange: None,
         approval: None,
+        mcp_connections: crate::mcp_connections::McpConnectionRegistry::new(),
     };
     build_router(state)
 }
@@ -125,6 +127,26 @@ pub fn router_with_runtime(
     controls: backcraft_runtime::control_services::ExchangeControlServices,
     approval: std::sync::Arc<backcraft_runtime::control_services::OperatorApprovalIssuer>,
 ) -> Router {
+    router_with_runtime_and_connections(
+        database,
+        jobs,
+        exchange,
+        controls,
+        approval,
+        crate::mcp_connections::McpConnectionRegistry::new(),
+    )
+}
+
+/// Construct the Desktop UI helper router (`/desktop/ui/*`) with full runtime handles
+/// and a shared MCP connection registry for live connected-agent visibility.
+pub fn router_with_runtime_and_connections(
+    database: DatabaseHandle,
+    jobs: backcraft_runtime::jobs::JobService,
+    exchange: backcraft_upbit::upbit::UpbitExchangeService,
+    controls: backcraft_runtime::control_services::ExchangeControlServices,
+    approval: std::sync::Arc<backcraft_runtime::control_services::OperatorApprovalIssuer>,
+    mcp_connections: crate::mcp_connections::McpConnectionRegistry,
+) -> Router {
     let (trading_control, live_order_control) = controls.into_parts();
     let state = DesktopApiState {
         database,
@@ -133,6 +155,7 @@ pub fn router_with_runtime(
         live_order_control: Some(live_order_control),
         exchange: Some(exchange),
         approval: Some(approval),
+        mcp_connections,
     };
     build_router(state)
 }
@@ -187,7 +210,12 @@ fn build_router(state: DesktopApiState) -> Router {
             "/desktop/ui/account-read-refresh",
             post(desktop_operator::account_read_refresh),
         )
+        .route("/desktop/ui/mcp-connections", get(mcp_connections))
         .with_state(state)
+}
+
+async fn mcp_connections(State(state): State<DesktopApiState>) -> Response {
+    json_response(StatusCode::OK, &state.mcp_connections.snapshot())
 }
 
 async fn datasets_catalog(State(state): State<DesktopApiState>) -> Response {

@@ -17,6 +17,34 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncWrite, AsyncWriteExt as
 const MAX_STDIO_FRAME_BYTES: usize = 256 * 1024;
 const SESSION_DELETE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
+struct StdioEndpointSource {
+    root: PathBuf,
+    role: LocalTradingRole,
+    url: String,
+    token: String,
+}
+
+impl StdioEndpointSource {
+    fn load(root: PathBuf, role: LocalTradingRole) -> Result<Self, LabError> {
+        let endpoint = McpEndpoint::load(&root)?;
+        Ok(Self {
+            url: endpoint.url().to_owned(),
+            token: endpoint.token_for_role(role).to_owned(),
+            root,
+            role,
+        })
+    }
+
+    fn reload(&mut self) -> Result<(), LabError> {
+        let endpoint = McpEndpoint::load(&self.root)?;
+        endpoint.url().clone_into(&mut self.url);
+        endpoint
+            .token_for_role(self.role)
+            .clone_into(&mut self.token);
+        Ok(())
+    }
+}
+
 /// Entrypoint for `backcraft mcp-stdio --role <read|control> [--data-root <dir>]`.
 pub(super) async fn run_mcp_stdio(args: &[String]) -> Result<(), LabError> {
     validate_args(args, &["--role", "--data-root"], &[], &[])?;
@@ -26,9 +54,7 @@ pub(super) async fn run_mcp_stdio(args: &[String]) -> Result<(), LabError> {
     let local = Path::new("data");
     let desktop = desktop_data_root(std::env::var_os("HOME"));
     let root = mcp_data_root(flag, environment, local, desktop)?;
-    let endpoint = McpEndpoint::load(&root)?;
-    let token = endpoint.token_for_role(role).to_owned();
-    let url = endpoint.url().to_owned();
+    let endpoint = StdioEndpointSource::load(root, role)?;
     let client = reqwest::Client::builder()
         .no_proxy()
         .build()
@@ -36,7 +62,7 @@ pub(super) async fn run_mcp_stdio(args: &[String]) -> Result<(), LabError> {
 
     let stdin = BufReader::new(tokio::io::stdin());
     let stdout = tokio::io::stdout();
-    bridge_streams(&client, &url, &token, stdin, stdout).await
+    bridge_streams(&client, endpoint, stdin, stdout).await
 }
 
 fn parse_role(raw: Option<&str>) -> Result<LocalTradingRole, LabError> {
@@ -80,10 +106,109 @@ fn mcp_data_root(
     }
 }
 
+async fn post_rpc_frame(
+    client: &reqwest::Client,
+    endpoint: &StdioEndpointSource,
+    session_id: Option<&str>,
+    body: String,
+) -> Result<reqwest::Response, reqwest::Error> {
+    let mut request = client
+        .post(&endpoint.url)
+        .bearer_auth(&endpoint.token)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .header(
+            reqwest::header::ACCEPT,
+            "application/json, text/event-stream",
+        )
+        .body(body);
+    if let Some(id) = session_id {
+        request = request.header("Mcp-Session-Id", id);
+    }
+    request.send().await
+}
+
+fn response_session_id(response: &reqwest::Response) -> Option<String> {
+    response
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+async fn reinitialize_after_restart(
+    client: &reqwest::Client,
+    endpoint: &StdioEndpointSource,
+    init_params: &serde_json::Value,
+) -> Option<String> {
+    let init_frame = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": "backcraft-stdio-reinit",
+        "method": "initialize",
+        "params": init_params,
+    });
+    let Ok(init_body) = serde_json::to_string(&init_frame) else {
+        return None;
+    };
+    let Ok(resp) = post_rpc_frame(client, endpoint, None, init_body).await else {
+        return None;
+    };
+    if !resp.status().is_success() {
+        return None;
+    }
+    let next_session = response_session_id(&resp)?;
+    let _ = resp.bytes().await;
+    let notify = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.to_owned();
+    let _ = post_rpc_frame(client, endpoint, Some(&next_session), notify).await;
+    Some(next_session)
+}
+
+async fn send_with_restart_recovery(
+    client: &reqwest::Client,
+    endpoint: &mut StdioEndpointSource,
+    session_id: &mut Option<String>,
+    saved_init_params: Option<&serde_json::Value>,
+    is_initialize: bool,
+    line: &str,
+) -> Result<reqwest::Response, LabError> {
+    let first = post_rpc_frame(client, endpoint, session_id.as_deref(), line.to_owned()).await;
+    let needs_reload = match &first {
+        Err(_) => true,
+        Ok(resp) => {
+            let status = resp.status();
+            status == reqwest::StatusCode::UNAUTHORIZED
+                || (session_id.is_some()
+                    && matches!(
+                        status,
+                        reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::BAD_REQUEST
+                    ))
+        }
+    };
+    if !needs_reload || endpoint.reload().is_err() {
+        return first.map_err(|error| {
+            LabError::NetworkUnavailable(format!(
+                "forward MCP request to {}: {error}",
+                endpoint.url
+            ))
+        });
+    }
+    *session_id = None;
+    if !is_initialize && let Some(params) = saved_init_params {
+        *session_id = reinitialize_after_restart(client, endpoint, params).await;
+    }
+    post_rpc_frame(client, endpoint, session_id.as_deref(), line.to_owned())
+        .await
+        .map_err(|error| {
+            LabError::NetworkUnavailable(format!(
+                "forward MCP request to {}: {error}",
+                endpoint.url
+            ))
+        })
+}
+
 async fn bridge_streams<R, W>(
     client: &reqwest::Client,
-    url: &str,
-    token: &str,
+    mut endpoint: StdioEndpointSource,
     mut reader: R,
     mut writer: W,
 ) -> Result<(), LabError>
@@ -92,6 +217,7 @@ where
     W: AsyncWrite + Unpin,
 {
     let mut session_id: Option<String> = None;
+    let mut saved_init_params: Option<serde_json::Value> = None;
     let outcome: Result<(), LabError> = async {
         while let Some(raw_line) = read_bounded_line(&mut reader, MAX_STDIO_FRAME_BYTES).await? {
             let line = std::str::from_utf8(&raw_line)
@@ -100,28 +226,30 @@ where
             if line.is_empty() {
                 continue;
             }
-            let mut request = client
-                .post(url)
-                .bearer_auth(token)
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .header(
-                    reqwest::header::ACCEPT,
-                    "application/json, text/event-stream",
-                )
-                .body(line.to_owned());
-            if let Some(id) = session_id.as_deref() {
-                request = request.header("Mcp-Session-Id", id);
+            let parsed_req = serde_json::from_str::<serde_json::Value>(line).ok();
+            let is_initialize = parsed_req
+                .as_ref()
+                .and_then(|value| value.get("method"))
+                .and_then(serde_json::Value::as_str)
+                == Some("initialize");
+            if is_initialize {
+                saved_init_params = parsed_req
+                    .as_ref()
+                    .and_then(|value| value.get("params"))
+                    .cloned();
+                session_id = None;
             }
-            let response = request.send().await.map_err(|error| {
-                LabError::NetworkUnavailable(format!("forward MCP request to {url}: {error}"))
-            })?;
-            if let Some(id) = response
-                .headers()
-                .get("mcp-session-id")
-                .and_then(|value| value.to_str().ok())
-                .filter(|value| !value.is_empty())
-            {
-                session_id = Some(id.to_owned());
+            let response = send_with_restart_recovery(
+                client,
+                &mut endpoint,
+                &mut session_id,
+                saved_init_params.as_ref(),
+                is_initialize,
+                line,
+            )
+            .await?;
+            if let Some(id) = response_session_id(&response) {
+                session_id = Some(id);
             }
             let status = response.status();
             let content_type = response
@@ -131,7 +259,10 @@ where
                 .unwrap_or_default()
                 .to_ascii_lowercase();
             let body = response.bytes().await.map_err(|error| {
-                LabError::NetworkUnavailable(format!("read MCP response from {url}: {error}"))
+                LabError::NetworkUnavailable(format!(
+                    "read MCP response from {}: {error}",
+                    endpoint.url
+                ))
             })?;
 
             if status == reqwest::StatusCode::ACCEPTED || body.trim_ascii().is_empty() {
@@ -171,8 +302,8 @@ where
 
     if let Some(id) = session_id.as_deref() {
         let _best_effort = client
-            .delete(url)
-            .bearer_auth(token)
+            .delete(&endpoint.url)
+            .bearer_auth(&endpoint.token)
             .header("Mcp-Session-Id", id)
             .timeout(SESSION_DELETE_TIMEOUT)
             .send()

@@ -17,6 +17,7 @@ import type {
   EmergencyStopClearResponse,
   LiveOpsBundleResponse,
   LiveOrderControlResponse,
+  McpConnectionsSnapshotDto,
   PaperOverviewResponse,
   PaperSessionView,
   PolicyHeader,
@@ -221,6 +222,13 @@ export class McpDesktopClient {
 
   fetchPoliciesOverview(signal?: AbortSignal): Promise<PolicyOverviewPage> {
     return this.desktopHttp<PolicyOverviewPage>('/desktop/ui/policies-overview', {
+      method: 'GET',
+      signal,
+    });
+  }
+
+  fetchMcpConnections(signal?: AbortSignal): Promise<McpConnectionsSnapshotDto> {
+    return this.desktopHttp<McpConnectionsSnapshotDto>('/desktop/ui/mcp-connections', {
       method: 'GET',
       signal,
     });

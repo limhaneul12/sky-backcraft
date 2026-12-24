@@ -23,3 +23,4 @@ export type * from './contracts/system';
 export type * from './contracts/portfolio-overview';
 export type * from './contracts/session-chart';
 export type * from './contracts/pnl-waveform';
+export type * from './contracts/mcp-connections';

@@ -214,6 +214,7 @@ mod tests {
             live_order_control: None,
             exchange: None,
             approval: Some(std::sync::Arc::new(issuer)),
+            mcp_connections: crate::mcp_connections::McpConnectionRegistry::new(),
         });
         let attested = app.clone().layer(axum::middleware::from_fn(
             |mut request: axum::extract::Request, next: axum::middleware::Next| async move {

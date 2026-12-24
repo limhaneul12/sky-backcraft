@@ -1,14 +1,51 @@
 import { memo, useEffect, useState } from 'react';
-import { Copy, Play, Radio, RotateCw, Server, Square, Terminal } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
+import { Copy, Play, Radio, RotateCw, Server, Square, Terminal, Users } from 'lucide-react';
 import {
   controlRuntime,
   isTauriEnvironment,
   readRuntimeLogs,
   updateRuntimeConfig,
 } from '@/lib/tauri';
+import type { McpLaneKind } from '@/lib/contracts';
 import { useWorkbench } from '@/state/workbench';
-import { StatusBadge } from '@/components/ui/Primitives';
+import { StatusBadge, type BadgeTone } from '@/components/ui/Primitives';
 import { runtimeStateLabel } from './systemWorkspaceModel';
+
+function formatAgentDisplayName(clientName: string): string {
+  const lower = clientName.toLowerCase();
+  if (lower.includes('claude')) return 'Claude';
+  if (lower.includes('codex')) return 'Codex';
+  if (lower.includes('antigravity') || lower.includes('gemini')) return 'Gemini · Antigravity';
+  if (lower === 'backcraft-cli') return 'Backcraft CLI';
+  return clientName;
+}
+
+function laneBadgeSpec(lane: McpLaneKind): { tone: BadgeTone; label: string } {
+  switch (lane) {
+    case 'TRADING_CONTROL':
+      return { tone: 'warn', label: '전략 제어 (control)' };
+    case 'TRADING_READ':
+      return { tone: 'ok', label: '읽기 전용 (read)' };
+    case 'LOCAL_PUBLIC':
+      return { tone: 'muted', label: '기본 루프백' };
+    case 'CLI':
+      return { tone: 'info', label: 'CLI 레인' };
+  }
+}
+
+function formatRelativeUtc(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return iso;
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (diffSec < 10) return '방금 전';
+  if (diffSec < 60) return `${diffSec}초 전`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}분 전`;
+  const diffHr = Math.floor(diffMin / 60);
+  return `${diffHr}시간 전`;
+}
 
 interface RuntimeAndLoopbackSectionProps {
   hostBusy: boolean;
@@ -134,6 +171,25 @@ export const RuntimeAndLoopbackSection = memo(function RuntimeAndLoopbackSection
     }
   };
 
+  const mcpConnectionsQuery = useQuery({
+    queryKey: ['desktop-mcp-connections', client?.getBaseUrl()],
+    queryFn: async ({ signal }) => {
+      if (!client) return null;
+      try {
+        return await client.fetchMcpConnections(signal);
+      } catch {
+        return null;
+      }
+    },
+    enabled: Boolean(client),
+    refetchInterval: 4_000,
+    retry: false,
+  });
+
+  const mcpSnapshot = mcpConnectionsQuery.data ?? null;
+  const connectedSessions = mcpSnapshot?.sessions ?? [];
+  const cliActivity = mcpSnapshot?.cli_activity ?? null;
+
   const tradingActive = Boolean(savedTrading && runtimeStatus?.upbitCredentialsConfigured);
   const mcpStatus: { tone: 'ok' | 'muted'; label: string } = !inTauri
     ? { tone: 'muted', label: '루프백 진단 모드' }
@@ -206,6 +262,100 @@ export const RuntimeAndLoopbackSection = memo(function RuntimeAndLoopbackSection
             </StatusBadge>
           )}
         </div>
+      </div>
+
+      <div
+        data-testid="mcp-connected-agents-panel"
+        className="p-2.5 rounded bg-[var(--background)] border border-[var(--border)] space-y-2 text-caption"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 font-medium text-[var(--foreground)]">
+            <Users className="w-3.5 h-3.5 text-[var(--primary)] shrink-0" />
+            <span>연결된 에이전트 현황</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <StatusBadge tone={connectedSessions.length > 0 ? 'ok' : 'muted'} mono={false}>
+              {client ? `활성 ${connectedSessions.length}개` : '서버 미연결'}
+            </StatusBadge>
+            <button
+              type="button"
+              disabled={!client || mcpConnectionsQuery.isFetching}
+              onClick={() => void mcpConnectionsQuery.refetch()}
+              title="에이전트 연결 현황 새로고침"
+              aria-label="에이전트 연결 현황 새로고침"
+              className="h-6 px-1.5 rounded border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] disabled:opacity-50 inline-flex items-center"
+            >
+              <RotateCw className={`w-3 h-3 ${mcpConnectionsQuery.isFetching ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+        </div>
+
+        {connectedSessions.length > 0 ? (
+          <div className="divide-y divide-[var(--border)] border-t border-[var(--border)]">
+            {connectedSessions.map((sess) => {
+              const badge = laneBadgeSpec(sess.lane);
+              const displayName = formatAgentDisplayName(sess.client_name);
+              const rawMeta =
+                displayName !== sess.client_name
+                  ? `${sess.client_name}${sess.client_version ? ` v${sess.client_version}` : ''}`
+                  : sess.client_version
+                    ? `v${sess.client_version}`
+                    : null;
+              return (
+                <div
+                  key={sess.session_tag}
+                  className="py-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1"
+                >
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                    <span className="font-semibold text-[var(--foreground)]">{displayName}</span>
+                    {rawMeta ? (
+                      <span className="num text-[var(--muted-foreground)] truncate max-w-[16rem]">
+                        {rawMeta}
+                      </span>
+                    ) : null}
+                    <span className="num text-[var(--muted-foreground)]">#{sess.session_tag}</span>
+                    <StatusBadge tone={badge.tone} mono={false}>
+                      {badge.label}
+                    </StatusBadge>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-[var(--muted-foreground)] num">
+                    <span title={`마지막 메서드: ${sess.last_method}`}>
+                      {sess.last_tool ? `도구 ${sess.last_tool}` : sess.last_method}
+                    </span>
+                    <span>{sess.tool_call_count}회</span>
+                    <span title={`연결: ${sess.connected_at_utc} · 최근: ${sess.last_seen_at_utc}`}>
+                      {formatRelativeUtc(sess.last_seen_at_utc)}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="text-[var(--muted-foreground)] border-t border-[var(--border)] pt-1.5">
+            {client
+              ? '현재 활성 MCP 세션이 없습니다. Claude · Codex · Gemini가 첫 MCP 도구를 호출하면 실시간으로 표시됩니다.'
+              : '로컬 서버에 연결되면 접속 중인 MCP 에이전트 목록이 표시됩니다.'}
+          </div>
+        )}
+
+        {cliActivity ? (
+          <div className="pt-1.5 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-[var(--muted-foreground)]">
+            <div className="flex items-center gap-1.5">
+              <Terminal className="w-3 h-3 shrink-0" />
+              <span>CLI 레인 (연구 · 백테스트 · 모의투자)</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 num">
+              <span>누적 {cliActivity.total_tool_calls}회</span>
+              {cliActivity.last_tool ? <span>최근 {cliActivity.last_tool}</span> : null}
+              {cliActivity.last_seen_at_utc ? (
+                <span title={cliActivity.last_seen_at_utc}>
+                  {formatRelativeUtc(cliActivity.last_seen_at_utc)}
+                </span>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
       </div>
 
       {!inTauri ? (

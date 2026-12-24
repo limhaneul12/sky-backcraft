@@ -14,6 +14,7 @@ use backcraft_contracts as contracts;
 
 pub mod local_auth;
 pub mod mcp;
+pub mod mcp_connections;
 pub mod observability;
 pub mod realtime_events;
 mod server_build;

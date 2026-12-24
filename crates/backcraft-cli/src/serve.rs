@@ -167,6 +167,7 @@ async fn run_mcp_serve(
     )
     .await?;
     let job_service = jobs.service();
+    let mcp_connections = backcraft_interface::mcp_connections::McpConnectionRegistry::new();
     let realtime_tasks = RealtimeEventTasks::default();
     let realtime_router = build_public_realtime_router(
         trading_tokens.as_ref(),
@@ -182,6 +183,7 @@ async fn run_mcp_serve(
         &public_upbit_exchange,
         desktop_upbit_exchange.as_ref(),
         config,
+        &mcp_connections,
     )?;
 
     let (merged_desktop_router, merged_desktop_token, dedicated_desktop) =
@@ -219,6 +221,7 @@ async fn run_mcp_serve(
                     &desktop_exchange,
                     &cancellation,
                     &realtime_tasks,
+                    &mcp_connections,
                 );
                 let desktop_app = apply_desktop_access_layer(
                     backcraft_interface::transport::apply_limits(
@@ -248,6 +251,7 @@ async fn run_mcp_serve(
                     &desktop_exchange,
                     &cancellation,
                     &realtime_tasks,
+                    &mcp_connections,
                 );
                 (desktop_router, Some(expected_token), None)
             }
@@ -302,6 +306,7 @@ async fn run_mcp_serve(
         &job_service,
         &public_upbit_exchange,
         &cancellation,
+        &mcp_connections,
     );
     let cli_app = apply_cli_access_layer(
         backcraft_interface::transport::apply_limits(cli_router, cli_state.clone()),

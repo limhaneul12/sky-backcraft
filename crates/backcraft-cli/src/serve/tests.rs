@@ -92,6 +92,7 @@ async fn no_mode_mounts_public_mcp_or_public_realtime_events()
             .with_legacy_session_mode(false)
             .with_json_response(true)
             .with_cancellation_token(cancellation.child_token());
+        let mcp_connections = backcraft_interface::mcp_connections::McpConnectionRegistry::new();
         let mcp_router = build_mcp_router(
             tokens.as_ref(),
             &owner.handle(),
@@ -100,6 +101,7 @@ async fn no_mode_mounts_public_mcp_or_public_realtime_events()
             &public_exchange,
             trading_mode.then_some(&public_exchange),
             config,
+            &mcp_connections,
         )?;
         let realtime_router = build_public_realtime_router(
             tokens.as_ref(),
@@ -218,6 +220,7 @@ async fn dedicated_desktop_listener_serves_cors_and_batch_routes_under_public_sa
         backcraft_interface::transport::TransportLimits::default(),
     );
     let desktop_state = desktop_listener.state();
+    let mcp_connections = backcraft_interface::mcp_connections::McpConnectionRegistry::new();
     let desktop_router = build_desktop_router(
         desktop_port,
         &token,
@@ -227,6 +230,7 @@ async fn dedicated_desktop_listener_serves_cors_and_batch_routes_under_public_sa
         &exchange,
         &cancellation,
         &realtime_tasks,
+        &mcp_connections,
     );
     let desktop_app = apply_desktop_access_layer(
         backcraft_interface::transport::apply_limits(desktop_router, desktop_state.clone()),
@@ -357,6 +361,7 @@ async fn desktop_gate_attests_a_trading_start() -> Result<(), Box<dyn std::error
     let realtime_tasks = RealtimeEventTasks::default();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
+    let mcp_connections = backcraft_interface::mcp_connections::McpConnectionRegistry::new();
     let app = apply_desktop_access_layer(
         build_desktop_router(
             port,
@@ -367,6 +372,7 @@ async fn desktop_gate_attests_a_trading_start() -> Result<(), Box<dyn std::error
             &exchange,
             &cancellation,
             &realtime_tasks,
+            &mcp_connections,
         ),
         port,
         token.clone(),
@@ -531,6 +537,8 @@ fn daily_debrief_receipt_routes_through_running_cli_endpoint_owner_while_db_lock
                 .map_err(|e| e.to_string())?;
             let token: std::sync::Arc<str> = std::sync::Arc::from(published.token());
             let cancellation = tokio_util::sync::CancellationToken::new();
+            let mcp_connections =
+                backcraft_interface::mcp_connections::McpConnectionRegistry::new();
             let app = apply_cli_access_layer(
                 build_cli_router(
                     port,
@@ -539,6 +547,7 @@ fn daily_debrief_receipt_routes_through_running_cli_endpoint_owner_while_db_lock
                     &jobs.service(),
                     &controlled,
                     &cancellation,
+                    &mcp_connections,
                 ),
                 port,
                 token,

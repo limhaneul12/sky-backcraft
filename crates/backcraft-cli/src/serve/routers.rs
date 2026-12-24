@@ -5,6 +5,7 @@ use super::access::{desktop_allowed_hosts, desktop_allowed_origins};
 use backcraft_cli::contracts::{LabError, McpDiagnosticError, McpDiagnosticErrorCode};
 use backcraft_interface::local_auth::LocalTradingTokens;
 use backcraft_interface::mcp::{self, LabMcpService};
+use backcraft_interface::mcp_connections::McpConnectionRegistry;
 use backcraft_interface::realtime_events::{
     MAX_REALTIME_EVENT_CLIENTS, RealtimeEventAuthorization, RealtimeEventTasks, RealtimeEvents,
     RealtimeVisibility,
@@ -21,6 +22,7 @@ pub(super) fn build_cli_router(
     job_service: &backcraft_runtime::jobs::JobService,
     public_upbit_exchange: &ControlledExchange,
     cancellation: &tokio_util::sync::CancellationToken,
+    mcp_connections: &McpConnectionRegistry,
 ) -> axum::Router {
     use rmcp::transport::streamable_http_server::{
         StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
@@ -45,7 +47,7 @@ pub(super) fn build_cli_router(
         LocalSessionManager::default().into(),
         config,
     );
-    axum::Router::new().nest_service("/mcp", service)
+    mcp_connections.apply_cli_layer(axum::Router::new().nest_service("/mcp", service))
 }
 
 pub(super) fn build_public_realtime_router(
@@ -70,6 +72,10 @@ pub(super) fn build_public_realtime_router(
     .router("/realtime/events")
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "MCP router binds auth, shared services, transport config, and connection registry"
+)]
 pub(super) fn build_mcp_router(
     trading_tokens: Option<&LocalTradingTokens>,
     database: &DatabaseHandle,
@@ -78,6 +84,7 @@ pub(super) fn build_mcp_router(
     public_upbit_exchange: &ControlledExchange,
     desktop_upbit_exchange: Option<&ControlledExchange>,
     config: rmcp::transport::streamable_http_server::StreamableHttpServerConfig,
+    mcp_connections: &McpConnectionRegistry,
 ) -> Result<axum::Router, LabError> {
     use rmcp::transport::streamable_http_server::{
         StreamableHttpService, session::local::LocalSessionManager,
@@ -105,8 +112,8 @@ pub(super) fn build_mcp_router(
             config,
         );
         let auth_tokens = tokens.clone();
-        Ok(axum::Router::new()
-            .nest_service("/mcp", trading_service)
+        Ok(mcp_connections
+            .apply_mcp_layer(axum::Router::new().nest_service("/mcp", trading_service))
             .route_layer(axum::middleware::from_fn(
                 move |mut request: axum::http::Request<axum::body::Body>,
                       next: axum::middleware::Next| {
@@ -135,7 +142,7 @@ pub(super) fn build_mcp_router(
             LocalSessionManager::default().into(),
             config,
         );
-        Ok(axum::Router::new().nest_service("/mcp", service))
+        Ok(mcp_connections.apply_mcp_layer(axum::Router::new().nest_service("/mcp", service)))
     }
 }
 
@@ -176,6 +183,7 @@ pub(super) fn build_desktop_router(
     desktop_exchange: &ControlledExchange,
     cancellation: &tokio_util::sync::CancellationToken,
     realtime_tasks: &RealtimeEventTasks,
+    mcp_connections: &McpConnectionRegistry,
 ) -> axum::Router {
     use rmcp::transport::streamable_http_server::{
         StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
@@ -219,12 +227,13 @@ pub(super) fn build_desktop_router(
         realtime_tasks.clone(),
     )
     .router("/desktop/realtime/events");
-    let desktop_ui = mcp::desktop_api::router_with_runtime(
+    let desktop_ui = mcp::desktop_api::router_with_runtime_and_connections(
         database.clone(),
         job_service.clone(),
         desktop_exchange.exchange.clone(),
         desktop_exchange.controls.clone(),
         desktop_exchange.approval.clone(),
+        mcp_connections.clone(),
     );
     axum::Router::new()
         .nest_service("/desktop/mcp", desktop_service)
